@@ -101,3 +101,38 @@ async def test_readonly_sends_nothing_and_writes_nothing(tmp_path: Path) -> None
     assert outcome is ReloadOutcome.READONLY
     assert conn.sent == []
     assert not (tmp_path / "force-reload.json").exists()
+
+
+async def test_corrupt_file_unreadable_when_readonly(tmp_path: Path) -> None:
+    (tmp_path / "force-reload.json").write_text("{bad")
+    conn = FakeConn()
+    g = guard(tmp_path, Clock(), readonly=True)
+    assert g.persisted_unreadable
+    assert conn.sent == []
+
+
+async def test_huge_at_unreadable(tmp_path: Path) -> None:
+    (tmp_path / "force-reload.json").write_text('{"version":1,"at":1' + "0" * 400 + "}")
+    conn = FakeConn()
+    g = guard(tmp_path, Clock())
+    outcome, result = await g.request(conn)
+    assert (outcome, result) == (ReloadOutcome.UNREADABLE, None)
+    assert g.persisted_unreadable
+    assert conn.sent == []
+
+
+async def test_future_at_treated_as_clock_step(tmp_path: Path) -> None:
+    (tmp_path / "force-reload.json").write_text(json.dumps({"version": 1, "at": 10**9}))
+    conn = FakeConn()
+    outcome, _ = await guard(tmp_path, Clock(1000.0)).request(conn)
+    assert outcome is ReloadOutcome.SENT
+    assert len(conn.sent) == 1
+    assert json.loads((tmp_path / "force-reload.json").read_text()) == {"version": 1, "at": 1000.0}
+
+
+async def test_near_future_at_rate_limited(tmp_path: Path) -> None:
+    (tmp_path / "force-reload.json").write_text(json.dumps({"version": 1, "at": 1030}))
+    conn = FakeConn()
+    outcome, _ = await guard(tmp_path, Clock(1000.0)).request(conn)
+    assert outcome is ReloadOutcome.RATE_LIMITED
+    assert conn.sent == []

@@ -11,8 +11,10 @@ Rules, checked in this order:
 2. The time of the last forced load is kept in force-reload.json, `{"version": 1, "at": <epoch>}`,
    written atomically, so a restart loop cannot repeat it. A missing file means no earlier forced
    load. A corrupt file or an unknown version refuses the reload (fail closed) and sets
-   `persisted_unreadable`, the input the layer resolver reads (D33).
-3. At most one forced load per 60 s.
+   `persisted_unreadable`, the input the layer resolver reads (D33). The file is also read when
+   the guard is built, so the flag is set at startup even while read-only.
+3. At most one forced load per 60 s. A recorded time more than 60 s in the future is a clock step
+   and counts as no earlier load.
 
 The time is recorded before the command is sent, so a crash or a failed send still counts.
 """
@@ -69,11 +71,22 @@ class ForcedReload:
         self._path = path
         self._clock = clock
         self._unreadable = False
+        self.check()
 
     @property
     def persisted_unreadable(self) -> bool:
-        """True after a request found force-reload.json corrupt or of an unknown version."""
+        """True when force-reload.json was found corrupt or of an unknown version."""
         return self._unreadable
+
+    def check(self) -> bool:
+        """Read the state file, set `persisted_unreadable` and send nothing. True if readable."""
+        try:
+            self._read_last()
+        except _Unreadable:
+            self._unreadable = True
+            return False
+        self._unreadable = False
+        return True
 
     async def request(self, conn: _Connection) -> tuple[ReloadOutcome, Any]:
         """Send the forced load if allowed. Returns the outcome and the HA result (None if unsent).
@@ -89,8 +102,11 @@ class ForcedReload:
             return ReloadOutcome.UNREADABLE, None
         self._unreadable = False
         now = self._clock()
-        if last is not None and now - last < MIN_INTERVAL_SECONDS:
-            return ReloadOutcome.RATE_LIMITED, None
+        if last is not None:
+            if now - last < -MIN_INTERVAL_SECONDS:
+                log.warning("force-reload time is in the future; treating as a clock step")
+            elif now - last < MIN_INTERVAL_SECONDS:
+                return ReloadOutcome.RATE_LIMITED, None
         self._write(now)
         result = await conn.send_command("lovelace/config", force=True)
         return ReloadOutcome.SENT, result
@@ -110,7 +126,7 @@ class ForcedReload:
             at = data["at"]
             if isinstance(at, bool) or not isinstance(at, int | float) or not math.isfinite(at):
                 raise ValueError("at is not a finite number")
-        except (ValueError, KeyError, RecursionError) as exc:
+        except (ValueError, KeyError, RecursionError, OverflowError) as exc:
             log.error("force-reload state corrupt (%s); refusing", type(exc).__name__)
             raise _Unreadable from exc
         return float(at)
