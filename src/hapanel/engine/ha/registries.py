@@ -65,12 +65,18 @@ class LabelEntry:
     name: str | None = None
 
 
+def _escape(value: str) -> str:
+    """An untrusted id made safe for one log line: ASCII only, control characters escaped."""
+    text = value[:_MAX_ID_LEN].encode("ascii", "backslashreplace").decode("ascii")
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
+
+
 def _key(raw: Any, id_key: str) -> str:
     """The id of an entry for a log line; never a value of any other field."""
     if isinstance(raw, Mapping):
         value = raw.get(id_key)
         if isinstance(value, str) and value:
-            return value[:_MAX_ID_LEN]
+            return _escape(value)
     return "<no id>"
 
 
@@ -177,8 +183,16 @@ def parse_labels(payload: Any) -> list[LabelEntry]:
     return _parse_list(payload, _label, "label_id", "label")
 
 
-def _index(entries: Iterable[Any], id_attr: str) -> Mapping[str, Any]:
-    return MappingProxyType({getattr(e, id_attr): e for e in entries})
+def _index(entries: Iterable[Any], id_attr: str, what: str) -> Mapping[str, Any]:
+    out: dict[str, Any] = {}
+    for entry in entries:
+        entry_id = getattr(entry, id_attr)
+        if entry_id in out:
+            log.warning(
+                "%s registry entry %s duplicated; the later one is kept", what, _escape(entry_id)
+            )
+        out[entry_id] = entry
+    return MappingProxyType(out)
 
 
 @dataclass(frozen=True, slots=True)
@@ -191,6 +205,13 @@ class Registries:
     floors: Mapping[str, FloorEntry] = field(default_factory=dict)
     labels: Mapping[str, LabelEntry] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        # Read-only whichever constructor built the bundle.
+        for name in ("entities", "devices", "areas", "floors", "labels"):
+            value = getattr(self, name)
+            if not isinstance(value, MappingProxyType):
+                object.__setattr__(self, name, MappingProxyType(dict(value)))
+
     @classmethod
     def from_payloads(
         cls,
@@ -202,11 +223,13 @@ class Registries:
     ) -> "Registries":
         """Build a bundle from the raw list results; a None payload is an empty registry."""
         return cls(
-            entities=_index(parse_entities(entities or []), "entity_id"),
-            devices=_index(parse_devices(devices or []), "id"),
-            areas=_index(parse_areas(areas or []), "area_id"),
-            floors=_index(parse_floors(floors or []), "floor_id"),
-            labels=_index(parse_labels(labels or []), "label_id"),
+            entities=_index(
+                parse_entities([] if entities is None else entities), "entity_id", "entity"
+            ),
+            devices=_index(parse_devices([] if devices is None else devices), "id", "device"),
+            areas=_index(parse_areas([] if areas is None else areas), "area_id", "area"),
+            floors=_index(parse_floors([] if floors is None else floors), "floor_id", "floor"),
+            labels=_index(parse_labels([] if labels is None else labels), "label_id", "label"),
         )
 
     def entity(self, entity_id: str) -> EntityEntry | None:

@@ -254,18 +254,67 @@ def test_entity_state_copies_input_attributes() -> None:
         None,
         {"a": []},
         {"a": {"light.x": "not-a-dict"}},
-        {"a": {"light.x": {"s": 1, "lc": 1.0}}},
-        {"a": {"light.x": {"s": "on", "lc": "1"}}},
-        {"a": {"light.x": {"s": "on", "lc": True}}},
+        {"a": {"light.x": {"s": 1, "lc": 1.0, "a": {"x": SECRET}}}},
+        {"a": {"light.x": {"s": "on", "lc": "1", "a": {"x": SECRET}}}},
+        {"a": {"light.x": {"s": "on", "lc": True, "a": {"x": SECRET}}}},
         {"a": {"light.x": {"s": "on", "lc": 1.0, "a": []}}},
         {"a": {"BAD ID\nforged": {"s": "on", "lc": 1.0}}},
         {"c": []},
         {"r": "light.kitchen"},
     ],
 )
-def test_malformed_event_is_skipped(store: EntityStore, event: object) -> None:
-    assert store.apply(event) == []
+def test_malformed_event_is_skipped(
+    store: EntityStore, event: object, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="hapanel.engine.ha.store"):
+        assert store.apply(event) == []
     assert list(store) == ["light.kitchen"]
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    message = warnings[0].getMessage()
+    assert "malformed" in message or "not an object" in message
+    assert "\n" not in message
+    for value in (SECRET, "not-a-dict", "forged"):
+        assert value not in caplog.text
+
+
+def test_replace_with_a_non_object_leaves_the_store(
+    store: EntityStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="hapanel.engine.ha.store"):
+        assert store.replace([1, 2]) == []
+    assert list(store) == ["light.kitchen"]
+    assert "snapshot is not an object" in caplog.text
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_time_is_a_malformed_record(
+    bad: float, caplog: pytest.LogCaptureFixture
+) -> None:
+    s = EntityStore()
+    with caplog.at_level(logging.WARNING, logger="hapanel.engine.ha.store"):
+        assert s.apply({"a": {"light.x": snap(lc=bad)}}) == []
+        assert s.apply({"a": {"light.y": snap(lu=bad)}}) == []
+    assert "light.x" not in s and "light.y" not in s
+    assert "malformed record for light.x" in caplog.text
+    assert "malformed record for light.y" in caplog.text
+    snapshot = {"light.ok": snap(), "light.nan": snap(lc=bad)}
+    assert [c.kind for c in s.replace(snapshot)] == [ChangeKind.ADDED]
+    assert s.replace(snapshot) == []
+
+
+def test_non_finite_time_in_a_delta_is_skipped(store: EntityStore) -> None:
+    before = store.get("light.kitchen")
+    assert delta(store, "light.kitchen", {"+": {"lc": float("nan")}}) == []
+    assert delta(store, "light.kitchen", {"+": {"lu": float("inf")}}) == []
+    assert store.get("light.kitchen") is before
+
+
+def test_entity_state_repr_hides_attributes_and_hashes() -> None:
+    st = EntityState("light.a", "on", {"x": "secret-val"})
+    assert "secret-val" not in repr(st)
+    assert hash(st) == hash(EntityState("light.a", "on", {"x": "secret-val"}))
+    assert st != EntityState("light.a", "on", {"x": "other"})
 
 
 @pytest.mark.parametrize(

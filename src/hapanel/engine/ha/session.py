@@ -132,6 +132,7 @@ class _Subscription:
     def __init__(self) -> None:
         self.snapshot_applied = False
         self.sub_id: int | None = None
+        self.warned = False
 
 
 class EntitySession:
@@ -190,7 +191,10 @@ class EntitySession:
         if not sub.snapshot_applied:
             snapshot = event.get("a") if isinstance(event, Mapping) else None
             if not isinstance(snapshot, Mapping):
-                log.warning("first subscribe_entities event has no snapshot; ignored")
+                # Warn once per connection so a misbehaving server cannot flood the log.
+                level = logging.DEBUG if sub.warned else logging.WARNING
+                log.log(level, "first subscribe_entities event has no snapshot; ignored")
+                sub.warned = True
                 return
             sub.snapshot_applied = True
             self._batcher.add(self._store.replace(snapshot))

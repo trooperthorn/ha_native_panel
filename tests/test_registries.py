@@ -2,6 +2,8 @@
 
 import dataclasses
 import logging
+from collections.abc import Callable
+from typing import Any
 
 import pytest
 
@@ -98,8 +100,40 @@ def test_floors() -> None:
 
 
 def test_labels() -> None:
-    payload = [{"label_id": "l1", "name": "Wall", "color": None}, {"label_id": "l2", "name": []}]
-    assert parse_labels(payload) == [LabelEntry("l1", "Wall")]
+    payload = [
+        {"label_id": "l1", "name": "Wall", "color": None},
+        {"label_id": "l2", "name": []},
+        {"label_id": "l3"},
+    ]
+    assert parse_labels(payload) == [LabelEntry("l1", "Wall"), LabelEntry("l3", None)]
+
+
+@pytest.mark.parametrize(
+    ("parse", "id_key"),
+    [
+        (parse_entities, "entity_id"),
+        (parse_devices, "id"),
+        (parse_areas, "area_id"),
+        (parse_floors, "floor_id"),
+        (parse_labels, "label_id"),
+    ],
+)
+def test_every_parser_logs_a_malformed_entry_by_id_only(
+    parse: Callable[[Any], list[Any]], id_key: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="hapanel.engine.ha.registries"):
+        assert parse([{id_key: "x1", "name": ["SECRET"]}]) == []
+    assert "x1" in caplog.text
+    assert "SECRET" not in caplog.text
+
+
+def test_logged_id_cannot_forge_a_log_line(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="hapanel.engine.ha.registries"):
+        assert parse_entities([{"entity_id": "a\nFAKE LINE\x1b[31m", "name": 5}]) == []
+    (record,) = caplog.records
+    message = record.getMessage()
+    assert "\n" not in message and "\x1b" not in message
+    assert "a\\nFAKE LINE\\x1b[31m" in message
 
 
 def test_entries_are_frozen() -> None:
@@ -138,6 +172,49 @@ def test_bundle_empty_and_immutable() -> None:
         regs.entities["x"] = EntityEntry("x")  # type: ignore[index]
     with pytest.raises(dataclasses.FrozenInstanceError):
         regs.entities = {}  # type: ignore[misc]
+
+
+def test_direct_constructor_is_immutable_too() -> None:
+    with pytest.raises(TypeError):
+        Registries().entities["x"] = EntityEntry("x")  # type: ignore[index]
+    source = {"a": EntityEntry("a")}
+    regs = Registries(entities=source)
+    with pytest.raises(TypeError):
+        regs.entities["b"] = EntityEntry("b")  # type: ignore[index]
+    source["c"] = EntityEntry("c")
+    assert list(regs.entities) == ["a"]
+    for name in ("devices", "areas", "floors", "labels"):
+        with pytest.raises(TypeError):
+            getattr(regs, name)["x"] = None
+
+
+def test_duplicate_id_keeps_the_later_entry_and_warns(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="hapanel.engine.ha.registries"):
+        regs = Registries.from_payloads(
+            entities=[
+                {"entity_id": "light.a", "name": "First"},
+                {"entity_id": "light.a", "name": "Second"},
+            ]
+        )
+    entity = regs.entity("light.a")
+    assert entity is not None and entity.name == "Second"
+    (record,) = caplog.records
+    assert "entity registry entry light.a duplicated" in record.getMessage()
+    assert "First" not in caplog.text and "Second" not in caplog.text
+
+
+@pytest.mark.parametrize("falsy", [{}, "", 0, False])
+def test_falsy_non_list_payload_is_logged(falsy: object, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="hapanel.engine.ha.registries"):
+        regs = Registries.from_payloads(entities=falsy)
+    assert dict(regs.entities) == {}
+    assert "entity registry payload is not a list" in caplog.text
+
+
+def test_none_payload_is_empty_without_a_warning(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="hapanel.engine.ha.registries"):
+        Registries.from_payloads()
+    assert caplog.records == []
 
 
 def test_bundle_skips_malformed_and_keeps_rest() -> None:

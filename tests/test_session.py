@@ -7,7 +7,7 @@ or block on a gate the test opens; the batcher clock is a number the test moves.
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -101,13 +101,20 @@ async def fake() -> AsyncIterator[FakeHA]:
 
 
 class Rig:
-    """A session wired to a supervisor against the fake. Reconnect sleeps wait on `gate`."""
+    """A session wired to a supervisor against the fake. Reconnect sleeps wait on `gate`.
+
+    The batcher clock stands still and its sleep yields once, or waits on `batch_gate` when the
+    test sets one, which holds a batch window open for as long as the test needs.
+    """
 
     def __init__(self, fake: FakeHA, tmp_path: Path, entity_ids: list[str] | None) -> None:
         self.fake = fake
         self.sink = Sink()
         self.store = EntityStore()
-        self.session = EntitySession(self.store, self.sink, entity_ids, sleep=self.yield_once)
+        self.batch_gate: asyncio.Event | None = None
+        self.session = EntitySession(
+            self.store, self.sink, entity_ids, clock=lambda: 0.0, sleep=self.batch_sleep
+        )
         self.gate = asyncio.Event()
         self.hold_reconnect = False
         self.waiting = asyncio.Event()
@@ -124,8 +131,9 @@ class Rig:
         )
         self.task: asyncio.Task[None] | None = None
 
-    @staticmethod
-    async def yield_once(_seconds: float) -> None:
+    async def batch_sleep(self, _seconds: float) -> None:
+        if self.batch_gate is not None:
+            await self.batch_gate.wait()
         await asyncio.sleep(0)
 
     async def supervisor_sleep(self, _seconds: float) -> None:
@@ -161,6 +169,13 @@ async def make_rig(fake: FakeHA, tmp_path: Path) -> AsyncIterator[Any]:
 
 def by_id(changes: list[Change]) -> dict[str, Change]:
     return {c.entity_id: c for c in changes}
+
+
+async def until(condition: Callable[[], bool]) -> None:
+    """Yield to the loop until the condition holds; the timeout only guards against a hang."""
+    async with asyncio.timeout(TIMEOUT):
+        while not condition():
+            await asyncio.sleep(0)
 
 
 async def test_snapshot_fills_the_store_and_reaches_the_sink(fake: FakeHA, make_rig: Any) -> None:
@@ -255,10 +270,78 @@ async def test_filter_is_absent_for_an_empty_set_and_says_so(
     "bad",
     ["light", "Light kitchen", "light.", ".a", "light._a", "light.a_", "li__ght.a", "a.b.c", ""],
 )
-async def test_malformed_id_is_refused_locally_and_nothing_is_sent(fake: FakeHA, bad: str) -> None:
+def test_malformed_id_is_refused_at_construction(bad: str) -> None:
     with pytest.raises(ValueError, match="invalid entity id"):
         EntitySession(EntityStore(), Sink(), ["light.ok", bad])
-    assert fake.subscribes == []
+
+
+async def test_events_without_a_snapshot_warn_once_then_the_snapshot_applies(
+    fake: FakeHA, make_rig: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake.snapshot = {"light.a": rec("on")}
+    fake.hold_snapshot = asyncio.Event()
+    rig: Rig = make_rig()
+    with caplog.at_level(logging.DEBUG, logger="hapanel.engine.ha.session"):
+        rig.start()
+        async with asyncio.timeout(TIMEOUT):
+            await fake.subscribed.wait()
+        for event in ({"c": {}}, {"r": ["light.a"]}, {"x": 1}):
+            await fake.push(event)
+
+        def ignored() -> list[logging.LogRecord]:
+            return [r for r in caplog.records if "has no snapshot" in r.getMessage()]
+
+        await until(lambda: len(ignored()) == 3)
+        assert rig.session.is_stale
+        assert [r.levelno for r in ignored()] == [logging.WARNING, logging.DEBUG, logging.DEBUG]
+        fake.hold_snapshot.set()
+        assert await rig.sink.next() == [Change("light.a", ChangeKind.ADDED)]
+    assert not rig.session.is_stale
+    assert "light.a" in rig.store
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+
+
+async def test_two_attribute_deltas_in_one_window_reach_the_sink_as_one_change(
+    fake: FakeHA, make_rig: Any
+) -> None:
+    fake.snapshot = {"light.a": rec("on", brightness=5)}
+    rig: Rig = make_rig()
+    rig.start()
+    await rig.sink.next()
+
+    rig.batch_gate = asyncio.Event()
+    await fake.push({"c": {"light.a": {"+": {"a": {"brightness": 9}}}}})
+    await fake.push({"c": {"light.a": {"+": {"a": {"color": "red"}}}}})
+    await until(lambda: "color" in rig.store.get("light.a").attributes)  # type: ignore[union-attr]
+    rig.batch_gate.set()
+    assert await rig.sink.next() == [
+        Change("light.a", ChangeKind.CHANGED, frozenset({"brightness", "color"}))
+    ]
+    assert rig.sink.batches.empty()
+
+
+async def test_add_then_remove_in_one_window_is_one_remove_and_the_reverse_one_add(
+    fake: FakeHA, make_rig: Any
+) -> None:
+    fake.snapshot = {"light.a": rec("on")}
+    rig: Rig = make_rig()
+    rig.start()
+    await rig.sink.next()
+
+    rig.batch_gate = asyncio.Event()
+    await fake.push({"a": {"switch.new": rec("off")}})
+    await fake.push({"r": ["switch.new"]})
+    await fake.push({"r": ["light.a"]})
+    await fake.push({"a": {"light.a": rec("off", x=1)}})
+    await until(lambda: "light.a" in rig.store and rig.store.get("light.a").state == "off")  # type: ignore[union-attr]
+    rig.batch_gate.set()
+    assert by_id(await rig.sink.next()) == {
+        "switch.new": Change("switch.new", ChangeKind.REMOVED),
+        "light.a": Change("light.a", ChangeKind.ADDED, frozenset({"x"})),
+    }
+    assert rig.sink.batches.empty()
+    assert "switch.new" not in rig.store
 
 
 def test_validate_entity_ids_rejects_non_strings_and_long_ids() -> None:

@@ -15,6 +15,7 @@ for log lines with entity ids and state lengths only.
 
 import enum
 import logging
+import math
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -45,7 +46,9 @@ def _freeze(value: Any) -> Any:
 class EntityState:
     entity_id: str
     state: str
-    attributes: Mapping[str, Any] = field(default_factory=dict)
+    # Kept out of repr so a formatted record never prints attribute values, and out of hash
+    # because a MappingProxyType is unhashable; equality still compares it.
+    attributes: Mapping[str, Any] = field(default_factory=dict, repr=False, hash=False)
     context_id: str | None = None
     last_changed: float = 0.0
     last_updated: float = 0.0
@@ -105,11 +108,12 @@ def redact(event: object) -> str:
 
 
 def _is_number(value: object) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool)
+    """A finite int or float; NaN would never compare equal and make every diff a change."""
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def _number(value: object, what: str) -> float:
-    if isinstance(value, int | float) and not isinstance(value, bool):
+    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
         return float(value)
     raise _Malformed(what)
 
@@ -307,12 +311,15 @@ class EntityStore:
             log.warning("store: malformed delta for %s skipped (%s)", _safe_id(entity_id), exc)
             return None
 
-    def replace(self, snapshot: Mapping[str, Any]) -> list[Change]:
+    def replace(self, snapshot: object) -> list[Change]:
         """Swap in a new snapshot (the `a` object of the first event); return only what differs.
 
         Entities missing from the snapshot are removed. The new snapshot's order becomes the
-        store's order.
+        store's order. A snapshot that is not an object is logged and leaves the store unchanged.
         """
+        if not isinstance(snapshot, Mapping):
+            log.warning("store: snapshot is not an object, skipped")
+            return []
         old = self._states
         new: dict[str, EntityState] = {}
         for entity_id, raw in snapshot.items():
