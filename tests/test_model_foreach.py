@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Any
 
+from hapanel.engine.actions.gate import Allowlist
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState
 from hapanel.engine.importer.cards import CardClass
@@ -352,3 +353,39 @@ def test_invalid_and_duplicate_popup_hashes_are_placeholders_in_place() -> None:
     assert [c.card_class for c in cards[:2]] == [CardClass.PLACEHOLDER] * 2
     assert [c.reason for c in cards[:2]] == ["invalid pop-up hash", "duplicate pop-up hash"]
     assert [p.hash for p in model.popups] == ["#a"]
+
+
+def test_popup_inside_conditional_is_placeholder() -> None:
+    config = dash([{
+        "type": "conditional",
+        "conditions": [{"condition": "state", "entity": "sensor.x", "state": "on"}],
+        "card": popup("#p", {"type": "tile", "entity": "light.k1"}),
+    }])
+    model = build(config)
+    assert "#p" not in [p.hash for p in model.popups]
+    (child,) = first(model).children
+    assert child.card_class is CardClass.PLACEHOLDER
+    assert child.reason == "pop-up inside conditional"
+
+
+def test_for_each_stack_popup_duplicates() -> None:
+    templates = {
+        "pop": {"card": {
+            "type": "vertical-stack",
+            "cards": [popup("#p", entity="[[entity]]", button_type="switch")],
+        }}
+    }
+    card = {
+        "type": "custom:decluttering-card", "template": "pop",
+        "for_each": {"domain": "light", "area": "kitchen"},
+    }
+    model = build(dash([card], templates))
+    assert [p.hash for p in model.popups] == ["#p"]
+    reasons = [
+        n.reason for n in iter_nodes(first(model))
+        if n.card_class is CardClass.PLACEHOLDER
+    ]
+    assert reasons == ["duplicate pop-up hash"]
+    allow = Allowlist.from_model(model)
+    # the second match's header (light.k2) is the placeholder and adds no pair
+    assert not any("light.k2" in targets for _, targets in allow.pairs)

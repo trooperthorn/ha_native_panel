@@ -52,7 +52,7 @@ import enum
 import logging
 import math
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -66,7 +66,8 @@ from hapanel.engine.actions.policy import (
 )
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState
-from hapanel.engine.importer.model import Dashboard
+from hapanel.engine.importer.cards import CardClass
+from hapanel.engine.importer.model import CardNode, Dashboard, iter_nodes
 
 log = logging.getLogger(__name__)
 
@@ -150,6 +151,19 @@ class _SwitchesLike(Protocol):
     def actions_off(self) -> bool: ...
 
 
+def _control_nodes(model: Dashboard) -> Iterator[CardNode]:
+    """Live nodes minus every placeholder node and its subtree: the panel renders no controls
+    there, so they allowlist nothing."""
+    skipped: set[int] = set()
+    for node in model.live_nodes():
+        if id(node) in skipped:
+            continue
+        if node.card_class is CardClass.PLACEHOLDER:
+            skipped.update(id(n) for n in iter_nodes(node))
+            continue
+        yield node
+
+
 class Allowlist:
     """The (domain.service, target entity ids) pairs the gate may send. Immutable."""
 
@@ -172,7 +186,7 @@ class Allowlist:
     @classmethod
     def from_model(cls, model: Dashboard) -> Allowlist:
         pairs: set[tuple[str, frozenset[str]]] = set()
-        for node in model.live_nodes():
+        for node in _control_nodes(model):
             for entry in node.actions:
                 spec = entry.spec
                 if spec.kind == "toggle" and spec.entity_id is not None:

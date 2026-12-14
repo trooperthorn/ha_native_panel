@@ -38,7 +38,9 @@ without its `cards`, at `<path>.header`; its children are `<path>.cards[n]`. A h
 "#" plus text, or that repeats, leaves a placeholder card in place. A pop-up is reachable when a
 kept navigate in a view, or in a reachable pop-up, names its hash (a fixed point); otherwise it is
 DROPPED with reason "unreachable". It keeps its nodes (refs and actions) for the coverage report,
-but `live_nodes()` skips them. A pop-up inside a `for_each` card is not collected.
+but `live_nodes()` skips them. A pop-up directly under a conditional is a placeholder
+("pop-up inside conditional"). A pop-up inside a `for_each` card is collected from the first
+match; later matches repeat its hash and become "duplicate pop-up hash" placeholders.
 
 A `custom:decluttering-card` with `for_each` and no `repeat` is expanded with
 `for_each.expand_for_each`. Each card is expanded with `decluttering.expand_card` (nested
@@ -105,6 +107,7 @@ REASON_UNKNOWN_POPUP = "unknown pop-up"
 REASON_UNREACHABLE = "unreachable"
 REASON_BAD_POPUP_HASH = "invalid pop-up hash"
 REASON_DUPLICATE_POPUP = "duplicate pop-up hash"
+REASON_POPUP_IN_CONDITIONAL = "pop-up inside conditional"
 REASON_FOR_EACH_DEBUG = "for_each debug mode"
 DEFAULT_FOR_EACH_COLUMNS = 2
 FOR_EACH_GRID_COLUMNS = 12
@@ -420,12 +423,19 @@ class _Builder:
         items: Sequence[tuple[Any, str, Provenance | None]],
         depth: int,
         chain: tuple[str, ...],
+        in_conditional: bool = False,
     ) -> tuple[CardNode, ...]:
         """Build a list of cards. A valid pop-up card is collected into the pop-up list and is
-        not a card of the list; paths keep the position the config gave."""
+        not a card of the list; paths keep the position the config gave. A pop-up directly under
+        a conditional is not collected (its condition would be lost): it is a placeholder."""
         out: list[CardNode] = []
         for config, path, provenance in items:
-            if _is_popup(config) and depth < _MAX_DEPTH:
+            if in_conditional and _is_popup(config):
+                built = self.card(config, path, provenance, depth, chain)
+                out.append(dataclasses.replace(
+                    built, card_class=CardClass.PLACEHOLDER, reason=REASON_POPUP_IN_CONDITIONAL
+                ))
+            elif _is_popup(config) and depth < _MAX_DEPTH:
                 node = self._popup(config, path, depth, chain)
                 if node is None:
                     continue
@@ -640,7 +650,9 @@ class _Builder:
         if prebuilt is not None:
             children = prebuilt
         else:
-            children = self.cards(child_configs, depth + 1, chain)
+            children = self.cards(
+                child_configs, depth + 1, chain, in_conditional=type_name == "conditional"
+            )
 
         actions, action_ids = self._actions(type_name, fields) if type_name else ((), ())
         visibility = fields.get("visibility", ())

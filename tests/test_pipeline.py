@@ -223,3 +223,36 @@ def test_import_does_not_mutate_the_raw_config() -> None:
     snapshot = copy.deepcopy(config)
     run(config)
     assert config == snapshot
+
+
+def test_round_trip_rare_constructs(tmp_path: Path) -> None:
+    config = {
+        "decluttering_templates": {
+            "row": {"card": {"type": "tile", "entity": "[[entity]]"}},
+            "loop_a": {"card": {"type": "custom:decluttering-card", "template": "loop_b"}},
+            "loop_b": {"card": {"type": "custom:decluttering-card", "template": "loop_a"}},
+        },
+        "views": [{"path": "home", "type": "sections", "sections": [{"cards": [
+            {"type": "custom:decluttering-card", "template": "row",
+             "for_each": {"domain": "light"}},
+            {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#room",
+             "name": "Room", "entity": "light.a", "button_type": "switch",
+             "cards": [{"type": "tile", "entity": "light.b"}]},
+            {"type": "tile", "entity": "sensor.host", "tap_action": {
+                "action": "navigate", "navigation_path": "#room"}},
+            {"type": "custom:auto-entities", "card": {"type": "entities"},
+             "filter": {"include": [{"domain": "light"}]}},
+            {"type": "custom:decluttering-card", "template": "loop_a"},
+            {"type": "tile", "entity": "light.a", "tap_action": {
+                "action": "perform-action", "perform_action": "light.turn_on",
+                "target": {"entity_id": "light.b"}, "data": {"brightness_pct": 10}}},
+        ]}]}],
+    }
+    result = run(config)
+    assert result.model is not None
+    path = tmp_path / "model.json"
+    assert save_model(result.model, path) == result.model_hash
+    loaded = load_model(path)
+    assert loaded.status is LoadStatus.OK
+    assert loaded.model == result.model
+    assert model_hash(loaded.model) == result.model_hash  # type: ignore[arg-type]

@@ -632,3 +632,28 @@ def test_contact_over_thirty_seconds_is_ignored() -> None:
     assert run(gate.submit(held(31.0), "normal")).reason is Reason.CONTACT_TOO_LONG
     assert sender.sent == []
     assert run(gate.submit(held(30.0), "normal")).allowed
+
+
+def test_duplicate_popup_header_adds_no_pair() -> None:
+    model = model_for([
+        popup("#a", {"type": "tile", "entity": "sensor.x"}),
+        popup("#a", entity="light.x", button_type="switch"),
+        {"type": "tile", "entity": "sensor.x", "tap_action": {
+            "action": "navigate", "navigation_path": "#a"}},
+    ])
+    assert [p.hash for p in model.popups] == ["#a"]
+    allow = Allowlist.from_model(model)
+    assert ("light.turn_on", frozenset({"light.x"})) not in allow.pairs
+    assert not any("light.x" in targets for _, targets in allow.pairs)
+
+
+def test_placeholder_conditional_children_add_no_pairs() -> None:
+    model = model_for([{
+        "type": "conditional",
+        "conditions": [{"condition": "template", "value_template": "{{ true }}"}],
+        "card": {"type": "tile", "entity": "switch.y"},
+    }])
+    (cond,) = model.views[0].sections[0].cards
+    assert cond.card_class is CardClass.PLACEHOLDER
+    allow = Allowlist.from_model(model)
+    assert not any("switch.y" in targets for _, targets in allow.pairs)
