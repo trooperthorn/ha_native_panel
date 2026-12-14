@@ -26,6 +26,8 @@ class FakeHA:
         self.upgrade_status: int | None = None  # answer the upgrade with this HTTP status
         self.fail_upgrades = 0  # answer this many upgrades with 500 first
         self.drop_first_after_auth = False
+        self.drop_every_session = False
+        self.fail_commands = False
         self.connections = 0
         self.sessions = 0
         self.first_ids: list[int] = []
@@ -57,12 +59,24 @@ class FakeHA:
             if first:
                 self.first_ids.append(data["id"])
                 first = False
+            if self.fail_commands and data["type"] == "never/answered_ok":
+                await ws.send_json(
+                    {
+                        "id": data["id"],
+                        "type": "result",
+                        "success": False,
+                        "error": {"code": "unauthorized", "message": "no"},
+                    }
+                )
+                continue
             user = {"is_admin": self.is_admin, "is_owner": False}
             result = user if data["type"] == "auth/current_user" else None
             await ws.send_json(
                 {"id": data["id"], "type": "result", "success": True, "result": result}
             )
-            if data["type"] == "auth/current_user" and self.drop_first_after_auth and session == 1:
+            if data["type"] == "auth/current_user" and (
+                self.drop_every_session or (self.drop_first_after_auth and session == 1)
+            ):
                 await ws.close()
         return ws
 
@@ -90,6 +104,7 @@ class Harness:
         self.sleeps: list[float] = []
         self.states: list[ConnState] = []
         self.stop_after_sleeps: int | None = None
+        self.now = 0.0
         self.supervisor: ConnectionSupervisor | None = None
 
     async def fake_sleep(self, seconds: float) -> None:
@@ -97,6 +112,9 @@ class Harness:
         assert self.supervisor is not None
         if self.stop_after_sleeps is not None and len(self.sleeps) >= self.stop_after_sleeps:
             await self.supervisor.stop()
+
+    def monotonic(self) -> float:
+        return self.now
 
     def build(
         self,
@@ -112,6 +130,7 @@ class Harness:
             self.states.append,
             on_connected=on_connected,
             sleep=self.fake_sleep,
+            monotonic=self.monotonic,
         )
         return self.supervisor
 
@@ -148,7 +167,7 @@ async def test_refused_tcp_connection_retries(tmp_path: Path) -> None:
     async with asyncio.timeout(30):
         await h.build().run()
     assert h.sleeps == [0, 1]
-    assert h.states == [ConnState.CONNECTING]
+    assert h.states == [ConnState.CONNECTING, ConnState.RECONNECTING]
 
 
 async def test_backoff_resets_after_auth_ok(fake: FakeHA, harness: Harness) -> None:
@@ -159,6 +178,7 @@ async def test_backoff_resets_after_auth_ok(fake: FakeHA, harness: Harness) -> N
     async def on_connected(conn: HAConnection) -> None:
         nonlocal seen
         seen += 1
+        harness.now += 60
         if seen == 2:
             assert harness.supervisor is not None
             await harness.supervisor.stop()
@@ -210,7 +230,7 @@ async def test_forbidden_upgrade_is_banned_with_300_second_retry(
     harness.stop_after_sleeps = 3
     await harness.run(harness.build())
     assert harness.sleeps == [0, 300, 300]
-    assert ConnState.BANNED in harness.states
+    assert harness.states == [ConnState.CONNECTING, ConnState.BANNED]
     assert "banned" in caplog.text
     assert TOKEN not in caplog.text
 
@@ -223,6 +243,7 @@ async def test_server_close_reconnects_and_ids_restart_at_one(
 
     async def on_connected(conn: HAConnection) -> None:
         seen.append(conn)
+        harness.now += 60
         if len(seen) == 2:
             assert harness.supervisor is not None
             await harness.supervisor.stop()
@@ -237,3 +258,88 @@ async def test_server_close_reconnects_and_ids_restart_at_one(
         ConnState.RECONNECTING,
         ConnState.CONNECTED,
     ]
+
+
+async def test_on_connected_failure_keeps_backing_off(fake: FakeHA, harness: Harness) -> None:
+    async def on_connected(conn: HAConnection) -> None:
+        await conn.send_command("never/answered_ok")  # the fake answers with an error
+
+    fake.fail_commands = True
+    harness.stop_after_sleeps = 5
+    await harness.run(harness.build(on_connected=on_connected))
+    assert harness.sleeps == [0, 1, 2, 3, 4]
+
+
+async def test_early_drop_after_auth_backs_off(fake: FakeHA, harness: Harness) -> None:
+    fake.drop_every_session = True
+    harness.stop_after_sleeps = 4
+    await harness.run(harness.build())
+    assert harness.sleeps == [0, 1, 2, 3]
+
+
+async def test_ban_resets_failure_count(fake: FakeHA, harness: Harness) -> None:
+    fake.fail_upgrades = 2
+    sup = harness.build()
+
+    async def fake_sleep(seconds: float) -> None:
+        harness.sleeps.append(seconds)
+        count = len(harness.sleeps)
+        if count == 3:  # after failures at sleeps 0 and 1, the next attempt is banned
+            fake.upgrade_status = 403
+        if count == 4:  # the ban lifts, then one ordinary failure
+            fake.upgrade_status = None
+            fake.fail_upgrades = 1
+        if count == 5:
+            await sup.stop()
+
+    sup._sleep = fake_sleep
+    await harness.run(sup)
+    assert harness.sleeps == [0, 1, 2, 300, 1]
+
+
+async def test_banned_state_is_steady_across_retries(fake: FakeHA, harness: Harness) -> None:
+    fake.upgrade_status = 403
+    harness.stop_after_sleeps = 4
+    await harness.run(harness.build())
+    assert harness.states == [ConnState.CONNECTING, ConnState.BANNED]
+
+
+async def test_upgrade_401_latches_and_stops(fake: FakeHA, harness: Harness) -> None:
+    fake.upgrade_status = 401
+    await harness.run(harness.build())
+    assert fake.connections == 1
+    assert harness.states == [ConnState.CONNECTING, ConnState.LATCHED]
+    assert harness.latch.is_latched_for(TOKEN)
+
+
+async def test_stop_interrupts_a_sleep_in_progress(fake: FakeHA, tmp_path: Path) -> None:
+    h = Harness(fake.url, tmp_path)
+    fake.upgrade_status = 403
+    sleeping = asyncio.Event()
+
+    async def blocking_sleep(seconds: float) -> None:
+        h.sleeps.append(seconds)
+        if seconds == 300:
+            sleeping.set()
+            await asyncio.Event().wait()
+
+    sup = h.build()
+    sup._sleep = blocking_sleep
+    task = asyncio.create_task(sup.run())
+    async with asyncio.timeout(10):
+        await sleeping.wait()
+        await sup.stop()
+        await task
+    assert h.sleeps == [0, 300]
+
+
+async def test_latch_write_failure_ends_in_latched(
+    fake: FakeHA, harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(token: str, when: datetime) -> None:
+        raise OSError("read-only")
+
+    monkeypatch.setattr(harness.latch, "latch", broken)
+    await harness.run(harness.build(token="made-up-token-WRONG"))
+    assert fake.connections == 1
+    assert harness.states == [ConnState.CONNECTING, ConnState.LATCHED]
