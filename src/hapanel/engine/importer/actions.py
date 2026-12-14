@@ -203,13 +203,16 @@ def _spec(action: Any, config: Mapping[str, Any]) -> ActionSpec:
             "toggle", entity_id, _toggle_services(entity_id), confirmation=confirmation
         )
     if kind == "more-info":
+        # The first JS-truthy candidate wins; if it is not a valid entity there is no fallback.
         for raw in (
             action.get("entity"), config.get("entity"),
             config.get("camera_image"), config.get("image_entity"),
         ):
-            entity_id = _entity(raw)
-            if entity_id is not None:
-                return ActionSpec("more_info", entity_id, confirmation=confirmation)
+            if _truthy(raw):
+                entity_id = _entity(raw)
+                if entity_id is not None:
+                    return ActionSpec("more_info", entity_id, confirmation=confirmation)
+                break
         return _refused("more-info without entity")
     if kind in ("perform-action", "call-service"):
         return _perform(action, confirmation)
@@ -493,8 +496,8 @@ def _row_specs(row: Any, depth: int = 0) -> list[ActionSpec]:
         # honouring it only adds a prompt.
         out = []
         if row.get("tap_action") is None:
-            service = row.get("action") or row.get("service")
-            data = row.get("data") or row.get("service_data")
+            service = row.get("action") if _truthy(row.get("action")) else row.get("service")
+            data = row.get("data") if _truthy(row.get("data")) else row.get("service_data")
             action: dict[str, Any] = {"action": "perform-action", "perform_action": service}
             if data is not None:
                 action["data"] = data
@@ -655,6 +658,8 @@ def control_actions(
                 out.extend(_range_specs(entity_id))
             else:
                 out.append(_refused(_WRONG_DOMAIN))
+        elif card_type == "thermostat":
+            out.append(_refused(_NO_ENTITY))
         elif card_type == "humidifier" and entity_id is not None:
             # hui-humidifier-card.ts:146 -> ha-state-control-humidifier-humidity.ts:89-93
             if entity_id.startswith("humidifier."):
@@ -663,6 +668,8 @@ def control_actions(
                 ))
             else:
                 out.append(_refused(_WRONG_DOMAIN))
+        elif card_type == "humidifier":
+            out.append(_refused(_NO_ENTITY))
     elif card_type == "entities":
         rows = fields.get("entities")
         for row in rows if isinstance(rows, list) else []:

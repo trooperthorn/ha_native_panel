@@ -19,6 +19,12 @@ def tap(action: dict[str, Any], **card: Any) -> ActionSpec:
 # --- more-info entity order --------------------------------------------------------------
 
 
+def test_more_info_invalid_entity_refused():
+    spec = tap({"action": "more-info", "entity": "{{ x }}"}, entity="light.a")
+    assert spec.kind == "refused" and spec.reason == "more-info without entity"
+
+
+
 def test_more_info_entity_order():
     card = {"entity": "light.cfg", "camera_image": "camera.c", "image_entity": "image.i"}
     assert tap({"action": "more-info", "entity": "Light.Act"}, **card).entity_id == "light.act"

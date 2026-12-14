@@ -258,3 +258,20 @@ def test_bubble_media_player_and_unknown_cards():
     assert "media_player.volume_set" in found
     assert control_actions("markdown", {"content": "x"}, None) == ()
     assert control_actions("tile", {"entity": "light.l"}, "light.l") == ()
+
+
+def test_call_service_row_empty_data_map():
+    (spec,) = control_actions("entities", {"entities": [{
+        "type": "call-service", "name": "n", "action": "light.turn_on",
+        "data": {}, "service_data": {"entity_id": "light.x"},
+    }]}, None)
+    assert spec.kind == "perform_action"
+    assert spec.target_entity_ids == frozenset()
+    assert spec.data == {}
+
+
+def test_thermostat_without_entity_refused():
+    (spec,) = control_actions("thermostat", {}, None)
+    assert spec.kind == "refused" and spec.reason == "control without entity"
+    (spec,) = control_actions("humidifier", {}, None)
+    assert spec.kind == "refused" and spec.reason == "control without entity"
