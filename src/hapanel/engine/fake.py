@@ -215,7 +215,12 @@ def _states(root: Path) -> Mapping[str, EntityState]:
     payload = _read_json(root, STATES_JSON, required=True)
     if not isinstance(payload, list):
         raise ScenarioError(f"{STATES_JSON}: not a JSON list")
-    return states_from_get_states(payload)
+    states = states_from_get_states(payload)
+    # states_from_get_states skips a malformed entry with a warning; a fixture must not shrink
+    # silently, so a skipped or repeated entry refuses the scenario.
+    if len(states) != len(payload):
+        raise ScenarioError(f"{STATES_JSON}: a malformed or repeated entry")
+    return states
 
 
 def _templates(root: Path) -> Mapping[str, str] | None:

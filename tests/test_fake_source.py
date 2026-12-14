@@ -24,6 +24,7 @@ from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
+from netguard import NonLoopbackConnectError
 
 SCENARIO = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
 
@@ -59,17 +60,24 @@ def test_scenario_imports_with_the_overview_shape() -> None:
     view = model.views[0]
     assert view.max_columns == 3
     assert len(view.sections) == 7
-    assert [len(s.cards) for s in view.sections] == [5, 10, 5, 4, 8, 6, 0]
+    assert [len(s.cards) for s in view.sections] == [9, 13, 5, 4, 13, 6, 0]
     assert len(view.badges) == 4
     assert len(model.popups) == 11
     nodes = list(model.live_nodes())
-    assert all(n.card_class is CardClass.NATIVE for n in nodes)
     types = {n.type for n in nodes}
+    # Every main-view card type of GUI-DESIGN.md 2.1; decluttering cards are expanded to tiles.
     assert {"tile", "heading", "clock", "conditional", "glance", "weather-forecast", "gauge",
-            "picture-glance", "entities", "markdown", "picture-entity", "alarm-panel",
-            "grid", "horizontal-stack", "vertical-stack", "custom:bubble-card",
-            "custom:auto-entities"} <= types
-    assert len(nodes) == 75
+            "picture-glance", "entities", "markdown", "picture-entity", "grid",
+            "horizontal-stack", "vertical-stack", "statistics-graph", "energy-usage-graph",
+            "calendar", "custom:bubble-card", "custom:vertical-stack-in-card",
+            "custom:auto-entities", "custom:power-flow-card-plus", "custom:weatherwise-card",
+            "custom:windrose-card", "custom:horizon-card"} <= types
+    assert "custom:decluttering-card" not in types
+    assert len(nodes) == 93
+    by_class = {c: sorted(n.type for n in nodes if n.card_class is c) for c in CardClass}
+    assert by_class[CardClass.PLACEHOLDER] == ["custom:weatherwise-card"]
+    assert by_class[CardClass.DROPPED] == []
+    assert len(by_class[CardClass.DEGRADED]) == 4
     assert "input_select.console_state" in scenario.states
 
 
@@ -176,6 +184,9 @@ def test_bad_registries_and_states_are_refused(scenario_copy: Path) -> None:
     shutil.copy(SCENARIO / "registries.json", scenario_copy / "registries.json")
     (scenario_copy / "states.json").write_text("{}", encoding="ascii")
     with pytest.raises(ScenarioError, match="not a JSON list"):
+        read_scenario(scenario_copy)
+    (scenario_copy / "states.json").write_text('[{"entity_id": 5}]', encoding="ascii")
+    with pytest.raises(ScenarioError, match="malformed or repeated"):
         read_scenario(scenario_copy)
 
 
@@ -469,5 +480,6 @@ def test_the_module_imports_no_network_or_qt_code() -> None:
     assert not names & {"socket", "ssl", "aiohttp", "websockets", "http", "urllib", "requests",
                         "PySide6", "shiboken6", "gi"}
     # The loopback guard in conftest stays on: a non-loopback connect still fails.
-    with pytest.raises(Exception):  # noqa: B017
+    # The guard raises before any packet leaves, so this opens no socket to the address.
+    with pytest.raises(NonLoopbackConnectError):
         socket.create_connection(("192.0.2.1", 80), timeout=1)

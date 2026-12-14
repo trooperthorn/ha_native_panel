@@ -312,5 +312,79 @@
       "parent_id": null,
       "user_id": null
     }
+  },
+  {
+    "entity_id": "calendar.fx_family",
+    "state": "off",
+    "attributes": {
+      "friendly_name": "Fixture family"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "ccalendar_fx_family",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "lock.fx_front",
+    "state": "locked",
+    "attributes": {
+      "friendly_name": "Fixture front"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "clock_fx_front",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "sensor.fx_wind_direction",
+    "state": "90",
+    "attributes": {
+      "friendly_name": "Fixture wind direction",
+      "unit_of_measurement": "deg"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "csensor_fx_wind_direction",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "sensor.fx_wind_speed",
+    "state": "5",
+    "attributes": {
+      "friendly_name": "Fixture wind speed",
+      "unit_of_measurement": "m/s"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "csensor_fx_wind_speed",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "sensor.fx_grid_power",
+    "state": "300",
+    "attributes": {
+      "friendly_name": "Fixture grid power",
+      "unit_of_measurement": "W",
+      "device_class": "power"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "csensor_fx_grid_power",
+      "parent_id": null,
+      "user_id": null
+    }
   }
 ]

@@ -1,4 +1,9 @@
 # Synthetic scenario dashboard. Nothing here comes from a real installation.
+decluttering_templates:
+  room_tile:
+    card:
+      type: tile
+      entity: "[[entity]]"
 views:
   - path: overview
     type: sections
@@ -44,6 +49,34 @@ views:
             grid_options:
               columns: 6
               rows: 3
+          - type: calendar
+            entities:
+              - calendar.fx_family
+            initial_view: listWeek
+            grid_options:
+              columns: full
+              rows: 5
+          - type: custom:horizon-card
+            title: Sun
+            moon: true
+            grid_options:
+              columns: full
+              rows: 3
+          - type: custom:windrose-card
+            title: Wind
+            wind_direction_entity:
+              entity: sensor.fx_wind_direction
+            windspeed_entities:
+              - entity: sensor.fx_wind_speed
+            grid_options:
+              columns: full
+              rows: 4
+          - type: custom:weatherwise-card
+            title: Forecast
+            show_hourly: true
+            grid_options:
+              columns: full
+              rows: 4
       - type: grid
         cards:
           - type: heading
@@ -65,6 +98,28 @@ views:
               columns: 6
               rows: 1
           - type: horizontal-stack
+            cards:
+              - type: tile
+                entity: switch.fx_alpha_plug
+              - type: tile
+                entity: switch.fx_beta_plug
+            grid_options:
+              columns: full
+          - type: custom:decluttering-card
+            template: room_tile
+            variables:
+              - entity: light.fx_delta
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: custom:decluttering-card
+            template: room_tile
+            variables:
+              - entity: light.fx_epsilon
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: custom:vertical-stack-in-card
             cards:
               - type: tile
                 entity: switch.fx_alpha_plug
@@ -174,11 +229,14 @@ views:
             grid_options:
               columns: full
               rows: 4
-          - type: alarm-panel
-            entity: alarm_control_panel.fx_panel
+          - type: custom:vertical-stack-in-card
+            cards:
+              - type: tile
+                entity: cover.fx_garage
+              - type: tile
+                entity: lock.fx_front
             grid_options:
               columns: full
-              rows: 5
           - type: vertical-stack
             cards:
               - type: tile
@@ -207,6 +265,43 @@ views:
                 - entity_id: light.fx_zeta
             sort:
               method: name
+            grid_options:
+              columns: full
+          - type: statistics-graph
+            title: Temperatures
+            entities:
+              - sensor.fx_alpha_temperature
+              - sensor.fx_beta_temperature
+            days_to_show: 3
+            stat_types: mean
+            grid_options:
+              columns: full
+              rows: 4
+          - type: statistics-graph
+            title: Delta
+            entities:
+              - sensor.fx_delta_temperature
+            grid_options:
+              columns: full
+              rows: 4
+          - type: energy-usage-graph
+            grid_options:
+              columns: full
+              rows: 4
+          - type: custom:power-flow-card-plus
+            title: Flow
+            entities:
+              grid:
+                entity: sensor.fx_grid_power
+            grid_options:
+              columns: full
+              rows: 4
+          - type: custom:vertical-stack-in-card
+            cards:
+              - type: tile
+                entity: sensor.fx_alpha_temperature
+              - type: tile
+                entity: sensor.fx_delta_temperature
             grid_options:
               columns: full
           - type: tile
