@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from fakeha import FakeHA
+from hapanel.engine.ha.conn import HAConnection
 from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.health import (
     MEMORY_TARGET_BYTES,
@@ -219,3 +221,37 @@ def test_cgroup_non_ascii_bytes_is_none(tmp_path: Path) -> None:
     proc, root = cgroup_fixture(tmp_path)
     (root / SERVICE / "memory.current").write_bytes(b"\xff\xfe\n")
     assert read_cgroup_memory(proc, root) == CgroupMemory(None, 2000)
+
+
+async def test_health_line_stays_parseable_with_hostile_command_error_code(
+    tmp_path: Path,
+) -> None:
+    from test_health_counters import Rig
+
+    fake = FakeHA()
+    await fake.start()
+    try:
+        fake.reject = lambda data: (
+            ("bad code\nx=1,y:z", "m") if data["type"] == "get_config" else None
+        )
+
+        async def on_connected(conn: HAConnection) -> None:
+            await conn.send_command("get_config")
+
+        rig = Rig(fake.url, tmp_path)
+        await rig.run(on_connected)
+    finally:
+        await fake.stop()
+    proc, root = cgroup_fixture(tmp_path)
+    rep = HealthReporter(
+        rig.counters,
+        proc_status=write(tmp_path / "status", "VmRSS:\t10 kB\n"),
+        proc_cgroup=proc,
+        cgroup_root=root,
+    )
+    line = rep.line("report")
+    assert "\n" not in line
+    tokens = line.split()
+    assert tokens[0] == "health"
+    assert all(token.count("=") == 1 for token in tokens[1:])
+    assert "disconnects=CommandError:invalid:1" in tokens

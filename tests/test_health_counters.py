@@ -311,3 +311,45 @@ def test_snapshot_is_a_copy() -> None:
     shot = counters.snapshot()
     shot["disconnects"]["closed"] = 99
     assert counters.disconnects == {"closed": 1}
+
+
+async def test_command_error_code_with_bad_characters_folds_to_invalid(
+    fake: FakeHA, rig: Rig
+) -> None:
+    fake.reject = lambda data: (
+        ("bad code\nx=1,y:z", SECRET) if data["type"] == "get_config" else None
+    )
+
+    async def on_connected(conn: HAConnection) -> None:
+        await conn.send_command("get_config")
+
+    await rig.run(on_connected)
+    assert rig.reasons == ["CommandError:invalid"]
+
+
+async def test_on_connected_raising_reports_on_connected_failed(
+    fake: FakeHA, rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def on_connected(conn: HAConnection) -> None:
+        raise RuntimeError("msg")
+
+    await rig.run(on_connected)
+    assert rig.reasons == ["on_connected_failed"]
+    assert rig.sleeps == [0.0, 1.0]
+    assert "msg" not in caplog.text
+
+
+async def test_connection_closed_during_connect_reports_one_fixed_reason(
+    fake: FakeHA, rig: Rig
+) -> None:
+    async def bad_frame(data: dict[str, Any]) -> None:
+        assert fake.ws is not None
+        if data["type"] == "supported_features":
+            await fake.ws.send_str("not json")
+
+    fake.on_command = bad_frame
+    await rig.run()
+    assert len(rig.reasons) == 1
+    assert rig.reasons[0] in {"closed", "bad_frame"}
+    assert rig.supervisor is not None
+    assert rig.supervisor.state is ConnState.RECONNECTING

@@ -144,3 +144,28 @@ def test_send_failure_logged_by_class_and_swallowed(
         assert n.ready() is False
     assert "FileNotFoundError" in caplog.text
     assert sock_dir not in caplog.text
+
+
+def test_status_with_lone_surrogate_does_not_raise(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[bytes] = []
+
+    class FakeSocket:
+        def __init__(self, *args: object) -> None:
+            pass
+
+        def __enter__(self) -> "FakeSocket":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def settimeout(self, value: float) -> None:
+            pass
+
+        def sendto(self, payload: bytes, address: bytes) -> None:
+            sent.append(payload)
+
+    monkeypatch.setattr(socket, "socket", FakeSocket)
+    monkeypatch.setattr(socket, "AF_UNIX", 1, raising=False)
+    assert SdNotifier(b"/run/x").status("a\udc80") is True
+    assert sent == [b"STATUS=a?"]

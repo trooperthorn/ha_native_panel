@@ -87,7 +87,7 @@ class SdNotifier:
         """Send one datagram; True if it was sent. Never raises: an OSError is logged by class."""
         if self._address is None or not fields:
             return False
-        payload = "\n".join(fields).encode("utf-8")
+        payload = "\n".join(fields).encode("utf-8", "replace")
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:  # type: ignore[attr-defined,unused-ignore]
                 sock.settimeout(_SEND_TIMEOUT_S)

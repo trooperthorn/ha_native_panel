@@ -12,14 +12,15 @@ The sleep function and the clock are injected so tests never wait on the wall cl
 `on_closed` is called once for every ended connection and every failed attempt with a fixed reason
 code, never message text: a close reason of `HAConnection` (`closed`, `bad_frame`, `send_failed`,
 `ping_failed`, `ping_timeout`, `connect_failed`), an exception class name (`AuthInvalid`,
-`AdminTokenRefused`, ...), `CommandError:<code>` with the code cut to 64 characters, or
-`http_<status>` for a refused upgrade. The startup latch check is not an attempt and reports
-nothing.
+`AdminTokenRefused`, ...), `CommandError:<code>` with the code cut to 64 characters (a code outside
+[A-Za-z0-9_.-] folds to `CommandError:invalid`), or `http_<status>` for a refused upgrade. The
+startup latch check is not an attempt and reports nothing.
 """
 
 import asyncio
 import enum
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -252,12 +253,18 @@ class ConnectionSupervisor:
             self._on_state(state)
 
 
+_SAFE_CODE = re.compile(r"[A-Za-z0-9_.-]+")
+
+
 def _connect_reason(exc: HAConnectionError) -> str:
     """The fixed reason code for a failed attempt or a lost connection; never message text."""
     if isinstance(exc, HandshakeError):
         return "connect_failed" if exc.status is None else f"http_{exc.status}"
     if isinstance(exc, CommandError):
-        return f"CommandError:{exc.code[:64]}"
+        code = exc.code[:64]
+        if not _SAFE_CODE.fullmatch(code):
+            code = "invalid"
+        return f"CommandError:{code}"
     if isinstance(exc, ConnectionClosed):
         return exc.reason
     return type(exc).__name__
