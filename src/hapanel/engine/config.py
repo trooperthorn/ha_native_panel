@@ -8,6 +8,7 @@ $CREDENTIALS_DIRECTORY/hapanel-ha-token (read_token).
 """
 
 import logging
+import math
 import re
 import tomllib
 from collections.abc import Mapping
@@ -28,11 +29,13 @@ CREDENTIALS_DIRECTORY_VAR = "CREDENTIALS_DIRECTORY"
 
 _MAX_TOKEN_FILE_BYTES = 16384
 _ROTATIONS = (0, 90, 180, 270)
+SCALE_MIN = 0.25
+SCALE_MAX = 4.0
 _TLS_PIN = re.compile(r"sha256:[0-9a-f]{64}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}")
 _SCHEMA: dict[str, frozenset[str]] = {
     "ha": frozenset({"url", "tls_pin"}),
-    "display": frozenset({"output", "rotation"}),
+    "display": frozenset({"output", "rotation", "scale"}),
     "touch": frozenset({"ids"}),
     "offline": frozenset({"limited_after_seconds"}),
     "bridge": frozenset({"browser_id"}),
@@ -57,6 +60,7 @@ class Config:
     tls_pin: str | None = None
     display_output: str | None = None
     display_rotation: int = 0
+    display_scale: float = 1.0  # logical viewport width = physical width / scale (Q2)
     touch_ids: tuple[str, ...] = ()
     limited_after_seconds: int | None = DEFAULT_LIMITED_AFTER_SECONDS  # None means never
     browser_id: str | None = None
@@ -108,6 +112,7 @@ def load_config(path: Path) -> Config:
     take("ha", "tls_pin", _check_pin, "tls_pin")
     take("display", "output", _check_name, "display_output")
     take("display", "rotation", _check_rotation, "display_rotation")
+    take("display", "scale", _check_scale, "display_scale")
     take("touch", "ids", _check_name_list, "touch_ids")
     take("offline", "limited_after_seconds", _check_offline, "limited_after_seconds")
     take("bridge", "browser_id", _check_name, "browser_id")
@@ -149,6 +154,24 @@ def _check_rotation(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value not in _ROTATIONS:
         raise ValueError
     return value
+
+
+def _check_scale(value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError
+    scale = float(value)
+    if not math.isfinite(scale) or not SCALE_MIN <= scale <= SCALE_MAX:
+        raise ValueError
+    return scale
+
+
+def logical_width(physical_width: float, scale: float) -> float:
+    """The logical viewport width the geometry uses: physical pixels divided by the scale."""
+    if not math.isfinite(scale) or not SCALE_MIN <= scale <= SCALE_MAX:
+        raise ValueError("scale out of range")
+    if not math.isfinite(physical_width) or physical_width <= 0:
+        raise ValueError("physical width must be positive")
+    return physical_width / scale
 
 
 def _check_offline(value: Any) -> int | None:

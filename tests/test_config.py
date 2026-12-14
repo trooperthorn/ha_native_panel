@@ -8,6 +8,7 @@ from hapanel.engine.config import (
     ConfigError,
     TokenError,
     load_config,
+    logical_width,
     read_token,
     resolve_ha_url,
 )
@@ -86,6 +87,14 @@ def test_empty_file_gives_defaults(tmp_path: Path) -> None:
         ("[display]\nrotation = 45", "display.rotation"),
         ('[display]\nrotation = "90"', "display.rotation"),
         ("[display]\nrotation = true", "display.rotation"),
+        ('[display]\nscale = "2"', "display.scale"),
+        ("[display]\nscale = true", "display.scale"),
+        ("[display]\nscale = 0", "display.scale"),
+        ("[display]\nscale = -1.5", "display.scale"),
+        ("[display]\nscale = inf", "display.scale"),
+        ("[display]\nscale = nan", "display.scale"),
+        ("[display]\nscale = 0.1", "display.scale"),
+        ("[display]\nscale = 4.5", "display.scale"),
         ('[touch]\nids = "x"', "touch.ids"),
         ("[touch]\nids = [1]", "touch.ids"),
         ("[offline]\nlimited_after_seconds = 0", "offline.limited_after_seconds"),
@@ -266,3 +275,34 @@ def test_read_token_multiline_error_hides_token(tmp_path: Path) -> None:
     with pytest.raises(TokenError) as info:
         read_token(_cred(tmp_path, TOKEN.encode() + b"\nextra\n"))
     assert TOKEN not in str(info.value) + repr(info.value)
+
+
+def test_scale_absent_is_one(tmp_path: Path) -> None:
+    assert load_config(write(tmp_path, "[display]\nrotation = 90")).display_scale == 1.0
+    assert Config().display_scale == 1.0
+
+
+@pytest.mark.parametrize("value", ["0.25", "1", "1.5", "2", "4", "4.0"])
+def test_scale_accepts(tmp_path: Path, value: str) -> None:
+    cfg = load_config(write(tmp_path, f"[display]\nscale = {value}"))
+    assert cfg.display_scale == float(value)
+    assert isinstance(cfg.display_scale, float)
+
+
+def test_scale_error_names_key_only(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as info:
+        load_config(write(tmp_path, "[display]\nscale = 77.5"))
+    assert "display.scale" in str(info.value)
+    assert "77.5" not in str(info.value)
+
+
+def test_logical_width() -> None:
+    assert logical_width(1080, 1.0) == 1080
+    assert logical_width(1080, 2.0) == 540
+    assert logical_width(1200, 1.5) == 800
+    for scale in (0.0, 5.0, float("nan")):
+        with pytest.raises(ValueError):
+            logical_width(1080, scale)
+    for width in (0, -1, float("inf")):
+        with pytest.raises(ValueError):
+            logical_width(width, 1.0)

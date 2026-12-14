@@ -39,6 +39,7 @@ class EntityEntry:
     name: str | None = None
     original_name: str | None = None
     platform: str | None = None
+    display_precision: int | None = None  # options.sensor.display_precision; None when unset
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +105,16 @@ def _labels(raw: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _display_precision(raw: Mapping[str, Any]) -> int | None:
+    """options.sensor.display_precision; any other shape is ignored (cosmetic, never fatal)."""
+    options = raw.get("options")
+    sensor = options.get("sensor") if isinstance(options, Mapping) else None
+    value = sensor.get("display_precision") if isinstance(sensor, Mapping) else None
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 9:
+        return None
+    return value
+
+
 def _entity(raw: Mapping[str, Any]) -> EntityEntry:
     return EntityEntry(
         entity_id=_req_id(raw, "entity_id"),
@@ -113,6 +124,7 @@ def _entity(raw: Mapping[str, Any]) -> EntityEntry:
         name=_opt_str(raw, "name"),
         original_name=_opt_str(raw, "original_name"),
         platform=_opt_str(raw, "platform"),
+        display_precision=_display_precision(raw),
     )
 
 
