@@ -2,6 +2,24 @@
 
 A native Home Assistant wall panel for a Raspberry Pi 4 on Raspberry Pi OS (trixie): a Python engine that follows Home Assistant over its WebSocket API, and a Qt Quick screen built from a fixed library of QML card components through Debian's PySide6. It replaces the Chromium kiosk on the wall display.
 
-Status: scaffolding. Nothing here runs on a panel yet.
+Status: scaffolding. Nothing here runs on a panel yet. The decluttering quirk-table test and the disposable dev Home Assistant recipe for WSL named in PLAN.md are deferred to the M1 slices.
 
 Licensed under the Apache License, Version 2.0 (see `LICENSE`).
+
+## Development on Windows
+
+Debian trixie ships Python 3.13, so the development environment uses 3.13 too.
+
+```
+py -3.13 -m venv .venv
+.venv/Scripts/python -m pip install -e .[dev]
+.venv/Scripts/python -m pytest -q
+.venv/Scripts/python -m ruff check .
+.venv/Scripts/python -m mypy
+```
+
+mypy reads its settings and its `files = src` from `pyproject.toml`. Tests and agents never contact the production Home Assistant host; see "Isolation switches" in the architecture document.
+
+## Architecture
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the stack, the process and module layout, the Home Assistant connection rules, the action gate, the security model and the isolation switches.
