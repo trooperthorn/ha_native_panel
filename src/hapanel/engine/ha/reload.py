@@ -12,7 +12,10 @@ Rules, checked in this order:
    written atomically, so a restart loop cannot repeat it. A missing file means no earlier forced
    load. A corrupt file or an unknown version refuses the reload (fail closed) and sets
    `persisted_unreadable`, the input the layer resolver reads (D33). The file is also read when
-   the guard is built, so the flag is set at startup even while read-only.
+   the guard is built, so the flag is set at startup even while read-only. Unless read-only is
+   on, an unreadable file is then rewritten with the current time, which counts as a forced load
+   (so the next one waits 60 s), and the flag clears once that write succeeds (D36). Read-only
+   writes nothing, so there the flag stays set until a later rewrite.
 3. At most one forced load per 60 s. A recorded time more than 60 s in the future is a clock step
    and counts as no earlier load.
 
@@ -84,9 +87,22 @@ class ForcedReload:
             self._read_last()
         except _Unreadable:
             self._unreadable = True
+            self._repair()
             return False
         self._unreadable = False
         return True
+
+    def _repair(self) -> None:
+        """Rewrite an unreadable file with the current time (D36). Never while read-only."""
+        if self._switches.readonly:
+            return
+        try:
+            self._write(self._clock())
+        except OSError as exc:
+            log.error("force-reload state rewrite failed (%s)", type(exc).__name__)
+            return
+        log.warning("force-reload state was unreadable; rewritten with the current time")
+        self._unreadable = False
 
     async def request(self, conn: _Connection) -> tuple[ReloadOutcome, Any]:
         """Send the forced load if allowed. Returns the outcome and the HA result (None if unsent).
@@ -99,6 +115,7 @@ class ForcedReload:
             last = self._read_last()
         except _Unreadable:
             self._unreadable = True
+            self._repair()
             return ReloadOutcome.UNREADABLE, None
         now = self._clock()
         if last is not None:
