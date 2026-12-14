@@ -42,7 +42,7 @@ from hapanel.engine.importer.coverage import (
 from hapanel.engine.importer.model import PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard, model_file_text
 from hapanel.engine.importer.yaml_loader import YamlLoadError, load_dashboard
-from hapanel.shadow import DEFAULT_STATE_DIR, ShadowError, cmd_shadow
+from hapanel.shadow import ShadowError, cmd_shadow, resolve_state_dir
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -297,8 +297,9 @@ def _parser() -> argparse.ArgumentParser:
     shadow = sub.add_parser("shadow", help="follow Home Assistant read-only and log counts")
     shadow.add_argument("--config", type=Path, required=True, help="config.toml")
     shadow.add_argument(
-        "--state-dir", type=Path, default=DEFAULT_STATE_DIR,
-        help="holds auth-latch.json and model.json (default /var/lib/hapanel)",
+        "--state-dir", type=Path, default=None,
+        help="holds auth-latch.json and model.json "
+        "(default $STATE_DIRECTORY, then /var/lib/hapanel)",
     )
     shadow.add_argument("--once", action="store_true", help="stop after startup completes")
     return parser
@@ -310,7 +311,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "shadow":
             if not logging.getLogger().handlers:
                 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
-            return cmd_shadow(args.config, args.state_dir, args.once)
+            state_dir = resolve_state_dir(args.state_dir, os.environ)
+            return cmd_shadow(args.config, state_dir, args.once)
         if args.command == "import":
             return _cmd_import(args, sys.stdout)
         return _cmd_coverage(args, sys.stdout, sys.stderr)

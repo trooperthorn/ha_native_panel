@@ -20,6 +20,10 @@ M3, when a screen exists.
 `--once` waits for `startup_complete` and stops. SIGINT and SIGTERM stop the supervisor cleanly.
 Exit codes: 0 clean stop, 1 refused or failed to start (named, never a value), 5 the auth latch
 holds this token, 6 banned (HTTP 403, `--once` only), 7 the token's user is an admin.
+
+Health (PLAN.md 12.7): `HealthCounters` is fed by the supervisor's state and `on_closed`
+callbacks, and `HealthReporter` logs one counts-only `health` line after READY, every 1800 s and
+at exit. The state directory is `--state-dir`, then $STATE_DIRECTORY, then /var/lib/hapanel.
 """
 
 import asyncio
@@ -43,6 +47,8 @@ from hapanel.engine.ha.store import Change, EntityStore
 from hapanel.engine.ha.supervisor import ConnectionSupervisor, ConnState
 from hapanel.engine.ha.templates import TemplateSession
 from hapanel.engine.health import (
+    HealthCounters,
+    HealthReporter,
     LoopTick,
     SdNotifier,
     run_ticker,
@@ -62,6 +68,7 @@ EXIT_BANNED = 6
 EXIT_ADMIN_REFUSED = 7
 
 DEFAULT_STATE_DIR = Path("/var/lib/hapanel")
+STATE_DIRECTORY_VAR = "STATE_DIRECTORY"
 LATCH_FILE = "auth-latch.json"
 MODEL_FILE = "model.json"
 
@@ -77,6 +84,22 @@ class Notifier(Protocol):
 
 class ShadowError(Exception):
     """The command cannot start. The text names a variable, key or code, never a value."""
+
+
+def resolve_state_dir(arg: Path | None, env: Mapping[str, str]) -> Path:
+    """`--state-dir`, then $STATE_DIRECTORY, then the default. The refusal names the variable only.
+
+    systemd sets $STATE_DIRECTORY to a colon-separated list when the unit has several
+    directories; a list or a relative value is refused rather than guessed at.
+    """
+    if arg is not None:
+        return arg
+    value = env.get(STATE_DIRECTORY_VAR)
+    if value is None:
+        return DEFAULT_STATE_DIR
+    if ":" in value or not value.startswith("/"):
+        raise ShadowError(f"{STATE_DIRECTORY_VAR} must be one absolute path")
+    return Path(value)
 
 
 def _fmt(counts: Mapping[str, Any]) -> str:
@@ -172,11 +195,13 @@ async def run_shadow(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     tick_sleep: Callable[[float], Awaitable[None]] | None = None,
+    report_sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
 ) -> int:
     """Run the shadow and return the exit code. `stop` is set by a signal when not injected.
 
     `notifier` defaults to `SdNotifier.from_env(env)`. `clock` and `sleep` drive the watchdog
     task; `tick_sleep` (default `sleep`) drives the loop ticker, so a test can stall it alone.
+    `report_sleep` paces the health report.
     """
     try:
         config = load_config(config_path)
@@ -203,11 +228,13 @@ async def run_shadow(
     entities = EntitySession(store, sink)
     templates = TemplateSession()
     banned = asyncio.Event()
+    counters = HealthCounters()
 
     notify: Notifier = SdNotifier.from_env(env) if notifier is None else notifier
 
     def on_conn_state(state: ConnState) -> None:
         log.info("connection %s", state.value)
+        counters.on_state(state)
         notify.status(state.value)
         if state is ConnState.BANNED:
             banned.set()
@@ -219,6 +246,7 @@ async def run_shadow(
     supervisor = ConnectionSupervisor(
         url, token, latch, aiohttp.ClientSession, lambda: datetime.now(UTC),
         sequence.on_state, on_connected=sequence.on_connected,
+        on_closed=counters.on_closed,
     )
     runner = asyncio.ensure_future(supervisor.run())
     started = asyncio.ensure_future(sequence.startup_complete.wait())
@@ -233,6 +261,9 @@ async def run_shadow(
     if period is not None:
         helpers.append(asyncio.ensure_future(run_watchdog(notify, tick, period, clock, sleep)))
     notify.ready()
+    reporter = HealthReporter(counters, sleep=report_sleep, monotonic=clock)
+    helpers.append(asyncio.ensure_future(reporter.run()))
+    await asyncio.sleep(0)  # let it start, so a cancel always reaches its stop line
     try:
         first = {runner, started, stopper} | ({ban_wait} if once else set())
         await asyncio.wait(first, return_when=asyncio.FIRST_COMPLETED)
