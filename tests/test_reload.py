@@ -1,0 +1,103 @@
+"""ForcedReload with a fake connection and a fake clock (PLAN.md 4.9)."""
+
+import json
+from pathlib import Path
+from typing import Any
+
+from hapanel.engine.ha.reload import ForcedReload, ReloadOutcome
+
+
+class FakeConn:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def send_command(self, type_: str, **fields: Any) -> Any:
+        self.sent.append((type_, fields))
+        return {"views": []}
+
+
+class FakeSwitches:
+    def __init__(self, readonly: bool = False) -> None:
+        self.readonly = readonly
+
+
+class Clock:
+    def __init__(self, now: float = 1_000_000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def guard(tmp_path: Path, clock: Clock, readonly: bool = False) -> ForcedReload:
+    return ForcedReload(FakeSwitches(readonly), tmp_path / "force-reload.json", clock=clock)
+
+
+async def test_two_requests_within_60s_send_once(tmp_path: Path) -> None:
+    conn, clock = FakeConn(), Clock()
+    g = guard(tmp_path, clock)
+    first, _ = await g.request(conn)
+    clock.now += 59.0
+    second, _ = await g.request(conn)
+    assert (first, second) == (ReloadOutcome.SENT, ReloadOutcome.RATE_LIMITED)
+    assert conn.sent == [("lovelace/config", {"force": True})]
+    clock.now += 1.0
+    third, _ = await g.request(conn)
+    assert third is ReloadOutcome.SENT
+    assert len(conn.sent) == 2
+
+
+async def test_persisted_time_survives_new_guard(tmp_path: Path) -> None:
+    conn, clock = FakeConn(), Clock()
+    await guard(tmp_path, clock).request(conn)
+    clock.now += 10.0
+    outcome, _ = await guard(tmp_path, clock).request(conn)
+    assert outcome is ReloadOutcome.RATE_LIMITED
+    assert len(conn.sent) == 1
+    saved = json.loads((tmp_path / "force-reload.json").read_text())
+    assert saved == {"version": 1, "at": 1_000_000.0}
+
+
+async def test_missing_file_is_allowed(tmp_path: Path) -> None:
+    conn = FakeConn()
+    g = guard(tmp_path, Clock())
+    outcome, result = await g.request(conn)
+    assert outcome is ReloadOutcome.SENT
+    assert result == {"views": []}
+    assert not g.persisted_unreadable
+
+
+async def test_corrupt_file_refuses_and_reports_unreadable(tmp_path: Path) -> None:
+    (tmp_path / "force-reload.json").write_text("{not json")
+    conn = FakeConn()
+    g = guard(tmp_path, Clock())
+    outcome, _ = await g.request(conn)
+    assert outcome is ReloadOutcome.UNREADABLE
+    assert g.persisted_unreadable
+    assert conn.sent == []
+
+
+async def test_version_2_refuses_and_reports_unreadable(tmp_path: Path) -> None:
+    (tmp_path / "force-reload.json").write_text(json.dumps({"version": 2, "at": 1.0}))
+    conn = FakeConn()
+    g = guard(tmp_path, Clock())
+    outcome, _ = await g.request(conn)
+    assert outcome is ReloadOutcome.UNREADABLE
+    assert g.persisted_unreadable
+    assert conn.sent == []
+
+
+async def test_bad_at_value_refuses(tmp_path: Path) -> None:
+    (tmp_path / "force-reload.json").write_text(json.dumps({"version": 1, "at": "x"}))
+    conn = FakeConn()
+    outcome, _ = await guard(tmp_path, Clock()).request(conn)
+    assert outcome is ReloadOutcome.UNREADABLE
+    assert conn.sent == []
+
+
+async def test_readonly_sends_nothing_and_writes_nothing(tmp_path: Path) -> None:
+    conn = FakeConn()
+    outcome, _ = await guard(tmp_path, Clock(), readonly=True).request(conn)
+    assert outcome is ReloadOutcome.READONLY
+    assert conn.sent == []
+    assert not (tmp_path / "force-reload.json").exists()
