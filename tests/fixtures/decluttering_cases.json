@@ -4110,7 +4110,7 @@
    }
   },
   {
-   "id": "config-variable-quote-differs-like-a-for-each-value",
+   "id": "config-variable-quote-errors-as-in-the-fork",
    "for_each": {
     "domain": "light"
    },
@@ -4256,13 +4256,10 @@
     {
      "name": "Say \"hi\""
     }
-   ],
-   "expect_diff": {
-    "light.den": "error"
-   }
+   ]
   },
   {
-   "id": "known-token-in-map-key",
+   "id": "token-in-map-key",
    "for_each": {},
    "template": {
     "card": {
@@ -4284,13 +4281,10 @@
      "state": "on",
      "attributes": {}
     }
-   ],
-   "known_diff": {
-    "light.x": "differs"
-   }
+   ]
   },
   {
-   "id": "known-dollar-ampersand-in-fallback",
+   "id": "dollar-ampersand-in-fallback",
    "for_each": {},
    "template": {
     "card": {
@@ -4312,10 +4306,7 @@
      "state": "on",
      "attributes": {}
     }
-   ],
-   "known_diff": {
-    "light.x": "differs"
-   }
+   ]
   }
  ],
  "known_differences": [

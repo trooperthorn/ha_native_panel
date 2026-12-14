@@ -31,14 +31,23 @@ Sorting follows for-each.ts: `sort_by` name, area or state, stable, compared as
 are the area name, else "Ungrouped", in the order first seen; without it there is one group with
 the label "".
 
-Values are inserted structurally (C17): the template is already parsed, and `[[key]]` tokens are
-replaced inside its string values, one pass, so a value holding quotes, braces or another token
-adds no keys and is not expanded again. Explicit variables beat the match variables, which beat the
-template's defaults. The token rules of the text engine are kept where they make sense: a string
-that is exactly one token takes the variable's value as it is (a number, a list, a map), a token
-inside a longer string takes only a string or null variable (null as the text `null`), and a
-fallback `[[key|fallback]]` is used when no variable has the key. Keys of maps are never changed.
-Cards expanded here are not walked for nested decluttering cards; the caller does that.
+Expansion runs in two phases. Explicit variables beat the match variables, which beat the
+template's defaults. Phase one runs the fork's text engine (`expand_template`) once, with the
+explicit variables and the defaults, leaving alone every token of a match variable that no explicit
+variable names. Template-authored text (defaults, explicit variables, fallbacks) is therefore
+expanded exactly as the fork does, quirks included. It runs only when there is at least one match,
+as the fork never expands a template for zero matches. Phase two inserts the match values
+structurally (C17), per match: the result of phase one is already parsed, and the remaining
+`[[key]]` tokens of the match variables are replaced inside its strings and its map keys, one pass,
+so a device-supplied value holding quotes, braces or another token adds no keys and is not expanded
+again. Every map is rebuilt as JSON.parse would build it: a key that repeats after filling keeps its
+first place with the last value, and integer-like keys come first. A template-authored value that
+holds a match token text (a default of `[[name]]`) is filled in phase two whatever the fork's token
+order would have done.
+
+Unknown `sort_by` or `group_by` values are ignored as the fork ignores them (unsorted, one group),
+and noted in `ForEachExpansion.notes`. Cards expanded here are not walked for nested decluttering
+cards; the caller does that.
 
 Differences from the fork, deliberate: `exclude_states` given as one string counts as a list of one
 (the fork would take its characters); a selector field of another type is an ExpansionError, as is
@@ -59,11 +68,16 @@ from hapanel.engine.importer.decluttering import (
     ExpansionError,
     _content,
     _entries,
+    _js_object,
     _js_string,
-    _truthy,
+    expand_template,
 )
 
 UNGROUPED = "Ungrouped"
+MATCH_VARIABLES = ("entity", "name", "area", "floor", "label", "domain")
+SORT_KEYS = ("name", "area", "state")
+NOTE_SORT_BY = "for_each.sort_by is not name, area or state; ignored"
+NOTE_GROUP_BY = "for_each.group_by is not area; ignored"
 
 RULE_REGISTRY_NAME = "registry_name"
 RULE_FRIENDLY_NAME = "friendly_name"
@@ -102,10 +116,11 @@ class ForEachGroup:
 
 @dataclass(frozen=True, slots=True)
 class ForEachExpansion:
-    """Cards in sorted order, and the same cards in groups (first-seen order)."""
+    """Cards in sorted order, the same cards in groups (first-seen order), and fixed-text notes."""
 
     cards: tuple[ForEachCard, ...]
     groups: tuple[ForEachGroup, ...]
+    notes: tuple[str, ...] = ()
 
 
 # --- selector ---------------------------------------------------------------------------------
@@ -303,35 +318,48 @@ def match_entities(
 # --- structural insertion ---------------------------------------------------------------------
 
 
-def _fill_string(text: str, values: Mapping[str, Any]) -> Any:
-    whole = _TOKEN.fullmatch(text)
-    if whole is not None:
-        key, fallback = whole.group(1), whole.group(2)
-        if key in values:
-            value = values[key]
-            if isinstance(value, str) or value is None:
-                return _js_string(value)
-            return copy.deepcopy(value)
-        return fallback if fallback is not None else text
+def _fill_text(text: str, values: Mapping[str, Any]) -> str:
+    """Tokens of `values` inside a longer string (or a key) take a string or null value."""
 
     def one(match: re.Match[str]) -> str:
-        key, fallback = match.group(1), match.group(2)
+        key = match.group(1)
         if key in values:
             value = values[key]
             return _js_string(value) if isinstance(value, str) or value is None else match.group(0)
-        return fallback if fallback is not None else match.group(0)
+        return match.group(0)
 
     return _TOKEN.sub(one, text)
 
 
+def _fill_string(text: str, values: Mapping[str, Any]) -> Any:
+    whole = _TOKEN.fullmatch(text)
+    if whole is not None and whole.group(1) in values:
+        value = values[whole.group(1)]
+        if isinstance(value, str) or value is None:
+            return _js_string(value)
+        return copy.deepcopy(value)
+    return _fill_text(text, values)
+
+
 def fill_structurally(node: Any, values: Mapping[str, Any]) -> Any:
-    """A copy of `node` with tokens in its string values replaced; keys are never changed."""
+    """A copy of `node` with the tokens of `values` filled in its strings and map keys.
+
+    Tokens of other keys are left as they are. Maps are rebuilt as JSON.parse builds them.
+    """
     if isinstance(node, str):
         return _fill_string(node, values)
     if isinstance(node, list):
         return [fill_structurally(item, values) for item in node]
     if isinstance(node, Mapping):
-        return {key: fill_structurally(item, values) for key, item in node.items()}
+        return _js_object(
+            [
+                (
+                    _fill_text(key, values) if isinstance(key, str) else key,
+                    fill_structurally(item, values),
+                )
+                for key, item in node.items()
+            ]
+        )
     return copy.deepcopy(node)
 
 
@@ -343,26 +371,34 @@ def expand_for_each(
     variables: Sequence[Any] | None = None,
 ) -> ForEachExpansion:
     """Expand `template` once per match of `spec`; `variables` are the card's explicit ones."""
-    content = _content(template)
-    if content is None:
+    if _content(template) is None:
         raise ExpansionError("template has no card, row or element content")
-    defaults = _entries(template["default"]) if _truthy(template.get("default")) else []
-    explicit = _entries(list(variables)) if variables else []
+    notes: list[str] = []
+    sort_by = spec.get("sort_by")
+    if sort_by is not None and sort_by not in SORT_KEYS:
+        notes.append(NOTE_SORT_BY)
+    group_by = spec.get("group_by")
+    if group_by is not None and group_by != "area":
+        notes.append(NOTE_GROUP_BY)
+    matches = match_entities(spec, registries, states)
+    if not matches:
+        return ForEachExpansion((), (), tuple(notes))
+
+    explicit = list(variables or [])
+    keep = set(MATCH_VARIABLES) - {key for key, _ in _entries(explicit)}
+    base = expand_template(template, explicit, keep=keep)
 
     cards: list[ForEachCard] = []
     labels: list[str] = []
     members: dict[str, list[ForEachCard]] = {}
-    group_by_area = spec.get("group_by") == "area"
-    for match in match_entities(spec, registries, states):
-        values: dict[str, Any] = dict(defaults)
-        values.update(match.variables)
-        values.update(explicit)
-        card = ForEachCard(match.entity_id, match.name_rule, fill_structurally(content, values))
+    for match in matches:
+        values = {key: match.variables[key] for key in keep}
+        card = ForEachCard(match.entity_id, match.name_rule, fill_structurally(base, values))
         cards.append(card)
-        label = match.group_label if group_by_area else ""
+        label = match.group_label if group_by == "area" else ""
         if label not in members:
             members[label] = []
             labels.append(label)
         members[label].append(card)
     groups = tuple(ForEachGroup(label, tuple(members[label])) for label in labels)
-    return ForEachExpansion(tuple(cards), groups)
+    return ForEachExpansion(tuple(cards), groups, tuple(notes))

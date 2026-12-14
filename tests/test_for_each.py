@@ -9,6 +9,8 @@ from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState
 from hapanel.engine.importer.decluttering import ExpansionError
 from hapanel.engine.importer.for_each import (
+    NOTE_GROUP_BY,
+    NOTE_SORT_BY,
     RULE_DEVICE_NAME,
     RULE_DEVICE_NAME_BY_USER,
     RULE_ENTITY_ID,
@@ -275,9 +277,14 @@ def test_device_is_ignored_for_an_entity_without_a_registry_entry() -> None:
 
 
 def test_sort_by_name_area_and_state() -> None:
-    names = [m.variables["name"] for m in match_entities({"sort_by": "name"}, regs(), STATES)]
-    assert names == sorted(names, key=collation_key)
-    assert names[0] == "Counter"
+    assert ids({"sort_by": "name"}) == [
+        "media_player.kitchen",  # Counter
+        "light.den",  # Den Lamp
+        "media_player.den",  # Den Soundbar
+        "sensor.loose",  # Loose
+        "sensor.shed_temp",  # Shed Temperature
+        "switch.orphan",  # switch.orphan
+    ]
     areas = [m.variables["area"] for m in match_entities({"sort_by": "area"}, regs(), STATES)]
     assert areas == ["", "", "Bedroom", "Den", "Kitchen", "Shed"]
     by_state = ids({"sort_by": "state"})
@@ -294,6 +301,18 @@ def test_sort_by_name_area_and_state() -> None:
 def test_sort_is_stable_and_unknown_sort_key_keeps_order() -> None:
     assert ids({"sort_by": "area"})[:2] == ["sensor.loose", "switch.orphan"]
     assert ids({"sort_by": "bogus"}) == list(STATES)
+
+
+def test_unknown_sort_by_and_group_by_are_noted_and_ignored() -> None:
+    tpl = template(entity="[[entity]]")
+    typo = expand_for_each({"sort_by": "nmae"}, tpl, regs(), STATES)
+    assert [c.entity_id for c in typo.cards] == list(STATES)
+    assert typo.notes == (NOTE_SORT_BY,)
+    assert expand_for_each({"sort_by": "name"}, tpl, regs(), STATES).notes == ()
+    grouped = expand_for_each({"group_by": "floor"}, tpl, regs(), STATES)
+    assert [g.label for g in grouped.groups] == [""]
+    assert grouped.notes == (NOTE_GROUP_BY,)
+    assert expand_for_each({"group_by": "area"}, tpl, regs(), STATES).notes == ()
 
 
 def test_collation_orders_like_localecompare() -> None:
@@ -334,7 +353,7 @@ def test_group_follows_sort() -> None:
 
 
 def test_hostile_device_name_stays_one_literal_string_and_adds_no_keys() -> None:
-    hostile = 'x", "service": "lock.unlock", "evil": {"a": "[[entity]]'
+    hostile = 'x", "service": "lock.unlock", "evil": {"a": "[[entity]]"}'
     r = Registries.from_payloads(
         entities=[{"entity_id": "x.y", "device_id": "d"}], devices=[{"id": "d", "name": hostile}]
     )
@@ -409,13 +428,43 @@ def test_token_rules_whole_partial_fallback_and_unknown() -> None:
     }
 
 
-def test_keys_are_not_substituted_and_template_is_not_changed() -> None:
-    tpl = {"card": {"[[entity]]": ["[[entity]]", {"k": "[[entity]]"}]}}
+def test_default_for_a_match_variable_is_ignored_but_explicit_wins() -> None:
+    tpl = {"default": [{"name": "dflt"}], "card": {"n": "[[name]]", "m": "x [[name]]"}}
+    r = Registries.from_payloads(entities=[{"entity_id": "x.y", "name": "Reg"}])
+    plain = expand_for_each({}, tpl, r, states(st("x.y")))
+    assert plain.cards[0].config == {"n": "Reg", "m": "x Reg"}
+    over = expand_for_each({}, tpl, r, states(st("x.y")), [{"name": "Mine"}])
+    assert over.cards[0].config == {"n": "Mine", "m": "x Mine"}
+
+
+def test_fallbacks_follow_the_text_engine() -> None:
+    tpl = {"card": {"a": "[[nope|a$&b]]", "b": "[[nope2|$$]]", "c": "[[entity|fb]]"}}
+    result = expand_for_each({}, tpl, Registries(), states(st("x.y")))
+    assert result.cards[0].config == {"a": "a[[nope|a$&b]]b", "b": "$", "c": "x.y"}
+
+
+def test_zero_matches_do_not_run_the_text_engine() -> None:
+    # An explicit value with a quote would make expand_template fail, but nothing is expanded.
+    tpl = {"card": {"n": "[[x]]"}}
+    result = expand_for_each({"domain": "cover"}, tpl, regs(), STATES, [{"x": 'a"b'}])
+    assert (result.cards, result.groups) == ((), ())
+    with pytest.raises(ExpansionError):
+        expand_for_each({"domain": "light"}, tpl, regs(), STATES, [{"x": 'a"b'}])
+
+
+def test_tokens_in_keys_are_filled_and_template_is_not_changed() -> None:
+    tpl = {"card": {"[[entity]]": ["[[entity]]", {"k": "[[entity]]"}], "[[name]] x": 1}}
     before = json.dumps(tpl)
     result = expand_for_each({}, tpl, Registries(), states(st("x.y"), st("x.z")))
-    assert result.cards[0].config == {"[[entity]]": ["x.y", {"k": "x.y"}]}
+    assert result.cards[0].config == {"x.y": ["x.y", {"k": "x.y"}], "x.y x": 1}
     assert json.dumps(tpl) == before
     assert result.cards[0].config is not result.cards[1].config
+
+
+def test_filled_key_that_repeats_keeps_first_place_with_last_value() -> None:
+    tpl = {"card": {"x.y": 1, "b": 2, "[[entity]]": 3, "7": 4}}
+    result = expand_for_each({}, tpl, Registries(), states(st("x.y")))
+    assert list(result.cards[0].config.items()) == [("7", 4), ("x.y", 3), ("b", 2)]
 
 
 def test_template_without_content_is_an_error() -> None:

@@ -5,11 +5,13 @@ this module feeds it the cases of tests/fixtures/decluttering_cases.json and the
 decluttering fixture tree, and requires the same result for every one, including the same error
 for text that is not valid JSON once expanded. `for_each` cases build the match variables in
 Python and give the oracle `[...match variables, ...config variables]` as decluttering-card.ts
-does; a case whose supplied values hold a character that is significant to the text engine
-(a quote, a backslash, a control character or a `$` replacement pattern) asserts the structural
-difference that PLAN.md 5.2 expects instead. Locally the tests skip with a reason when node or
-DECLUTTERING_SRC is missing; with CI=true they fail. The nightly property tests run the same
-comparison on generated input.
+does; a case whose match values hold a character that is significant to the text engine (a quote,
+a backslash, a control character or a `$` replacement pattern) asserts the structural difference
+that PLAN.md 5.2 expects instead. Template-authored values (defaults, the card's own variables,
+fallbacks) go through the text engine in Python too, so they must match exactly; when that
+expansion fails, every match must fail in the oracle as well. Locally the tests skip with a
+reason when node or DECLUTTERING_SRC is missing; with CI=true they fail. The nightly property tests
+run the same comparison on generated input.
 """
 
 import json
@@ -254,28 +256,19 @@ def significant(text: str) -> bool:
     return _TEXT_SIGNIFICANT.search(text) is not None
 
 
-def config_strings(case: Mapping[str, Any]) -> list[str]:
-    """String values the card's own variables supply; the text engine reads them as text too."""
-    return [
-        value
-        for variable in case.get("variables") or []
-        if isinstance(variable, Mapping)
-        for value in variable.values()
-        if isinstance(value, str)
-    ]
-
-
-def build_for_each(case: Mapping[str, Any]) -> tuple[list[Any], list[dict[str, Any]], list[Any]]:
-    """The structural cards, and the oracle cases Python builds from the same matches."""
+def _inputs(case: Mapping[str, Any]) -> tuple[Registries, dict[str, EntityState]]:
     registries = Registries.from_payloads(**case["registries"])
     states = {
         item["entity_id"]: EntityState(item["entity_id"], item["state"], item["attributes"])
         for item in case["states"]
     }
-    spec = case["for_each"]
-    matches = match_entities(spec, registries, states)
-    expansion = expand_for_each(spec, case["template"], registries, states, case.get("variables"))
-    assert [card.entity_id for card in expansion.cards] == [m.entity_id for m in matches]
+    return registries, states
+
+
+def for_each_matches(case: Mapping[str, Any]) -> tuple[list[Any], list[dict[str, Any]]]:
+    """The matches, and the oracle cases Python builds from them, before any expansion."""
+    registries, states = _inputs(case)
+    matches = match_entities(case["for_each"], registries, states)
     oracle_cases = [
         {
             "template": case["template"],
@@ -287,12 +280,28 @@ def build_for_each(case: Mapping[str, Any]) -> tuple[list[Any], list[dict[str, A
         }
         for match in matches
     ]
-    return matches, oracle_cases, list(expansion.cards)
+    return matches, oracle_cases
+
+
+def expand_cards(case: Mapping[str, Any], matches: Sequence[Any]) -> list[Any] | None:
+    """The structural cards, or None when the expansion is an ExpansionError."""
+    registries, states = _inputs(case)
+    try:
+        expansion = expand_for_each(
+            case["for_each"], case["template"], registries, states, case.get("variables")
+        )
+    except ExpansionError:
+        return None
+    assert [card.entity_id for card in expansion.cards] == [m.entity_id for m in matches]
+    return list(expansion.cards)
 
 
 @pytest.fixture(scope="module")
-def for_each_runs() -> list[tuple[Any, list[Any], list[Any], list[dict[str, Any]]]]:
-    built = [build_for_each(case) for case in FOR_EACH_CASES]
+def for_each_runs() -> list[tuple[Any, list[Any], list[Any] | None, list[dict[str, Any]]]]:
+    built = []
+    for case in FOR_EACH_CASES:
+        matches, oracle_cases = for_each_matches(case)
+        built.append((matches, oracle_cases, expand_cards(case, matches)))
     flat = [oracle_case for _, oracle_cases, _ in built for oracle_case in oracle_cases]
     results = iter(run_oracle(flat))
     return [
@@ -302,7 +311,7 @@ def for_each_runs() -> list[tuple[Any, list[Any], list[Any], list[dict[str, Any]
 
 
 def test_for_each_cases_match_or_differ_as_expected(
-    for_each_runs: list[tuple[Any, list[Any], list[Any], list[dict[str, Any]]]],
+    for_each_runs: list[tuple[Any, list[Any], list[Any] | None, list[dict[str, Any]]]],
 ) -> None:
     problems = []
     checked = differing = 0
@@ -310,16 +319,19 @@ def test_for_each_cases_match_or_differ_as_expected(
         FOR_EACH_CASES, for_each_runs, strict=True
     ):
         expected_diff: dict[str, str] = case.get("expect_diff", {})
-        config_significant = any(significant(value) for value in config_strings(case))
         flagged = {
             match.entity_id
             for match in matches
-            if config_significant or any(significant(value) for value in match.variables.values())
+            if any(significant(value) for value in match.variables.values())
         }
         if flagged != set(expected_diff):
             problems.append(f"{case['id']}: significant {sorted(flagged)} != {expected_diff}")
-        # Known differences with no significant value: a token in a map key, `$&` in a fallback.
-        expected_diff = {**expected_diff, **case.get("known_diff", {})}
+        if cards is None:
+            # The text engine rejected template-authored text; the fork rejects every match.
+            checked += len(matches)
+            if not matches or any("error" not in result for result in results):
+                problems.append(f"{case['id']}: python failed, oracle {results}")
+            continue
         for match, card, result in zip(matches, cards, results, strict=True):
             checked += 1
             structural = canon(card.config)
@@ -343,7 +355,7 @@ def test_for_each_cases_match_or_differ_as_expected(
 def test_expected_diffs_name_both_kinds() -> None:
     kinds = {kind for case in FOR_EACH_CASES for kind in case.get("expect_diff", {}).values()}
     assert kinds == {"error", "differs"}
-    assert sum("known_diff" in case for case in FOR_EACH_CASES) >= 2
+    assert not any("known_diff" in case for case in FOR_EACH_CASES)
 
 
 # --- nightly property tests --------------------------------------------------------------------
@@ -379,14 +391,6 @@ _value = st.recursive(
 _content = st.recursive(
     _string,
     lambda inner: st.lists(inner, max_size=3) | st.dictionaries(_key | _token, inner, max_size=3),
-    max_leaves=8,
-)
-# The structural expander leaves tokens in map keys alone and takes a fallback literally, where
-# the text engine reads `$&` in it as a pattern; both are known differences (C17).
-_plain_string = st.lists(_text | _tokens("xy 1"), max_size=4).map("".join)
-_plain_content = st.recursive(
-    _plain_string,
-    lambda inner: st.lists(inner, max_size=3) | st.dictionaries(_key, inner, max_size=3),
     max_leaves=8,
 )
 _variables = st.lists(st.dictionaries(_key, _value, min_size=1, max_size=1), max_size=4)
@@ -426,13 +430,13 @@ _name = st.text(alphabet=_ALPHABET, min_size=1, max_size=10)
 @_NIGHTLY
 @given(
     names=st.lists(_name, min_size=1, max_size=12),
-    content=st.dictionaries(_key, _plain_content, min_size=1, max_size=3),
+    content=st.dictionaries(_key, _content, min_size=1, max_size=3),
     variables=_variables,
 )
 def test_nightly_for_each_parity(
     names: list[str], content: dict[str, Any], variables: list[Any]
 ) -> None:
-    """For_each values with no significant character give the oracle's result; others only run."""
+    """Match values with no significant character give the oracle's result; others only run."""
     template = {"card": {**content, "n": "[[name]]", "e": "[[entity]]"}}
     entities = [{"entity_id": f"light.e{i}", "name": name} for i, name in enumerate(names)]
     case = {
@@ -444,16 +448,13 @@ def test_nightly_for_each_parity(
             {"entity_id": e["entity_id"], "state": "on", "attributes": {}} for e in entities
         ],
     }
-    try:
-        matches, oracle_cases, cards = build_for_each(case)
-    except ExpansionError:
-        # The one documented rejection: a token in a longer string given a value that is not a
-        # string. Anything else the fork accepts would be a real difference.
-        values = [v for variable in variables for v in variable.values()]
-        assert any(v is not None and not isinstance(v, str) for v in values), case
-        return
+    matches, oracle_cases = for_each_matches(case)
+    cards = expand_cards(case, matches)
     results = run_oracle(oracle_cases)
+    if cards is None:
+        # Python rejected template-authored text; the fork must reject it too.
+        assert any("error" in result for result in results), (case, results)
+        return
     for match, card, result in zip(matches, cards, results, strict=True):
-        supplied = [*match.variables.values(), *config_strings(case)]
-        if not any(significant(value) for value in supplied):
+        if not any(significant(value) for value in match.variables.values()):
             assert oracle_outcome(result) == (OK, canon(card.config)), (case, result)

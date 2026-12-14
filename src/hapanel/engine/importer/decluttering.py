@@ -17,6 +17,9 @@ tests/test_decluttering.py:
 - The replacement text follows String.prototype.replace with a string: `$$`, `$&`, `` $` `` and
   `$'` are special.
 - With no variables, no default and no `[[` in the content, the content is returned unchanged.
+- A non-string map key is named as JavaScript names it (`true`, `1` for 1.0, `null`); a YAML date
+  or timestamp is ISO text, as HA's JSON encoder sends it. A template too deeply nested for the
+  recursion limit is an ExpansionError.
 
 `find_template` and `expand_dashboard` port `src/templates-registry.ts` and the static part of the
 card. A card that uses `repeat` is recorded as an ExpansionError; `for_each` cards are left for the
@@ -26,9 +29,10 @@ nested card). The input config is never changed; failed cards stay in the output
 """
 
 import copy
+import datetime
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -121,7 +125,14 @@ def _js_string(value: Any) -> str:
         return _number_text(value)
     if isinstance(value, str):
         return value
+    if isinstance(value, datetime.date):
+        return value.isoformat()
     return _stringify(value)
+
+
+def _key_text(key: Any) -> str:
+    """A map key as JavaScript names a property: True is 'true', 1.0 is '1', None is 'null'."""
+    return key if isinstance(key, str) else _js_string(key)
 
 
 def _key_order(keys: list[str]) -> list[str]:
@@ -146,8 +157,11 @@ def _stringify(value: Any) -> str:
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, list | tuple):
         return "[" + ",".join(_stringify(item) for item in value) + "]"
+    if isinstance(value, datetime.date):
+        # A YAML timestamp from the offline loader; HA's JSON encoder sends it as ISO text.
+        return json.dumps(value.isoformat())
     if isinstance(value, Mapping):
-        by_name = {str(k): v for k, v in value.items()}
+        by_name = {_key_text(k): v for k, v in value.items()}
         parts = [
             json.dumps(k, ensure_ascii=False) + ":" + _stringify(by_name[k])
             for k in _key_order(list(by_name))
@@ -222,7 +236,7 @@ def _entries(variables: Any) -> list[tuple[str, Any]]:
             raise ExpansionError("each variable must be a single-key map")
         if not variable:
             continue
-        by_name = {str(k): v for k, v in variable.items()}
+        by_name = {_key_text(k): v for k, v in variable.items()}
         first = _key_order(list(by_name))[0]
         entries.append((first, by_name[first]))
     return entries
@@ -235,11 +249,25 @@ def _content(template: Mapping[str, Any]) -> Any:
     return None
 
 
-def expand_template(template: Mapping[str, Any], variables: list[Any] | None) -> Any:
-    """Expand one template with the caller's variables, as template-engine.ts does."""
+def expand_template(
+    template: Mapping[str, Any], variables: list[Any] | None, *, keep: Collection[str] = ()
+) -> Any:
+    """Expand one template with the caller's variables, as template-engine.ts does.
+
+    Tokens whose key is in `keep` are left as they are (no value, no fallback), for a later pass.
+    """
     content = _content(template)
     if content is None:
         raise ExpansionError("template has no card, row or element content")
+    try:
+        return _expand(template, content, variables, keep)
+    except RecursionError:
+        raise ExpansionError("template is nested too deeply") from None
+
+
+def _expand(
+    template: Mapping[str, Any], content: Any, variables: list[Any] | None, keep: Collection[str]
+) -> Any:
     raw_json = _stringify(content)
     if variables is None and not _truthy(template.get("default")) and "[[" not in raw_json:
         return content
@@ -260,6 +288,8 @@ def expand_template(template: Mapping[str, Any], variables: list[Any] | None) ->
 
     text = raw_json
     for full, key, fallback in tokens:
+        if key in keep:
+            continue
         if key in merged:
             value = merged[key]
             if isinstance(value, bool | int | float):
@@ -384,8 +414,20 @@ class _Expander:
             expanded = expand_template(template, variables if _truthy(variables) else None)
         except ExpansionError as exc:
             self.errors.append(exc.at(path, shown))
-            return copy.deepcopy(dict(card))
-        return self.walk(expanded, path, [*chain, name])
+            return _unchanged(card)
+        try:
+            return self.walk(expanded, path, [*chain, name])
+        except RecursionError:
+            self.errors.append(ExpansionError("template is nested too deeply").at(path, shown))
+            return _unchanged(card)
+
+
+def _unchanged(card: Mapping[str, Any]) -> dict[str, Any]:
+    """A copy of a card that failed; a top-level copy when it is too deep to copy whole."""
+    try:
+        return copy.deepcopy(dict(card))
+    except RecursionError:
+        return dict(card)
 
 
 def expand_dashboard(config: Mapping[str, Any]) -> ExpansionResult:

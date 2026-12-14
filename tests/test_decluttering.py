@@ -1,11 +1,13 @@
 """Decluttering expansion: the fork's text-engine quirks, lookup order, nesting and a golden."""
 
+import datetime
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from hapanel.engine.importer import decluttering
 from hapanel.engine.importer.decluttering import (
     ExpansionError,
     _js_number,
@@ -437,3 +439,41 @@ def test_json_nan_and_infinity_are_not_accepted_back() -> None:
 def test_integer_keys_added_by_text_come_first_as_in_json_parse() -> None:
     result = expand_template(tpl({"a": "[[s]]"}), [{"s": '","7":1,"c":"'}])
     assert list(result) == ["7", "a", "c"]
+
+
+def test_non_string_keys_are_named_as_javascript_names_them() -> None:
+    # True and 1.0 are one key in Python (equal hashes), so 2.0 stands in for the float key.
+    result = expand_template({"card": {True: 1, 2.0: 2}}, [{"x": "y"}])
+    assert list(result.items()) == [("2", 2), ("true", 1)]
+    assert expand_template({"card": {None: "[[k]]"}}, [{"k": "v"}]) == {"null": "v"}
+
+
+def test_dates_from_yaml_are_iso_text() -> None:
+    day = datetime.date(2026, 12, 13)
+    moment = datetime.datetime(2026, 12, 13, 8, 30, tzinfo=datetime.UTC)
+    result = expand_template(tpl({"d": day, "t": moment, "s": "[[v]]"}), [{"v": day}])
+    assert result == {"d": "2026-12-13", "t": "2026-12-13T08:30:00+00:00", "s": "2026-12-13"}
+
+
+def _deep(levels: int) -> list[Any]:
+    node: list[Any] = []
+    for _ in range(levels):
+        node = [node]
+    return node
+
+
+def test_deeply_nested_value_is_one_error_record() -> None:
+    card = {"type": "custom:decluttering-card", "template": "t", "variables": [{"v": _deep(5000)}]}
+    result = expand_dashboard(dashboard_with({"t": {"card": {"a": "[[v]]"}}}, card, {"k": 1}))
+    assert [(e.path, e.template, e.reason) for e in result.errors] == [
+        ("views[0].cards[0]", "t", "template is nested too deeply")
+    ]
+    assert result.config["views"][0]["cards"][1] == {"k": 1}
+
+
+def test_deeply_nested_expansion_is_one_error_record(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(decluttering, "expand_template", lambda *_: _deep(5000))
+    card = {"type": "custom:decluttering-card", "template": "t"}
+    result = expand_dashboard(dashboard_with({"t": {"card": {}}}, card))
+    assert [e.reason for e in result.errors] == ["template is nested too deeply"]
+    assert result.config["views"][0]["cards"] == [card]
