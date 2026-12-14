@@ -108,7 +108,9 @@ def _cmd_import(args: argparse.Namespace, out: TextIO) -> int:
     if result.model is None:
         raise _CliError("import failed")
     try:
-        report = write_report(args.report, result.model, result.wrappers_expanded)
+        report = write_report(
+            args.report, result.model, result.wrappers_expanded, result.expanded_paths
+        )
     except OSError as error:
         raise _CliError(_write_failure(args.report, error)) from None
     if args.model is not None:

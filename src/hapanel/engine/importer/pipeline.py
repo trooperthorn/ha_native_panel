@@ -64,6 +64,7 @@ class ImportResult:
     errors: tuple[ImportIssue, ...]
     model_hash: str = ""
     wrappers_expanded: int = 0  # decluttering wrappers the expander replaced (U23 count)
+    expanded_paths: tuple[str, ...] = ()  # their paths, to split the count by area
 
 
 class LoadStatus(enum.Enum):
@@ -267,7 +268,9 @@ def import_dashboard(
     except Exception as error:
         _LOG.warning("model build raised %s", type(error).__name__)
         return ImportResult(None, (*issues, ImportIssue(CODE_BUILD_RAISED)))
-    return ImportResult(model, issues, digest, expansion.expanded)
+    return ImportResult(
+        model, issues, digest, expansion.expanded, tuple(expansion.expanded_paths)
+    )
 
 
 def import_and_store(

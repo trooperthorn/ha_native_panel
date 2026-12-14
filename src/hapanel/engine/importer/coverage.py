@@ -19,11 +19,15 @@ card-node rule (dashboard-inventory; cards review C1), `card_node_rule`:
   - a card node is a card the author wrote: a view's header card, a section card, a stack or
     conditional child, an auto-entities card and its generated card (its one template card);
   - a decluttering wrapper counts once and so does the card its template expanded to, so the
-    expander's count of replaced wrappers is added (`wrappers_expanded`; the model no longer holds
-    them, and the count is not split by main view or pop-up); a wrapper left in place is a node;
+    expander's replaced wrappers are added (the model no longer holds them). Each wrapper path
+    from `ExpansionResult.expanded_paths` goes to the pop-ups when it lies under a pop-up's path
+    (inside its content cards), else to the main view; `wrappers_expanded` stays the total. A
+    wrapper left in place is a node;
   - a `for_each` card counts once (the wrapper); the cards generated per match count zero;
   - a pop-up container counts once and so does each of its content cards; its header node is the
-    same configuration and is not counted again; a DROPPED pop-up is authored and is counted;
+    same configuration and is not counted again; a DROPPED pop-up is authored and is counted.
+    Convention (research rule C1): the container counts in `main` (it is a card of the view the
+    author placed it in) and only its content cards count in `popups`;
   - view badges are excluded.
 
 typed-node rule (cards review C2), `typed_node_rule`:
@@ -33,6 +37,9 @@ typed-node rule (cards review C2), `typed_node_rule`:
   - the same pop-up and `for_each` conventions as above; the wrappers the expander replaced are
     typed mappings and are added. A view's own `type` is NOT counted (the model cannot tell an
     explicit `type` from the default). Sections are counted whether or not they carry a `type`.
+
+Lower bound: typed mappings and entity keys under unknown keys or in cards of unknown type are
+not counted, so these figures are a lower bound on the A4 raw-tree counts.
 
 entity rule, `entity_rule`: `ids` is the number of distinct explicit entity ids (the `entity_refs`
 of the authored nodes, which hold the extractor ids and the ids their actions name, plus each
@@ -222,15 +229,26 @@ def _split(main: int, popups: int) -> dict[str, int]:
     return {"main": main, "popups": popups, "total": main + popups}
 
 
-def _with_wrappers(main: int, popups: int, wrappers: int) -> dict[str, int]:
-    return {
-        "main": main, "popups": popups, "wrappers_expanded": wrappers,
-        "total": main + popups + wrappers,
-    }
+def _with_wrappers(main: int, popups: int, wrappers: int, in_popups: int) -> dict[str, int]:
+    """Add the wrappers: `in_popups` of the `wrappers` go to the pop-ups, the rest to main."""
+    main += wrappers - in_popups
+    popups += in_popups
+    return {"main": main, "popups": popups, "wrappers_expanded": wrappers, "total": main + popups}
 
 
-def rule_counts(model: Dashboard, wrappers_expanded: int = 0) -> dict[str, Any]:
+def _under(path: str, base: str) -> bool:
+    return path.startswith((f"{base}.", f"{base}["))
+
+
+def rule_counts(
+    model: Dashboard, wrappers_expanded: int = 0, expanded_paths: Sequence[str] = ()
+) -> dict[str, Any]:
     """The three U23 rules, side by side (see the module docstring)."""
+    popup_paths = [popup.path for popup in model.popups]
+    in_popups = min(
+        wrappers_expanded,
+        sum(1 for path in expanded_paths if any(_under(path, base) for base in popup_paths)),
+    )
     card = {"main": 0, "popups": 0}
     typed = {"main": 0, "popups": 0}
     key_occurrences = {"main": 0, "popups": 0}
@@ -247,13 +265,18 @@ def rule_counts(model: Dashboard, wrappers_expanded: int = 0) -> dict[str, Any]:
         own_typed = 1 if "type" in node.fields else 0
         typed[item.area] += own_typed + nested
         if item.role != ROLE_BADGE:
-            card[item.area] += 1
+            # Rule C1: the pop-up container counts in main, only its content in popups.
+            card["main" if item.role == ROLE_POPUP else item.area] += 1
         key_occurrences[item.area] += sum(_entity_keys(v) for v in values) + (
             1 if "entity" in node.fields else 0
         )
     return {
-        "card_node_rule": _with_wrappers(card["main"], card["popups"], wrappers_expanded),
-        "typed_node_rule": _with_wrappers(typed["main"], typed["popups"], wrappers_expanded),
+        "card_node_rule": _with_wrappers(
+            card["main"], card["popups"], wrappers_expanded, in_popups
+        ),
+        "typed_node_rule": _with_wrappers(
+            typed["main"], typed["popups"], wrappers_expanded, in_popups
+        ),
         "entity_rule": {
             "ids": {
                 "main": len(ids["main"]),
@@ -302,7 +325,9 @@ def _encode_row(row: CoverageRow) -> dict[str, Any]:
     }
 
 
-def build_report(model: Dashboard, wrappers_expanded: int = 0) -> dict[str, Any]:
+def build_report(
+    model: Dashboard, wrappers_expanded: int = 0, expanded_paths: Sequence[str] = ()
+) -> dict[str, Any]:
     """The report as a JSON-ready map: rows, totals, the three rules and the unknown key paths."""
     rows = coverage_rows(model)
     live = [r for r in rows if r.live and r.role != ROLE_POPUP_HEADER]
@@ -327,7 +352,7 @@ def build_report(model: Dashboard, wrappers_expanded: int = 0) -> dict[str, Any]
             "placeholders": by_class[CardClass.PLACEHOLDER.value],
             "unsupported_types": unsupported,
         },
-        "rules": rule_counts(model, wrappers_expanded),
+        "rules": rule_counts(model, wrappers_expanded, expanded_paths),
         "unknown_keys": list(model.side_table),
         "rows": [_encode_row(r) for r in rows],
     }
@@ -338,10 +363,11 @@ def report_text(report: Mapping[str, Any]) -> str:
 
 
 def write_report(
-    path: Path, model: Dashboard, wrappers_expanded: int = 0
+    path: Path, model: Dashboard, wrappers_expanded: int = 0,
+    expanded_paths: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Write coverage.json atomically and return the report."""
-    report = build_report(model, wrappers_expanded)
+    report = build_report(model, wrappers_expanded, expanded_paths)
     text = report_text(report)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")

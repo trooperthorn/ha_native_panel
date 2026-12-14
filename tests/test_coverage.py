@@ -2,6 +2,7 @@
 
 import copy
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ import pytest
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState
 from hapanel.engine.importer.coverage import (
+    UNSET_FINGERPRINT,
     FingerprintError,
     build_report,
     card_mod_fingerprint,
@@ -126,8 +128,15 @@ def fixture() -> dict[str, Any]:
 
 
 def build(config: dict[str, Any] | None = None) -> tuple[Dashboard, int]:
+    return build_paths(config)[:2]
+
+
+def build_paths(
+    config: dict[str, Any] | None = None,
+) -> tuple[Dashboard, int, list[str]]:
     expansion = expand_dashboard(config if config is not None else fixture())
-    return build_model(expansion.config, REGS, STATES, INPUTS), expansion.expanded
+    model = build_model(expansion.config, REGS, STATES, INPUTS)
+    return model, expansion.expanded, expansion.expanded_paths
 
 
 @pytest.fixture(scope="module")
@@ -219,17 +228,62 @@ def test_totals_by_class_and_type(built: tuple[Dashboard, int]) -> None:
     assert totals["unsupported_types"] == [SENTINEL_TYPE]
 
 
+def _popup(hash_: str, cards: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "type": "custom:bubble-card", "card_type": "pop-up", "hash": hash_, "name": "P",
+        "cards": cards,
+    }
+
+
+def _one_view(cards: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "decluttering_templates": TEMPLATES,
+        "views": [{"path": "home", "type": "sections", "sections": [{"cards": cards}]}],
+    }
+
+
+def test_popup_container_counted_in_main() -> None:
+    config = _one_view([_popup("#p", [
+        {"type": "tile", "entity": "light.a"}, {"type": "tile", "entity": "light.b"},
+    ])])
+    model, wrappers, paths = build_paths(config)
+    card = build_report(model, wrappers, paths)["rules"]["card_node_rule"]
+    assert card == {"main": 1, "popups": 2, "wrappers_expanded": 0, "total": 3}
+
+
+def test_wrappers_split_by_area() -> None:
+    wrapper = {
+        "type": "custom:decluttering-card", "template": "tile_t",
+        "variables": [{"entity": "light.b"}],
+    }
+    config = _one_view([wrapper, _popup("#p", [dict(wrapper)])])
+    model, wrappers, paths = build_paths(config)
+    assert wrappers == 2
+    rules = build_report(model, wrappers, paths)["rules"]
+    # Main: the section card tile, the container, its wrapper. Pop-ups: the content tile and
+    # its wrapper.
+    assert rules["card_node_rule"] == {"main": 3, "popups": 2, "wrappers_expanded": 2, "total": 5}
+    # Typed: main the tile, its wrapper and the section; pop-ups the container's header, the
+    # content tile and its wrapper.
+    assert rules["typed_node_rule"] == {
+        "main": 3, "popups": 3, "wrappers_expanded": 2, "total": 6
+    }
+
+
 def test_rules_are_pinned(built: tuple[Dashboard, int]) -> None:
     rules = build_report(built[0], built[1])["rules"]
     # Card-node rule. Main: A, B's expanded tile, C, D, the for_each wrapper (its 2 generated
-    # tiles count zero), the stack and its 2 tiles = 8; the badge is excluded. Pop-ups: F and its
-    # content, G and its content = 4 (the dropped G is authored). The expanded wrapper B = 1.
-    assert rules["card_node_rule"] == {"main": 8, "popups": 4, "wrappers_expanded": 1, "total": 13}
+    # tiles count zero), the stack and its 2 tiles = 8; the badge is excluded; the containers of
+    # F and G count in main (rule C1) = 10; the expanded wrapper B is one more = 11. Pop-ups: the
+    # content of F and of G = 2 (the dropped G is authored).
+    assert rules["card_node_rule"] == {
+        "main": 11, "popups": 2, "wrappers_expanded": 1, "total": 13
+    }
     # Typed-node rule. Main: badge 1, A 1 + its toggle feature 1, B 1, C 1, D 1, the for_each
     # wrapper 1, the stack 1 + 2 tiles, 2 sections = 12. Pop-ups: F 1 + content 1, G 1 + content 1
-    # = 4. The expanded wrapper B is one more typed mapping.
+    # = 4. The expanded wrapper B is one more typed mapping, in main.
     assert rules["typed_node_rule"] == {
-        "main": 12, "popups": 4, "wrappers_expanded": 1, "total": 17
+        "main": 13, "popups": 4, "wrappers_expanded": 1, "total": 17
     }
     # Explicit ids. Main: sensor.badge, sensor.vis (section visibility), light.a, light.b,
     # light.d, light.s1, light.s2 = 7 (the generated tiles' ids are not authored). Pop-ups:
@@ -411,7 +465,10 @@ def test_recorded_fingerprint_file(tmp_path: Path) -> None:
     path.write_text("# note\n\nabc123\n", encoding="ascii")
     assert read_recorded_fingerprint(path) == "abc123"
     repo_file = Path(__file__).parent.parent / "tools" / "card_mod_fingerprint.txt"
-    assert read_recorded_fingerprint(repo_file) == "UNSET"
+    recorded = read_recorded_fingerprint(repo_file)
+    assert recorded == UNSET_FINGERPRINT or re.fullmatch(r"[0-9a-f]{64}", recorded or "")
+    path.write_text("a" * 64 + "\n", encoding="ascii")
+    assert re.fullmatch(r"[0-9a-f]{64}", read_recorded_fingerprint(path) or "")
 
 
 def test_cycle_reason_hides_template_names() -> None:
