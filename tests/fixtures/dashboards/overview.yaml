@@ -1,0 +1,3 @@
+title: Overview
+decluttering_templates: !include shared/templates.yaml
+views: !include_dir_list rooms

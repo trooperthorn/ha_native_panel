@@ -1,0 +1,20 @@
+title: Den
+path: den
+cards:
+  - type: custom:decluttering-card
+    template: room_header
+    variables:
+      - title: Den
+      - lamp: light.den_lamp
+  - type: custom:decluttering-card
+    template: fan_speed
+    variables:
+      - entity: fan.den
+      - max: 3
+      - needle: true
+  - type: custom:decluttering-card
+    template: static_card
+  - type: custom:decluttering-card
+    template: quoted
+    variables:
+      - text: 'say "hi"'

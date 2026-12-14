@@ -1,0 +1,29 @@
+title: Hall
+path: hall
+cards:
+  - type: tile
+    entity: light.hall_ceiling
+  - type: custom:decluttering-template
+    template: view_only
+    card:
+      type: button
+      entity: '[[entity]]'
+sections:
+  - cards:
+      - type: custom:decluttering-card
+        template: view_only
+        variables:
+          - entity: switch.hall
+      - type: custom:decluttering-card
+        template: loop_a
+      - type: custom:decluttering-card
+        template: missing_one
+      - type: custom:decluttering-card
+        template: room_light
+        for_each:
+          area: hall
+      - type: custom:decluttering-card
+        template: room_light
+        repeat:
+          items:
+            - entity: light.a

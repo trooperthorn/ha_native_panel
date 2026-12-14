@@ -1,0 +1,28 @@
+title: Equivalence
+scalars:
+  int: 42
+  float: 1.5
+  yes_word: yes
+  off_word: off
+  null_word: ~
+  quoted: "caf\u00e9 = [[x]]"
+  folded: >
+    one
+    two
+  list_of_maps:
+    - {a: 1, b: [x, y]}
+    - - nested
+      - list
+base: &base
+  k1: v1
+  k2: v2
+derived:
+  <<: *base
+  k3: added
+single: !include leaf.yaml
+empty_include: !include empty.yaml
+nested: !include chain/one.yaml
+as_list: !include_dir_list d_list
+as_named: !include_dir_named d_named
+merged_list: !include_dir_merge_list d_ml
+merged_named: !include_dir_merge_named d_mn
