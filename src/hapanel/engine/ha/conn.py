@@ -106,6 +106,7 @@ class HAConnection:
         self._closed = asyncio.Event()
         self._reason: str | None = None
         self._torn_down = False
+        self._user_name: str | None = None
 
     def __repr__(self) -> str:
         return f"HAConnection(url={self._url!r}, closed={self._closed.is_set()})"
@@ -114,6 +115,14 @@ class HAConnection:
     def close_reason(self) -> str | None:
         """Why the connection closed, or None while it is open."""
         return self._reason
+
+    @property
+    def user_name(self) -> str | None:
+        """The `name` of the token's user from auth/current_user; None before connect.
+
+        Never logged and not part of repr.
+        """
+        return self._user_name
 
     async def wait_closed(self) -> str:
         """Wait until the connection is closed and return the reason."""
@@ -129,6 +138,8 @@ class HAConnection:
             user = await self.send_command("auth/current_user")
             if isinstance(user, dict) and (user.get("is_admin") or user.get("is_owner")):
                 raise AdminTokenRefused("the token belongs to an admin or owner user")
+            name = user.get("name") if isinstance(user, dict) else None
+            self._user_name = name if isinstance(name, str) else None
             self._pinger = asyncio.create_task(self._ping_loop())
         except BaseException:
             await self._teardown("connect_failed")

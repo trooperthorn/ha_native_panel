@@ -52,6 +52,7 @@ class FieldSpec:
     sub: Mapping[str, FieldSpec] | None = None
     required: bool = False
     item: Mapping[str, FieldSpec] | None = None  # each list element is a map with this schema
+    templated: bool = False  # the text is a Jinja template that Home Assistant renders
 
 
 STR = FieldSpec((str,))
@@ -61,6 +62,7 @@ NUM = FieldSpec((int, float))
 MAP = FieldSpec((dict,))
 LIST = FieldSpec((list,))
 STR_OR_LIST = FieldSpec((str, list))
+TEMPLATED_STR = FieldSpec((str,), templated=True)
 NAME = FieldSpec((str, dict, list))  # string, EntityNameItem or a list of them
 ANY = FieldSpec((object,))
 ENTITY = FieldSpec((str,), required=True)
@@ -68,7 +70,7 @@ CARDS = FieldSpec((list,), required=True)
 
 
 def _req(spec: FieldSpec) -> FieldSpec:
-    return FieldSpec(spec.types, spec.strings, spec.sub, True, spec.item)
+    return FieldSpec(spec.types, spec.strings, spec.sub, True, spec.item, spec.templated)
 
 
 GRID_OPTIONS = FieldSpec(
@@ -158,8 +160,8 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
         footer=MAP, state_color=BOOL, color=STR,
     ),
     "markdown": _schema(
-        content=_req(STR), text_only=BOOL, title=STR, card_size=NUM, entity_ids=STR_OR_LIST,
-        theme=STR, show_empty=BOOL, **_ACTIONS,
+        content=_req(TEMPLATED_STR), text_only=BOOL, title=STR, card_size=NUM,
+        entity_ids=STR_OR_LIST, theme=STR, show_empty=BOOL, **_ACTIONS,
     ),
     "picture-entity": _schema(
         entity=ENTITY, show_entity_picture=BOOL, name=NAME, image=FieldSpec((str, dict)),
@@ -255,7 +257,7 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     # Local fork repos/ha_card_HTML-Jinja2-Template, src/types.ts:1-18 (HtmlTemplateCardConfig).
     # The card is dropped and rebuilt natively; only the template text and entities are read.
     "custom:html-template-card": _schema(
-        content=_req(STR), title=STR, entities=LIST, variables=MAP,
+        content=_req(TEMPLATED_STR), title=STR, entities=LIST, variables=MAP,
     ),
 }
 
