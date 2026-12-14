@@ -1,0 +1,225 @@
+"""The import pipeline, the model hash and the versioned last good model (PLAN.md 5.9)."""
+
+import copy
+import json
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.store import EntityState
+from hapanel.engine.importer.model import PolicyInputs
+from hapanel.engine.importer.pipeline import (
+    LoadStatus,
+    import_and_store,
+    import_dashboard,
+    load_model,
+    model_hash,
+    save_model,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "model" / "dashboard.yaml"
+SENTINEL = "SENTINEL-VALUE-9876"
+UNKNOWN_TYPE = "custom:no-such-card"
+
+
+@dataclass(frozen=True)
+class _Actions:
+    confirm_entities: tuple[str, ...] = ()
+    pin_entities: tuple[str, ...] = ()
+
+
+STATES = {
+    i: EntityState(i, "off", {})
+    for i in ("light.a", "light.b", "light.kitchen", "lock.front", "automation.x", "sensor.host")
+}
+REGS = Registries.from_payloads(entities=[{"entity_id": "light.a", "platform": "hue"}])
+INPUTS = PolicyInputs(_Actions(), pin_enabled=True)
+
+
+def load() -> dict[str, Any]:
+    with FIXTURE.open(encoding="utf-8") as handle:
+        data = yaml.safe_load(handle)
+    assert isinstance(data, dict)
+    return data
+
+
+def run(config: Any) -> Any:
+    return import_dashboard(config, REGS, STATES, INPUTS)
+
+
+def with_cards(*extra: dict[str, Any]) -> dict[str, Any]:
+    config = load()
+    config["views"][0]["sections"][0]["cards"].extend(extra)
+    return config
+
+
+def test_hash_is_stable_across_runs_and_dict_order() -> None:
+    first = run(load())
+    assert first.model is not None and first.model_hash
+    assert run(load()).model_hash == first.model_hash
+    reordered = json.loads(json.dumps(load()), object_pairs_hook=lambda p: dict(reversed(p)))
+    assert run(reordered).model_hash == first.model_hash
+    assert model_hash(first.model) == first.model_hash
+
+
+def test_hash_changes_when_one_card_changes() -> None:
+    base = run(load()).model_hash
+    changed = load()
+    changed["views"][0]["sections"][0]["cards"][0]["entity"] = "light.b"
+    assert run(changed).model_hash != base
+
+
+def test_save_then_load_round_trips(tmp_path: Path) -> None:
+    result = run(load())
+    assert result.model is not None
+    path = tmp_path / "model.json"
+    assert save_model(result.model, path) == result.model_hash
+    loaded = load_model(path)
+    assert loaded.status is LoadStatus.OK
+    assert loaded.model == result.model
+    assert model_hash(loaded.model) == result.model_hash  # type: ignore[arg-type]
+    document = json.loads(path.read_text(encoding="ascii"))
+    assert document["version"] == 1
+
+
+def test_missing_file(tmp_path: Path) -> None:
+    loaded = load_model(tmp_path / "model.json")
+    assert loaded.status is LoadStatus.MISSING and loaded.model is None
+
+
+def test_version_two_is_unreadable(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    result = run(load())
+    assert result.model is not None
+    path = tmp_path / "model.json"
+    save_model(result.model, path)
+    document = json.loads(path.read_text(encoding="ascii"))
+    document["version"] = 2
+    path.write_text(json.dumps(document), encoding="ascii")
+    with caplog.at_level(logging.WARNING):
+        loaded = load_model(path)
+    assert loaded.status is LoadStatus.UNREADABLE and loaded.model is None
+    assert "unknown version" in caplog.text
+
+
+@pytest.mark.parametrize("content", [b"{not json", b"", b"[]", b'{"version": 1}', b"\xff\xfe"])
+def test_corrupt_file_is_unreadable(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, content: bytes
+) -> None:
+    path = tmp_path / "model.json"
+    path.write_bytes(content)
+    with caplog.at_level(logging.WARNING):
+        loaded = load_model(path)
+    assert loaded.status is LoadStatus.UNREADABLE and loaded.model is None
+    assert "model file unreadable" in caplog.text
+
+
+def test_tampered_content_is_unreadable(tmp_path: Path) -> None:
+    result = run(load())
+    assert result.model is not None
+    path = tmp_path / "model.json"
+    save_model(result.model, path)
+    path.write_text(path.read_text(encoding="ascii").replace("light.kitchen", "light.other"))
+    assert load_model(path).status is LoadStatus.UNREADABLE
+
+
+def test_directory_in_place_of_file_is_unreadable(tmp_path: Path) -> None:
+    path = tmp_path / "model.json"
+    path.mkdir()
+    assert load_model(path).status is LoadStatus.UNREADABLE
+
+
+def test_failed_import_keeps_last_good_model(tmp_path: Path) -> None:
+    path = tmp_path / "model.json"
+    good = import_and_store(load(), REGS, STATES, INPUTS, path)
+    assert good.model is not None
+    before = path.read_bytes()
+    for bad in (None, [], {"views": []}, {"views": "x"}, {}):
+        failed = import_and_store(bad, REGS, STATES, INPUTS, path)
+        assert failed.model is None and failed.errors and failed.model_hash == ""
+        assert path.read_bytes() == before
+    changed = load()
+    changed["views"][0]["sections"][0]["cards"][0]["entity"] = "light.b"
+    assert import_and_store(changed, REGS, STATES, INPUTS, path).model is not None
+    assert path.read_bytes() != before
+
+
+def test_failed_import_on_first_boot_writes_nothing(tmp_path: Path) -> None:
+    path = tmp_path / "model.json"
+    import_and_store({}, REGS, STATES, INPUTS, path)
+    assert not path.exists()
+
+
+def test_errors_are_codes_and_paths_only() -> None:
+    config = with_cards({
+        "type": "custom:decluttering-card",
+        "template": f"missing-{SENTINEL}",
+        "variables": [{"x": SENTINEL}],
+    })
+    result = run(config)
+    assert result.model is not None
+    assert result.errors
+    for issue in result.errors:
+        assert SENTINEL not in issue.code and SENTINEL not in issue.path
+        assert issue.code.replace("_", "").isalnum()
+    assert "template_not_found" in {i.code for i in result.errors}
+
+
+def test_unknown_values_never_reach_the_file_or_the_log(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = with_cards(
+        {"type": "tile", "entity": "light.a", "unknown_option": SENTINEL},
+        {"type": UNKNOWN_TYPE, "entity": "light.a", "secret_field": SENTINEL,
+         "nested": {"deep": SENTINEL}},
+    )
+    path = tmp_path / "model.json"
+    with caplog.at_level(logging.DEBUG):
+        result = import_and_store(config, REGS, STATES, INPUTS, path)
+        assert load_model(path).status is LoadStatus.OK
+    assert result.model is not None
+    text = path.read_text(encoding="ascii")
+    assert SENTINEL not in text
+    assert SENTINEL not in caplog.text
+    assert SENTINEL not in repr(result)
+    assert UNKNOWN_TYPE in text  # the type name is kept
+    assert ".unknown_option\"" in text  # an unknown key is kept as a path only
+
+
+def test_atomic_write_leaves_no_temp_file(tmp_path: Path) -> None:
+    result = run(load())
+    assert result.model is not None
+    path = tmp_path / "model.json"
+    save_model(result.model, path)
+    save_model(result.model, path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["model.json"]
+
+
+def test_failed_write_leaves_no_temp_file_and_old_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = run(load())
+    assert result.model is not None
+    path = tmp_path / "model.json"
+    save_model(result.model, path)
+    before = path.read_bytes()
+
+    def boom(src: Any, dst: Any) -> None:
+        raise OSError("disk")
+
+    monkeypatch.setattr("hapanel.engine.importer.pipeline.os.replace", boom)
+    with pytest.raises(OSError):
+        save_model(result.model, path)
+    assert path.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["model.json"]
+
+
+def test_import_does_not_mutate_the_raw_config() -> None:
+    config = load()
+    snapshot = copy.deepcopy(config)
+    run(config)
+    assert config == snapshot
