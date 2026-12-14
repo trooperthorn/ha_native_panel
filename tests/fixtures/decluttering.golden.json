@@ -1,0 +1,198 @@
+{
+  "config": {
+    "title": "Synthetic",
+    "decluttering_templates": {
+      "room_light": {
+        "default": [
+          {
+            "name": "Light"
+          },
+          {
+            "icon": "mdi:lightbulb"
+          }
+        ],
+        "card": {
+          "type": "tile",
+          "entity": "[[entity]]",
+          "name": "[[name]]",
+          "icon": "[[icon|mdi:help]]"
+        }
+      },
+      "fan_speed": {
+        "card": {
+          "type": "gauge",
+          "entity": "[[entity]]",
+          "max": "[[max]]",
+          "needle": "[[needle]]",
+          "label": "[[max]]rpm"
+        }
+      },
+      "room_header": {
+        "card": {
+          "type": "vertical-stack",
+          "cards": [
+            {
+              "type": "heading",
+              "heading": "[[title]]"
+            },
+            {
+              "type": "custom:decluttering-card",
+              "template": "room_light",
+              "variables": [
+                {
+                  "entity": "[[lamp]]"
+                },
+                {
+                  "name": "[[title]] lamp"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "static_card": {
+        "card": {
+          "type": "markdown",
+          "content": "no tokens here"
+        }
+      },
+      "loop_a": {
+        "card": {
+          "type": "custom:decluttering-card",
+          "template": "loop_b"
+        }
+      },
+      "loop_b": {
+        "card": {
+          "type": "custom:decluttering-card",
+          "template": "loop_a"
+        }
+      },
+      "quoted": {
+        "card": {
+          "type": "markdown",
+          "content": "[[text]]"
+        }
+      }
+    },
+    "views": [
+      {
+        "title": "Den",
+        "path": "den",
+        "cards": [
+          {
+            "type": "vertical-stack",
+            "cards": [
+              {
+                "type": "heading",
+                "heading": "Den"
+              },
+              {
+                "type": "tile",
+                "entity": "light.den_lamp",
+                "name": "Den lamp",
+                "icon": "mdi:lightbulb"
+              }
+            ]
+          },
+          {
+            "type": "gauge",
+            "entity": "fan.den",
+            "max": 3,
+            "needle": true,
+            "label": "[[max]]rpm"
+          },
+          {
+            "type": "markdown",
+            "content": "no tokens here"
+          },
+          {
+            "type": "custom:decluttering-card",
+            "template": "quoted",
+            "variables": [
+              {
+                "text": "say \"hi\""
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "title": "Hall",
+        "path": "hall",
+        "cards": [
+          {
+            "type": "tile",
+            "entity": "light.hall_ceiling"
+          },
+          {
+            "type": "custom:decluttering-template",
+            "template": "view_only",
+            "card": {
+              "type": "button",
+              "entity": "[[entity]]"
+            }
+          }
+        ],
+        "sections": [
+          {
+            "cards": [
+              {
+                "type": "button",
+                "entity": "switch.hall"
+              },
+              {
+                "type": "custom:decluttering-card",
+                "template": "loop_a"
+              },
+              {
+                "type": "custom:decluttering-card",
+                "template": "missing_one"
+              },
+              {
+                "type": "custom:decluttering-card",
+                "template": "room_light",
+                "for_each": {
+                  "area": "hall"
+                }
+              },
+              {
+                "type": "custom:decluttering-card",
+                "template": "room_light",
+                "repeat": {
+                  "items": [
+                    {
+                      "entity": "light.a"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "errors": [
+    {
+      "path": "views[0].cards[3]",
+      "template": "quoted",
+      "reason": "expansion is not valid JSON at character 35"
+    },
+    {
+      "path": "views[1].sections[0].cards[1]",
+      "template": "loop_a",
+      "reason": "template \"loop_a\" references itself (loop_a -> loop_b -> loop_a)"
+    },
+    {
+      "path": "views[1].sections[0].cards[2]",
+      "template": "missing_one",
+      "reason": "template \"missing_one\" was not found"
+    },
+    {
+      "path": "views[1].sections[0].cards[4]",
+      "template": "room_light",
+      "reason": "repeat is not supported by the static expander"
+    }
+  ]
+}

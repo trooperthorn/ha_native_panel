@@ -1,0 +1,43 @@
+room_light:
+  default:
+    - name: Light
+    - icon: mdi:lightbulb
+  card:
+    type: tile
+    entity: '[[entity]]'
+    name: '[[name]]'
+    icon: '[[icon|mdi:help]]'
+fan_speed:
+  card:
+    type: gauge
+    entity: '[[entity]]'
+    max: '[[max]]'
+    needle: '[[needle]]'
+    label: '[[max]]rpm'
+room_header:
+  card:
+    type: vertical-stack
+    cards:
+      - type: heading
+        heading: '[[title]]'
+      - type: custom:decluttering-card
+        template: room_light
+        variables:
+          - entity: '[[lamp]]'
+          - name: '[[title]] lamp'
+static_card:
+  card:
+    type: markdown
+    content: no tokens here
+loop_a:
+  card:
+    type: custom:decluttering-card
+    template: loop_b
+loop_b:
+  card:
+    type: custom:decluttering-card
+    template: loop_a
+quoted:
+  card:
+    type: markdown
+    content: '[[text]]'
