@@ -1,0 +1,5 @@
+hapanel (0.0.1) unstable; urgency=medium
+
+  * Initial Debian packaging.
+
+ -- trooperthorn <trooperthorn@users.noreply.github.com>  Mon, 14 Dec 2026 12:00:00 +0000

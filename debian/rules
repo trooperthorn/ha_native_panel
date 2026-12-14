@@ -1,0 +1,28 @@
+#!/usr/bin/make -f
+
+# The test suite runs in CI with the pinned dev tools, not at package build.
+
+%:
+	dh $@ --with python3 --buildsystem=pybuild
+
+override_dh_auto_test:
+
+# Plain copies: the repository is checked out on Windows.
+execute_before_dh_installsystemd:
+	cp data/systemd/hapanel-shadow.service debian/hapanel.hapanel-shadow.service
+
+execute_before_dh_installsysusers:
+	cp data/sysusers.d/hapanel.conf debian/hapanel.sysusers
+
+# --no-start with --restart-after-upgrade: first install stays stopped, an
+# upgrade try-restarts a running unit.
+override_dh_installsystemd:
+	dh_installsystemd --name=hapanel-shadow --no-enable --no-start --restart-after-upgrade
+
+override_dh_auto_install:
+	dh_auto_install
+	mkdir -p debian/hapanel/usr/sbin
+	mv debian/hapanel/usr/bin/hapanel-set-token debian/hapanel/usr/sbin/hapanel-set-token
+
+execute_after_dh_clean:
+	rm -f debian/hapanel.hapanel-shadow.service debian/hapanel.sysusers
