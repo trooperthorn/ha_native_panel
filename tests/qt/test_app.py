@@ -1,0 +1,55 @@
+"""The Qt adapter shell: refusing network factory, Basic style, run() with the fake source."""
+
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+from hapanel.engine.config import Config
+from hapanel.engine.switches import Switches
+
+PROBE = Path(__file__).parent / "style_probe.py"
+SCENARIO = Path(__file__).parent.parent / "fixtures" / "scenarios" / "overview-synthetic"
+WAIT_MS = 10000
+
+
+def test_nam_factory_refuses_an_http_request() -> None:
+    from PySide6.QtCore import QEventLoop, QTimer, QUrl
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtNetwork import QNetworkReply, QNetworkRequest
+
+    from hapanel.ui.app import RefusingNamFactory
+
+    QGuiApplication.instance() or QGuiApplication([])
+    factory = RefusingNamFactory()
+    nam = factory.create(None)
+    reply = nam.get(QNetworkRequest(QUrl("http://127.0.0.1:9/x")))
+    loop = QEventLoop()
+    reply.finished.connect(loop.quit)
+    if not reply.isFinished():
+        QTimer.singleShot(WAIT_MS, loop.quit)
+        loop.exec()
+    assert reply.isFinished()
+    # The request never left: no socket was tried, so this is not a connection error.
+    assert reply.error() == QNetworkReply.NetworkError.ProtocolUnknownError
+
+
+def test_active_controls_style_is_basic() -> None:
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, str(PROBE)], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert "STYLE Basic" in result.stdout.splitlines(), result.stdout
+
+
+def test_run_starts_and_stops_the_runtime() -> None:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QGuiApplication
+
+    from hapanel.ui import app
+
+    gui = QGuiApplication.instance() or QGuiApplication([])
+    switches = Switches(True, True, True, True, None, SCENARIO)
+    QTimer.singleShot(0, gui.quit)
+    assert app.run(Config(), switches, None) == 0
+    assert [t for t in threading.enumerate() if t.name == "hapanel-runtime"] == []

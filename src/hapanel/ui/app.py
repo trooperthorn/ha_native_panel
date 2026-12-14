@@ -1,0 +1,72 @@
+"""The Qt adapter shell behind `hapanel panel` (GUI-DESIGN.md 1.3, 9.2, E26).
+
+Imported only by the `panel` command, because it imports PySide6. `run` sets
+QT_QUICK_CONTROLS_CONF (Style=Basic) before the QGuiApplication exists, refuses every QML
+network request, starts the PanelRuntime with a sink that emits `UiBridge.frame`, and runs the
+Qt event loop on the main thread. The runtime is stopped and joined on every way out.
+"""
+
+import os
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from PySide6.QtCore import QObject, QUrl
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
+from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory
+
+from hapanel.engine.config import Config
+from hapanel.engine.runtime import PanelRuntime
+from hapanel.engine.switches import Switches
+from hapanel.ui.bridge import BridgeSink, UiBridge
+
+UI_DIR = Path(__file__).resolve().parent
+MAIN_QML = UI_DIR / "qml" / "Main.qml"
+CONTROLS_CONF = UI_DIR / "qtquickcontrols2.conf"
+CONF_VAR = "QT_QUICK_CONTROLS_CONF"
+# A scheme no handler knows: the request fails at once with ProtocolUnknownError, off the wire.
+_REFUSED = QUrl("hapanel-refused:")
+
+
+def configure_environment() -> None:
+    """Point Qt Quick Controls at the packaged conf. Call before QGuiApplication exists."""
+    os.environ[CONF_VAR] = str(CONTROLS_CONF)
+
+
+class RefusingNam(QNetworkAccessManager):
+    """A network access manager that never sends a request."""
+
+    def createRequest(  # noqa: N802 (Qt's name)
+        self, op: QNetworkAccessManager.Operation, request: QNetworkRequest, outgoing: object = None
+    ) -> QNetworkReply:
+        return super().createRequest(op, QNetworkRequest(_REFUSED), None)
+
+
+class RefusingNamFactory(QQmlNetworkAccessManagerFactory):
+    def create(self, parent: QObject) -> QNetworkAccessManager:  # noqa: A003
+        return RefusingNam(parent)
+
+
+def run(
+    config: Config, switches: Switches, state_dir: Path | None, argv: Sequence[str] = ()
+) -> int:
+    """Run the panel until the event loop ends. Returns 0, or 1 when the QML did not load."""
+    configure_environment()
+    app = QGuiApplication.instance() or QGuiApplication([sys.argv[0], *argv])
+    bridge = UiBridge()
+    runtime = PanelRuntime(config, switches, state_dir, BridgeSink(bridge))
+    bridge.set_heartbeat(runtime.gui_heartbeat)
+    factory = RefusingNamFactory()
+    engine = QQmlApplicationEngine()
+    engine.setNetworkAccessManagerFactory(factory)
+    engine.load(QUrl.fromLocalFile(str(MAIN_QML)))
+    if not engine.rootObjects():
+        return 1
+    runtime.start()
+    try:
+        bridge.start_heartbeat()
+        return int(app.exec())
+    finally:
+        bridge.stop_heartbeat()
+        runtime.stop()

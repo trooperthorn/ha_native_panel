@@ -1,4 +1,4 @@
-"""The `hapanel` command line: `import`, `coverage`, `digest` and `shadow` (PLAN.md 5.5, 5.9, 4.10).
+"""The `hapanel` command line: `import`, `coverage`, `digest`, `shadow`, `panel` (PLAN.md 5.5).
 
 `import` and `coverage` work offline on files. `shadow` follows Home Assistant read-only (see
 hapanel.shadow). `import` loads a dashboard tree with the offline loader,
@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
-from hapanel.engine.config import ConfigError, load_config
+from hapanel.engine.config import Config, ConfigError, load_config
 from hapanel.engine.ha.digest import MAX_DIGEST_IDS, digest_of_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, states_from_get_states
@@ -43,7 +43,12 @@ from hapanel.engine.importer.coverage import (
 from hapanel.engine.importer.model import PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard, model_file_text
 from hapanel.engine.importer.yaml_loader import YamlLoadError, load_dashboard
+from hapanel.engine.runtime import PanelRuntimeError
+from hapanel.engine.switches import Switches
 from hapanel.shadow import ShadowError, cmd_shadow, resolve_state_dir
+
+PANEL_NO_QT = "hapanel panel: PySide6 is not installed; the panel needs python3-pyside6"
+_QT_ROOTS = frozenset({"PySide6", "shiboken6"})
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -281,6 +286,25 @@ def _cmd_digest(args: argparse.Namespace, out: TextIO) -> int:
     return EXIT_OK
 
 
+def _cmd_panel(args: argparse.Namespace, err: TextIO) -> int:
+    # Qt is imported here and nowhere else in this module, so the other commands never load it.
+    try:
+        from hapanel.ui import app
+    except ImportError as error:
+        if (error.name or "").split(".")[0] not in _QT_ROOTS:
+            raise
+        print(PANEL_NO_QT, file=err)
+        return EXIT_FAILED
+    if not logging.getLogger().handlers:
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    try:
+        config = Config() if args.config is None else load_config(args.config)
+        switches = Switches.from_env(os.environ)
+        return app.run(config, switches, args.state_dir)
+    except (ConfigError, PanelRuntimeError, NotImplementedError, ValueError) as error:
+        raise _CliError(str(error)) from None
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hapanel", description="hapanel offline tools")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -316,6 +340,12 @@ def _parser() -> argparse.ArgumentParser:
         help=f"bench only: log a SHA-256 prefix of up to {MAX_DIGEST_IDS} entities' "
         "id, state and last_changed after startup and on each change",
     )
+    panel = sub.add_parser("panel", help="show the panel (fake scenario only until M3.3)")
+    panel.add_argument("--config", type=Path, default=None, help="config.toml")
+    panel.add_argument(
+        "--state-dir", type=Path, default=None,
+        help="holds layer.json (default: a temporary directory removed at exit)",
+    )
     dig = sub.add_parser("digest", help="print the shadow digest prefix of an entity's state")
     dig.add_argument("entity_id")
     dig.add_argument("state")
@@ -331,6 +361,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
             state_dir = resolve_state_dir(args.state_dir, os.environ)
             return cmd_shadow(args.config, state_dir, args.once, args.digest)
+        if args.command == "panel":
+            return _cmd_panel(args, sys.stderr)
         if args.command == "digest":
             return _cmd_digest(args, sys.stdout)
         if args.command == "import":
