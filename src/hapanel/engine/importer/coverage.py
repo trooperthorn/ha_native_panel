@@ -326,9 +326,12 @@ def _encode_row(row: CoverageRow) -> dict[str, Any]:
 
 
 def build_report(
-    model: Dashboard, wrappers_expanded: int = 0, expanded_paths: Sequence[str] = ()
+    model: Dashboard, wrappers_expanded: int = 0, expanded_paths: Sequence[str] = (),
+    policy_inputs: str | None = None,
 ) -> dict[str, Any]:
-    """The report as a JSON-ready map: rows, totals, the three rules and the unknown key paths."""
+    """The report as a JSON-ready map: rows, totals, the three rules and the unknown key paths.
+
+    policy_inputs, when given, labels where the gate classes came from ("config" or "none")."""
     rows = coverage_rows(model)
     live = [r for r in rows if r.live and r.role != ROLE_POPUP_HEADER]
     by_class = {c.value: 0 for c in CardClass}
@@ -341,7 +344,7 @@ def build_report(
         r.type for r in live
         if r.type and r.type not in REGISTRY and not (r.role == ROLE_BADGE and r.type == "entity")
     })
-    return {
+    report: dict[str, Any] = {
         "version": REPORT_VERSION,
         "totals": {
             "rows": len(rows),
@@ -356,6 +359,9 @@ def build_report(
         "unknown_keys": list(model.side_table),
         "rows": [_encode_row(r) for r in rows],
     }
+    if policy_inputs is not None:
+        report["policy_inputs"] = policy_inputs
+    return report
 
 
 def report_text(report: Mapping[str, Any]) -> str:
@@ -364,10 +370,10 @@ def report_text(report: Mapping[str, Any]) -> str:
 
 def write_report(
     path: Path, model: Dashboard, wrappers_expanded: int = 0,
-    expanded_paths: Sequence[str] = (),
+    expanded_paths: Sequence[str] = (), policy_inputs: str | None = None,
 ) -> dict[str, Any]:
     """Write coverage.json atomically and return the report."""
-    report = build_report(model, wrappers_expanded, expanded_paths)
+    report = build_report(model, wrappers_expanded, expanded_paths, policy_inputs)
     text = report_text(report)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")

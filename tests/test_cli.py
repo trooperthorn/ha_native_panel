@@ -28,6 +28,10 @@ views:
             for_each:
               domain: light
           - type: custom:no-such-card
+          - type: custom:decluttering-card
+            template: tile
+            variables:
+              - entity: light.one
 """
 
 THEMES = """\
@@ -101,16 +105,62 @@ def test_import_with_registries_and_states_resolves_for_each(
     assert any(".cards[" in p for p in paths)
     refs = {e for r in report["rows"] for e in r["entity_refs"]}
     assert {"light.one", "light.two"} <= refs
-    assert report["rules"]["card_node_rule"]["wrappers_expanded"] >= 0
+    assert report["rules"]["card_node_rule"]["wrappers_expanded"] == 1
     assert load_model(model_path).status is LoadStatus.OK
     assert "model hash" in capsys.readouterr().out
+
+
+def _cover_rows(tree: Path, tmp_path: Path, *extra: str) -> dict[str, Any]:
+    (tree / "main.yaml").write_text(
+        "views:\n  - path: a\n    type: sections\n    sections:\n      - cards:\n"
+        "          - type: tile\n            entity: cover.garage\n"
+        "            tap_action:\n              action: toggle\n",
+        encoding="utf-8",
+    )
+    states = tmp_path / "states.json"
+    payload = states_payload()
+    payload[0].update(entity_id="cover.garage")
+    states.write_text(json.dumps(payload), encoding="utf-8")
+    assert run_import(tree, tmp_path, "--states", str(states), *extra) == 0
+    return json.loads((tmp_path / "coverage.json").read_text(encoding="ascii"))  # type: ignore[no-any-return]
+
+
+def _gates(report: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        gate for row in report["rows"] for action in row["actions"]
+        for gate in action["gate_classes"]
+    ]
+
+
+def test_import_config_sets_confirm_class(tree: Path, tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text('[actions]\nconfirm = ["cover.garage"]\n', encoding="utf-8")
+    report = _cover_rows(tree, tmp_path, "--config", str(config))
+    assert report["policy_inputs"] == "config"
+    gates = _gates(report)
+    assert gates
+    assert all(g["confirm"] for g in gates)
+
+
+def test_import_without_config_records_none(tree: Path, tmp_path: Path) -> None:
+    report = _cover_rows(tree, tmp_path)
+    assert report["policy_inputs"] == "none"
+    gates = _gates(report)
+    assert gates
+    assert not any(g["confirm"] for g in gates)
+
+
+def test_import_bad_config_exits_failed(tree: Path, tmp_path: Path) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text("[nope]\nx = 1\n", encoding="utf-8")
+    assert run_import(tree, tmp_path, "--config", str(config)) == EXIT_FAILED
 
 
 def test_import_without_states_matches_nothing(tree: Path, tmp_path: Path) -> None:
     assert run_import(tree, tmp_path) == 0
     report = json.loads((tmp_path / "coverage.json").read_text(encoding="ascii"))
     refs = {e for r in report["rows"] for e in r["entity_refs"]}
-    assert not refs
+    assert refs == {"light.one"}
 
 
 def test_secret_fixture_exits_non_zero_without_echo(

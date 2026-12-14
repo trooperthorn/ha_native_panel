@@ -25,6 +25,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
+from hapanel.engine.config import ConfigError, load_config
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, states_from_get_states
 from hapanel.engine.importer.coverage import (
@@ -102,14 +103,22 @@ def _cmd_import(args: argparse.Namespace, out: TextIO) -> int:
         raise _CliError(f"dashboard cannot be read ({type(error).__name__})") from None
     registries = _load_registries(args.registries)
     states = _load_states(args.states)
-    result = import_dashboard(raw, registries, states, PolicyInputs(_NoActions()))
+    if args.config is None:
+        policy = PolicyInputs(_NoActions())
+    else:
+        try:
+            policy = PolicyInputs(load_config(args.config))
+        except ConfigError as error:
+            raise _CliError(str(error)) from None
+    result = import_dashboard(raw, registries, states, policy)
     for issue in result.errors:
         print(f"import issue: {issue.code} {issue.path}".rstrip(), file=out)
     if result.model is None:
         raise _CliError("import failed")
     try:
         report = write_report(
-            args.report, result.model, result.wrappers_expanded, result.expanded_paths
+            args.report, result.model, result.wrappers_expanded, result.expanded_paths,
+            "none" if args.config is None else "config",
         )
     except OSError as error:
         raise _CliError(_write_failure(args.report, error)) from None
@@ -251,6 +260,7 @@ def _parser() -> argparse.ArgumentParser:
     imp.add_argument("--registries", type=Path, help="JSON object of config/*_registry/list")
     imp.add_argument("--states", type=Path, help="get_states JSON")
     imp.add_argument("--report", type=Path, default=Path("coverage.json"), help="coverage.json")
+    imp.add_argument("--config", type=Path, help="config.toml; its confirm and pin lists set gates")
     imp.add_argument("--model", type=Path, help="also write model.json here")
     cov = sub.add_parser("coverage", help="print a report and check the ratchet and fingerprint")
     cov.add_argument("--report", type=Path, required=True, help="coverage.json")
