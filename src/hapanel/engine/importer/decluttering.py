@@ -30,13 +30,17 @@ Anything nested too deeply for the recursion limit (a variable, an expansion, a 
 `decluttering_templates`, or plain view content) is an ExpansionError record at the nearest map
 that holds it, not an abort. Such a node cannot be copied, so the output holds the input object
 itself there, not a copy; a caller that mutates the output must not mutate those nodes.
+
+`expand_card(dashboard, card, path, chain)` expands the decluttering cards inside one card against
+the whole dashboard (nested templates are found there), with `chain` naming the templates the card
+is already in; the model uses it for each card a `for_each` produces.
 """
 
 import copy
 import datetime
 import json
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -49,6 +53,32 @@ _TOO_DEEP = "template is nested too deeply"
 # JavaScript's \s, which differs from Python's (no \x1c-\x1f or \x85, but U+FEFF).
 _WS = r"[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
 _TOKEN = re.compile(rf"\[\[{_WS}*([a-zA-Z0-9_.]+){_WS}*(?:\|([^\[\]]*))?{_WS}*\]\]")
+
+
+# Expansion reasons are fixed texts, some with a template name inside; the code is the first
+# matching fragment's code, so no name or value from the config reaches an error.
+_CODES: tuple[tuple[str, str], ...] = (
+    ("nested too deeply", "too_deep"),
+    ("repeat is not supported", "repeat_unsupported"),
+    ("no template name", "template_name_missing"),
+    ("was not found", "template_not_found"),
+    ("references itself", "template_cycle"),
+    ("variables must be", "variables_invalid"),
+    ("each variable must be", "variables_invalid"),
+    ("no card, row or element content", "template_empty"),
+    ("not valid JSON", "expansion_invalid"),
+    ("is not JSON", "expansion_invalid"),
+    ("for_each", "for_each_invalid"),
+)
+CODE_OTHER = "expansion_failed"
+
+
+def reason_code(reason: str) -> str:
+    """The fixed code of an expansion reason; no name or value from the config reaches it."""
+    for fragment, code in _CODES:
+        if fragment in reason:
+            return code
+    return CODE_OTHER
 
 
 class ExpansionError(Exception):
@@ -72,6 +102,8 @@ class ExpansionError(Exception):
 class ExpansionResult:
     config: Any
     errors: list[ExpansionError] = field(default_factory=list)
+    expanded: int = 0  # decluttering cards replaced by their template (nested ones included)
+    expanded_paths: list[str] = field(default_factory=list)  # their paths, one per card
 
 
 # --- JavaScript value semantics -------------------------------------------------------------
@@ -114,10 +146,14 @@ def _js_number(value: float) -> str:
     return f"{sign}{body}e{mark}{abs(e)}"
 
 
-def _number_text(value: int | float) -> str:
+def number_text(value: int | float) -> str:
     if isinstance(value, int) and abs(value) <= 2**53:
         return str(value)
-    return _js_number(float(value))
+    try:
+        number = float(value)
+    except OverflowError:  # an int too large for a double is Infinity in JavaScript
+        return "Infinity" if value > 0 else "-Infinity"
+    return _js_number(number)
 
 
 def _js_string(value: Any) -> str:
@@ -127,7 +163,7 @@ def _js_string(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int | float):
-        return _number_text(value)
+        return number_text(value)
     if isinstance(value, str):
         return value
     if isinstance(value, datetime.date):
@@ -157,7 +193,7 @@ def _stringify(value: Any) -> str:
     if isinstance(value, int | float):
         if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
             return "null"
-        return _number_text(value)
+        return number_text(value)
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, list | tuple):
@@ -377,6 +413,8 @@ class _Expander:
     def __init__(self, dashboard: Mapping[str, Any]) -> None:
         self.dashboard = dashboard
         self.errors: list[ExpansionError] = []
+        self.expanded = 0
+        self.expanded_paths: list[str] = []
 
     def too_deep(self, node: Any, path: str, template: str | None) -> Any:
         """Record a node too deeply nested to walk or copy; it stays in the output as is."""
@@ -432,6 +470,8 @@ class _Expander:
         except ExpansionError as exc:
             self.errors.append(exc.at(path, shown))
             return _unchanged(card)
+        self.expanded += 1
+        self.expanded_paths.append(path)
         try:
             return self.walk(expanded, path, [*chain, name])
         except RecursionError:
@@ -468,7 +508,28 @@ def expand_dashboard(config: Mapping[str, Any]) -> ExpansionResult:
                 out[key] = expander.walk(value, str(key), [])
             except RecursionError:
                 out[key] = expander.too_deep(value, str(key), None)
-    return ExpansionResult(out, expander.errors)
+    return ExpansionResult(
+        out, expander.errors, expander.expanded, expander.expanded_paths
+    )
+
+
+def expand_card(
+    dashboard: Mapping[str, Any], card: Any, path: str, chain: Sequence[str] = ()
+) -> ExpansionResult:
+    """Expand the decluttering cards inside one card against the full `dashboard`.
+
+    `chain` holds the names of the templates this card already sits in, so a nested template
+    that names one of them is a cycle. Templates are looked up in `dashboard`, never in `card`.
+    Failed cards stay in place and are recorded with their path under `path`.
+    """
+    expander = _Expander(dashboard)
+    try:
+        out = expander.walk(card, path, list(chain))
+    except RecursionError:
+        out = expander.too_deep(card, path, None)
+    return ExpansionResult(
+        out, expander.errors, expander.expanded, expander.expanded_paths
+    )
 
 
 def _copy_or_record(expander: _Expander, value: Any, path: str, template: str | None) -> Any:

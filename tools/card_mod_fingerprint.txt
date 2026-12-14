@@ -1,0 +1,2 @@
+# SHA-256 of the card-mod rule (PLAN.md 5.5). Set from Sean's run on the real theme; UNSET fails the check.
+UNSET

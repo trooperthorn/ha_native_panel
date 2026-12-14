@@ -1,0 +1,446 @@
+"""Startup steps 5 to 8: wait for RUNNING, fetch, import and hand off to the sessions (PLAN.md 4.2).
+
+`StartupSequence.on_connected` is the supervisor's `on_connected` coroutine and `on_state` its
+state callback. After the handshake (`supported_features` is id 1, `auth/current_user` id 2) it:
+
+1. subscribes to `core_config_updated`, then sends `get_config` and logs `time_zone`,
+   `unit_system` and `version` only, never a url or the location (core_config.py:684-720);
+2. if `state` is not "RUNNING" (core.py:431-439, 589-627), imports, saves and publishes nothing and
+   waits for a `core_config_updated` event (events.py:34, core.py:626), then reads `get_config`
+   again, until it reads RUNNING;
+3. only then sends the five `config/*_registry/list` commands and `get_states`, builds
+   `Registries`, and sends `lovelace/config` with no `url_path` and `force` false
+   (lovelace/websocket.py:47-53, 130-146), then runs `import_dashboard`;
+4. on success saves `model.json` and publishes the model to the injected `ModelSink`, each only
+   when the model hash changed. A CommandError from `lovelace/config` is an import failure: the
+   last good model stays, only the error code is logged (never `str(exc)` or `.message`, which can
+   carry YAML text), and the session stays up. The retry timer is not here;
+5. hands off: `subscription_ids` to `EntitySession.set_entity_ids`, `collect_templates` to
+   `TemplateSession.set_specs`, then both sessions' `on_connected` run together until the socket
+   closes. With no model (first boot, no `model.json`, a failed `lovelace/config`) the hand-off
+   uses `subscription_ids(None, config)` and an empty template set.
+
+6. change events (step 9): `lovelace_updated` and the five `*_registry_updated` events are
+   subscribed, one subscription per type because a non-admin user cannot use MATCH_ALL
+   (commands.py:194-212), before `get_config`. Events that arrive before the first import finishes
+   wait in a coalescer. A watcher task, started with the hand-off, waits `debounce` seconds on the
+   injected sleep, then runs at most one re-import per burst: it waits for RUNNING, re-fetches only
+   the registries named by the events, re-fetches `lovelace/config` with force false when
+   `lovelace_updated` carried `url_path` None or "lovelace" (other dashboards are ignored), then
+   imports, saves, publishes when the hash changed, and calls `EntitySession.set_entity_ids` and
+   `TemplateSession.set_specs` when their sets changed. While `lovelace/config` fails, the watcher
+   also re-fetches it every `retry_interval` (60 s) on the injected sleep, because a first good
+   load after HA started with broken YAML fires no `lovelace_updated` (dashboard.py:252); while
+   the dashboard is failing every re-import also re-fetches `lovelace/config`, so registry events
+   cannot starve that retry. A re-import sends `get_states` again before importing, so `for_each`
+   and auto-entities see new entities.
+
+A CommandError from `get_config`, a registry list or `get_states`, or a `get_states` result that
+is not a list, ends the session and the supervisor reconnects. Home Assistant text that is logged
+(`time_zone`, `unit_system`, `version`, `state`) is escaped by `logtext.escape_log_text`.
+`frontend/get_translations`, `frontend/get_themes` and `themes_updated` are deferred to M3:
+nothing in M1 consumes them.
+
+`on_state` fans out to `EntitySession.on_state` and an injected state logger; without it
+`EntitySession.is_stale` never turns false. `startup_complete` is set once the first import has
+run and both sessions have been handed their sets and started; it stays set across reconnects.
+"""
+
+import asyncio
+import logging
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
+from typing import Any, Protocol
+
+from hapanel.engine.config import Config
+from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection
+from hapanel.engine.ha.logtext import escape_log_text
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.session import EntitySession
+from hapanel.engine.ha.store import states_from_get_states
+from hapanel.engine.ha.subscriptions import subscription_ids
+from hapanel.engine.ha.supervisor import ConnState
+from hapanel.engine.ha.templates import TemplateSession, collect_templates
+from hapanel.engine.importer.model import Dashboard, PolicyInputs
+from hapanel.engine.importer.pipeline import (
+    DEFAULT_MODEL_PATH,
+    LoadStatus,
+    import_dashboard,
+    load_model,
+    model_hash,
+    save_model,
+)
+
+log = logging.getLogger(__name__)
+
+RUNNING = "RUNNING"
+_CODE = re.compile(r"[a-z_]{1,32}")
+_REGISTRY_COMMANDS = (
+    ("entities", "config/entity_registry/list"),
+    ("devices", "config/device_registry/list"),
+    ("areas", "config/area_registry/list"),
+    ("floors", "config/floor_registry/list"),
+    ("labels", "config/label_registry/list"),
+)
+
+_REGISTRY_EVENTS = (
+    ("entities", "entity_registry_updated"),
+    ("devices", "device_registry_updated"),
+    ("areas", "area_registry_updated"),
+    ("floors", "floor_registry_updated"),
+    ("labels", "label_registry_updated"),
+)
+_COMMAND_FOR = dict(_REGISTRY_COMMANDS)
+_LOVELACE = "lovelace"
+DEBOUNCE_SECONDS = 1.0
+RETRY_SECONDS = 60.0
+
+
+class StartupError(Exception):
+    """Home Assistant answered a startup command with something that is not the documented shape."""
+
+
+class ModelSink(Protocol):
+    """Receives each model whose hash differs from the last one published."""
+
+    def on_model(self, model: Dashboard, model_hash: str) -> None: ...
+
+
+def _safe_text(value: Any) -> str:
+    return escape_log_text(str(value), 64) if isinstance(value, str | int | float) else "?"
+
+
+def _unit_system(value: Any) -> str:
+    if not isinstance(value, Mapping):
+        return "?"
+    return ",".join(f"{_safe_text(k)}={_safe_text(v)}" for k, v in sorted(value.items())[:16])
+
+
+def _error_code(exc: CommandError) -> str:
+    return exc.code if _CODE.fullmatch(exc.code) else "unknown"
+
+
+class StartupSequence:
+    """Runs steps 5 to 8 on every connection and then holds the two sessions on the socket."""
+
+    def __init__(
+        self,
+        config: Config,
+        entities: EntitySession,
+        templates: TemplateSession,
+        sink: ModelSink,
+        *,
+        model_path: Path = DEFAULT_MODEL_PATH,
+        state_logger: Callable[[ConnState], None] | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        debounce: float = DEBOUNCE_SECONDS,
+        retry_interval: float = RETRY_SECONDS,
+    ) -> None:
+        self._config = config
+        self._entities = entities
+        self._templates = templates
+        self._sink = sink
+        self._model_path = model_path
+        self._state_logger = state_logger
+        self._policy = PolicyInputs(config)
+        self._last_good: Dashboard | None = None
+        self._last_hash: str | None = None
+        self._saved_hash: str | None = None
+        self._model_unreadable = False
+        self._published_hash: str | None = None
+        self._loaded = False
+        self._sleep = sleep
+        self._debounce = debounce
+        self._retry_interval = retry_interval
+        self._pending: set[str] = set()
+        self._wake = asyncio.Event()
+        self._payloads: dict[str, Any] = {}
+        self._registries: Registries | None = None
+        self._states: Mapping[str, Any] = {}
+        self._raw: Any = None
+        self._dashboard_failed = False
+        self._ids: frozenset[str] = frozenset()
+        self._spec_keys: frozenset[str] = frozenset()
+        self.startup_complete = asyncio.Event()
+
+    @property
+    def registries(self) -> Registries | None:
+        """The registries of the latest fetch; None before the first one."""
+        return self._registries
+
+    @property
+    def model_unreadable(self) -> bool:
+        """True while `model.json` was unreadable at load and no save has replaced it.
+
+        The layer resolver takes it as `persisted_unreadable` (D33).
+        """
+        return self._model_unreadable
+
+    def on_state(self, state: ConnState) -> None:
+        """Supervisor state callback: feed the entity session, then the injected logger."""
+        self._entities.on_state(state)
+        if self._state_logger is not None:
+            self._state_logger(state)
+
+    async def on_connected(self, conn: HAConnection) -> None:
+        """Supervisor on_connected: fetch, import, hand off, then hold until the socket closes."""
+        self._load_last_good()
+        self._pending = set()
+        self._wake = asyncio.Event()
+        self._raw = None
+        self._dashboard_failed = False
+        changed = asyncio.Event()
+
+        def on_config_updated(_event: Any) -> None:
+            changed.set()
+
+        await conn.subscribe(
+            "subscribe_events", on_config_updated, event_type="core_config_updated"
+        )
+        await conn.subscribe(
+            "subscribe_events", self._on_lovelace_event, event_type="lovelace_updated"
+        )
+        for name, event_type in _REGISTRY_EVENTS:
+            await conn.subscribe(
+                "subscribe_events", self._registry_handler(name), event_type=event_type
+            )
+        if not await self._wait_running(conn, changed):
+            return
+        self._registries, self._states = await self._fetch(conn)
+        self._raw = await self._fetch_dashboard(conn)
+        self._dashboard_failed = self._raw is None
+        if self._raw is not None:
+            self._import(self._raw, self._registries, self._states)
+        model = self._last_good
+        if model is not None and self._published_hash != self._last_hash:
+            self._publish(model)
+        await self._hand_off(conn, model, changed)
+
+    def _note(self, key: str) -> None:
+        self._pending.add(key)
+        self._wake.set()
+
+    def _registry_handler(self, name: str) -> Callable[[Any], None]:
+        return lambda _event: self._note(name)
+
+    def _on_lovelace_event(self, event: Any) -> None:
+        data = event.get("data") if isinstance(event, Mapping) else None
+        if not isinstance(data, Mapping):
+            return
+        if data.get("url_path") in (None, _LOVELACE):
+            self._note(_LOVELACE)
+
+    def _load_last_good(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        loaded = load_model(self._model_path)
+        self._model_unreadable = loaded.status is LoadStatus.UNREADABLE
+        if loaded.status is LoadStatus.OK and loaded.model is not None:
+            self._last_good = loaded.model
+            self._last_hash = model_hash(loaded.model)
+            self._saved_hash = self._last_hash
+
+    async def _wait_running(self, conn: HAConnection, changed: asyncio.Event) -> bool:
+        """Read get_config until it says RUNNING; False if the socket closed first."""
+        while True:
+            changed.clear()
+            result = await conn.send_command("get_config")
+            if not isinstance(result, Mapping):
+                raise StartupError("get_config result is not a map")
+            log.info(
+                "get_config: time_zone=%s unit_system=%s version=%s",
+                _safe_text(result.get("time_zone")),
+                _unit_system(result.get("unit_system")),
+                _safe_text(result.get("version")),
+            )
+            if result.get("state") == RUNNING:
+                return True
+            log.info("home assistant is not running (%s); waiting", _safe_text(result.get("state")))
+            closed = asyncio.ensure_future(conn.wait_closed())
+            event = asyncio.ensure_future(changed.wait())
+            try:
+                await asyncio.wait({closed, event}, return_when=asyncio.FIRST_COMPLETED)
+                if closed.done():
+                    return False
+            finally:
+                for task in (closed, event):
+                    task.cancel()
+                await asyncio.gather(closed, event, return_exceptions=True)
+
+    async def _fetch(self, conn: HAConnection) -> tuple[Registries, Mapping[str, Any]]:
+        for name, command in _REGISTRY_COMMANDS:
+            self._payloads[name] = await conn.send_command(command)
+        states = await self._fetch_states(conn)
+        return Registries.from_payloads(**self._payloads), states
+
+    @staticmethod
+    async def _fetch_states(conn: HAConnection) -> Mapping[str, Any]:
+        raw_states = await conn.send_command("get_states")
+        if not isinstance(raw_states, list):
+            raise StartupError("get_states result is not a list")
+        return states_from_get_states(raw_states)
+
+    @staticmethod
+    async def _fetch_dashboard(conn: HAConnection) -> Any:
+        """The raw dashboard config, or None when lovelace/config answered an error."""
+        try:
+            return await conn.send_command("lovelace/config", force=False)
+        except CommandError as exc:
+            log.warning("lovelace/config failed (%s); keeping last good model", _error_code(exc))
+            return None
+
+    def _import(self, raw: Any, registries: Registries, states: Mapping[str, Any]) -> None:
+        result = import_dashboard(raw, registries, states, self._policy)
+        for issue in result.errors:
+            log.warning("import issue: %s %s", issue.code, issue.path)
+        model = result.model
+        if model is None:
+            log.warning("import failed; keeping the last good model")
+            return
+        self._last_hash = result.model_hash
+        self._last_good = model
+        if result.model_hash != self._saved_hash:
+            self._save(model, result.model_hash)
+
+    def _save(self, model: Dashboard, model_hash: str) -> None:
+        """Write model.json; only a successful write moves the saved hash and clears the flag."""
+        if self._model_unreadable:
+            log.warning("replacing the unreadable model.json with the imported model")
+        try:
+            save_model(model, self._model_path)
+        except OSError as exc:
+            log.error("model.json not saved: %s", type(exc).__name__)
+        else:
+            self._saved_hash = model_hash
+            self._model_unreadable = False
+
+    def _save_pending(self) -> bool:
+        return self._last_good is not None and self._last_hash != self._saved_hash
+
+    def _publish(self, model: Dashboard) -> None:
+        self._published_hash = self._last_hash
+        try:
+            self._sink.on_model(model, self._last_hash or "")
+        except Exception as exc:
+            log.error("model sink raised %s", type(exc).__name__)
+
+    async def _hand_off(
+        self, conn: HAConnection, model: Dashboard | None, changed: asyncio.Event
+    ) -> None:
+        ids = subscription_ids(model, self._config).ids
+        specs = collect_templates(model, conn.user_name)
+        self._ids = frozenset(ids)
+        self._spec_keys = frozenset(spec.key for spec in specs)
+        await self._entities.set_entity_ids(ids)
+        await self._templates.set_specs(specs)
+        tasks = [
+            asyncio.ensure_future(self._entities.on_connected(conn)),
+            asyncio.ensure_future(self._templates.on_connected(conn)),
+            asyncio.ensure_future(self._watch(conn, changed)),
+        ]
+        self.startup_complete.set()
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+            for task in tasks:
+                if task.done():
+                    task.result()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _watch(self, conn: HAConnection, changed: asyncio.Event) -> None:
+        """Run the change loop until the socket closes; its other errors propagate."""
+        work = asyncio.ensure_future(self._watch_loop(conn, changed))
+        closed = asyncio.ensure_future(conn.wait_closed())
+        try:
+            await asyncio.wait({work, closed}, return_when=asyncio.FIRST_COMPLETED)
+            if work.done():
+                work.result()
+        finally:
+            for task in (work, closed):
+                task.cancel()
+            await asyncio.gather(work, closed, return_exceptions=True)
+
+    async def _watch_loop(self, conn: HAConnection, changed: asyncio.Event) -> None:
+        """Coalesce change events into one re-import per burst; retry a failed dashboard."""
+        try:
+            while True:
+                if self._pending or await self._idle():
+                    await self._sleep(self._debounce)
+                taken, self._pending = self._pending, set()
+                if self._dashboard_failed:
+                    taken.add(_LOVELACE)
+                await self._reimport(conn, changed, taken)
+        except ConnectionClosed:
+            return
+
+    async def _idle(self) -> bool:
+        """Wait for an event (True) or the dashboard retry timer (False).
+
+        The timer runs while the dashboard is failing or a model.json save is pending. A timer
+        tick retries a pending save in place (D36: a stuck unreadable flag keeps the panel
+        LOCKED), and returns only if the dashboard is failing.
+        """
+        while True:
+            self._wake.clear()
+            if self._pending:
+                return True
+            dashboard_failed = self._dashboard_failed
+            if not dashboard_failed and not self._save_pending():
+                await self._wake.wait()
+                return True
+            timer = asyncio.ensure_future(self._sleep(self._retry_interval))
+            event = asyncio.ensure_future(self._wake.wait())
+            try:
+                await asyncio.wait({timer, event}, return_when=asyncio.FIRST_COMPLETED)
+                if event.done():
+                    return True
+                if self._last_good is not None and self._save_pending():
+                    self._save(self._last_good, self._last_hash or "")
+                if dashboard_failed:
+                    self._pending.add(_LOVELACE)
+                    return False
+            finally:
+                for task in (timer, event):
+                    task.cancel()
+                await asyncio.gather(timer, event, return_exceptions=True)
+
+    async def _reimport(
+        self, conn: HAConnection, changed: asyncio.Event, taken: set[str]
+    ) -> None:
+        if not await self._wait_running(conn, changed):
+            return
+        dirty = False
+        for name, _event_type in _REGISTRY_EVENTS:
+            if name in taken:
+                self._payloads[name] = await conn.send_command(_COMMAND_FOR[name])
+                dirty = True
+        if dirty:
+            self._registries = Registries.from_payloads(**self._payloads)
+        if _LOVELACE in taken:
+            raw = await self._fetch_dashboard(conn)
+            self._dashboard_failed = raw is None
+            if raw is not None:
+                self._raw = raw
+                dirty = True
+        if not dirty or self._raw is None or self._registries is None:
+            return
+        self._states = await self._fetch_states(conn)
+        self._import(self._raw, self._registries, self._states)
+        model = self._last_good
+        if model is None:
+            return
+        if self._published_hash != self._last_hash:
+            self._publish(model)
+        ids = subscription_ids(model, self._config).ids
+        if frozenset(ids) != self._ids:
+            self._ids = frozenset(ids)
+            await self._entities.set_entity_ids(ids)
+        specs = collect_templates(model, conn.user_name)
+        keys = frozenset(spec.key for spec in specs)
+        if keys != self._spec_keys:
+            self._spec_keys = keys
+            await self._templates.set_specs(specs)

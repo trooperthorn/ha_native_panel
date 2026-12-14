@@ -24,6 +24,9 @@ dependencies = [
     "PyYAML==6.0.2",  # python3-yaml 6.0.2-1+b2 (ships on the Pi, PLAN.md D31)
 ]
 
+[project.scripts]
+hapanel = "hapanel.cli:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest==9.2.0",

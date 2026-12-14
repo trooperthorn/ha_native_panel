@@ -39,7 +39,18 @@ def test_entities_valid() -> None:
         }
     ]
     assert parse_entities(payload) == [
-        EntityEntry("light.kitchen", "kitchen", "dev1", ("wall",), "Counter", "Light")
+        EntityEntry("light.kitchen", "kitchen", "dev1", ("wall",), "Counter", "Light", "hue")
+    ]
+
+
+def test_entity_platform_parsed_and_absent_is_none() -> None:
+    [with_platform, without] = parse_entities(
+        [{"entity_id": "sensor.a", "platform": "browser_mod"}, {"entity_id": "sensor.b"}]
+    )
+    assert with_platform.platform == "browser_mod"
+    assert without.platform is None
+    assert parse_entities([{"entity_id": "sensor.c", "platform": 5}]) == [
+        EntityEntry("sensor.c", platform="<malformed>")
     ]
 
 
@@ -58,10 +69,21 @@ def test_entities_malformed_skipped_and_logged_by_id(caplog: pytest.LogCaptureFi
     ]
     with caplog.at_level(logging.WARNING):
         result = parse_entities(payload)
-    assert [e.entity_id for e in result] == ["sensor.ok"]
+    assert [e.entity_id for e in result] == ["sensor.bad", "sensor.bad2", "sensor.ok"]
     assert SECRET not in caplog.text
     assert "sensor.bad" in caplog.text
     assert "sensor.bad2" in caplog.text
+
+
+def test_malformed_entry_keeps_entity_id_and_platform() -> None:
+    result = parse_entities([
+        {"entity_id": "media_player.a", "platform": "browser_mod", "labels": 5},
+        {"entity_id": "media_player.b", "platform": 7, "area_id": 3},
+    ])
+    assert result == [
+        EntityEntry("media_player.a", platform="browser_mod"),
+        EntityEntry("media_player.b", platform="<malformed>"),
+    ]
 
 
 def test_not_a_list_gives_nothing() -> None:
@@ -122,14 +144,14 @@ def test_every_parser_logs_a_malformed_entry_by_id_only(
     parse: Callable[[Any], list[Any]], id_key: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.WARNING, logger="hapanel.engine.ha.registries"):
-        assert parse([{id_key: "x1", "name": ["SECRET"]}]) == []
+        parse([{id_key: "x1", "name": ["SECRET"]}])
     assert "x1" in caplog.text
     assert "SECRET" not in caplog.text
 
 
 def test_logged_id_cannot_forge_a_log_line(caplog: pytest.LogCaptureFixture) -> None:
     with caplog.at_level(logging.WARNING, logger="hapanel.engine.ha.registries"):
-        assert parse_entities([{"entity_id": "a\nFAKE LINE\x1b[31m", "name": 5}]) == []
+        parse_entities([{"entity_id": "a\nFAKE LINE\x1b[31m", "name": 5}])
     (record,) = caplog.records
     message = record.getMessage()
     assert "\n" not in message and "\x1b" not in message

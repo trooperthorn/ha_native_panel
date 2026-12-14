@@ -1,0 +1,489 @@
+"""The startup sequence against the shared fake Home Assistant on 127.0.0.1.
+
+No test waits on the wall clock: waits yield to the loop until a condition holds, and the timeout
+only guards against a hang.
+"""
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import pytest
+
+from fakeha import TIMEOUT, TOKEN, FakeHA
+from hapanel.engine.config import Config
+from hapanel.engine.ha import startup
+from hapanel.engine.ha.auth import AuthLatch
+from hapanel.engine.ha.conn import CommandError, HAConnection
+from hapanel.engine.ha.session import EntitySession
+from hapanel.engine.ha.startup import StartupSequence
+from hapanel.engine.ha.store import Change, EntityStore
+from hapanel.engine.ha.subscriptions import CONTROL_IDS
+from hapanel.engine.ha.supervisor import ConnState
+from hapanel.engine.ha.templates import TemplateSession
+from hapanel.engine.importer.model import Dashboard
+from hapanel.engine.importer.pipeline import LoadStatus, load_model, model_hash
+
+NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+CAMERA = "camera.foyer_overhead_sd"
+URL_SENTINEL = "http://internal-sentinel.example/ha"
+YAML_SENTINEL = "YAML-TEXT-must-not-be-logged"
+TEMPLATE = "{{ 'hello' }}"
+DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [
+            {"type": "tile", "entity": "light.kitchen"},
+            {"type": "markdown", "content": TEMPLATE},
+        ]}],
+    }]
+}
+CONFIG_RESULT = {
+    "state": "RUNNING", "time_zone": "America/Chicago", "version": "2026.12.0",
+    "unit_system": {"length": "mi", "temperature": "degF"},
+    "internal_url": URL_SENTINEL, "external_url": URL_SENTINEL,
+    "latitude": 12.3456, "longitude": 65.4321,
+}
+
+
+class Sink:
+    def __init__(self) -> None:
+        self.models: list[tuple[Dashboard, str]] = []
+
+    def on_model(self, model: Dashboard, model_hash: str) -> None:
+        self.models.append((model, model_hash))
+
+
+class Changes:
+    def on_changes(self, changes: list[Change]) -> None:
+        pass
+
+
+@pytest.fixture
+async def fake() -> AsyncIterator[FakeHA]:
+    ha = FakeHA()
+    await ha.start()
+    ha.results["get_config"] = lambda _d: dict(CONFIG_RESULT)
+    ha.results["lovelace/config"] = lambda _d: DASHBOARD
+    ha.results["get_states"] = lambda _d: [
+        {"entity_id": "light.kitchen", "state": "on", "attributes": {},
+         "last_changed": "2026-12-14T12:00:00+00:00",
+         "last_updated": "2026-12-14T12:00:00+00:00", "context": {"id": "c"}},
+    ]
+    yield ha
+    await ha.stop()
+
+
+class Rig:
+    def __init__(self, fake: FakeHA, tmp_path: Path, config: Config) -> None:
+        self.fake = fake
+        self.tmp_path = tmp_path
+        self.model_path = tmp_path / "model.json"
+        self.sink = Sink()
+        self.states: list[ConnState] = []
+        self.store = EntityStore()
+        self.entities = EntitySession(self.store, Changes())
+        self.templates = TemplateSession()
+        self.seq = StartupSequence(
+            config, self.entities, self.templates, self.sink,
+            model_path=self.model_path, state_logger=self.states.append,
+        )
+        self.conns: list[HAConnection] = []
+        self.tasks: list[asyncio.Task[None]] = []
+
+    async def start(self) -> tuple[HAConnection, asyncio.Task[None]]:
+        self.fake.connected.clear()
+        conn = HAConnection(
+            self.fake.url, TOKEN, AuthLatch(self.tmp_path / "latch.json"),
+            aiohttp.ClientSession, lambda: NOW,
+        )
+        await conn.connect()
+        self.conns.append(conn)
+        self.seq.on_state(ConnState.CONNECTED)
+        task = asyncio.create_task(self.seq.on_connected(conn))
+        self.tasks.append(task)
+        return conn, task
+
+    async def close(self) -> None:
+        for conn in self.conns:
+            await conn.close()
+        for task in self.tasks:
+            await asyncio.gather(task, return_exceptions=True)
+        await self.entities.close()
+
+
+@pytest.fixture
+async def make_rig(fake: FakeHA, tmp_path: Path) -> AsyncIterator[Callable[..., Rig]]:
+    rigs: list[Rig] = []
+
+    def make(config: Config | None = None) -> Rig:
+        rig = Rig(fake, tmp_path, config or Config(camera_allowlist=(CAMERA,)))
+        rigs.append(rig)
+        return rig
+
+    yield make
+    for rig in rigs:
+        await rig.close()
+
+
+async def until(condition: Callable[[], bool]) -> None:
+    async with asyncio.timeout(TIMEOUT):
+        while not condition():
+            await asyncio.sleep(0)
+
+
+def types(fake: FakeHA) -> list[str]:
+    return [c["type"] for c in fake.commands]
+
+
+FETCH_TYPES = [
+    "supported_features", "auth/current_user", *["subscribe_events"] * 7, "get_config",
+    "config/entity_registry/list", "config/device_registry/list",
+    "config/area_registry/list", "config/floor_registry/list", "config/label_registry/list",
+    "get_states", "lovelace/config", "subscribe_entities", "render_template",
+]
+
+
+async def test_message_order_ids_and_handoff_payloads(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert types(fake) == FETCH_TYPES
+    assert [c["id"] for c in fake.commands] == list(range(1, len(FETCH_TYPES) + 1))
+    by_type = {c["type"]: c for c in fake.commands}
+    assert [c["event_type"] for c in fake.of_type("subscribe_events")] == [
+        "core_config_updated", "lovelace_updated", "entity_registry_updated",
+        "device_registry_updated", "area_registry_updated", "floor_registry_updated",
+        "label_registry_updated",
+    ]
+    assert by_type["lovelace/config"]["force"] is False
+    assert "url_path" not in by_type["lovelace/config"]
+    ids = by_type["subscribe_entities"]["entity_ids"]
+    assert set(ids) == {*CONTROL_IDS, CAMERA, "light.kitchen"}
+    assert by_type["render_template"]["template"] == TEMPLATE
+    assert by_type["render_template"]["variables"]["user"] == "Panel User"
+    assert rig.seq.startup_complete.is_set()
+    assert rig.states == [ConnState.CONNECTED]
+
+
+async def test_config_is_logged_without_any_url_or_location(
+    fake: FakeHA, make_rig: Callable[..., Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    for wanted in ("America/Chicago", "2026.12.0", "length=mi", "temperature=degF"):
+        assert wanted in text
+    for secret in (URL_SENTINEL, "internal-sentinel", "12.3456", "65.4321"):
+        assert secret not in text
+
+
+async def test_starting_then_event_then_running_imports_exactly_once(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    states = ["STARTING", "RUNNING"]
+    fake.results["get_config"] = lambda _d: {**CONFIG_RESULT, "state": states.pop(0)}
+    rig = make_rig()
+    conn, _ = await rig.start()
+    await fake.wait_command(lambda: len(fake.of_type("get_config")) == 1)
+    await conn.ping()  # the server has handled everything sent before the ping
+    registry = [t for t in types(fake) if t.startswith("config/") or t == "get_states"]
+    assert registry == []
+    assert fake.of_type("lovelace/config") == []
+    assert rig.sink.models == []
+    assert not rig.model_path.exists()
+    assert not rig.seq.startup_complete.is_set()
+    (sub,) = [c for c in fake.of_type("subscribe_events")
+              if c["event_type"] == "core_config_updated"]
+    await fake.push(sub["id"], {"event_type": "core_config_updated", "data": {}})
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert len(fake.of_type("get_config")) == 2
+    assert len(fake.of_type("lovelace/config")) == 1
+    assert len(fake.of_type("get_states")) == 1
+    assert len(rig.sink.models) == 1
+    assert rig.model_path.exists()
+
+
+async def test_model_is_published_once_and_not_again_on_an_identical_connection(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert len(rig.sink.models) == 1
+    saved = rig.model_path.read_bytes()
+    await fake.drop()
+    await rig.tasks[0]
+    fake.commands.clear()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert len(fake.of_type("lovelace/config")) == 1
+    assert len(rig.sink.models) == 1
+    assert rig.model_path.read_bytes() == saved
+    assert rig.seq.startup_complete.is_set()
+
+
+async def test_a_changed_dashboard_is_published_again(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    await fake.drop()
+    await rig.tasks[0]
+    fake.commands.clear()
+    changed = json.loads(json.dumps(DASHBOARD))
+    changed["views"][0]["sections"][0]["cards"].append({"type": "tile", "entity": "light.new"})
+    fake.results["lovelace/config"] = lambda _d: changed
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert len(rig.sink.models) == 2
+    assert rig.sink.models[0][1] != rig.sink.models[1][1]
+
+
+async def test_lovelace_error_keeps_the_last_good_model_logs_only_the_code_and_stays_up(
+    fake: FakeHA, make_rig: Callable[..., Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    saved = rig.model_path.read_bytes()
+    await fake.drop()
+    await rig.tasks[0]
+    fake.commands.clear()
+
+    def reject(data: dict[str, Any]) -> tuple[str, str] | None:
+        return ("error", YAML_SENTINEL) if data["type"] == "lovelace/config" else None
+
+    fake.reject = reject
+    conn, task = await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert not task.done()
+    assert rig.model_path.read_bytes() == saved
+    assert len(rig.sink.models) == 1
+    ids = next(c for c in fake.commands if c["type"] == "subscribe_entities")["entity_ids"]
+    assert "light.kitchen" in ids
+    assert len(fake.of_type("render_template")) == 1
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "lovelace/config failed (error)" in text
+    assert YAML_SENTINEL not in text
+    assert not conn.close_reason
+
+
+async def test_a_registry_list_error_ends_the_session(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    def reject(data: dict[str, Any]) -> tuple[str, str] | None:
+        return ("unknown_error", "x") if data["type"] == "config/area_registry/list" else None
+
+    fake.reject = reject
+    rig = make_rig()
+    _, task = await rig.start()
+    async with asyncio.timeout(TIMEOUT):
+        with pytest.raises(CommandError):
+            await task
+    sent = types(fake)
+    assert sent[-1] == "config/area_registry/list"
+    assert "get_states" not in sent
+    assert "lovelace/config" not in sent
+    assert rig.sink.models == []
+    assert not rig.seq.startup_complete.is_set()
+
+
+async def test_first_boot_with_a_lovelace_error_hands_off_the_control_set_and_cameras(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    def reject(data: dict[str, Any]) -> tuple[str, str] | None:
+        return ("config_not_found", "none") if data["type"] == "lovelace/config" else None
+
+    fake.reject = reject
+    rig = make_rig()
+    _, task = await rig.start()
+    await fake.wait_command(lambda: "subscribe_entities" in types(fake))
+    (sub,) = fake.of_type("subscribe_entities")
+    assert sorted(sub["entity_ids"]) == sorted([*CONTROL_IDS, CAMERA])
+    await until(lambda: rig.seq.startup_complete.is_set())
+    assert fake.of_type("render_template") == []
+    assert rig.sink.models == []
+    assert load_model(rig.model_path).status is LoadStatus.MISSING
+    assert not task.done()
+
+
+async def test_is_stale_turns_false_after_the_snapshot_through_the_fan_out(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "subscribe_entities" in types(fake))
+    (sub,) = fake.of_type("subscribe_entities")
+    assert rig.entities.is_stale
+    snapshot = {"a": {"light.kitchen": {"s": "on", "a": {}, "c": "ctx", "lc": 1.0}}}
+    await fake.push(sub["id"], snapshot)
+    await until(lambda: not rig.entities.is_stale)
+    assert "light.kitchen" in rig.store
+    rig.seq.on_state(ConnState.RECONNECTING)
+    assert rig.entities.is_stale
+    assert rig.states[-1] is ConnState.RECONNECTING
+
+
+async def test_save_failure_retried_on_reimport(
+    fake: FakeHA, make_rig: Callable[..., Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_save = startup.save_model
+    calls: list[int] = []
+
+    def flaky(model: Dashboard, path: Path) -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return real_save(model, path)
+
+    async def no_wait(delay: float) -> None:
+        if delay == startup.RETRY_SECONDS:
+            await asyncio.Event().wait()  # the timer retry is covered by its own test
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(startup, "save_model", flaky)
+    rig = make_rig()
+    rig.seq = StartupSequence(
+        Config(camera_allowlist=(CAMERA,)), rig.entities, rig.templates, rig.sink,
+        model_path=rig.model_path, state_logger=rig.states.append, sleep=no_wait,
+    )
+    conn, _task = await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert len(calls) == 1
+    assert not rig.model_path.exists()
+    assert len(rig.sink.models) == 1
+    (sub,) = [c for c in fake.of_type("subscribe_events") if c["event_type"] == "lovelace_updated"]
+    await fake.push(sub["id"], {"event_type": "lovelace_updated", "data": {"url_path": None}})
+    await conn.ping()
+    await until(lambda: len(calls) == 2)
+    loaded = load_model(rig.model_path)
+    assert loaded.status is LoadStatus.OK
+    assert loaded.model is not None
+    assert model_hash(loaded.model) == rig.sink.models[0][1]
+    assert len(rig.sink.models) == 1  # the hash did not change, so nothing is published again
+
+
+async def test_failed_save_is_retried_by_the_60s_timer_and_clears_unreadable(
+    fake: FakeHA, make_rig: Callable[..., Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_save = startup.save_model
+    calls: list[int] = []
+    gates: list[asyncio.Future[None]] = []
+    delays: list[float] = []
+
+    def flaky(model: Dashboard, path: Path) -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return real_save(model, path)
+
+    async def sleep(delay: float) -> None:
+        delays.append(delay)
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        gates.append(future)
+        await future  # released by the test: the clock only moves when it says so
+
+    monkeypatch.setattr(startup, "save_model", flaky)
+    rig = make_rig()
+    rig.model_path.write_bytes(b"{not json")
+    rig.seq = StartupSequence(
+        Config(camera_allowlist=(CAMERA,)), rig.entities, rig.templates, rig.sink,
+        model_path=rig.model_path, state_logger=rig.states.append, sleep=sleep,
+    )
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert len(calls) == 1
+    assert rig.seq.model_unreadable is True  # the failed save leaves the flag set
+    await until(lambda: delays == [startup.RETRY_SECONDS])
+    gates[0].set_result(None)  # 60 s pass
+    await until(lambda: len(calls) == 2)
+    await until(lambda: not rig.seq.model_unreadable)
+    assert load_model(rig.model_path).status is LoadStatus.OK
+    assert len(calls) == 2  # the saved hash caught up, so no further tick is armed
+    assert delays == [startup.RETRY_SECONDS]
+
+
+async def test_sink_error_logged_without_text(
+    fake: FakeHA, make_rig: Callable[..., Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    rig = make_rig()
+
+    def boom(_model: Dashboard, _hash: str) -> None:
+        raise ValueError("SECRET-MODEL-TEXT")
+
+    rig.sink.on_model = boom  # type: ignore[method-assign]
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert "ValueError" in caplog.text
+    assert "SECRET-MODEL-TEXT" not in caplog.text
+    assert "Traceback" not in caplog.text
+    assert all(r.exc_info is None for r in caplog.records)
+
+
+async def test_model_unreadable_exposed(fake: FakeHA, make_rig: Callable[..., Rig]) -> None:
+    rig = make_rig()
+    rig.model_path.write_bytes(b"{not json")
+    assert rig.seq.model_unreadable is False  # nothing is loaded before the first connection
+
+    def reject(data: dict[str, Any]) -> tuple[str, str] | None:
+        return ("error", "x") if data["type"] == "lovelace/config" else None
+
+    fake.reject = reject
+    await rig.start()
+    await fake.wait_command(lambda: "subscribe_entities" in types(fake))
+    assert rig.seq.model_unreadable is True
+    await fake.drop()
+    await rig.tasks[0]
+    fake.reject = None
+    await rig.start()
+    await until(lambda: bool(rig.sink.models))
+    assert rig.seq.model_unreadable is False
+    assert load_model(rig.model_path).status is LoadStatus.OK
+
+
+async def test_get_states_not_list_aborts(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    fake.results["get_states"] = lambda _d: {}
+    rig = make_rig()
+    _, task = await rig.start()
+    async with asyncio.timeout(TIMEOUT):
+        with pytest.raises(startup.StartupError, match="get_states result is not a list"):
+            await task
+    assert not rig.model_path.exists()
+    assert rig.sink.models == []
+    assert "lovelace/config" not in types(fake)
+
+
+async def test_logged_config_text_escaped(
+    fake: FakeHA, make_rig: Callable[..., Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    states = ["NOT_RUNNING\r\x1b[2J", "RUNNING"]
+    fake.results["get_config"] = lambda _d: {
+        **CONFIG_RESULT, "time_zone": "UTC\nERROR forged", "state": states.pop(0)
+    }
+    rig = make_rig()
+    conn, _ = await rig.start()
+    await fake.wait_command(lambda: len(fake.of_type("get_config")) == 1)
+    await conn.ping()
+    messages = [r.getMessage() for r in caplog.records if "get_config" in r.getMessage()
+                or "not running" in r.getMessage()]
+    assert messages
+    for message in messages:
+        for bad in ("\n", "\r", "\x1b"):
+            assert bad not in message
+    assert any("UTC\\nERROR forged" in m for m in messages)

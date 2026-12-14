@@ -1,0 +1,9 @@
+#!/bin/sh
+# Git pre-push hook for the ha-config repository: runs the hapanel coverage check.
+# Run it from the hapanel repository (see README.md); it is not installed in ha-config.
+# check.py and check.toml are read from the folder this file really lives in.
+set -eu
+self=$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")
+dir=$(dirname "$self")
+py=${HAPANEL_PYTHON:-python3}
+exec "$py" "$dir/check.py" --config "${HAPANEL_CHECK_CONFIG:-$dir/check.toml}"

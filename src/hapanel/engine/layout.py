@@ -1,0 +1,414 @@
+"""Card grid sizes and the section grid (PLAN.md 5.6, cards review G2).
+
+Pure functions: no I/O, no clock, the same input gives the same output. Computation uses floats
+and results are rounded to 0.01 px.
+
+`default_grid_options(type, fields)` is the per-type table of frontend 20261125.5 (the file and
+line of each rule is in a comment at its entry). `effective_grid_options` overlays the card's
+`grid_options` key by key (cards/hui-card.ts:87-128) and clamps to the min and max
+(common/compute-card-grid-size.ts:55-77). A missing `columns` is 12, never "full".
+
+`place_cards` places the cards of one section in a grid of 12 x `column_span` columns
+(sections/hui-grid-section.ts:235-241) with row-major auto-placement and no dense packing. A card
+with fixed rows spans N tracks and is N x (56 + gap) - gap tall (:256, :264-269); a card with rows
+"auto" sits in one track and takes the height `content_height(node, width)` gives. A track is
+56 px or the tallest auto card in it. Hidden and disabled cards take no cell (:127, :282-284).
+Where a track holds both a fixed-row card and an auto card the rectangle is marked approximate
+(M3 compares it with a browser dump, decision i). A fractional fixed row count spans
+ceil(rows) tracks. `min_rows` and `max_rows` clamp a numeric `rows` only; they do not change the
+height of an auto card (UNVERIFIED against the browser). A tile gets one row per feature
+(below the name; inline keeps the first feature beside it) from hui-tile-card.ts getGridOptions,
+read in the local frontend checkout at tag 20260826.7, not 20261125.5 (recheck against the newer
+tag). The clock size default (small when `clock_size` is unset) is UNVERIFIED and listed for
+the M3 browser dump.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from hapanel.engine.importer.model import CardNode, GridOptions, Section, View
+
+ROW_HEIGHT = 56.0
+GAP = 2.0
+BASE_COLUMNS = 12
+DEFAULT_COLUMNS = 12
+MAX_ROWS = 100
+
+
+def _num(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:  # an int too large for a float
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _whole(value: float) -> int | float:
+    return int(value) if float(value).is_integer() else value
+
+
+def default_grid_options(type: str, fields: Mapping[str, Any]) -> GridOptions:  # noqa: A002
+    """The frontend's own grid options for a card type, before the config overlay."""
+    if type == "tile":  # hui-tile-card.ts:118-141, card-features/common/feature-layout.ts:28-35
+        features = fields.get("features")
+        count = len(features) if isinstance(features, list | tuple) else 0
+        vertical = bool(fields.get("vertical"))
+        inline = not vertical and fields.get("features_position") == "inline"
+        below = count
+        if inline and count:
+            below = count - 1  # the first feature sits beside the name
+        columns_used = min(below, 2) if inline else 1
+        feature_rows = math.ceil(below / max(columns_used, 1)) if count else 0
+        rows = 1 + feature_rows + (1 if vertical else 0)
+        min_columns = 3 if vertical else 12 if inline and count else 6
+        return GridOptions(columns=6, rows=rows, min_columns=min_columns, min_rows=rows)
+    if type == "heading":  # hui-heading-card.ts:89-95
+        return GridOptions(columns="full", rows="auto")
+    if type == "calendar":  # hui-calendar-card.ts:143-150
+        return GridOptions(columns=12, rows=6, min_rows=4)
+    if type == "clock":  # hui-clock-card.ts:43-95; default small when unset: UNVERIFIED
+        size = fields.get("clock_size")
+        rows = 2 if size in ("medium", "large") else 1
+        return GridOptions(columns=6, rows=rows, max_rows=4)
+    if type == "weather-forecast":  # hui-weather-forecast-card.ts:731-755
+        only_current = (
+            fields.get("show_current") is not False and fields.get("show_forecast") is False
+        )
+        return GridOptions(columns=12, rows=2 if only_current else "auto")
+    if type in ("thermostat", "humidifier"):
+        return GridOptions(columns=12, rows=5)
+    if type == "entities":
+        return GridOptions(columns=12, rows="auto")
+    if type == "statistics-graph":
+        return GridOptions(columns=12, rows="auto", min_rows=3)
+    if type == "gauge":
+        return GridOptions(min_rows=2)
+    if type == "custom:bubble-card":  # ha_card_bubble src/index.js:564-577
+        cfg_columns = _num(fields.get("columns"))
+        cfg_rows = _num(fields.get("rows"))
+        columns = 12
+        # Range check on the raw value first, so the multiply and round cannot overflow.
+        if cfg_columns is not None and 0 < cfg_columns <= BASE_COLUMNS:
+            columns = round(cfg_columns * 3)
+            if not 1 <= columns <= BASE_COLUMNS:
+                columns = 12
+        bubble_rows: int | float | str = "auto"
+        if cfg_rows is not None and 1 <= cfg_rows <= MAX_ROWS:
+            bubble_rows = _whole(cfg_rows)
+        return GridOptions(columns=columns, rows=bubble_rows)
+    return GridOptions(columns=12, rows="auto")
+
+
+def for_each_grid_options() -> GridOptions:
+    """The grid options of an expanded for_each card: columns 12, min_columns 1."""
+    return GridOptions(columns=12, rows="auto", min_columns=1)
+
+
+def _clamp(value: float, low: float | None, high: float | None) -> float:
+    if high is not None:
+        value = min(value, high)
+    if low is not None:
+        value = max(value, low)
+    return value
+
+
+def effective_grid_options(
+    type: str,  # noqa: A002
+    fields: Mapping[str, Any],
+    config: GridOptions,
+    *,
+    for_each: bool = False,
+) -> GridOptions:
+    """Defaults, overlaid key by key with the config's options, then clamped to min and max."""
+    base = for_each_grid_options() if for_each else default_grid_options(type, fields)
+    merged: dict[str, Any] = {}
+    for key in ("columns", "rows", "min_columns", "max_columns", "min_rows", "max_rows"):
+        override = getattr(config, key)
+        merged[key] = override if override is not None else getattr(base, key)
+    if merged["columns"] is None:
+        merged["columns"] = DEFAULT_COLUMNS
+    if merged["rows"] is None:
+        merged["rows"] = "auto"
+    columns = merged["columns"]
+    if isinstance(columns, int | float) and not isinstance(columns, bool):
+        merged["columns"] = _whole(
+            _clamp(float(columns), _num(merged["min_columns"]), _num(merged["max_columns"]))
+        )
+    rows = merged["rows"]
+    if isinstance(rows, int | float) and not isinstance(rows, bool):
+        merged["rows"] = _whole(
+            _clamp(float(rows), _num(merged["min_rows"]), _num(merged["max_rows"]))
+        )
+    return GridOptions(**merged)
+
+
+@dataclass(frozen=True)
+class Placement:
+    path: str
+    x: float
+    y: float
+    width: float
+    height: float
+    column: int  # zero-based start column
+    row: int  # zero-based start track
+    columns: int
+    rows: int | None  # tracks spanned; None for an auto card (one track)
+    approximate: bool = False
+
+
+def _r(value: float) -> float:
+    return round(value + 0.0, 2)
+
+
+def place_cards(
+    section: Section,
+    section_width: float,
+    content_height: Callable[[CardNode, float], float],
+    visible: Callable[[CardNode], bool],
+    *,
+    gap: float = GAP,
+) -> tuple[Placement, ...]:
+    total = BASE_COLUMNS * max(1, section.column_span)
+    col_w = (section_width - gap * (total - 1)) / total
+
+    items: list[tuple[CardNode, int, int | None]] = []  # node, column count, row span or None
+    exact_rows: list[float | None] = []
+    for node in section.cards:
+        if node.disabled or not visible(node):
+            continue
+        eff = effective_grid_options(
+            node.type, node.fields, node.grid_options,
+            for_each=bool(node.provenance and node.provenance.for_each and node.for_each),
+        )
+        columns = eff.columns
+        if columns == "full" or not isinstance(columns, int | float):
+            span = total
+        else:
+            span = min(total, max(1, math.ceil(columns)))
+        rows = eff.rows
+        row_span = max(1, math.ceil(rows)) if isinstance(rows, int | float) else None
+        items.append((node, span, row_span))
+        exact_rows.append(float(rows) if isinstance(rows, int | float) else None)
+
+    occupied: set[tuple[int, int]] = set()
+    spots: list[tuple[int, int]] = []
+    row = col = 0
+    for _node, span, row_span in items:
+        height = row_span or 1
+        while True:
+            if col + span > total:
+                row, col = row + 1, 0
+                continue
+            cells = [(r, c) for r in range(row, row + height) for c in range(col, col + span)]
+            if any(cell in occupied for cell in cells):
+                col += 1
+                continue
+            break
+        occupied.update(cells)
+        spots.append((row, col))
+
+    track_count = max((r + (rs or 1) for (r, _c), (_n, _s, rs) in zip(spots, items, strict=True)),
+                      default=0)
+    tracks = [ROW_HEIGHT] * track_count
+    auto_heights: dict[int, float] = {}
+    for (r, _c), (node, span, rs) in zip(spots, items, strict=True):
+        if rs is None:
+            width = span * col_w + (span - 1) * gap
+            auto_heights[r] = max(auto_heights.get(r, 0.0), content_height(node, width))
+    fixed_tracks: set[int] = set()
+    for (start, _c), (_n, _s, rs) in zip(spots, items, strict=True):
+        if rs is not None:
+            fixed_tracks.update(range(start, start + rs))
+    for track, h in auto_heights.items():
+        tracks[track] = max(ROW_HEIGHT, h)
+    mixed = fixed_tracks & set(auto_heights)
+
+    tops: list[float] = []
+    y: float = 0.0
+    for h in tracks:
+        tops.append(y)
+        y += h + gap
+
+    out: list[Placement] = []
+    for (r, c), (node, span, rs), exact in zip(spots, items, exact_rows, strict=True):
+        count = rs or 1
+        card_h: float = sum(tracks[r:r + count]) + gap * (count - 1)
+        if exact is not None and all(t == ROW_HEIGHT for t in tracks[r:r + count]):
+            card_h = exact * (ROW_HEIGHT + gap) - gap
+        approximate = (rs is None and r in mixed) or (
+            rs is not None and any(t in mixed for t in range(r, r + count))
+        )
+        out.append(Placement(
+            path=node.path,
+            x=_r(c * (col_w + gap)),
+            y=_r(tops[r]),
+            width=_r(span * col_w + (span - 1) * gap),
+            height=_r(card_h),
+            column=c, row=r, columns=span, rows=rs, approximate=approximate,
+        ))
+    return tuple(out)
+
+
+# ---------------------------------------------------------------------------------------------
+# View columns and section placement (views/hui-sections-view.ts, cards review G1)
+# ---------------------------------------------------------------------------------------------
+
+COLUMN_MIN = 200.0  # PLAN.md 5.6, themes/optimized.yaml:21
+COLUMN_MAX = 500.0  # :572-575, :596-601
+DEFAULT_MAX_COLUMNS = 4  # :175-187
+NARROW_BREAKPOINT = 600.0  # :553, :559-563; at this width or less the narrow gap applies
+SECTION_GAP = 2.0  # theme ha-view-sections-column-gap and -row-gap (dashboard-inventory.md)
+NARROW_COLUMN_GAP = 8.0  # frontend default; whether the theme overrides it is UNVERIFIED
+
+
+@dataclass(frozen=True)
+class SectionGaps:
+    """Gaps between sections. `narrow_column_gap` replaces `column_gap` at 600 px or less."""
+
+    column_gap: float = SECTION_GAP
+    row_gap: float = SECTION_GAP
+    narrow_column_gap: float = NARROW_COLUMN_GAP
+
+
+@dataclass(frozen=True)
+class ColumnLayout:
+    columns: int
+    column_width: float
+    column_gap: float
+    row_gap: float
+    wrapper_x: float  # left edge of the centred column block
+    wrapper_width: float  # columns x width + gaps; the wrapper's max-width is columns x 500 + gaps
+
+
+@dataclass(frozen=True)
+class SectionPlacement:
+    path: str
+    x: float
+    y: float
+    width: float
+    height: float
+    column: int  # zero-based start column
+    row: int  # zero-based start row
+    columns: int  # column span after the clamp to the column count
+    rows: int
+
+
+@dataclass(frozen=True)
+class SectionGrid:
+    layout: ColumnLayout
+    sections: tuple[SectionPlacement, ...]
+    height: float  # header, padding, rows and gaps
+    unsupported: tuple[str, ...] = ()
+
+
+def column_layout(
+    viewport_width: float,
+    view: View,
+    visible_sections: Sequence[Section],
+    gaps: SectionGaps = SectionGaps(),
+) -> ColumnLayout:
+    """Column count and width of a sections view (hui-sections-view.ts).
+
+    The wrapper pads one gap on each side, so n = floor((W - 2 gap + gap) / (min + gap)), at least
+    1, at most `view.max_columns` (4 when the view sets none), and at most the sum of the visible
+    sections' `column_span`. The column is min(500, (W - 2 gap - (n - 1) gap) / n) wide and the
+    block is centred."""
+    gap = gaps.narrow_column_gap if viewport_width <= NARROW_BREAKPOINT else gaps.column_gap
+    limit = view.max_columns if view.max_columns >= 1 else DEFAULT_MAX_COLUMNS
+    fit = max(1, math.floor((viewport_width - 2 * gap + gap) / (COLUMN_MIN + gap)))
+    wanted = sum(max(1, s.column_span) for s in visible_sections)
+    n = max(1, min(fit, limit, wanted))
+    width = min(COLUMN_MAX, (viewport_width - 2 * gap - (n - 1) * gap) / n)
+    total = n * width + (n - 1) * gap
+    return ColumnLayout(
+        columns=n,
+        column_width=_r(width),
+        column_gap=gap,
+        row_gap=gaps.row_gap,
+        wrapper_x=_r((viewport_width - total) / 2),
+        wrapper_width=_r(total),
+    )
+
+
+def place_sections(
+    viewport_width: float,
+    view: View,
+    section_height: Callable[[Section, float], float],
+    visible: Callable[[Section], bool],
+    *,
+    header_height: float = 0.0,
+    gaps: SectionGaps = SectionGaps(),
+) -> SectionGrid:
+    """Place a view's sections on its columns: grid-auto-flow row, align-items start, non-dense.
+
+    `section_height(section, width)` is the section's own height at its width. Hidden and
+    disabled sections take no cell. A section spans min(column_span, n) columns and `row_span`
+    rows. Each row is as tall as its tallest section; a section spanning several rows adds only
+    what its rows lack, spread evenly (UNVERIFIED against a browser dump). The container pads
+    the row gap above and below, under `header_height`. A view with `dense_section_placement`
+    is reported in `unsupported` and still placed non-dense. Whether a pop-up-only section takes
+    a cell is UNVERIFIED (U26) and not decided here."""
+    shown = [s for s in view.sections if not s.disabled and visible(s)]
+    layout = column_layout(viewport_width, view, shown, gaps)
+    n = layout.columns
+    unsupported = ("dense_section_placement",) if view.dense_section_placement else ()
+
+    occupied: set[tuple[int, int]] = set()
+    cells: list[tuple[Section, int, int, int, int, float, float]] = []
+    row = col = 0
+    for sec in shown:
+        span = min(n, max(1, sec.column_span))
+        rows = max(1, sec.row_span)
+        while True:  # the cursor only moves forward; no dense back-filling
+            if col + span > n:
+                row, col = row + 1, 0
+            if any((row + dr, col + dc) in occupied for dr in range(rows) for dc in range(span)):
+                col += 1
+                continue
+            break
+        for dr in range(rows):
+            for dc in range(span):
+                occupied.add((row + dr, col + dc))
+        width = span * layout.column_width + (span - 1) * layout.column_gap
+        cells.append((sec, row, col, span, rows, width, float(section_height(sec, width))))
+        col += span
+
+    row_count = max((c[1] + c[4] for c in cells), default=0)
+    heights = [0.0] * row_count
+    for _, r0, _, _, rows, _, h in cells:
+        if rows == 1:
+            heights[r0] = max(heights[r0], h)
+    for _, r0, _, _, rows, _, h in cells:
+        if rows > 1:
+            have = sum(heights[r0:r0 + rows]) + (rows - 1) * layout.row_gap
+            if h > have:
+                for i in range(r0, r0 + rows):
+                    heights[i] += (h - have) / rows
+    tops: list[float] = []
+    y = header_height + layout.row_gap
+    for h in heights:
+        tops.append(y)
+        y += h + layout.row_gap
+
+    placed = tuple(
+        SectionPlacement(
+            path=sec.path,
+            x=_r(layout.wrapper_x + c0 * (layout.column_width + layout.column_gap)),
+            y=_r(tops[r0]),
+            width=_r(width),
+            height=_r(h),
+            column=c0,
+            row=r0,
+            columns=span,
+            rows=rows,
+        )
+        for sec, r0, c0, span, rows, width, h in cells
+    )
+    total = y if row_count else header_height + 2 * layout.row_gap
+    return SectionGrid(layout, placed, _r(total), unsupported)

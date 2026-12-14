@@ -6,9 +6,10 @@ entries, keeping only the fields the panel resolves names and areas with (core h
 as_partial_dict, dict_repr and list handlers).
 
 Everything in a payload is untrusted. An entry with a missing or non-string id, or a field of the
-wrong type, is logged by id only (never a value) and skipped; the rest of the list is still parsed.
-A missing optional field is None, or an empty tuple for labels. A payload that is not a list yields
-no entries.
+wrong type, is logged by id only (never a value) and skipped; the rest of the list is still
+parsed. An entity entry with a usable id but another malformed field is kept as a minimal entry
+carrying its platform (or "<malformed>"), so the action policy fails closed. A missing optional
+field is None, or an empty tuple for labels. A payload that is not a list yields no entries.
 """
 
 import logging
@@ -17,9 +18,12 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from hapanel.engine.ha.logtext import escape_log_text
+
 log = logging.getLogger(__name__)
 
 _MAX_ID_LEN = 255
+MALFORMED_PLATFORM = "<malformed>"
 
 
 class _Malformed(Exception):
@@ -34,6 +38,7 @@ class EntityEntry:
     labels: tuple[str, ...] = ()
     name: str | None = None
     original_name: str | None = None
+    platform: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,18 +70,12 @@ class LabelEntry:
     name: str | None = None
 
 
-def _escape(value: str) -> str:
-    """An untrusted id made safe for one log line: ASCII only, control characters escaped."""
-    text = value[:_MAX_ID_LEN].encode("ascii", "backslashreplace").decode("ascii")
-    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
-
-
 def _key(raw: Any, id_key: str) -> str:
     """The id of an entry for a log line; never a value of any other field."""
     if isinstance(raw, Mapping):
         value = raw.get(id_key)
         if isinstance(value, str) and value:
-            return _escape(value)
+            return escape_log_text(value)
     return "<no id>"
 
 
@@ -113,6 +112,7 @@ def _entity(raw: Mapping[str, Any]) -> EntityEntry:
         labels=_labels(raw),
         name=_opt_str(raw, "name"),
         original_name=_opt_str(raw, "original_name"),
+        platform=_opt_str(raw, "platform"),
     )
 
 
@@ -143,7 +143,24 @@ def _label(raw: Mapping[str, Any]) -> LabelEntry:
     return LabelEntry(label_id=_req_id(raw, "label_id"), name=_opt_str(raw, "name"))
 
 
-def _parse_list(payload: Any, build: Any, id_key: str, what: str) -> list[Any]:
+def _entity_minimal(raw: Any) -> EntityEntry | None:
+    """A malformed entity entry reduced to its id and platform, so deny rules that key on the
+    platform fail closed. None when the id itself is unusable."""
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        entity_id = _req_id(raw, "entity_id")
+    except _Malformed:
+        return None
+    platform = raw.get("platform")
+    return EntityEntry(
+        entity_id, platform=platform if isinstance(platform, str) else MALFORMED_PLATFORM
+    )
+
+
+def _parse_list(
+    payload: Any, build: Any, id_key: str, what: str, fallback_build: Any = None
+) -> list[Any]:
     if not isinstance(payload, list):
         log.warning("%s registry payload is not a list; ignored", what)
         return []
@@ -154,13 +171,18 @@ def _parse_list(payload: Any, build: Any, id_key: str, what: str) -> list[Any]:
                 raise _Malformed("entry is not an object")
             out.append(build(raw))
         except _Malformed as exc:
-            log.warning("%s registry entry %s skipped: %s", what, _key(raw, id_key), exc)
+            fallback = fallback_build(raw) if fallback_build is not None else None
+            if fallback is None:
+                log.warning("%s registry entry %s skipped: %s", what, _key(raw, id_key), exc)
+                continue
+            log.warning("%s registry entry %s reduced: %s", what, _key(raw, id_key), exc)
+            out.append(fallback)
     return out
 
 
 def parse_entities(payload: Any) -> list[EntityEntry]:
     """Parse a config/entity_registry/list result."""
-    return _parse_list(payload, _entity, "entity_id", "entity")
+    return _parse_list(payload, _entity, "entity_id", "entity", _entity_minimal)
 
 
 def parse_devices(payload: Any) -> list[DeviceEntry]:
@@ -189,7 +211,9 @@ def _index(entries: Iterable[Any], id_attr: str, what: str) -> Mapping[str, Any]
         entry_id = getattr(entry, id_attr)
         if entry_id in out:
             log.warning(
-                "%s registry entry %s duplicated; the later one is kept", what, _escape(entry_id)
+                "%s registry entry %s duplicated; the later one is kept",
+                what,
+                escape_log_text(entry_id),
             )
         out[entry_id] = entry
     return MappingProxyType(out)

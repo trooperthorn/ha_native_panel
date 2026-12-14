@@ -1,0 +1,150 @@
+"""The entity subscription set: live refs, candidate sets, the control set and the cameras."""
+
+import logging
+from typing import Any
+
+import pytest
+
+from hapanel.engine.config import Config
+from hapanel.engine.ha import subscriptions
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.store import EntityState
+from hapanel.engine.ha.subscriptions import (
+    CONTROL_IDS,
+    SubscriptionError,
+    subscription_ids,
+)
+from hapanel.engine.importer.decluttering import expand_dashboard
+from hapanel.engine.importer.model import Dashboard, PolicyInputs, build_model
+
+CAMERAS = ("camera.front", "camera.back")
+CONFIG = Config(camera_allowlist=CAMERAS)
+STATES = {
+    i: EntityState(i, "on", {})
+    for i in ("light.k1", "light.k2", "sensor.x", "switch.auto1", "switch.auto2")
+}
+
+
+class _Actions:
+    confirm_entities: tuple[str, ...] = ()
+    pin_entities: tuple[str, ...] = ()
+
+
+def build(cards: list[Any]) -> Dashboard:
+    config = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": cards}]}]}
+    registries = Registries.from_payloads(entities=[], areas=[])
+    return build_model(config, registries, STATES, PolicyInputs(_Actions()))
+
+
+def popup(hash_: str, *cards: Any, **extra: Any) -> dict[str, Any]:
+    return {
+        "type": "custom:bubble-card", "card_type": "pop-up", "hash": hash_, "cards": list(cards),
+        **extra,
+    }
+
+
+def nav(entity: str, target: str) -> dict[str, Any]:
+    return {
+        "type": "tile", "entity": entity,
+        "tap_action": {"action": "navigate", "navigation_path": target},
+    }
+
+
+def test_model_none_is_the_control_set_plus_the_cameras() -> None:
+    result = subscription_ids(None, CONFIG)
+    assert set(result.ids) == {*CONTROL_IDS, *CAMERAS}
+    assert len(result.ids) == len(CONTROL_IDS) + len(CAMERAS)
+    assert result.notes == ()
+    assert set(CONTROL_IDS) == {
+        "input_select.console_state",
+        "timer.console_override",
+        "alarm_control_panel.elk_m1_area_1",
+        "input_boolean.console_threat_test",
+    }
+
+
+def test_union_of_refs_actions_candidates_control_and_cameras() -> None:
+    model = build([
+        {"type": "tile", "entity": "light.k1"},
+        {
+            "type": "tile", "entity": "light.k2",
+            "tap_action": {
+                "action": "perform-action", "perform_action": "light.turn_on",
+                "target": {"entity_id": "light.only_here"},
+            },
+            "hold_action": {"action": "more-info", "entity": "sensor.only_here"},
+        },
+        {
+            "type": "custom:auto-entities", "card": {"type": "entities"},
+            # State rules do not read the store here, so the members are empty but the
+            # candidates are not: a later state change must find its subscription in place.
+            "filter": {"include": [{"domain": "switch", "state": "off"}]},
+        },
+    ])
+    ids = set(subscription_ids(model, CONFIG).ids)
+    assert {"light.k1", "light.k2", "light.only_here", "sensor.only_here"} <= ids
+    assert {"switch.auto1", "switch.auto2"} <= ids  # auto-entities candidates
+    members = {r for n in model.live_nodes() for r in n.entity_refs}
+    assert "switch.auto1" not in members
+    assert {*CONTROL_IDS, *CAMERAS} <= ids
+    assert subscription_ids(model, CONFIG).ids == subscription_ids(model, CONFIG).ids
+
+
+def test_for_each_candidates_are_subscribed() -> None:
+    config = {
+        "decluttering_templates": {
+            "tile": {"card": {"type": "tile", "entity": "[[entity]]"}}
+        },
+        "views": [{"path": "home", "type": "sections", "sections": [{"cards": [
+            {"type": "custom:decluttering-card", "template": "tile",
+             "for_each": {"domain": "light"}},
+        ]}]}],
+    }
+    registries = Registries.from_payloads(
+        entities=[{"entity_id": "light.k1"}, {"entity_id": "light.k2"}], areas=[]
+    )
+    model = build_model(
+        expand_dashboard(config).config, registries, STATES, PolicyInputs(_Actions())
+    )
+    ids = set(subscription_ids(model, CONFIG).ids)
+    assert {"light.k1", "light.k2"} <= ids
+
+
+def test_dropped_popup_header_and_content_add_nothing() -> None:
+    model = build([
+        popup(
+            "#unused", {"type": "tile", "entity": "sensor.popup_only"},
+            entity="switch.header_only", button_type="switch",
+        ),
+        popup("#used", {"type": "tile", "entity": "sensor.used_only"}),
+        nav("light.k1", "#used"),
+    ])
+    by_hash = {p.hash: p.card_class.value for p in model.popups}
+    assert by_hash == {"#unused": "dropped", "#used": "native"}
+    ids = set(subscription_ids(model, CONFIG).ids)
+    assert "switch.header_only" not in ids and "sensor.popup_only" not in ids
+    assert {"sensor.used_only", "light.k1"} <= ids
+
+
+def test_bad_id_is_dropped_with_a_note_naming_the_path_not_the_value(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    config = Config(camera_allowlist=("camera.ok", "Bad Id With Spaces"))
+    with caplog.at_level(logging.WARNING):
+        result = subscription_ids(None, config)
+    assert "camera.ok" in result.ids
+    assert "Bad Id With Spaces" not in result.ids
+    assert result.notes == ("dropped an invalid entity id at cameras.allowlist[1]",)
+    assert "Bad Id" not in caplog.text and "cameras.allowlist[1]" in caplog.text
+
+
+def test_empty_set_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(subscriptions, "CONTROL_IDS", ())
+    with pytest.raises(SubscriptionError):
+        subscription_ids(None, Config())
+
+
+def test_ids_are_lowercased_and_deduplicated() -> None:
+    config = Config(camera_allowlist=("CAMERA.Front", "camera.front"))
+    ids = subscription_ids(None, config).ids
+    assert ids.count("camera.front") == 1
