@@ -1,0 +1,130 @@
+"""systemd readiness and watchdog notifications (PLAN.md 12.6).
+
+`SdNotifier` speaks the sd_notify protocol: one datagram of newline-separated `KEY=VALUE` fields
+sent over an AF_UNIX SOCK_DGRAM socket to the address in `NOTIFY_SOCKET`. It is a no-op object
+when that variable is unset or unusable, when it names a vsock address, or when the platform has
+no AF_UNIX. A bad value is never echoed into the log; only a fixed reason is. A socket is opened
+per datagram, so nothing touches the network stack at import time. `watchdog_interval` turns
+`WATCHDOG_USEC` and `WATCHDOG_PID` into the ping period (half the interval).
+"""
+
+import logging
+import socket
+from collections.abc import Mapping
+
+log = logging.getLogger(__name__)
+
+_SUN_PATH_MAX = 108
+_SEND_TIMEOUT_S = 1.0
+
+
+def _parse_address(value: str) -> bytes | None:
+    """The socket address for a NOTIFY_SOCKET value, or None (reason logged, value not echoed)."""
+    if not value:
+        log.warning("NOTIFY_SOCKET ignored: empty")
+        return None
+    if value.startswith("vsock:"):
+        log.info("NOTIFY_SOCKET ignored: vsock unsupported")
+        return None
+    if "\0" in value:
+        log.warning("NOTIFY_SOCKET ignored: contains NUL")
+        return None
+    if value.startswith("@"):
+        if len(value) == 1:
+            log.warning("NOTIFY_SOCKET ignored: empty abstract name")
+            return None
+        try:
+            raw = b"\0" + value[1:].encode("utf-8")
+        except UnicodeEncodeError:
+            log.warning("NOTIFY_SOCKET ignored: not encodable")
+            return None
+        if len(raw) > _SUN_PATH_MAX:
+            log.warning("NOTIFY_SOCKET ignored: too long")
+            return None
+        return raw
+    if not value.startswith("/"):
+        log.warning("NOTIFY_SOCKET ignored: not an absolute path")
+        return None
+    try:
+        raw = value.encode("utf-8")
+    except UnicodeEncodeError:
+        log.warning("NOTIFY_SOCKET ignored: not encodable")
+        return None
+    if len(raw) >= _SUN_PATH_MAX:
+        log.warning("NOTIFY_SOCKET ignored: too long")
+        return None
+    return raw
+
+
+class SdNotifier:
+    """Sends sd_notify datagrams; with no address it does nothing."""
+
+    def __init__(self, address: bytes | None = None) -> None:
+        self._address = address if hasattr(socket, "AF_UNIX") else None
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> "SdNotifier":
+        value = env.get("NOTIFY_SOCKET")
+        if value is None:
+            return cls(None)
+        address = _parse_address(value)
+        if address is not None and not hasattr(socket, "AF_UNIX"):
+            log.info("NOTIFY_SOCKET ignored: no AF_UNIX on this platform")
+            return cls(None)
+        return cls(address)
+
+    @property
+    def enabled(self) -> bool:
+        return self._address is not None
+
+    def notify(self, *fields: str) -> bool:
+        """Send one datagram; True if it was sent. Never raises: an OSError is logged by class."""
+        if self._address is None or not fields:
+            return False
+        payload = "\n".join(fields).encode("utf-8")
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:  # type: ignore[attr-defined,unused-ignore]
+                sock.settimeout(_SEND_TIMEOUT_S)
+                sock.sendto(payload, self._address)
+        except OSError as exc:
+            log.warning("sd_notify send failed: %s", type(exc).__name__)
+            return False
+        return True
+
+    def ready(self) -> bool:
+        return self.notify("READY=1")
+
+    def watchdog(self) -> bool:
+        return self.notify("WATCHDOG=1")
+
+    def stopping(self) -> bool:
+        return self.notify("STOPPING=1")
+
+    def status(self, text: str) -> bool:
+        clean = " ".join(text.split())
+        return self.notify(f"STATUS={clean}")
+
+
+def _digits(value: str | None) -> int | None:
+    if value is None or not (value.isascii() and value.isdigit()):
+        return None
+    return int(value)
+
+
+def watchdog_interval(env: Mapping[str, str], pid: int) -> float | None:
+    """The ping period in seconds (half of WATCHDOG_USEC), or None when no watchdog applies."""
+    raw = env.get("WATCHDOG_USEC")
+    if raw is None:
+        return None
+    usec = _digits(raw)
+    if usec is None or usec <= 0:
+        log.warning("WATCHDOG_USEC ignored: not a positive integer")
+        return None
+    if "WATCHDOG_PID" in env:
+        target = _digits(env["WATCHDOG_PID"])
+        if target is None:
+            log.warning("WATCHDOG_PID ignored: not an integer")
+            return None
+        if target != pid:
+            return None
+    return usec / 2_000_000
