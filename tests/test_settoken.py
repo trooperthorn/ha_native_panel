@@ -163,11 +163,20 @@ def test_chown_to_root_requested(run: Run, _fake_chown: list[tuple[int, int]]) -
     assert _fake_chown == [(0, 0)]
 
 
-def test_expired_token_reported_and_still_written(run: Run) -> None:
-    token = make_jwt(exp_days=-3)
-    assert run.go(token) == 0
-    assert "expired" in run.out.getvalue()
-    assert run.target.read_text().strip() == token
+def test_expired_token_refused_and_old_file_kept(run: Run) -> None:
+    good = make_jwt()
+    assert run.go(good) == 0
+    AuthLatch(run.latch).latch("old-token", datetime.now(UTC))
+    run.runner.calls.clear()
+    run.out, run.err = io.StringIO(), io.StringIO()
+    expired = make_jwt(exp_days=-3)
+    assert run.go(expired) == 1
+    assert run.err.getvalue().strip() == "refused: the token has expired"
+    assert run.target.read_text().strip() == good
+    assert run.latch.exists()
+    assert run.runner.calls == []
+    assert expired not in run.output
+    assert run.temps() == []
 
 
 @linux_only

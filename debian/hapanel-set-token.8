@@ -16,8 +16,9 @@ Otherwise it is read from a pipe.
 The token is never taken from the command line or the environment.
 .PP
 The command checks the shape of the token (three base64url segments, a JSON
-header and payload, a numeric expiry) and reports only the days left or that
-it has expired.
+header and payload, a numeric expiry) and reports only the days left.
+An expired token is refused; the existing token file and the latch are left
+unchanged.
 It never prints the token or its input.
 It then writes the token file atomically with mode 0600, refuses a symbolic
 link as the target, and removes the authentication latch.

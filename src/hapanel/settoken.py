@@ -2,7 +2,9 @@
 
 The token is read without echo from a terminal, or from a pipe, never from argv or the
 environment. Its shape is checked (three base64url segments, JSON object header and payload,
-a finite numeric `exp`) and only the days left are reported. The file is written atomically as
+a finite numeric `exp`) and only the days left are reported. An expired token is refused and
+the existing file and latch are left alone, so pasting an old token cannot break a working
+install. The file is written atomically as
 root with mode 0600, any auth latch is removed, and the service restarts only when it is
 enabled (D37): reset-failed first, then restart, because try-restart would leave a unit that
 the latch (exit 5), the admin refusal (exit 7) or StartLimitBurst left failed. `--no-restart`
@@ -159,9 +161,9 @@ def main(
         return EXIT_FAILED
     days = days_until_expiry(token, datetime.now(UTC))
     if days is None or days < 0:
-        print("token shape ok, expired", file=stdout)
-    else:
-        print(f"token shape ok, expires in {days} days", file=stdout)
+        print("refused: the token has expired", file=stderr)
+        return EXIT_FAILED
+    print(f"token shape ok, expires in {days} days", file=stdout)
     try:
         _write_atomic(target, token)
     except OSError as exc:
