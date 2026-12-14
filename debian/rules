@@ -11,13 +11,17 @@ override_dh_auto_test:
 execute_before_dh_installsystemd:
 	cp data/systemd/hapanel-shadow.service debian/hapanel.hapanel-shadow.service
 
-execute_before_dh_installsysusers:
-	cp data/sysusers.d/hapanel.conf debian/hapanel.sysusers
-
+# dh_installsysusers did not run in the compat 13 dh sequence (debhelper 13.24, CI run
+# 49381569053), so it is called here; without it the hapanel user is never
+# created and User=hapanel fails at start. It runs inside the override so it does not
+# depend on hook behaviour around an overridden target.
+#
 # --no-start with --restart-after-upgrade: first install stays stopped, an
 # upgrade try-restarts a running unit.
 override_dh_installsystemd:
 	dh_installsystemd --name=hapanel-shadow --no-enable --no-start --restart-after-upgrade
+	cp data/sysusers.d/hapanel.conf debian/hapanel.sysusers
+	dh_installsysusers
 
 override_dh_auto_install:
 	dh_auto_install

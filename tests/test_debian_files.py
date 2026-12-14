@@ -58,6 +58,10 @@ def test_rules() -> None:
     assert "systemctl" not in text
     assert "cp data/systemd/hapanel-shadow.service debian/hapanel.hapanel-shadow.service" in text
     assert "cp data/sysusers.d/hapanel.conf debian/hapanel.sysusers" in text
+    # dh_installsysusers is not in the compat 13 sequence, so the override must call it.
+    override = text.split("override_dh_installsystemd:\n", 1)[1].split("\n\n", 1)[0]
+    assert "\tdh_installsysusers" in override
+    assert "execute_before_dh_installsysusers" not in text
     assert "override_dh_auto_test:\n\n" in text
 
 
