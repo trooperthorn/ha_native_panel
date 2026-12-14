@@ -23,11 +23,11 @@ height of an auto card (UNVERIFIED against the browser). A tile feature counts a
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from hapanel.engine.importer.model import CardNode, GridOptions, Section
+from hapanel.engine.importer.model import CardNode, GridOptions, Section, View
 
 ROW_HEIGHT = 56.0
 GAP = 2.0
@@ -232,3 +232,162 @@ def place_cards(
             column=c, row=r, columns=span, rows=rs, approximate=approximate,
         ))
     return tuple(out)
+
+
+# ---------------------------------------------------------------------------------------------
+# View columns and section placement (views/hui-sections-view.ts, cards review G1)
+# ---------------------------------------------------------------------------------------------
+
+COLUMN_MIN = 200.0  # PLAN.md 5.6, themes/optimized.yaml:21
+COLUMN_MAX = 500.0  # :572-575, :596-601
+DEFAULT_MAX_COLUMNS = 4  # :175-187
+NARROW_BREAKPOINT = 600.0  # :553, :559-563; at this width or less the narrow gap applies
+SECTION_GAP = 2.0  # theme ha-view-sections-column-gap and -row-gap (dashboard-inventory.md)
+NARROW_COLUMN_GAP = 8.0  # frontend default; whether the theme overrides it is UNVERIFIED
+
+
+@dataclass(frozen=True)
+class SectionGaps:
+    """Gaps between sections. `narrow_column_gap` replaces `column_gap` at 600 px or less."""
+
+    column_gap: float = SECTION_GAP
+    row_gap: float = SECTION_GAP
+    narrow_column_gap: float = NARROW_COLUMN_GAP
+
+
+@dataclass(frozen=True)
+class ColumnLayout:
+    columns: int
+    column_width: float
+    column_gap: float
+    row_gap: float
+    wrapper_x: float  # left edge of the centred column block
+    wrapper_width: float  # columns x width + gaps; the wrapper's max-width is columns x 500 + gaps
+
+
+@dataclass(frozen=True)
+class SectionPlacement:
+    path: str
+    x: float
+    y: float
+    width: float
+    height: float
+    column: int  # zero-based start column
+    row: int  # zero-based start row
+    columns: int  # column span after the clamp to the column count
+    rows: int
+
+
+@dataclass(frozen=True)
+class SectionGrid:
+    layout: ColumnLayout
+    sections: tuple[SectionPlacement, ...]
+    height: float  # header, padding, rows and gaps
+    unsupported: tuple[str, ...] = ()
+
+
+def column_layout(
+    viewport_width: float,
+    view: View,
+    visible_sections: Sequence[Section],
+    gaps: SectionGaps = SectionGaps(),
+) -> ColumnLayout:
+    """Column count and width of a sections view (hui-sections-view.ts).
+
+    The wrapper pads one gap on each side, so n = floor((W - 2 gap + gap) / (min + gap)), at least
+    1, at most `view.max_columns` (4 when the view sets none), and at most the sum of the visible
+    sections' `column_span`. The column is min(500, (W - 2 gap - (n - 1) gap) / n) wide and the
+    block is centred."""
+    gap = gaps.narrow_column_gap if viewport_width <= NARROW_BREAKPOINT else gaps.column_gap
+    limit = view.max_columns if view.max_columns >= 1 else DEFAULT_MAX_COLUMNS
+    fit = max(1, math.floor((viewport_width - 2 * gap + gap) / (COLUMN_MIN + gap)))
+    wanted = sum(max(1, s.column_span) for s in visible_sections)
+    n = max(1, min(fit, limit, wanted))
+    width = min(COLUMN_MAX, (viewport_width - 2 * gap - (n - 1) * gap) / n)
+    total = n * width + (n - 1) * gap
+    return ColumnLayout(
+        columns=n,
+        column_width=_r(width),
+        column_gap=gap,
+        row_gap=gaps.row_gap,
+        wrapper_x=_r((viewport_width - total) / 2),
+        wrapper_width=_r(total),
+    )
+
+
+def place_sections(
+    viewport_width: float,
+    view: View,
+    section_height: Callable[[Section, float], float],
+    visible: Callable[[Section], bool],
+    *,
+    header_height: float = 0.0,
+    gaps: SectionGaps = SectionGaps(),
+) -> SectionGrid:
+    """Place a view's sections on its columns: grid-auto-flow row, align-items start, non-dense.
+
+    `section_height(section, width)` is the section's own height at its width. Hidden and
+    disabled sections take no cell. A section spans min(column_span, n) columns and `row_span`
+    rows. Each row is as tall as its tallest section; a section spanning several rows adds only
+    what its rows lack, spread evenly (UNVERIFIED against a browser dump). The container pads
+    the row gap above and below, under `header_height`. A view with `dense_section_placement`
+    is reported in `unsupported` and still placed non-dense. Whether a pop-up-only section takes
+    a cell is UNVERIFIED (U26) and not decided here."""
+    shown = [s for s in view.sections if not s.disabled and visible(s)]
+    layout = column_layout(viewport_width, view, shown, gaps)
+    n = layout.columns
+    unsupported = ("dense_section_placement",) if view.dense_section_placement else ()
+
+    occupied: set[tuple[int, int]] = set()
+    cells: list[tuple[Section, int, int, int, int, float, float]] = []
+    row = col = 0
+    for sec in shown:
+        span = min(n, max(1, sec.column_span))
+        rows = max(1, sec.row_span)
+        while True:  # the cursor only moves forward; no dense back-filling
+            if col + span > n:
+                row, col = row + 1, 0
+            if any((row + dr, col + dc) in occupied for dr in range(rows) for dc in range(span)):
+                col += 1
+                continue
+            break
+        for dr in range(rows):
+            for dc in range(span):
+                occupied.add((row + dr, col + dc))
+        width = span * layout.column_width + (span - 1) * layout.column_gap
+        cells.append((sec, row, col, span, rows, width, float(section_height(sec, width))))
+        col += span
+
+    row_count = max((c[1] + c[4] for c in cells), default=0)
+    heights = [0.0] * row_count
+    for _, r0, _, _, rows, _, h in cells:
+        if rows == 1:
+            heights[r0] = max(heights[r0], h)
+    for _, r0, _, _, rows, _, h in cells:
+        if rows > 1:
+            have = sum(heights[r0:r0 + rows]) + (rows - 1) * layout.row_gap
+            if h > have:
+                for i in range(r0, r0 + rows):
+                    heights[i] += (h - have) / rows
+    tops: list[float] = []
+    y = header_height + layout.row_gap
+    for h in heights:
+        tops.append(y)
+        y += h + layout.row_gap
+
+    placed = tuple(
+        SectionPlacement(
+            path=sec.path,
+            x=_r(layout.wrapper_x + c0 * (layout.column_width + layout.column_gap)),
+            y=_r(tops[r0]),
+            width=_r(width),
+            height=_r(h),
+            column=c0,
+            row=r0,
+            columns=span,
+            rows=rows,
+        )
+        for sec, r0, c0, span, rows, width, h in cells
+    )
+    total = y if row_count else header_height + 2 * layout.row_gap
+    return SectionGrid(layout, placed, _r(total), unsupported)
