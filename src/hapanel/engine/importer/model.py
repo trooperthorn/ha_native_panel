@@ -97,7 +97,13 @@ from hapanel.engine.importer.actions import (
     control_actions,
     extract_actions,
 )
-from hapanel.engine.importer.cards import CardClass, classify_card, clean_visibility, validate_badge
+from hapanel.engine.importer.cards import (
+    BADGE_SCHEMA,
+    CardClass,
+    classify_card,
+    clean_visibility,
+    validate_badge,
+)
 from hapanel.engine.importer.decluttering import (
     CARD_TYPE as DECLUTTERING_TYPE,
 )
@@ -145,10 +151,6 @@ _STACKS = frozenset({
 _VIEW_KEYS = frozenset({
     "type", "path", "title", "icon", "theme", "subview", "back_path", "visible", "background",
     "max_columns", "dense_section_placement", "badges", "header", "sections", "panel",
-})
-_BADGE_KEYS = frozenset({
-    "type", "entity", "name", "icon", "color", "show_name", "show_state", "show_icon",
-    "state_content", "visibility", "tap_action", "hold_action", "double_tap_action",
 })
 _UNREAD_VIEW_KEYS = ("title", "icon", "visible", "subview", "back_path", "background", "panel")
 _SECTION_KEYS = frozenset({"type", "column_span", "row_span", "visibility", "disabled", "cards"})
@@ -780,7 +782,7 @@ class _Builder:
         refs = extract_view_badges([badge], "badges")
         self.side.extend(f"{path}.{p}" for p in refs.unsupported)
         entries, action_ids = self._actions("heading", {"badges": [dict(cfg) if is_map else badge]})
-        self._unknown(cfg, _BADGE_KEYS, path)
+        self._unknown(cfg, frozenset(BADGE_SCHEMA), path)
         validation = validate_badge(cfg)
         self.side.extend(f"{path}.{p}" for p in validation.unknown_key_paths)
         fields = {k: v for k, v in validation.fields.items() if k != "visibility"}

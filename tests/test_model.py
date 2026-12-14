@@ -365,6 +365,8 @@ def test_valid_badge_round_trips(tmp_path: Path) -> None:
     node = model.views[0].badges[0]
     assert node.card_class is CardClass.NATIVE and node.reason == ""
     assert dict(node.fields)["name"] == "Lamp" and dict(node.fields)["show_icon"] is True
+    assert dict(node.fields)["show_entity_picture"] is False
+    assert not [p for p in model.side_table if "badges" in p]
     path = tmp_path / "model.json"
     save_model(model, path)
     assert load_model(path).model == model
