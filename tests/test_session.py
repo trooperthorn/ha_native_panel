@@ -547,5 +547,9 @@ async def test_set_entity_ids_empty_raises(
     await rig.sink.next()
     with pytest.raises(SubscriptionError):
         await rig.session.set_entity_ids(ids)
-    assert len(fake.subscribes) == 1 and fake.unsubscribes == []
     assert rig.session._entity_ids == ["light.a"]
+    # A valid swap afterwards proves, by wire order, that the refused call sent nothing.
+    await rig.session.set_entity_ids(["light.a", "light.d"])
+    await until(lambda: fake.unsubscribes != [])
+    assert len(fake.subscribes) == 2
+    assert fake.subscribes[1]["entity_ids"] == ["light.a", "light.d"]
