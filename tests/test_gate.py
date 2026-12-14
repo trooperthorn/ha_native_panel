@@ -293,6 +293,51 @@ def test_group_member_garage_cover_is_classified() -> None:
     assert result.allowed and result.gate_class is not None and result.gate_class.confirm
 
 
+def test_group_target_on_any_service_checks_the_members() -> None:
+    for service, member in (
+        ("input_select.select_option", "input_select.console_state"),
+        ("script.turn_on", "script.console_x"),
+        ("light.turn_on", "automation.a"),
+    ):
+        domain, name = service.split(".")
+        states = group_states(**{"group.g": [member]})
+        gate, _, _ = make(pairs((service, "group.g")), states)
+        assert gate.check(req(domain, name, "group.g"), "n").reason is Reason.DENIED, service
+    states = group_states(**{"group.g": [END_OVERRIDE_ENTITY]})
+    gate, _, _ = make(pairs(("input_boolean.turn_on", "group.g")), states)
+    call = req("input_boolean", "turn_on", "group.g")
+    assert gate.check(call, "normal").reason is Reason.NOT_ALLOWED
+    assert gate.check(call, "owner_override").allowed
+    states = group_states(**{"group.g": ["cover.door"]})
+    states["cover.door"] = state("cover.door", device_class="garage")
+    gate, _, _ = make(pairs(("cover.open_cover", "group.g")), states)
+    result = gate.check(req("cover", "open_cover", "group.g"), "n")
+    assert result.allowed and result.gate_class is not None and result.gate_class.confirm
+    gate, _, _ = make(pairs(("light.turn_on", "group.g")), {})
+    assert not gate.check(req("light", "turn_on", "group.g"), "n").allowed
+    states = group_states(**{"group.g": ["Not An Id"]})
+    gate, _, _ = make(pairs(("light.turn_on", "group.g")), states)
+    assert not gate.check(req("light", "turn_on", "group.g"), "n").allowed
+
+
+def test_lock_group_members_get_the_deny_check() -> None:
+    states = group_states(**{"lock.all": ["lock.a", "automation.x"]})
+    gate, _, _ = make(pairs(("lock.lock", "lock.all")), states)
+    assert gate.check(req("lock", "lock", "lock.all"), "n").reason is Reason.DENIED
+    plain = {"lock.front": state("lock.front")}
+    gate, _, _ = make(pairs(("lock.lock", "lock.front")), plain)
+    assert gate.check(req("lock", "lock", "lock.front"), "n").allowed
+
+
+def test_fan_percentage_is_sent_as_an_int() -> None:
+    states = {"fan.f": state("fan.f", percentage_step=25.0)}
+    gate, _, _ = make(pairs(("fan.set_percentage", "fan.f")), states)
+    result = gate.check(req("fan", "set_percentage", "fan.f", percentage=49), "n")
+    assert result.message is not None
+    sent = result.message["service_data"]["percentage"]
+    assert sent == 50 and isinstance(sent, int)
+
+
 def test_allowlist_pairs_match_the_exact_target_set() -> None:
     multi = Allowlist([("light.turn_on", frozenset({"light.a", "light.b"}))])
     gate, _, _ = make(multi, {"light.a": state("light.a"), "light.b": state("light.b")})
@@ -309,6 +354,8 @@ def test_allowlist_is_immutable() -> None:
     assert isinstance(allowlist.pairs, frozenset)
     with pytest.raises(AttributeError):
         allowlist.pairs.add(("light.turn_on", frozenset({"light.x"})))  # type: ignore[attr-defined]
+    with pytest.raises(AttributeError):
+        allowlist.pairs = frozenset()  # type: ignore[misc]
     with pytest.raises(AttributeError):
         allowlist.extra = 1  # type: ignore[attr-defined]
 

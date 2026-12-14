@@ -9,12 +9,15 @@ pairs are added (PLAN.md 7.2). Nothing pushed at run time can add a pair: the al
 
 1. HAPANEL_READONLY refuses everything (D30).
 2. `policy.normalise_call`, then `policy.is_denied`.
-3. The allowlist: the exact (service, target set) must be a pair. For `homeassistant.turn_on`,
-   `turn_off` and `toggle` a group target is first expanded to its members from the group's
-   `entity_id` attribute in the store (core expands it, helpers/target.py:292-295; an unknown,
-   empty, cyclic or oversized group is refused). Every member then gets `is_denied`, the
-   end-override rule, the bounds and classification, and needs the matching `<domain>.<service>`
-   pair, verbatim (protocol P9: core calls that service per member domain and skips a domain
+3. The allowlist: the exact (service, target set) must be a pair. For every service, a group.*
+   target is first expanded to its members from the group's `entity_id` attribute in the store
+   (core expands old-style groups for every entity service, helpers/service.py:727-730 and
+   helpers/target.py:292-295; an unknown, empty, cyclic or oversized group is refused), and a
+   lock group is expanded the same way (core expands any GenericGroup, helpers/group.py:190-206,
+   components/group/lock.py:116). Every member gets `is_denied`, the end-override rule, the bounds
+   and classification. For `homeassistant.turn_on`, `turn_off` and `toggle` each member also needs
+   the matching `<domain>.<service>` pair, verbatim (protocol P9: core calls that service per
+   member domain and skips a domain
    without it, homeassistant/services.py:77-121, so cover and valve have no alias).
 4. Bounds: variable fields are typed and clamped to the entity's own attributes (A5). A missing
    or non-finite bound refuses the call. `code` is sent as a string.
@@ -23,7 +26,7 @@ pairs are added (PLAN.md 7.2). Nothing pushed at run time can add a pair: the al
 
 `Gate.submit` runs `check`, then the rate limits (5 per second per card, 20 per second in total, a
 contact held over 30 s is ignored) and the in-flight limit (2: call_service is always blocking,
-commands.py:356-367, and HAConnection allows 8 outstanding commands, conn.py:25), then awaits the
+commands.py:356-367, and HAConnection allows 8 outstanding commands, conn.py:26), then awaits the
 injected sender. The sender gets only
 `{"type": "call_service", "domain", "service", "target": {"entity_id": [...]}, "service_data"}`:
 no return_response, and never execute_script, which is admin-only (commands.py:1354-1363). A
@@ -54,6 +57,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from hapanel.engine.actions.policy import (
+    _ENTITY_ID,
     GateClass,
     NormalisedCall,
     classify,
@@ -149,17 +153,21 @@ class _SwitchesLike(Protocol):
 class Allowlist:
     """The (domain.service, target entity ids) pairs the gate may send. Immutable."""
 
-    __slots__ = ("_index", "pairs")
+    __slots__ = ("_index", "_pairs")
 
     def __init__(self, pairs: Iterable[tuple[str, frozenset[str]]]) -> None:
         # The two fixed panel-native pairs are always present.
-        self.pairs: frozenset[tuple[str, frozenset[str]]] = (
+        self._pairs: frozenset[tuple[str, frozenset[str]]] = (
             frozenset(pairs) | frozenset(_FIXED_PAIRS)
         )
         index: dict[str, set[str]] = {}
-        for service, targets in self.pairs:
+        for service, targets in self._pairs:
             index.setdefault(service, set()).update(targets)
         self._index = {k: frozenset(v) for k, v in index.items()}
+
+    @property
+    def pairs(self) -> frozenset[tuple[str, frozenset[str]]]:
+        return self._pairs
 
     @classmethod
     def from_model(cls, model: Dashboard) -> Allowlist:
@@ -186,7 +194,7 @@ class Allowlist:
         `owner_override`."""
         if END_OVERRIDE_ENTITY in entity_ids and console_state != END_OVERRIDE_STATE:
             return False
-        return (service, frozenset(entity_ids)) in self.pairs
+        return (service, frozenset(entity_ids)) in self._pairs
 
     def allows_member(self, service: str, entity_id: str, console_state: str) -> bool:
         """The per-entity P9 test: some pair of the service names the entity (the fan-out of a
@@ -222,8 +230,12 @@ _BOUNDS: dict[tuple[str, str], dict[str, _Field]] = {
         "brightness": _Field(0.0, 255.0, integer=True),
     },
     ("media_player", "volume_set"): {"volume_level": _Field(0.0, 1.0)},
-    ("fan", "set_percentage"): {"percentage": _Field(0.0, 100.0, "percentage_step")},
-    ("fan", "turn_on"): {"percentage": _Field(0.0, 100.0, "percentage_step")},
+    ("fan", "set_percentage"): {
+        "percentage": _Field(0.0, 100.0, "percentage_step", integer=True)
+    },
+    ("fan", "turn_on"): {
+        "percentage": _Field(0.0, 100.0, "percentage_step", integer=True)
+    },
     ("cover", "set_cover_position"): {"position": _Field(0.0, 100.0, integer=True)},
 }
 
@@ -401,11 +413,9 @@ class Gate:
         return result
 
     def _members(self, call: NormalisedCall) -> tuple[str, ...] | None:
-        """The entities the call reaches. Only homeassistant.turn_on, turn_off and toggle expand
-        a group, from the group's `entity_id` attribute in the store; None when a group is
-        unknown, empty, cyclic or too large (fail closed)."""
-        if call.domain != "homeassistant" or call.service not in _HA_DISPATCH:
-            return call.entity_ids
+        """The entities the call reaches. Every service expands a group.* target (and a lock
+        group) from its `entity_id` attribute in the store; None when a group is unknown, empty,
+        cyclic or too large (fail closed)."""
         out: dict[str, None] = {}
         for entity_id in call.entity_ids:
             if not self._expand(entity_id, out, 0):
@@ -413,7 +423,8 @@ class Gate:
         return tuple(out)
 
     def _expand(self, entity_id: str, out: dict[str, None], depth: int) -> bool:
-        if not entity_id.startswith("group."):
+        is_group = entity_id.startswith("group.")
+        if not is_group and not entity_id.startswith("lock."):
             out[entity_id] = None
             return len(out) <= _MAX_GROUP_MEMBERS
         if depth >= _MAX_GROUP_DEPTH:
@@ -421,9 +432,15 @@ class Gate:
         state = self._states.get(entity_id)
         raw = None if state is None else state.attributes.get("entity_id")
         if not isinstance(raw, (list, tuple)) or not raw:
-            return False
+            if is_group:
+                return False
+            # A plain lock has no members.
+            out[entity_id] = None
+            return len(out) <= _MAX_GROUP_MEMBERS
+        if not is_group:
+            out[entity_id] = None  # a lock group stays a target of its own service
         for member in raw:
-            if not isinstance(member, str) or "." not in member:
+            if not isinstance(member, str) or not _ENTITY_ID.match(member.strip().lower()):
                 return False
             if not self._expand(member.strip().lower(), out, depth + 1):
                 return False
@@ -434,6 +451,8 @@ class Gate:
     ) -> bool:
         service = f"{call.domain}.{call.service}"
         if not self._allowlist.allows(service, call.entity_ids, console_state):
+            return False
+        if END_OVERRIDE_ENTITY in members and console_state != END_OVERRIDE_STATE:
             return False
         if call.domain == "homeassistant" and call.service in _HA_DISPATCH:
             for entity_id in members:
