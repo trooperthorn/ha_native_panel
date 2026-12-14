@@ -41,6 +41,7 @@ def _one(unit: dict[str, dict[str, list[str]]], section: str, key: str) -> str:
 @pytest.mark.parametrize(
     ("section", "key", "value"),
     [
+        ("Unit", "Description", "Home Assistant panel, headless read-only shadow"),
         ("Unit", "After", "network-online.target"),
         ("Unit", "Wants", "network-online.target"),
         ("Unit", "StartLimitIntervalSec", "300"),

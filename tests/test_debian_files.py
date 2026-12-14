@@ -4,6 +4,10 @@ import re
 import tomllib
 from pathlib import Path
 
+import pytest
+
+from hapanel import cli
+
 ROOT = Path(__file__).resolve().parent.parent
 DEBIAN = ROOT / "debian"
 ALLOWED_DEPENDS = {"${misc:Depends}", "${python3:Depends}"}
@@ -137,7 +141,13 @@ def test_man_pages_listed_and_ascii() -> None:
 def test_hapanel_man_page_names_every_exit_code() -> None:
     codes = set(_exit_constants("shadow").values()) | set(_exit_constants("cli").values())
     assert {0, 1, 5, 6, 7} <= codes
-    assert codes <= _documented_codes("hapanel.1")
+    assert codes | {2} <= _documented_codes("hapanel.1")
+
+
+def test_usage_error_exits_2() -> None:
+    with pytest.raises(SystemExit) as raised:
+        cli.main([])
+    assert raised.value.code == 2
 
 
 def test_set_token_man_page_names_every_exit_code() -> None:
