@@ -37,8 +37,9 @@ state callback. After the handshake (`supported_features` is id 1, `auth/current
 
 A CommandError from `get_config`, a registry list or `get_states`, or a `get_states` result that
 is not a list, ends the session and the supervisor reconnects. Home Assistant text that is logged
-(`time_zone`, `unit_system`, `version`, `state`) is escaped by `logtext.escape_log_text`. `frontend/get_translations`,
-`frontend/get_themes` and `themes_updated` are deferred to M3: nothing in M1 consumes them.
+(`time_zone`, `unit_system`, `version`, `state`) is escaped by `logtext.escape_log_text`.
+`frontend/get_translations`, `frontend/get_themes` and `themes_updated` are deferred to M3:
+nothing in M1 consumes them.
 
 `on_state` fans out to `EntitySession.on_state` and an injected state logger; without it
 `EntitySession.is_stale` never turns false. `startup_complete` is set once the first import has
