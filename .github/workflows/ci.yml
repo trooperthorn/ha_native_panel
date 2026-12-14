@@ -39,3 +39,93 @@ jobs:
         run: python -m mypy
       - name: Pytest
         run: python -m pytest -q
+
+  deb:
+    # The .deb is built on arm64 in a trixie container, the release target (PLAN.md 12.5, D37).
+    # That JavaScript actions run inside this container is UNVERIFIED until the first run. A
+    # job-level permissions block sets every unlisted permission to none, so contents: read is
+    # repeated for actions/checkout.
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates build-essential debhelper dh-python pybuild-plugin-pyproject python3 python3-setuptools lintian systemd
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/src"
+          cp -a "$GITHUB_WORKSPACE/." "$RUNNER_TEMP/src/"
+          cd "$RUNNER_TEMP/src"
+          dpkg-buildpackage -us -uc -b
+          ls -l "$RUNNER_TEMP"/hapanel_*.deb
+      - name: Lintian
+        run: lintian --fail-on error,warning --allow-root "$RUNNER_TEMP"/hapanel_*.changes
+      - name: Depends against trixie
+        run: |
+          set -eu
+          deb=$(ls "$RUNNER_TEMP"/hapanel_*.deb)
+          dpkg-deb -f "$deb" Depends
+          dpkg-deb -f "$deb" Depends | tr ',|' '\n\n' | sed -e 's/([^)]*)//g' -e 's/:any//g' -e 's/[[:space:]]//g' | sed '/^$/d' | sort -u > "$RUNNER_TEMP/depends.txt"
+          test -s "$RUNNER_TEMP/depends.txt"
+          while read -r name; do
+            apt-cache show "$name" > /dev/null || { echo "not in trixie: $name"; exit 1; }
+          done < "$RUNNER_TEMP/depends.txt"
+          dpkg-deb -c "$deb" > "$RUNNER_TEMP/contents.txt"
+          grep -q ' \./usr/lib/sysusers.d/hapanel.conf$' "$RUNNER_TEMP/contents.txt"
+          grep -q ' \./usr/sbin/hapanel-set-token$' "$RUNNER_TEMP/contents.txt"
+      - name: Install
+        run: |
+          set -eu
+          apt-get install -y --no-install-recommends "$RUNNER_TEMP"/hapanel_*.deb
+          getent passwd hapanel
+      - name: Verify the unit
+        run: |
+          set +e
+          out=$(systemd-analyze verify /usr/lib/systemd/system/hapanel-shadow.service 2>&1)
+          status=$?
+          printf '%s\n' "$out"
+          # Fail on any output line that names the unit, not only on the exit code. A clean run
+          # without PID 1 is UNVERIFIED until the first run.
+          if printf '%s\n' "$out" | grep -q 'hapanel-shadow'; then
+            echo "systemd-analyze reported on the unit"
+            exit 1
+          fi
+          exit "$status"
+      - name: Smoke checks
+        run: |
+          set -u
+          hapanel --help
+          set +e
+          printf 'not-a-token\n' | hapanel-set-token --no-restart
+          status=$?
+          set -e
+          if [ "$status" -ne 1 ]; then
+            echo "hapanel-set-token exited $status, expected 1"
+            exit 1
+          fi
+          test ! -e /etc/credstore/hapanel-ha-token
+      - name: Reinstall the package
+        run: apt-get install -y --no-install-recommends --reinstall "$RUNNER_TEMP"/hapanel_*.deb
+      - name: Reinstall python3-yaml (trigger path)
+        run: apt-get install -y --no-install-recommends --reinstall python3-yaml
+      - name: Upload the .deb
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hapanel-deb
+          path: ${{ runner.temp }}/hapanel_*.deb
+          if-no-files-found: error
+      - name: Attest the .deb
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/hapanel_*.deb

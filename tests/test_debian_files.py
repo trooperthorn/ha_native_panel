@@ -203,3 +203,31 @@ def test_maintainer_scripts_never_call_systemctl_or_start() -> None:
         assert not re.search(r"^\s*service\s", text, re.M), path
         stripped = text.replace("try-restart", "").replace("#DEBHELPER#", "")
         assert not re.search(r"\b(start|restart|reload|stop)\b", stripped), path
+
+
+def test_ci_deb_job_is_pinned_and_attests_on_push() -> None:
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="ascii")
+    job = ci.split("\n  deb:\n", 1)[1]
+    assert re.search(r"image: debian:trixie@sha256:[0-9a-f]{64}\n", job)
+    assert "runs-on: ubuntu-24.04-arm" in job
+    for perm in ("contents: read", "id-token: write", "attestations: write"):
+        assert perm in job
+    assert ci.split("jobs:", 1)[0].count("id-token") == 0
+    attest = job.split("actions/attest-build-provenance@", 1)
+    assert re.match(r"[0-9a-f]{40} ", attest[1])
+    assert "if: github.event_name == 'push'" in attest[0].rsplit("- name:", 1)[1]
+    assert "lintian --fail-on error,warning --allow-root" in job
+
+
+def test_gitignore_lists_debian_build_outputs() -> None:
+    lines = (ROOT / ".gitignore").read_text(encoding="ascii").splitlines()
+    for entry in (
+        "debian/.debhelper/",
+        "debian/hapanel/",
+        "debian/files",
+        "debian/*.substvars",
+        "debian/debhelper-build-stamp",
+        "debian/hapanel.hapanel-shadow.service",
+        "debian/hapanel.sysusers",
+    ):
+        assert entry in lines
