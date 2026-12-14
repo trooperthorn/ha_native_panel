@@ -102,3 +102,53 @@ def test_ascii_no_em_dash_and_lf() -> None:
         raw.decode("ascii")
         assert b"\r" not in raw, path
         assert "\u2014" not in raw.decode("ascii")
+
+
+MAN_PAGES = ("hapanel.1", "hapanel-set-token.8")
+
+
+def _exit_constants(module: str) -> dict[str, int]:
+    text = (ROOT / "src" / "hapanel" / f"{module}.py").read_text(encoding="ascii")
+    return {m[1]: int(m[2]) for m in re.finditer(r"^(EXIT_[A-Z_]+) = (\d+)$", text, re.M)}
+
+
+def _exit_status_section(page: str) -> str:
+    return _text(page).split(".SH EXIT STATUS", 1)[1].split(".SH ", 1)[0]
+
+
+def _documented_codes(page: str) -> set[int]:
+    return {int(m[1]) for m in re.finditer(r"^\.B (\d+)$", _exit_status_section(page), re.M)}
+
+
+def test_man_pages_listed_and_ascii() -> None:
+    assert _text("hapanel.manpages").split() == [f"debian/{name}" for name in MAN_PAGES]
+    for name in MAN_PAGES:
+        assert (DEBIAN / name).is_file()
+        _text(name)
+        assert _text(name).startswith(".TH ")
+        for section in ("NAME", "SYNOPSIS", "DESCRIPTION", "EXIT STATUS", "FILES"):
+            assert f".SH {section}\n" in _text(name), (name, section)
+
+
+def test_hapanel_man_page_names_every_exit_code() -> None:
+    codes = set(_exit_constants("shadow").values()) | set(_exit_constants("cli").values())
+    assert {0, 1, 5, 6, 7} <= codes
+    assert codes <= _documented_codes("hapanel.1")
+
+
+def test_set_token_man_page_names_every_exit_code() -> None:
+    codes = set(_exit_constants("settoken").values())
+    assert codes == {0, 1, 2}
+    assert codes <= _documented_codes("hapanel-set-token.8")
+
+
+def test_man_pages_contain_no_token_example() -> None:
+    for name in MAN_PAGES:
+        assert "eyJ" not in _text(name)
+
+
+def test_lintian_overrides_one_documented_tag() -> None:
+    lines = _text("hapanel.lintian-overrides").splitlines()
+    tags = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
+    assert tags == ["hapanel: initial-upload-closes-no-bugs"]
+    assert any(ln.startswith("#") for ln in lines[: lines.index(tags[0])])

@@ -1,0 +1,3 @@
+# The first upload of this native package has no bug to close: it is a new
+# program, not a fix for a bug filed in a Debian bug tracker.
+hapanel: initial-upload-closes-no-bugs

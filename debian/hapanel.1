@@ -1,0 +1,116 @@
+.TH HAPANEL 1 "December 2026" "hapanel" "User Commands"
+.SH NAME
+hapanel \- Home Assistant wall panel engine and offline tools
+.SH SYNOPSIS
+.B hapanel shadow \-\-config
+.I FILE
+.RB [ \-\-state\-dir
+.IR DIR ]
+.RB [ \-\-once ]
+.RB [ \-\-digest
+.IR ENTITY_ID ...]
+.br
+.B hapanel import \-\-root
+.I DIR
+.B \-\-dashboard
+.I FILE
+.RI [ OPTIONS ]
+.br
+.B hapanel coverage \-\-report
+.I FILE
+.RI [ OPTIONS ]
+.br
+.B hapanel digest
+.I ENTITY_ID STATE LAST_CHANGED
+.SH DESCRIPTION
+.B hapanel
+follows a Home Assistant server over its WebSocket API and checks dashboards offline.
+.PP
+.B shadow
+runs the engine headless and read\-only.
+It logs counts only and never sends a command to Home Assistant.
+Run as a systemd service (hapanel\-shadow.service), it reports readiness and
+health to systemd.
+.PP
+.B import
+reads a dashboard tree and writes a coverage report.
+.B coverage
+prints a report and checks its ratchet and fingerprint.
+.B digest
+prints the shadow digest prefix of one entity state.
+.SH OPTIONS
+.SS shadow
+.TP
+.BI \-\-config " FILE"
+The configuration file (required).
+.TP
+.BI \-\-state\-dir " DIR"
+Directory that holds auth\-latch.json and model.json.
+The default is $STATE_DIRECTORY, then /var/lib/hapanel.
+.TP
+.B \-\-once
+Stop after startup completes.
+.TP
+.BI \-\-digest " ENTITY_ID" ...
+Bench use only: log a SHA\-256 prefix of the id, state and last_changed of
+the named entities.
+.SS import and coverage
+.TP
+.BI \-\-root " DIR"
+Dashboard root directory (import, required).
+.TP
+.BI \-\-dashboard " FILE"
+Dashboard file, relative to \-\-root (import, required).
+.TP
+.BI \-\-report " FILE"
+The coverage.json to write (import) or read (coverage, required).
+.TP
+.BI \-\-baseline " FILE"
+Baseline report for the ratchet (coverage).
+.PP
+Run
+.B hapanel \-\-help
+and
+.B hapanel
+.I command
+.B \-\-help
+for the complete list.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+Refused or failed.
+.TP
+.B 3
+The coverage ratchet failed (coverage).
+.TP
+.B 4
+The card\-mod fingerprint differs (coverage).
+.TP
+.B 5
+shadow: the authentication latch is set.
+Home Assistant refused the token and the service stopped to avoid a ban.
+Install a new token with
+.BR hapanel\-set\-token (8).
+.TP
+.B 6
+shadow \-\-once: the address is banned by Home Assistant.
+.TP
+.B 7
+shadow: Home Assistant refused the token because it is an administrator token.
+.SH FILES
+.TP
+.I /etc/hapanel/config.toml
+Default configuration.
+.TP
+.I /var/lib/hapanel/auth\-latch.json
+Authentication latch; removed by
+.BR hapanel\-set\-token (8).
+.TP
+.I /etc/credstore/hapanel\-ha\-token
+The Home Assistant token, loaded by systemd as a credential.
+.SH SEE ALSO
+.BR hapanel\-set\-token (8),
+.BR systemctl (1)

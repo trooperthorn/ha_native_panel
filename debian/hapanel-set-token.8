@@ -1,0 +1,56 @@
+.TH HAPANEL\-SET\-TOKEN 8 "December 2026" "hapanel" "System Administration"
+.SH NAME
+hapanel\-set\-token \- install the Home Assistant token for hapanel
+.SH SYNOPSIS
+.B hapanel\-set\-token
+.RB [ \-\-no\-restart ]
+.SH DESCRIPTION
+.B hapanel\-set\-token
+reads a Home Assistant long\-lived access token from standard input and
+installs it for hapanel\-shadow.service.
+It must run as root.
+.PP
+On a terminal the token is read without echo; the command refuses if echo
+cannot be turned off.
+Otherwise it is read from a pipe.
+The token is never taken from the command line or the environment.
+.PP
+The command checks the shape of the token (three base64url segments, a JSON
+header and payload, a numeric expiry) and reports only the days left or that
+it has expired.
+It never prints the token or its input.
+It then writes the token file atomically with mode 0600, refuses a symbolic
+link as the target, and removes the authentication latch.
+.PP
+If hapanel\-shadow.service is enabled, the command then runs
+.B systemctl reset\-failed
+and
+.B systemctl restart
+on it.
+If the service is not enabled it says so and does not start it.
+.SH OPTIONS
+.TP
+.B \-\-no\-restart
+Install the token but do not touch the service.
+.SH EXIT STATUS
+.TP
+.B 0
+The token was installed, including when the service was not enabled or
+\-\-no\-restart was given.
+.TP
+.B 1
+The input was refused, the command was not run as root, the file could not be
+written, or the service did not restart (the token is then already installed).
+.TP
+.B 2
+Usage error.
+.SH FILES
+.TP
+.I /etc/credstore/hapanel\-ha\-token
+The installed token.
+.TP
+.I /var/lib/hapanel/auth\-latch.json
+Authentication latch, removed on success.
+.SH SEE ALSO
+.BR hapanel (1),
+.BR systemctl (1)
