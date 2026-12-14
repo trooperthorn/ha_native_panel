@@ -1,0 +1,4262 @@
+{
+ "cases": [
+  {
+   "id": "number-in-longer-string",
+   "template": {
+    "card": {
+     "type": "x",
+     "label": "[[size]]px"
+    }
+   },
+   "variables": [
+    {
+     "size": 12
+    }
+   ]
+  },
+  {
+   "id": "number-quoted-only",
+   "template": {
+    "card": {
+     "type": "x",
+     "max": "[[n]]",
+     "label": "a [[n]] b"
+    }
+   },
+   "variables": [
+    {
+     "n": 3
+    }
+   ]
+  },
+  {
+   "id": "bool",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "[[y]]"
+    }
+   },
+   "variables": [
+    {
+     "x": true
+    },
+    {
+     "y": false
+    }
+   ]
+  },
+  {
+   "id": "integral-float",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]"
+    }
+   },
+   "variables": [
+    {
+     "x": 2.0
+    }
+   ]
+  },
+  {
+   "id": "float-exponent",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "[[y]]"
+    }
+   },
+   "variables": [
+    {
+     "x": 0.5
+    },
+    {
+     "y": 1e-07
+    }
+   ]
+  },
+  {
+   "id": "number-print-0",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "<[[x]]>"
+    }
+   },
+   "variables": [
+    {
+     "x": 0.1
+    }
+   ]
+  },
+  {
+   "id": "number-print-1",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "<[[x]]>"
+    }
+   },
+   "variables": [
+    {
+     "x": -0.0
+    }
+   ]
+  },
+  {
+   "id": "number-print-2",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "<[[x]]>"
+    }
+   },
+   "variables": [
+    {
+     "x": 1e+21
+    }
+   ]
+  },
+  {
+   "id": "number-print-3",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "<[[x]]>"
+    }
+   },
+   "variables": [
+    {
+     "x": 1.5e+300
+    }
+   ]
+  },
+  {
+   "id": "number-print-4",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "<[[x]]>"
+    }
+   },
+   "variables": [
+    {
+     "x": 123456789.125
+    }
+   ]
+  },
+  {
+   "id": "number-print-5",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "<[[x]]>"
+    }
+   },
+   "variables": [
+    {
+     "x": 1e-06
+    }
+   ]
+  },
+  {
+   "id": "number-print-6",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "<[[x]]>"
+    }
+   },
+   "variables": [
+    {
+     "x": 1.5e-07
+    }
+   ]
+  },
+  {
+   "id": "number-print-7",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "<[[x]]>"
+    }
+   },
+   "variables": [
+    {
+     "x": 100.0
+    }
+   ]
+  },
+  {
+   "id": "number-print-8",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "<[[x]]>"
+    }
+   },
+   "variables": [
+    {
+     "x": 9007199254740993
+    }
+   ]
+  },
+  {
+   "id": "number-print-9",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "<[[x]]>"
+    }
+   },
+   "variables": [
+    {
+     "x": -3
+    }
+   ]
+  },
+  {
+   "id": "number-print-10",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "<[[x]]>"
+    }
+   },
+   "variables": [
+    {
+     "x": 12345678901234567890
+    }
+   ]
+  },
+  {
+   "id": "object-array-quoted-only",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[o]]",
+     "b": "[[l]]",
+     "c": "t [[o]]"
+    }
+   },
+   "variables": [
+    {
+     "o": {
+      "k": [
+       1,
+       "v"
+      ]
+     }
+    },
+    {
+     "l": [
+      1,
+      2
+     ]
+    }
+   ]
+  },
+  {
+   "id": "object-integer-keys",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[o]]"
+    }
+   },
+   "variables": [
+    {
+     "o": {
+      "b": 1,
+      "2": 2,
+      "1": 3
+     }
+    }
+   ]
+  },
+  {
+   "id": "string-with-quote",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "say \"hi\""
+    }
+   ]
+  },
+  {
+   "id": "string-adds-keys",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "x\",\"b\":\"y"
+    }
+   ]
+  },
+  {
+   "id": "dollar-ampersand-double",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "<$&|$$>"
+    }
+   ]
+  },
+  {
+   "id": "dollar-backtick",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "$`"
+    }
+   ]
+  },
+  {
+   "id": "dollar-quote",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "$'"
+    }
+   ]
+  },
+  {
+   "id": "dollar-literal",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "$1 $0 $< $"
+    }
+   ]
+  },
+  {
+   "id": "dollar-in-object",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[o]]"
+    }
+   },
+   "variables": [
+    {
+     "o": {
+      "k": "$$",
+      "j": "$&"
+     }
+    }
+   ]
+  },
+  {
+   "id": "fallback-spaces",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[ name | x ]]"
+    }
+   }
+  },
+  {
+   "id": "fallback-dollar",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[k|$$]]"
+    }
+   }
+  },
+  {
+   "id": "fallback-dollar-amp",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[k|$&]]"
+    }
+   }
+  },
+  {
+   "id": "fallback-empty",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[k|]]"
+    }
+   }
+  },
+  {
+   "id": "fallback-with-variables",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[k|d]]",
+     "b": "[[j|e]]"
+    }
+   },
+   "variables": [
+    {
+     "k": "v"
+    }
+   ]
+  },
+  {
+   "id": "missing-key-stays",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[nope]]",
+     "b": "[[x]]"
+    }
+   },
+   "variables": [
+    {
+     "x": "v"
+    }
+   ]
+  },
+  {
+   "id": "null-value",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "v=[[x]]"
+    }
+   },
+   "variables": [
+    {
+     "x": null
+    }
+   ]
+  },
+  {
+   "id": "variable-beats-fallback",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[k|d]]"
+    }
+   },
+   "variables": [
+    {
+     "k": "v"
+    }
+   ]
+  },
+  {
+   "id": "caller-beats-default",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[k]]"
+    },
+    "default": [
+     {
+      "k": "default"
+     }
+    ]
+   },
+   "variables": [
+    {
+     "k": "caller"
+    }
+   ]
+  },
+  {
+   "id": "caller-beats-default-multi",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[k]]"
+    },
+    "default": [
+     {
+      "j": 1
+     },
+     {
+      "k": "default"
+     }
+    ]
+   },
+   "variables": [
+    {
+     "k": "caller"
+    },
+    {
+     "j": 2
+    }
+   ]
+  },
+  {
+   "id": "default-only",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[k]]"
+    },
+    "default": [
+     {
+      "k": "d"
+     }
+    ]
+   }
+  },
+  {
+   "id": "first-key-only",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[a]]",
+     "b": "[[b]]"
+    }
+   },
+   "variables": [
+    {
+     "a": "1",
+     "b": "2"
+    }
+   ]
+  },
+  {
+   "id": "empty-variable-map",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[a]]"
+    }
+   },
+   "variables": [
+    {},
+    {
+     "a": "1"
+    }
+   ]
+  },
+  {
+   "id": "hyphenated-key",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[my-key]]"
+    }
+   },
+   "variables": [
+    {
+     "my-key": "v"
+    },
+    {
+     "my": "w"
+    }
+   ]
+  },
+  {
+   "id": "dotted-key",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[a.b]]",
+     "b": "[[axb]]"
+    }
+   },
+   "variables": [
+    {
+     "a.b": "v"
+    }
+   ]
+  },
+  {
+   "id": "every-occurrence",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]-[[x]]",
+     "b": "[[x]]"
+    }
+   },
+   "variables": [
+    {
+     "x": "v"
+    }
+   ]
+  },
+  {
+   "id": "rescan-later",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "[[y]]"
+    }
+   },
+   "variables": [
+    {
+     "x": "[[y]]"
+    },
+    {
+     "y": "z"
+    }
+   ]
+  },
+  {
+   "id": "rescan-earlier",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[y]]",
+     "b": "[[x]]"
+    }
+   },
+   "variables": [
+    {
+     "x": "[[y]]"
+    },
+    {
+     "y": "z"
+    }
+   ]
+  },
+  {
+   "id": "rescan-absent",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]"
+    }
+   },
+   "variables": [
+    {
+     "x": "[[y]]"
+    },
+    {
+     "y": "z"
+    }
+   ]
+  },
+  {
+   "id": "fast-path-no-variables",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "plain"
+    }
+   }
+  },
+  {
+   "id": "empty-variables-list",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "plain"
+    }
+   },
+   "variables": []
+  },
+  {
+   "id": "empty-default-list",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "plain"
+    },
+    "default": []
+   }
+  },
+  {
+   "id": "content-element-before-row",
+   "template": {
+    "row": {
+     "r": 1
+    },
+    "element": {
+     "e": 1
+    }
+   }
+  },
+  {
+   "id": "content-null-card",
+   "template": {
+    "card": null,
+    "row": {
+     "r": 1
+    }
+   }
+  },
+  {
+   "id": "no-content",
+   "template": {
+    "default": []
+   }
+  },
+  {
+   "id": "no-content-with-variables",
+   "template": {
+    "default": []
+   },
+   "variables": [
+    {
+     "a": 1
+    }
+   ]
+  },
+  {
+   "id": "json-text-form",
+   "template": {
+    "card": {
+     "b": "caf\u00e9 \u2028",
+     "2": 1,
+     "1": 2,
+     "t": "[[x]]"
+    }
+   },
+   "variables": [
+    {
+     "x": 1
+    }
+   ]
+  },
+  {
+   "id": "whitespace-in-token",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[ x ]]",
+     "b": "[[\u00a0y\u00a0]]",
+     "d": "[[\ufeffz]]"
+    }
+   },
+   "variables": [
+    {
+     "x": "1"
+    },
+    {
+     "y": "2"
+    },
+    {
+     "z": "3"
+    }
+   ]
+  },
+  {
+   "id": "whitespace-not-js",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[\u001cx]]",
+     "b": "[[\u0085x]]"
+    }
+   },
+   "variables": [
+    {
+     "x": "1"
+    }
+   ]
+  },
+  {
+   "id": "unicode-values",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]",
+     "b": "[[y]]"
+    }
+   },
+   "variables": [
+    {
+     "x": "caf\u00e9 \u2603 \ud83d\ude00"
+    },
+    {
+     "y": "\u2028\u2029"
+    }
+   ]
+  },
+  {
+   "id": "unicode-keys",
+   "template": {
+    "card": {
+     "\u00e9": "[[x]]",
+     "b": "[[y]]"
+    }
+   },
+   "variables": [
+    {
+     "x": "1"
+    },
+    {
+     "y": "\u00e9"
+    }
+   ]
+  },
+  {
+   "id": "token-in-key",
+   "template": {
+    "card": {
+     "[[k]]": "v",
+     "a": "[[k]]"
+    }
+   },
+   "variables": [
+    {
+     "k": "key"
+    }
+   ]
+  },
+  {
+   "id": "nested-structure",
+   "template": {
+    "card": {
+     "type": "vertical-stack",
+     "cards": [
+      {
+       "type": "tile",
+       "entity": "[[e]]",
+       "n": "[[n]]"
+      },
+      {
+       "type": "x",
+       "o": "[[o]]"
+      }
+     ]
+    }
+   },
+   "variables": [
+    {
+     "e": "light.a"
+    },
+    {
+     "n": 5
+    },
+    {
+     "o": {
+      "a": [
+       1,
+       {
+        "b": null
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "id": "row-element",
+   "template": {
+    "row": {
+     "entity": "[[e]]"
+    }
+   },
+   "variables": [
+    {
+     "e": "a.b"
+    }
+   ]
+  },
+  {
+   "id": "element-content",
+   "template": {
+    "element": {
+     "type": "icon",
+     "e": "[[e]]"
+    }
+   },
+   "variables": [
+    {
+     "e": "a.b"
+    }
+   ]
+  },
+  {
+   "id": "array-content",
+   "template": {
+    "card": [
+     {
+      "a": "[[x]]"
+     },
+     "[[x]]"
+    ]
+   },
+   "variables": [
+    {
+     "x": "v"
+    }
+   ]
+  },
+  {
+   "id": "string-content",
+   "template": {
+    "card": "[[x]]"
+   },
+   "variables": [
+    {
+     "x": "v"
+    }
+   ]
+  },
+  {
+   "id": "regex-meta-in-value",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]"
+    }
+   },
+   "variables": [
+    {
+     "x": "a.b*c+d?e(f)[g]{h}|i^j"
+    }
+   ]
+  },
+  {
+   "id": "string-number-looking",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]"
+    }
+   },
+   "variables": [
+    {
+     "x": "12"
+    }
+   ]
+  },
+  {
+   "id": "bool-in-text",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "is [[x]]"
+    }
+   },
+   "variables": [
+    {
+     "x": true
+    }
+   ]
+  },
+  {
+   "id": "two-different-fallbacks",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[k|a]]",
+     "b": "[[k|b]]",
+     "c": "[[k]]"
+    }
+   }
+  },
+  {
+   "id": "fallback-then-value-same-key",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[k|a]]",
+     "b": "[[k]]"
+    }
+   },
+   "variables": [
+    {
+     "k": "v"
+    }
+   ]
+  },
+  {
+   "id": "variables-not-list",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[x]]"
+    }
+   },
+   "variables": {
+    "x": 1
+   }
+  },
+  {
+   "id": "string-makes-nan",
+   "template": {
+    "card": {
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "\",\"b\":NaN,\"c\":\""
+    }
+   ]
+  },
+  {
+   "id": "string-makes-infinity",
+   "template": {
+    "card": {
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "\",\"b\":-Infinity,\"c\":\""
+    }
+   ]
+  },
+  {
+   "id": "string-makes-number-key",
+   "template": {
+    "card": {
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "\",\"7\":1,\"c\":\""
+    }
+   ]
+  },
+  {
+   "id": "string-big-number",
+   "template": {
+    "card": {
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "\",\"b\":1.0,\"c\":\""
+    }
+   ]
+  },
+  {
+   "id": "string-closes-object",
+   "template": {
+    "card": {
+     "a": "[[s]]",
+     "z": 1
+    }
+   },
+   "variables": [
+    {
+     "s": "\"}"
+    }
+   ]
+  },
+  {
+   "id": "duplicate-key-from-text",
+   "template": {
+    "card": {
+     "a": "[[s]]",
+     "b": 1
+    }
+   },
+   "variables": [
+    {
+     "s": "x\",\"b\":2,\"q\":\""
+    }
+   ]
+  },
+  {
+   "id": "backslash-value",
+   "template": {
+    "card": {
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "C:\\temp"
+    }
+   ]
+  },
+  {
+   "id": "backslash-n-value",
+   "template": {
+    "card": {
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "line\\nbreak"
+    }
+   ]
+  },
+  {
+   "id": "control-char-value",
+   "template": {
+    "card": {
+     "a": "[[s]]"
+    }
+   },
+   "variables": [
+    {
+     "s": "a\nb"
+    }
+   ]
+  },
+  {
+   "id": "template-default-key-order",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[k]]"
+    },
+    "default": [
+     {
+      "k": 1
+     },
+     {
+      "j": 2
+     }
+    ]
+   },
+   "variables": [
+    {
+     "j": 3
+    }
+   ]
+  },
+  {
+   "id": "default-not-list",
+   "template": {
+    "card": {
+     "type": "x",
+     "a": "[[k]]"
+    },
+    "default": {
+     "k": 1
+    }
+   }
+  },
+  {
+   "id": "room-light",
+   "template": {
+    "card": {
+     "type": "x",
+     "entity": "[[entity]]",
+     "name": "[[name]]",
+     "icon": "[[icon|mdi:help]]"
+    },
+    "default": [
+     {
+      "name": "Light"
+     },
+     {
+      "icon": "mdi:lightbulb"
+     }
+    ]
+   },
+   "variables": [
+    {
+     "entity": "light.den"
+    }
+   ]
+  },
+  {
+   "id": "room-light-override",
+   "template": {
+    "card": {
+     "type": "x",
+     "entity": "[[entity]]",
+     "name": "[[name]]",
+     "icon": "[[icon|mdi:help]]"
+    },
+    "default": [
+     {
+      "name": "Light"
+     },
+     {
+      "icon": "mdi:lightbulb"
+     }
+    ]
+   },
+   "variables": [
+    {
+     "entity": "light.den"
+    },
+    {
+     "name": "Den Lamp"
+    },
+    {
+     "icon": "mdi:lamp"
+    }
+   ]
+  },
+  {
+   "id": "fan-speed",
+   "template": {
+    "card": {
+     "type": "x",
+     "entity": "[[entity]]",
+     "max": "[[max]]",
+     "needle": "[[needle]]",
+     "label": "[[max]]rpm"
+    }
+   },
+   "variables": [
+    {
+     "entity": "fan.den"
+    },
+    {
+     "max": 3
+    },
+    {
+     "needle": true
+    }
+   ]
+  },
+  {
+   "id": "room-header",
+   "template": {
+    "card": {
+     "type": "vertical-stack",
+     "cards": [
+      {
+       "type": "heading",
+       "heading": "[[title]]"
+      },
+      {
+       "type": "custom:decluttering-card",
+       "template": "room_light",
+       "variables": [
+        {
+         "entity": "[[lamp]]"
+        },
+        {
+         "name": "[[title]] lamp"
+        }
+       ]
+      }
+     ]
+    }
+   },
+   "variables": [
+    {
+     "title": "Den"
+    },
+    {
+     "lamp": "light.den_lamp"
+    }
+   ]
+  },
+  {
+   "id": "static-card",
+   "template": {
+    "card": {
+     "type": "x",
+     "content": "no tokens here"
+    }
+   }
+  },
+  {
+   "id": "quoted-text",
+   "template": {
+    "card": {
+     "type": "markdown",
+     "content": "[[text]]"
+    }
+   },
+   "variables": [
+    {
+     "text": "say \"hi\""
+    }
+   ]
+  },
+  {
+   "id": "button-actions",
+   "template": {
+    "card": {
+     "type": "button",
+     "tap_action": {
+      "action": "call-service",
+      "service": "[[service]]",
+      "target": {
+       "entity_id": "[[entity]]"
+      },
+      "data": "[[data]]"
+     }
+    }
+   },
+   "variables": [
+    {
+     "service": "light.toggle"
+    },
+    {
+     "entity": "light.den"
+    },
+    {
+     "data": {
+      "brightness": 128,
+      "list": [
+       1,
+       2.5
+      ]
+     }
+    }
+   ]
+  }
+ ],
+ "for_each": [
+  {
+   "id": "all-states",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "domain",
+   "for_each": {
+    "domain": "media_player"
+   },
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "area-floor-label-domain-variables",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "name": "[[name]] in [[area]]",
+     "floor": "[[floor]]",
+     "label": "[[label]]",
+     "domain": "[[domain]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "floor-filter",
+   "for_each": {
+    "floor": "down"
+   },
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "floor": "[[floor]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "label-filter",
+   "for_each": {
+    "label": [
+     "tv",
+     "room"
+    ]
+   },
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "label": "[[label]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "sorted-by-name",
+   "for_each": {
+    "sort_by": "name",
+    "domain": [
+     "media_player",
+     "light",
+     "sensor"
+    ]
+   },
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "grouped-by-area",
+   "for_each": {
+    "group_by": "area",
+    "sort_by": "area"
+   },
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "area": "[[area]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "exclude-and-states",
+   "for_each": {
+    "exclude": "/^switch/",
+    "exclude_states": [
+     "unavailable"
+    ]
+   },
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "template-defaults",
+   "for_each": {
+    "domain": "light"
+   },
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "icon": "[[icon]]",
+     "tag": "[[tag|none]]"
+    },
+    "default": [
+     {
+      "icon": "mdi:lightbulb"
+     }
+    ]
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "config-variables-override-default",
+   "for_each": {
+    "domain": "media_player"
+   },
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "icon": "[[icon]]",
+     "max": "[[max]]"
+    },
+    "default": [
+     {
+      "icon": "mdi:a"
+     },
+     {
+      "max": 1
+     }
+    ]
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ],
+   "variables": [
+    {
+     "icon": "mdi:b"
+    },
+    {
+     "max": 7
+    }
+   ]
+  },
+  {
+   "id": "config-variable-beats-match-variable",
+   "for_each": {
+    "domain": "light"
+   },
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ],
+   "variables": [
+    {
+     "name": "Fixed"
+    }
+   ]
+  },
+  {
+   "id": "config-object-and-bool",
+   "for_each": {
+    "domain": "sensor"
+   },
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "opts": "[[opts]]",
+     "flag": "[[flag]]",
+     "text": "[[flag]]x"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ],
+   "variables": [
+    {
+     "opts": {
+      "a": [
+       1,
+       2
+      ]
+     }
+    },
+    {
+     "flag": true
+    }
+   ]
+  },
+  {
+   "id": "name-fallback-chain",
+   "for_each": {},
+   "template": {
+    "card": {
+     "n": "[[name]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "no-match",
+   "for_each": {
+    "domain": "cover"
+   },
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "row-template",
+   "for_each": {
+    "domain": "light"
+   },
+   "template": {
+    "row": {
+     "entity": "[[entity]]",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "no-tokens",
+   "for_each": {
+    "domain": "light"
+   },
+   "template": {
+    "card": {
+     "type": "markdown",
+     "content": "static"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "name-with-spaces-unicode",
+   "for_each": {},
+   "template": {
+    "card": {
+     "n": "[[name]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     },
+     {
+      "entity_id": "light.cafe",
+      "name": "Caf\u00e9 \u2603 Light"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.cafe",
+     "state": "on",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "name-with-quote",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "entities": [
+     {
+      "entity_id": "light.x",
+      "name": "Say \"hi\""
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "light.x",
+     "state": "on",
+     "attributes": {}
+    }
+   ],
+   "expect_diff": {
+    "light.x": "error"
+   }
+  },
+  {
+   "id": "name-adds-keys",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "entities": [
+     {
+      "entity_id": "light.x",
+      "name": "x\",\"action\":\"toggle\",\"y\":\"z"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "light.x",
+     "state": "on",
+     "attributes": {}
+    }
+   ],
+   "expect_diff": {
+    "light.x": "differs"
+   }
+  },
+  {
+   "id": "name-with-backslash",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "entities": [
+     {
+      "entity_id": "light.x",
+      "name": "C:\\temp"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "light.x",
+     "state": "on",
+     "attributes": {}
+    }
+   ],
+   "expect_diff": {
+    "light.x": "differs"
+   }
+  },
+  {
+   "id": "name-with-backslash-quote",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "entities": [
+     {
+      "entity_id": "light.x",
+      "name": "a\\\"b"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "light.x",
+     "state": "on",
+     "attributes": {}
+    }
+   ],
+   "expect_diff": {
+    "light.x": "differs"
+   }
+  },
+  {
+   "id": "name-with-newline",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "entities": [
+     {
+      "entity_id": "light.x",
+      "name": "a\nb"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "light.x",
+     "state": "on",
+     "attributes": {}
+    }
+   ],
+   "expect_diff": {
+    "light.x": "error"
+   }
+  },
+  {
+   "id": "name-with-dollar-patterns",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "entities": [
+     {
+      "entity_id": "light.x",
+      "name": "Tom $& Jerry $$"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "light.x",
+     "state": "on",
+     "attributes": {}
+    }
+   ],
+   "expect_diff": {
+    "light.x": "differs"
+   }
+  },
+  {
+   "id": "name-with-dollar-literal",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "entities": [
+     {
+      "entity_id": "light.x",
+      "name": "Cost $5"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "light.x",
+     "state": "on",
+     "attributes": {}
+    }
+   ]
+  },
+  {
+   "id": "one-bad-name-among-good",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "entities": [
+     {
+      "entity_id": "light.a",
+      "name": "Fine"
+     },
+     {
+      "entity_id": "light.b",
+      "name": "Bad \"one\""
+     },
+     {
+      "entity_id": "light.c",
+      "name": "Also fine"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "light.a",
+     "state": "on",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.b",
+     "state": "on",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.c",
+     "state": "on",
+     "attributes": {}
+    }
+   ],
+   "expect_diff": {
+    "light.b": "error"
+   }
+  },
+  {
+   "id": "area-name-with-quote",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "area": "[[area]]"
+    }
+   },
+   "registries": {
+    "areas": [
+     {
+      "area_id": "q",
+      "name": "The \"Q\" room"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "light.x",
+      "area_id": "q"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "light.x",
+     "state": "on",
+     "attributes": {}
+    }
+   ],
+   "expect_diff": {
+    "light.x": "error"
+   }
+  },
+  {
+   "id": "config-variable-quote-is-not-for-each-supplied",
+   "for_each": {
+    "domain": "light"
+   },
+   "template": {
+    "card": {
+     "type": "tile",
+     "entity": "[[entity]]",
+     "name": "[[name]]"
+    }
+   },
+   "registries": {
+    "floors": [
+     {
+      "floor_id": "down",
+      "name": "Downstairs"
+     },
+     {
+      "floor_id": "up",
+      "name": "Upstairs"
+     }
+    ],
+    "areas": [
+     {
+      "area_id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "down",
+      "labels": [
+       "room"
+      ]
+     },
+     {
+      "area_id": "den",
+      "name": "Den",
+      "floor_id": "down"
+     },
+     {
+      "area_id": "bed",
+      "name": "Bedroom",
+      "floor_id": "up"
+     },
+     {
+      "area_id": "shed",
+      "name": "Shed"
+     }
+    ],
+    "labels": [
+     {
+      "label_id": "room",
+      "name": "Room"
+     },
+     {
+      "label_id": "tv",
+      "name": "TV"
+     },
+     {
+      "label_id": "dev",
+      "name": "Device"
+     }
+    ],
+    "devices": [
+     {
+      "id": "d_kit",
+      "area_id": "kitchen",
+      "name": "Speaker",
+      "labels": [
+       "dev"
+      ]
+     },
+     {
+      "id": "d_den",
+      "area_id": "den",
+      "name": "Den Box",
+      "name_by_user": "Den Soundbar"
+     }
+    ],
+    "entities": [
+     {
+      "entity_id": "media_player.kitchen",
+      "device_id": "d_kit",
+      "labels": [
+       "tv"
+      ],
+      "name": "Counter"
+     },
+     {
+      "entity_id": "media_player.den",
+      "device_id": "d_den",
+      "area_id": "bed"
+     },
+     {
+      "entity_id": "light.den",
+      "device_id": "d_den"
+     },
+     {
+      "entity_id": "sensor.shed_temp",
+      "area_id": "shed",
+      "original_name": "Shed Temperature"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "media_player.kitchen",
+     "state": "playing",
+     "attributes": {
+      "friendly_name": "Kitchen Speaker"
+     }
+    },
+    {
+     "entity_id": "media_player.den",
+     "state": "idle",
+     "attributes": {}
+    },
+    {
+     "entity_id": "light.den",
+     "state": "on",
+     "attributes": {
+      "friendly_name": "Den Lamp"
+     }
+    },
+    {
+     "entity_id": "sensor.shed_temp",
+     "state": "20",
+     "attributes": {
+      "device_class": "temperature"
+     }
+    },
+    {
+     "entity_id": "sensor.loose",
+     "state": "unavailable",
+     "attributes": {
+      "device_class": "humidity",
+      "friendly_name": "Loose"
+     }
+    },
+    {
+     "entity_id": "switch.orphan",
+     "state": "off",
+     "attributes": {}
+    }
+   ],
+   "variables": [
+    {
+     "name": "ok"
+    }
+   ]
+  }
+ ]
+}

@@ -432,3 +432,8 @@ def test_json_nan_and_infinity_are_not_accepted_back() -> None:
     for bare in ("NaN", "Infinity", "-Infinity"):
         with pytest.raises(ExpansionError):
             expand_template(tpl({"a": "[[s]]"}), [{"s": f'","b":{bare},"c":"'}])
+
+
+def test_integer_keys_added_by_text_come_first_as_in_json_parse() -> None:
+    result = expand_template(tpl({"a": "[[s]]"}), [{"s": '","7":1,"c":"'}])
+    assert list(result) == ["7", "a", "c"]

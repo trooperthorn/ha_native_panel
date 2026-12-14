@@ -204,6 +204,12 @@ def _reject_constant(name: str) -> Any:
     raise ValueError(f"{name} is not JSON")
 
 
+def _js_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON.parse's object: a duplicate key keeps its first place, integer keys come first."""
+    by_name = dict(pairs)
+    return {key: by_name[key] for key in _key_order(list(by_name))}
+
+
 # --- expand_template ------------------------------------------------------------------------
 
 
@@ -266,7 +272,12 @@ def expand_template(template: Mapping[str, Any], variables: list[Any] | None) ->
             text = _replace_all(text, full, fallback)
 
     try:
-        return json.loads(text, parse_float=_parse_float, parse_constant=_reject_constant)
+        return json.loads(
+            text,
+            parse_float=_parse_float,
+            parse_constant=_reject_constant,
+            object_pairs_hook=_js_object,
+        )
     except (ValueError, RecursionError) as exc:
         position = getattr(exc, "pos", None)
         where = f" at character {position}" if position is not None else ""

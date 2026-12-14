@@ -32,6 +32,7 @@ dev = [
     "mypy==2.4.1",
     "types-PyYAML==6.0.12.20261206",  # typeshed stubs for PyYAML 6.0.*
     "annotatedyaml==1.0.2",  # HA 2026.12 pin; test-only, for the loader equivalence test
+    "hypothesis==6.173.3",  # test-only, for the nightly decluttering property test
 ]
 
 [tool.setuptools.packages.find]
@@ -60,7 +61,8 @@ files = ["src"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-m 'not devha'"
+addopts = "-m 'not devha and not nightly'"
 markers = [
     "devha: may reach the single address in HAPANEL_DEVHA_URL; never run in CI",
+    "nightly: slow property tests, deselected by default; run with -m nightly",
 ]

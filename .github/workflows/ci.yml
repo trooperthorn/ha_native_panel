@@ -10,11 +10,27 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      # The Node oracle for decluttering parity (tests/test_decluttering_oracle.py) imports the
+      # fork's real template-engine.ts from here. CI=true makes the test fail if it is missing.
+      DECLUTTERING_SRC: ${{ github.workspace }}/decluttering-card/src
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # actions/checkout cannot place a second repository outside the workspace, so the fork sits
+      # beside src/ and tests/ rather than beside the repository folder.
+      - name: Check out the decluttering fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: trooperthorn/decluttering-card
+          ref: b28095f8de127125d15a9a46645c40b5994da08f
+          path: decluttering-card
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
       - name: Install
         run: python -m pip install -e ".[dev]"
       - name: Ruff
