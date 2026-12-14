@@ -8,6 +8,15 @@ counts, the model hash, the coverage totals and the U23 rule counts. It never lo
 user name, an address, an attribute or a template result. It sends nothing that changes Home
 Assistant: the switches are checked here and the engine has no caller for a service call.
 
+Under systemd it is a `Type=notify` service (PLAN.md 12.6). READY=1 goes out once the config,
+switches, address and token are valid, the latch does not hold the token and the supervisor task
+is running; it does not wait for Home Assistant, so an outage cannot trip TimeoutStartSec.
+STATUS= carries the connection state name, WATCHDOG=1 goes out at half the WATCHDOG_USEC interval
+only while the engine loop tick is fresh (a banned panel keeps pinging through the 300 s retry),
+and STOPPING=1 goes out on any exit after READY. The latched and admin-refused states end the
+process here (exit 5 and 7); the rule that a latched panel is healthy and keeps pinging starts at
+M3, when a screen exists.
+
 `--once` waits for `startup_complete` and stops. SIGINT and SIGTERM stop the supervisor cleanly.
 Exit codes: 0 clean stop, 1 refused or failed to start (named, never a value), 5 the auth latch
 holds this token, 6 banned (HTTP 403, `--once` only), 7 the token's user is an admin.
@@ -18,10 +27,11 @@ import logging
 import os
 import signal
 import threading
-from collections.abc import Callable, Mapping
+import time
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import aiohttp
 
@@ -32,6 +42,13 @@ from hapanel.engine.ha.startup import StartupSequence
 from hapanel.engine.ha.store import Change, EntityStore
 from hapanel.engine.ha.supervisor import ConnectionSupervisor, ConnState
 from hapanel.engine.ha.templates import TemplateSession
+from hapanel.engine.health import (
+    LoopTick,
+    SdNotifier,
+    run_ticker,
+    run_watchdog,
+    watchdog_interval,
+)
 from hapanel.engine.importer.coverage import build_report
 from hapanel.engine.importer.model import Dashboard
 from hapanel.engine.switches import Switches
@@ -47,6 +64,15 @@ EXIT_ADMIN_REFUSED = 7
 DEFAULT_STATE_DIR = Path("/var/lib/hapanel")
 LATCH_FILE = "auth-latch.json"
 MODEL_FILE = "model.json"
+
+
+class Notifier(Protocol):
+    """What the shadow needs from `SdNotifier`; tests inject a recording fake."""
+
+    def ready(self) -> bool: ...
+    def status(self, text: str) -> bool: ...
+    def watchdog(self) -> bool: ...
+    def stopping(self) -> bool: ...
 
 
 class ShadowError(Exception):
@@ -142,8 +168,16 @@ async def run_shadow(
     once: bool,
     env: Mapping[str, str],
     stop: asyncio.Event | None = None,
+    notifier: Notifier | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    tick_sleep: Callable[[float], Awaitable[None]] | None = None,
 ) -> int:
-    """Run the shadow and return the exit code. `stop` is set by a signal when not injected."""
+    """Run the shadow and return the exit code. `stop` is set by a signal when not injected.
+
+    `notifier` defaults to `SdNotifier.from_env(env)`. `clock` and `sleep` drive the watchdog
+    task; `tick_sleep` (default `sleep`) drives the loop ticker, so a test can stall it alone.
+    """
     try:
         config = load_config(config_path)
         switches = Switches.from_env(env)
@@ -170,8 +204,11 @@ async def run_shadow(
     templates = TemplateSession()
     banned = asyncio.Event()
 
+    notify: Notifier = SdNotifier.from_env(env) if notifier is None else notifier
+
     def on_conn_state(state: ConnState) -> None:
         log.info("connection %s", state.value)
+        notify.status(state.value)
         if state is ConnState.BANNED:
             banned.set()
 
@@ -187,6 +224,15 @@ async def run_shadow(
     started = asyncio.ensure_future(sequence.startup_complete.wait())
     stopper = asyncio.ensure_future(stop_event.wait())
     ban_wait = asyncio.ensure_future(banned.wait())
+    tick = LoopTick()
+    tick.beat(clock())
+    helpers: list[asyncio.Future[None]] = [
+        asyncio.ensure_future(run_ticker(tick, clock, sleep if tick_sleep is None else tick_sleep))
+    ]
+    period = watchdog_interval(env, os.getpid())
+    if period is not None:
+        helpers.append(asyncio.ensure_future(run_watchdog(notify, tick, period, clock, sleep)))
+    notify.ready()
     try:
         first = {runner, started, stopper} | ({ban_wait} if once else set())
         await asyncio.wait(first, return_when=asyncio.FIRST_COMPLETED)
@@ -197,10 +243,12 @@ async def run_shadow(
         await supervisor.stop()
         await runner
     finally:
+        notify.stopping()
         restore()
-        for task in (runner, started, stopper, ban_wait):
+        tasks: list[asyncio.Future[Any]] = [runner, started, stopper, ban_wait, *helpers]
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(runner, started, stopper, ban_wait, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         await entities.close()
         log.info("entities %d at exit", len(store))
     return _exit_code(supervisor.state, once)

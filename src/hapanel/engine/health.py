@@ -14,7 +14,7 @@ import socket
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol
 
 from hapanel.engine.ha.supervisor import ConnState
 
@@ -134,6 +134,54 @@ def watchdog_interval(env: Mapping[str, str], pid: int) -> float | None:
         if target != pid:
             return None
     return usec / 2_000_000
+
+
+LOOP_TICK_PERIOD_S = 1.0
+LOOP_TICK_MAX_AGE_S = 10.0
+
+
+class LoopTick:
+    """The last time the engine's event loop ran the ticker, on an injected monotonic clock."""
+
+    def __init__(self) -> None:
+        self._last: float | None = None
+
+    def beat(self, now: float) -> None:
+        self._last = now
+
+    def fresh(self, now: float, max_age: float = LOOP_TICK_MAX_AGE_S) -> bool:
+        """True when a tick was recorded no more than `max_age` seconds ago."""
+        return self._last is not None and now - self._last <= max_age
+
+
+async def run_ticker(
+    tick: LoopTick,
+    clock: Callable[[], float],
+    sleep: Callable[[float], Awaitable[None]],
+    period: float = LOOP_TICK_PERIOD_S,
+) -> None:
+    """Record a tick every `period` seconds; a stalled engine loop stops it."""
+    while True:
+        tick.beat(clock())
+        await sleep(period)
+
+
+async def run_watchdog(
+    notifier: "WatchdogNotifier",
+    tick: LoopTick,
+    period: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], Awaitable[None]],
+) -> None:
+    """Send WATCHDOG=1 every `period` seconds, but only while the loop tick is fresh (12.6)."""
+    while True:
+        await sleep(period)
+        if tick.fresh(clock()):
+            notifier.watchdog()
+
+
+class WatchdogNotifier(Protocol):
+    def watchdog(self) -> bool: ...
 
 
 _MAX_REASONS = 64
