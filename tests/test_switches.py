@@ -116,3 +116,34 @@ def test_url_error_never_echoes_userinfo() -> None:
         Switches.from_env({"HAPANEL_HA_URL": "ws://alice:s3cret@192.0.2.10/api/websocket"})
     assert "s3cret" not in str(info.value)
     assert "alice" not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        " ws://192.0.2.10/api/websocket",
+        "ws://192.0.2.10/api/web\nsocket",
+        "ws://192.0.2.10\t/api/websocket",
+        "ws://192.0.2.10/api/websocket\n",
+        "ws://192.0.2.10/api/websocket ",
+        "ws://192.0.2.10/api/web\rsocket",
+        "ws://192.0.2.10/api/web\x7fsocket",
+        "ws://192.0.2.10/api/web\x00socket",
+        "WS://192.0.2.10/api/websocket",
+        "Wss://192.0.2.10/api/websocket",
+        "ws://192.0.2.10:/api/websocket",
+        "ws://192.0.2.10:0/api/websocket",
+        "ws://0.0.0.0/api/websocket",
+        "ws://[::]/api/websocket",
+        "ws://224.0.0.1/api/websocket",
+        "ws://[ff02::1]/api/websocket",
+        "ws://[::ffff:192.0.2.1]/api/websocket",
+    ],
+)
+def test_url_refused_without_echo(url: str) -> None:
+    """Values urlsplit would quietly normalise, and degenerate hosts, are refused unechoed."""
+    with pytest.raises(ValueError, match="HAPANEL_HA_URL") as info:
+        Switches.from_env({"HAPANEL_HA_URL": url})
+    assert url not in str(info.value)
+    assert url.strip() not in str(info.value)
+    assert "192.0.2" not in str(info.value)
