@@ -1,6 +1,7 @@
-"""The `hapanel` command line: `import` and `coverage` (PLAN.md 5.5, 5.9).
+"""The `hapanel` command line: `import`, `coverage` and `shadow` (PLAN.md 5.5, 5.9, 4.10).
 
-Both commands work offline on files. `import` loads a dashboard tree with the offline loader,
+`import` and `coverage` work offline on files. `shadow` follows Home Assistant read-only (see
+hapanel.shadow). `import` loads a dashboard tree with the offline loader,
 optionally reads registry and state JSON files captured earlier, runs the import pipeline and
 writes coverage.json (and, if asked, model.json). `coverage` prints a report's totals and the U23
 counts under both rules, and checks the ratchet against a baseline report and the card-mod
@@ -9,12 +10,14 @@ fingerprint against the recorded value.
 Output holds file names, line numbers, codes, type names and numbers, never a config value. A
 `!secret` refusal and any other load error name the file and line only.
 
-Exit codes: 0 success, 1 load or import failure, 2 usage error (argparse), 3 ratchet failure,
-4 fingerprint mismatch (3 wins when both fail).
+Exit codes: 0 success, 1 load, import or start failure, 2 usage error (argparse), 3 ratchet
+failure, 4 fingerprint mismatch (3 wins when both fail); `shadow` adds 5 latched, 6 banned and 7
+admin refused.
 """
 
 import argparse
 import json
+import logging
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -36,6 +39,7 @@ from hapanel.engine.importer.coverage import (
 from hapanel.engine.importer.model import PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard, save_model
 from hapanel.engine.importer.yaml_loader import YamlLoadError, load_dashboard
+from hapanel.shadow import DEFAULT_STATE_DIR, ShadowError, cmd_shadow
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -227,15 +231,29 @@ def _parser() -> argparse.ArgumentParser:
     cov.add_argument(
         "--write-fingerprint", action="store_true", help="record the current fingerprint"
     )
+    shadow = sub.add_parser("shadow", help="follow Home Assistant read-only and log counts")
+    shadow.add_argument("--config", type=Path, required=True, help="config.toml")
+    shadow.add_argument(
+        "--state-dir", type=Path, default=DEFAULT_STATE_DIR,
+        help="holds auth-latch.json and model.json (default /var/lib/hapanel)",
+    )
+    shadow.add_argument("--once", action="store_true", help="stop after startup completes")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if args.command == "shadow":
+            if not logging.getLogger().handlers:
+                logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+            return cmd_shadow(args.config, args.state_dir, args.once)
         if args.command == "import":
             return _cmd_import(args, sys.stdout)
         return _cmd_coverage(args, sys.stdout, sys.stderr)
+    except ShadowError as error:
+        print(f"hapanel shadow: {error}", file=sys.stderr)
+        return EXIT_FAILED
     except _CliError as error:
         print(f"hapanel {args.command}: {error}", file=sys.stderr)
         return EXIT_FAILED

@@ -156,6 +156,11 @@ class StartupSequence:
         self._spec_keys: frozenset[str] = frozenset()
         self.startup_complete = asyncio.Event()
 
+    @property
+    def registries(self) -> Registries | None:
+        """The registries of the latest fetch; None before the first one."""
+        return self._registries
+
     def on_state(self, state: ConnState) -> None:
         """Supervisor state callback: feed the entity session, then the injected logger."""
         self._entities.on_state(state)

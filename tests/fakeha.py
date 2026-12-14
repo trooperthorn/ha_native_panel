@@ -28,6 +28,8 @@ class FakeHA:
     def __init__(self, user_name: str | None = "Panel User") -> None:
         self.user_name = user_name
         self.is_admin = False
+        self.upgrade_status: int | None = None  # answer the upgrade with this HTTP status
+        self.reject_auth = False  # answer the auth message with auth_invalid
         self.commands: list[dict[str, Any]] = []
         self.connections = 0
         self.connected = asyncio.Event()
@@ -53,10 +55,16 @@ class FakeHA:
             await self._runner.cleanup()
 
     async def _handler(self, request: web.Request) -> web.StreamResponse:
+        if self.upgrade_status is not None:
+            return web.Response(status=self.upgrade_status)
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         await ws.send_json({"type": "auth_required", "ha_version": "2026.12.0"})
         await ws.receive_json()
+        if self.reject_auth:
+            await ws.send_json({"type": "auth_invalid", "message": "Invalid password"})
+            await ws.close()
+            return ws
         await ws.send_json({"type": "auth_ok", "ha_version": "2026.12.0"})
         self.ws = ws
         self.connections += 1
