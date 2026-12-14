@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 dependencies = [
     # Runtime dependencies come only from Debian trixie, at Debian's versions.
     "aiohttp==3.11.16",  # python3-aiohttp 3.11.16-1+deb13u1
-    "multidict==6.4.3",  # python3-multidict
+    "multidict==7.2.1",  # python3-multidict
     "yarl==1.19.0",  # python3-yarl
     "frozenlist==1.6.0",  # python3-frozenlist
     "aiosignal==1.3.2",  # python3-aiosignal
