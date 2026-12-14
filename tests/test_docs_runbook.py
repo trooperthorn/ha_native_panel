@@ -1,7 +1,10 @@
 """The bench runbook (docs/BENCH.md) names the Sean-only steps in order (offline)."""
 
+import ipaddress
 import re
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 BENCH = ROOT / "docs" / "BENCH.md"
@@ -65,6 +68,35 @@ def test_soak_and_rollback_content() -> None:
     assert "systemctl disable --now hapanel-shadow" in rollback
     assert "apt purge hapanel" in rollback
     assert "Nothing on Home Assistant changes" in rollback
+    assert "/etc/credstore/hapanel-ha-token" in rollback
+    assert "hapanel-shadow.service.d" in rollback
+    assert "daemon-reload" in rollback
+    assert "long-lived access token" in rollback
+
+
+def test_token_step_warns_about_shell_history() -> None:
+    section = _install_section()
+    start = section.index("\n5. ")
+    step = section[start : section.index("\n6. ", start)]
+    flat = " ".join(step.split())
+    assert "hidden prompt" in flat
+    assert "shell history" in flat
+    warning = re.search(r"Do not pipe[^.]*\.", flat)
+    assert warning is not None
+    assert not re.search(r"echo\s+\S+\s*\|", flat.replace(warning.group(0), ""))
+
+
+def _ipv6_literals(text: str) -> list[str]:
+    found = []
+    for tok in re.split(r"[\s\[\]()/,'\"]+", text):
+        if ":" not in tok:
+            continue
+        try:
+            ipaddress.ip_address(tok.strip("."))
+        except ValueError:
+            continue
+        found.append(tok)
+    return found
 
 
 def test_no_ip_literal_or_token_like_string() -> None:
@@ -73,6 +105,12 @@ def test_no_ip_literal_or_token_like_string() -> None:
     assert not re.search(r"\beyJ[A-Za-z0-9_-]*", text)
     assert not re.search(r"\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b", text)
     assert not re.search(r"\b[A-Za-z0-9+_]{32,}={0,2}", text)
+    assert _ipv6_literals(text) == []
+
+
+@pytest.mark.parametrize("literal", ["fd00::3", "[fd00::3]:8123", "ws://[fd00::3]:8123/api"])
+def test_ipv6_guard_catches_literal(literal: str) -> None:
+    assert _ipv6_literals(_text() + "\nHome Assistant at " + literal + " here.\n")
 
 
 def test_ascii_without_em_dash() -> None:

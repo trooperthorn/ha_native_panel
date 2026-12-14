@@ -30,8 +30,10 @@ and both come before the token and enable.
    not allowed, so a host name would not resolve. A mismatch fails closed.
 5. Mint the token. In Home Assistant, as the dedicated non-admin `local_only`
    panel user (H1), create a long-lived access token with a distinct,
-   date-stamped client name. Then install it, typing or piping it on standard
-   input, never as an argument: `sudo hapanel-set-token`. It checks the token
+   date-stamped client name. Run `sudo hapanel-set-token` and paste the token
+   at its hidden prompt. Do not pipe it from echo or printf on the command
+   line, which records it in shell history. If you must pipe, redirect from a
+   root-only 0600 file and delete it afterwards. It checks the token
    shape and reports only the days to expiry. The unit is not enabled yet, so
    it does not restart anything and tells you how to enable it.
 6. Enable and start: `sudo systemctl enable --now hapanel-shadow`. Confirm
@@ -90,9 +92,14 @@ attributable to the panel user.
 
 1. `sudo systemctl disable --now hapanel-shadow`.
 2. Optional: `sudo apt purge hapanel`.
+3. `sudo rm -f /etc/credstore/hapanel-ha-token`.
+4. `sudo rm -rf /etc/systemd/system/hapanel-shadow.service.d && sudo systemctl daemon-reload`.
+5. In Home Assistant, as the panel user, delete the long-lived access token by
+   its date-stamped client name (or deactivate the user, H1).
+6. Optional, after the purge: `sudo rm -rf /var/lib/hapanel`.
 
-Nothing on Home Assistant changes in a rollback. If the panel user is no
-longer wanted, deactivating it in Home Assistant is a separate decision and
-revokes its token (H1). The persistent journal drop-in can stay or be removed
-by deleting `/etc/systemd/journald.conf.d/hapanel.conf` and restarting
-`systemd-journald`.
+Nothing on Home Assistant changes in a rollback except step 5. If the panel
+user is no longer wanted, deactivating it in Home Assistant is a separate
+decision and revokes its token (H1). The persistent journal drop-in can stay
+or be removed by deleting `/etc/systemd/journald.conf.d/hapanel.conf` and
+restarting `systemd-journald`.
