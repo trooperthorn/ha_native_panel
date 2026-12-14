@@ -1,0 +1,143 @@
+"""UiFrame, the layer and connection views, the UiSink protocol and the frame throttle.
+
+The engine's only call into the GUI is `UiSink.on_frame(frame)` with a frozen frame (GUI-DESIGN.md
+1.3, 1.4). `LayerView` carries fixed words only: the console text is normalised to a known value
+or "unknown", so no free Home Assistant text reaches the GUI through it. `tree`, `cards` and
+`stills` are typed for M3.2 and are empty in M3.1.
+
+`FrameThrottle` emits at most one frame per 16 ms on an injected clock and drops a frame that
+would change nothing.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Protocol
+
+from hapanel.engine.ha.store import EntityStore
+from hapanel.engine.ha.supervisor import ConnState
+from hapanel.engine.layer import Content, LayerResult
+
+CONSOLE_STATE_ENTITY = "input_select.console_state"
+THREAT_TEST_ENTITY = "input_boolean.console_threat_test"
+
+CONSOLE_UNKNOWN = "unknown"
+CONSOLE_TEXTS = frozenset(
+    {"normal", "owner_override", "away_locked", "threat_locked", "unavailable", CONSOLE_UNKNOWN}
+)
+_LOCKED_KINDS = {"away_locked": "away", "threat_locked": "threat"}
+
+FRAME_INTERVAL = 0.016
+
+
+@dataclass(frozen=True, slots=True)
+class LayerView:
+    content: Content
+    reconnecting: bool
+    override_banner: bool
+    console_text: str  # one of CONSOLE_TEXTS, never free text
+    threat_test: bool
+    locked_kind: str | None  # "away", "threat" or "unknown" while LOCKED, else None
+    conn_state: str  # ConnState.value, for the LIMITED screen's "connecting" text
+    last_fresh: float | None  # engine monotonic time of the last fresh data
+
+
+@dataclass(frozen=True, slots=True)
+class ConnView:
+    state: str  # ConnState.value
+    stale: bool
+    last_fresh: float | None  # engine monotonic time of the last fresh data
+
+
+@dataclass(frozen=True, slots=True)
+class UiFrame:
+    seq: int
+    received_at: float  # engine monotonic time of the oldest change in the frame
+    layer: LayerView
+    conn: ConnView
+    model_hash: str | None = None
+    tree: None = None  # CardTree in M3.2
+    cards: tuple[()] = ()  # CardDelta tuple in M3.2
+    stills: tuple[()] = ()  # StillRef tuple in M3.2
+
+
+class UiSink(Protocol):
+    def on_frame(self, frame: UiFrame) -> None: ...
+
+
+def normalise_console_text(value: str | None) -> str:
+    """Return a known console text, or "unknown" for anything else."""
+    return value if value in CONSOLE_TEXTS else CONSOLE_UNKNOWN
+
+
+def layer_view(
+    result: LayerResult, conn: ConnState, store: EntityStore, last_fresh: float | None
+) -> LayerView:
+    """Build the layer view from fixed words, numbers and flags only."""
+    entity = store.get(CONSOLE_STATE_ENTITY)
+    text = normalise_console_text(entity.state if entity is not None else None)
+    threat = store.get(THREAT_TEST_ENTITY)
+    locked_kind = _LOCKED_KINDS.get(text, "unknown") if result.content is Content.LOCKED else None
+    return LayerView(
+        content=result.content,
+        reconnecting=result.reconnecting,
+        override_banner=result.override_banner,
+        console_text=text,
+        threat_test=threat is not None and threat.state == "on",
+        locked_kind=locked_kind,
+        conn_state=conn.value,
+        last_fresh=last_fresh,
+    )
+
+
+def conn_view(conn: ConnState, stale: bool, last_fresh: float | None) -> ConnView:
+    return ConnView(conn.value, stale, last_fresh)
+
+
+class FrameThrottle:
+    """At most one frame per `interval` seconds; a frame equal to the last one is dropped.
+
+    `offer` records the newest content and emits it when due. `poll` emits a held frame once the
+    interval has passed. `received_at` is the time of the oldest change not yet emitted.
+    """
+
+    def __init__(
+        self,
+        sink: UiSink,
+        clock: Callable[[], float],
+        interval: float = FRAME_INTERVAL,
+    ) -> None:
+        self._sink = sink
+        self._clock = clock
+        self._interval = interval
+        self._seq = 0
+        self._last_emit: float | None = None
+        self._last: tuple[LayerView, ConnView, str | None] | None = None
+        self._pending: tuple[LayerView, ConnView, str | None] | None = None
+        self._pending_since = 0.0
+
+    def offer(self, layer: LayerView, conn: ConnView, model_hash: str | None = None) -> bool:
+        """Record the newest content; return True if a frame was emitted."""
+        content = (layer, conn, model_hash)
+        if content == self._last:
+            self._pending = None
+            return False
+        if self._pending is None:
+            self._pending_since = self._clock()
+        self._pending = content
+        return self.poll()
+
+    def poll(self) -> bool:
+        """Emit the held frame if the interval has passed; return True if one went out."""
+        if self._pending is None:
+            return False
+        now = self._clock()
+        if self._last_emit is not None and now - self._last_emit < self._interval:
+            return False
+        layer, conn, model_hash = self._pending
+        self._seq += 1
+        frame = UiFrame(self._seq, self._pending_since, layer, conn, model_hash)
+        self._last = self._pending
+        self._pending = None
+        self._last_emit = now
+        self._sink.on_frame(frame)
+        return True

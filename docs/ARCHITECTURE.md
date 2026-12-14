@@ -92,6 +92,7 @@ The systemd layout: `hapanel-session.service` runs labwc as user `hapanel` in a 
 | `actions.gate` | engine | Allowlist, deny list, rate counters, PIN attempt counter | Counters persisted in `/var/lib/hapanel/` |
 | `bridge` | engine | Browser Mod session, pop-up queue | Memory |
 | `layer` | engine | Content layer and power state; last known `console_state` | `/var/lib/hapanel/layer.json` |
+| `present.frame` | engine | Frozen `UiFrame`, `LayerView` and `ConnView`, the `UiSink` protocol and `FrameThrottle` (one frame per 16 ms, identical frames dropped) | Memory. `LayerView` holds fixed words only; the console text is normalised to a known value or `unknown`. |
 | `health` | engine | Watchdog notification, memory and reconnect counters | Journal |
 | `ui.*` | GUI | QObjects, QML items, proxies | Memory. Receives immutable snapshots only. |
 | `media.*` | GUI plus GStreamer | Pipelines, the warm decoder | Memory. Signalling is relayed by the engine; media code never sees the token. |
