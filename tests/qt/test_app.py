@@ -1,9 +1,12 @@
 """The Qt adapter shell: refusing network factory, Basic style, run() with the fake source."""
 
+import logging
 import subprocess
 import sys
 import threading
 from pathlib import Path
+
+import pytest
 
 from hapanel.engine.config import Config
 from hapanel.engine.switches import Switches
@@ -52,4 +55,24 @@ def test_run_starts_and_stops_the_runtime() -> None:
     switches = Switches(True, True, True, True, None, SCENARIO)
     QTimer.singleShot(0, gui.quit)
     assert app.run(Config(), switches, None) == 0
+    assert [t for t in threading.enumerate() if t.name == "hapanel-runtime"] == []
+
+
+def test_a_failed_qml_load_logs_one_fixed_line_and_returns_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from PySide6.QtGui import QGuiApplication
+
+    from hapanel.ui import app
+
+    QGuiApplication.instance() or QGuiApplication([])
+    bad = tmp_path / "Main.qml"
+    secret = "SECRET_QML_TEXT"
+    bad.write_text(f"import QtQuick 2.15\nItem {{ {secret} !!! }}\n", encoding="ascii")
+    monkeypatch.setattr(app, "MAIN_QML", bad)
+    switches = Switches(True, True, True, True, None, SCENARIO)
+    with caplog.at_level(logging.ERROR, logger="hapanel.ui.app"):
+        assert app.run(Config(), switches, None) == 1
+    assert [r.getMessage() for r in caplog.records] == [app.LOAD_FAILED]
+    assert secret not in caplog.text
     assert [t for t in threading.enumerate() if t.name == "hapanel-runtime"] == []

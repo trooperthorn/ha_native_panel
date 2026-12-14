@@ -279,3 +279,71 @@ def test_missing_or_empty_tree_passes(tmp_path: Path) -> None:
 def test_repository_qml_tree_passes() -> None:
     findings = lint_tree(_qmllint.QML_ROOT)
     assert [str(f) for f in findings] == []
+
+
+# --- Controls whose built-in contentItem is an AutoText Text (M3.1 follow-up) --------------
+
+_CONTROLS = ["Button", "CheckBox", "RadioButton", "Switch", "MenuItem", "TabButton", "ItemDelegate"]
+
+
+@pytest.mark.parametrize("kind", [*_CONTROLS, "ToolTip"])
+def test_controls_text_from_a_binding_is_refused(tmp_path: Path, kind: str) -> None:
+    assert _rules(_lint(tmp_path, f"Item {{ {kind} {{ text: model.name }} }}\n")) == [
+        "controls-text"
+    ]
+
+
+@pytest.mark.parametrize("kind", ["GroupBox", "Dialog"])
+def test_controls_title_from_a_binding_is_refused(tmp_path: Path, kind: str) -> None:
+    assert _rules(_lint(tmp_path, f"Item {{ {kind} {{ title: model.name }} }}\n")) == [
+        "controls-text"
+    ]
+
+
+@pytest.mark.parametrize("kind", [*_CONTROLS, "GroupBox", "Dialog", "ToolTip"])
+def test_controls_literal_text_passes(tmp_path: Path, kind: str) -> None:
+    body = f"Item {{ {kind} {{ text: 'Go'; title: \"Go\" }} {kind} {{ text: qsTr('Go') }} }}\n"
+    assert _lint(tmp_path, body) == []
+
+
+@pytest.mark.parametrize("kind", [*_CONTROLS, "GroupBox", "Dialog", "ToolTip"])
+def test_controls_with_a_plain_text_content_item_pass(tmp_path: Path, kind: str) -> None:
+    body = (
+        f"Item {{ {kind} {{\n  text: model.name; title: model.name\n"
+        f"  contentItem: Text {{ text: parent.text; {PLAIN} }}\n}} }}\n"
+    )
+    assert _lint(tmp_path, body) == []
+
+
+def test_a_content_item_without_a_text_does_not_help(tmp_path: Path) -> None:
+    body = "Button { text: model.name; contentItem: Item {} }\n"
+    assert _rules(_lint(tmp_path, body)) == ["controls-text"]
+
+
+def test_a_content_item_text_still_needs_plain_text(tmp_path: Path) -> None:
+    body = "Button { text: model.name; contentItem: Text { text: parent.text } }\n"
+    assert _rules(_lint(tmp_path, body)) == ["text-format"]
+
+
+def test_attached_tool_tip_text_from_an_expression_is_refused(tmp_path: Path) -> None:
+    body = "Item { ToolTip.text: someExpr }\n"
+    assert _rules(_lint(tmp_path, body)) == ["controls-text"]
+    assert _lint(tmp_path, "Item { ToolTip.text: 'Hint' }\n") == []
+
+
+def test_tool_tip_show_needs_a_literal(tmp_path: Path) -> None:
+    body = "Item { Component.onCompleted: ToolTip.show(model.name, 100) }\n"
+    assert _rules(_lint(tmp_path, body)) == ["controls-text"]
+    assert _lint(tmp_path, "Item { Component.onCompleted: ToolTip.show('Hi', 100) }\n") == []
+
+
+def test_a_regex_literal_with_a_quote_does_not_blank_the_line(tmp_path: Path) -> None:
+    body = "Item {\n  property bool ok: /\"/.test(x); Text { text: 'a' }\n}\n"
+    findings = _lint(tmp_path, body)
+    assert _rules(findings) == ["text-format"]
+    assert findings[0].line == 4
+
+
+def test_a_division_is_not_a_regex(tmp_path: Path) -> None:
+    body = "Item {\n  width: parent.width / 2; Text { text: 'a / b' }\n}\n"
+    assert _rules(_lint(tmp_path, body)) == ["text-format"]

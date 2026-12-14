@@ -47,6 +47,7 @@ from hapanel.engine.runtime import PanelRuntimeError
 from hapanel.engine.switches import Switches
 from hapanel.shadow import ShadowError, cmd_shadow, resolve_state_dir
 
+PANEL_FAKE_HA_URL = "HAPANEL_FAKE refuses to start: the [ha] url key in config.toml must not be set"
 PANEL_NO_QT = "hapanel panel: PySide6 is not installed; the panel needs python3-pyside6"
 _QT_ROOTS = frozenset({"PySide6", "shiboken6"})
 
@@ -287,6 +288,14 @@ def _cmd_digest(args: argparse.Namespace, out: TextIO) -> int:
 
 
 def _cmd_panel(args: argparse.Namespace, err: TextIO) -> int:
+    try:
+        config = Config() if args.config is None else load_config(args.config)
+        switches = Switches.from_env(os.environ)
+    except (ConfigError, ValueError) as error:
+        raise _CliError(str(error)) from None
+    if switches.fake is not None and config.ha_url is not None:
+        # The runtime ignores the key; refusing matches the HAPANEL_HA_URL rule. Never the value.
+        raise _CliError(PANEL_FAKE_HA_URL)
     # Qt is imported here and nowhere else in this module, so the other commands never load it.
     try:
         from hapanel.ui import app
@@ -298,8 +307,6 @@ def _cmd_panel(args: argparse.Namespace, err: TextIO) -> int:
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
-        config = Config() if args.config is None else load_config(args.config)
-        switches = Switches.from_env(os.environ)
         return app.run(config, switches, args.state_dir)
     except (ConfigError, PanelRuntimeError, NotImplementedError, ValueError) as error:
         raise _CliError(str(error)) from None

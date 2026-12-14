@@ -9,7 +9,15 @@ without ``textFormat: Text.PlainText``), ``rich-text`` (RichText, StyledText,
 MarkdownText), ``create-qml-object``, ``loader-source`` and ``image-source`` (a
 source that is not a literal or a fixed lookup), ``dynamic-source`` (a source
 assigned from script), ``network-helper`` (XMLHttpRequest, Qt.openUrlExternally),
-``path-svg``, ``vector-image``, ``import`` (not on the allowlist) and ``non-ascii``.
+``path-svg``, ``vector-image``, ``import`` (not on the allowlist), ``non-ascii`` and
+``controls-text``.
+
+``controls-text``: a non-literal ``text`` or ``title`` on a Qt Quick Controls type whose
+built-in contentItem is a Text at AutoText (Button, CheckBox, RadioButton, Switch, MenuItem,
+TabButton, the delegates, GroupBox, Dialog, ToolTip), a non-literal ``ToolTip.text`` or
+``ToolTip.show(...)`` argument. A Controls type is accepted when it overrides ``contentItem``
+with a Text subtree (each Text then needs ``textFormat: Text.PlainText`` itself). A literal
+string or ``qsTr("literal")`` is always accepted. The tokenizer skips JS regex literals.
 
 A Loader source is a relative or ``qrc:/`` literal or ``Qt.resolvedUrl`` of such a
 literal. A Loader ``sourceComponent`` may also be an inline ``Component`` or a lookup
@@ -39,6 +47,20 @@ QML_ROOT = Path(__file__).parent / "ui" / "qml"
 _TEXT_TYPES = frozenset({"Text", "Label", "TextEdit", "TextInput", "TextField", "TextArea"})
 _IMAGE_TYPES = frozenset({"Image", "AnimatedImage", "BorderImage"})
 _KEYWORDS = frozenset({"else", "try", "finally", "do"})
+_REGEX_AFTER = frozenset("(,=:[!&|?{};+-*%<>~^")
+# Qt Quick Controls whose built-in contentItem is a Text left at AutoText.
+_CONTROL_TYPES = frozenset(
+    {
+        "Button", "ToolButton", "CheckBox", "RadioButton", "Switch", "DelayButton", "MenuItem",
+        "TabButton", "ItemDelegate", "CheckDelegate", "RadioDelegate", "SwitchDelegate",
+        "GroupBox", "Dialog", "ToolTip",
+    }
+)
+_CONTROL_TEXT = re.compile(r"(?<![\w.])(?:text|title)[ \t]*:[ \t]*")
+_ATTACHED_TIP = re.compile(r"(?<![\w.])ToolTip\s*\.\s*text\s*(?::|=(?!=))\s*")
+_TIP_SHOW = re.compile(r"(?<![\w.])ToolTip\s*\.\s*show\s*\(")
+_TEXT_LITERAL = re.compile(r"""^(?:"[^"\\]*"|'[^'\\]*')$""")
+_QSTR_LITERAL = re.compile(r"""^qsTr\(\s*(?:"[^"\\]*"|'[^'\\]*')\s*\)$""")
 
 # A script assignment to the property, qualified (x.source = ) or not (source = ).
 _ASSIGN = r"(?<!\w)(?<!var )(?<!let )(?<!const )(?:{})\s*[-+*/]?=(?!=)"
@@ -96,11 +118,30 @@ class _Block:
     children: list[_Block] = field(default_factory=list)
 
 
+def _regex_end(text: str, start: int) -> int:
+    """The index after a JS regex literal (flags excluded) that begins at start, or -1."""
+    j, n, in_class = start + 1, len(text), False
+    while j < n and text[j] != "\n":
+        ch = text[j]
+        if ch == "\\":
+            j += 2
+            continue
+        if ch == "[":
+            in_class = True
+        elif ch == "]":
+            in_class = False
+        elif ch == "/" and not in_class:
+            return j + 1 if j > start + 1 else -1
+        j += 1
+    return -1
+
+
 def _strip(text: str) -> tuple[str, str]:
     """Return (clean, skeleton): comments blanked; the skeleton also blanks string insides."""
     clean: list[str] = []
     skel: list[str] = []
     i, n = 0, len(text)
+    last = ""  # the last non-space character emitted, to tell a regex literal from a division
 
     def blank(chunk: str) -> str:
         return "".join(ch if ch == "\n" else " " for ch in chunk)
@@ -118,6 +159,12 @@ def _strip(text: str) -> tuple[str, str]:
             clean.append(blank(text[i:end]))
             skel.append(blank(text[i:end]))
             i = end
+        elif c == "/" and (last == "" or last in _REGEX_AFTER) and _regex_end(text, i) > 0:
+            end = _regex_end(text, i)
+            clean.append(text[i:end])
+            skel.append("/" + "x" * (end - i - 2) + "/")
+            last = "/"
+            i = end
         elif c in "\"'`":
             j = i + 1
             while j < n and text[j] != c and not (text[j] == "\n" and c != "`"):
@@ -128,10 +175,13 @@ def _strip(text: str) -> tuple[str, str]:
             clean.append(text[i:end])
             masked = "".join("\n" if ch == "\n" else "x" for ch in inner)
             skel.append(c + masked + (c if closed else ""))
+            last = c
             i = end
         else:
             clean.append(c)
             skel.append(c)
+            if not c.isspace():
+                last = c
             i += 1
     return "".join(clean), "".join(skel)
 
@@ -185,6 +235,8 @@ def _value(clean_d: str, skel_d: str, start: int) -> str:
         if c in "([{":
             depth += 1
         elif c in ")]}":
+            if depth == 0:
+                break
             depth -= 1
         elif depth <= 0 and (c == ";" or (c == "\n" and not _continues(skel_d, start, i))):
             break
@@ -210,6 +262,38 @@ def _valid_source(value: str, image: bool, component: bool) -> bool:
     return component and bool(_REGISTRY.match(value))
 
 
+def _literal_text(value: str) -> bool:
+    return bool(_TEXT_LITERAL.match(value) or _QSTR_LITERAL.match(value))
+
+
+def _plain_content_item(block: _Block, skel_d: str) -> bool:
+    """A contentItem override whose subtree holds a Text (each Text needs PlainText itself)."""
+    if not re.search(r"(?<![\w.])contentItem[ \t]*:", skel_d):
+        return False
+    pending = list(block.children)
+    while pending:
+        child = pending.pop()
+        if child.type in _TEXT_TYPES:
+            return True
+        pending.extend(child.children)
+    return False
+
+
+def _first_argument(clean: str, skel: str, start: int) -> str:
+    depth = 0
+    for i in range(start, len(skel)):
+        c = skel[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                return clean[start:i].strip()
+            depth -= 1
+        elif c == "," and depth == 0:
+            return clean[start:i].strip()
+    return clean[start:].strip()
+
+
 def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> None:
     kind = block.type
     if kind in _TEXT_TYPES or kind in _IMAGE_TYPES or kind == "Loader":
@@ -230,6 +314,12 @@ def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> N
                 out.append((at, "loader-source"))
         if kind in _TEXT_TYPES and not found_plain:
             out.append((block.header, "text-format"))
+    if kind in _CONTROL_TYPES:
+        clean_d, skel_d, base = _direct(block, clean, skel)
+        if not _plain_content_item(block, skel_d):
+            for m in _CONTROL_TEXT.finditer(skel_d):
+                if not _literal_text(_value(clean_d, skel_d, m.end())):
+                    out.append((base + m.start(), "controls-text"))
     if kind == "PropertyChanges":
         clean_d, skel_d, base = _direct(block, clean, skel)
         for m in _PROP_ANY.finditer(skel_d):
@@ -254,6 +344,12 @@ def lint_source(text: str, path: Path) -> list[Finding]:
             module in ALLOWED_IMPORTS or module == OWN_MODULE or module.startswith(OWN_MODULE + ".")
         ):
             hits.append((m.start(1), "import"))
+    for m in _ATTACHED_TIP.finditer(skel):
+        if not _literal_text(_value(clean, skel, m.end())):
+            hits.append((m.start(), "controls-text"))
+    for m in _TIP_SHOW.finditer(skel):
+        if not _literal_text(_first_argument(clean, skel, m.end())):
+            hits.append((m.start(), "controls-text"))
     for root in _blocks(skel):
         _walk(root, clean, skel, hits)
     return sorted({Finding(path, bisect.bisect_right(starts, off), rule) for off, rule in hits})

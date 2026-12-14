@@ -7,6 +7,7 @@ Qt event loop on the main thread. The root QML binds to the `layerModel` context
 `LayerModel` fed by the bridge). The runtime is stopped and joined on every way out.
 """
 
+import logging
 import os
 import sys
 from collections.abc import Sequence
@@ -23,6 +24,8 @@ from hapanel.engine.switches import Switches
 from hapanel.ui.bridge import BridgeSink, UiBridge
 from hapanel.ui.layer_model import LayerModel
 
+log = logging.getLogger(__name__)
+LOAD_FAILED = "the main QML did not load"
 UI_DIR = Path(__file__).resolve().parent
 MAIN_QML = UI_DIR / "qml" / "Main.qml"
 CONTROLS_CONF = UI_DIR / "qtquickcontrols2.conf"
@@ -72,13 +75,18 @@ def run(
     engine.setNetworkAccessManagerFactory(factory)
     engine.load(QUrl.fromLocalFile(str(MAIN_QML)))
     if not engine.rootObjects():
+        log.error(LOAD_FAILED)
         return 1
     runtime.start()
     try:
-        bridge.start_heartbeat()
-        clock_timer.start()
-        return int(app.exec())
+        try:
+            bridge.start_heartbeat()
+            clock_timer.start()
+            return int(app.exec())
+        finally:
+            try:
+                clock_timer.stop()
+            finally:
+                bridge.stop_heartbeat()
     finally:
-        clock_timer.stop()
-        bridge.stop_heartbeat()
         runtime.stop()

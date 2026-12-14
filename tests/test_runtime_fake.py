@@ -1,6 +1,7 @@
 """PanelRuntime on the fake source: layer frames, state directory, threads (GUI-DESIGN.md 5, E4)."""
 
 import asyncio
+import atexit
 import json
 import logging
 import shutil
@@ -206,6 +207,53 @@ def test_a_given_directory_survives_stop(
     assert runtime.state_dir == given
     runtime.stop()
     assert (given / "keep.txt").is_file()
+
+
+def _record_atexit(monkeypatch: pytest.MonkeyPatch) -> tuple[list[object], list[object]]:
+    registered: list[object] = []
+    unregistered: list[object] = []
+    monkeypatch.setattr(atexit, "register", lambda func, *a, **k: registered.append(func) or func)
+    monkeypatch.setattr(atexit, "unregister", lambda func: unregistered.append(func))
+    return registered, unregistered
+
+
+def test_a_made_directory_has_an_atexit_handler_that_removes_exactly_it(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registered, unregistered = _record_atexit(monkeypatch)
+    runtime = _runtime(made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]))
+    assert registered == []  # nothing before start
+    runtime.start()
+    made_dir = runtime.state_dir
+    assert made_dir is not None
+    assert len(registered) == 1
+    neighbour = made_dir.parent / (made_dir.name + "-neighbour")
+    neighbour.mkdir()
+    try:
+        handler = registered[0]
+        assert callable(handler)
+        handler()  # the process is "exiting" without stop()
+        assert not made_dir.exists()
+        assert neighbour.is_dir()
+        handler()  # a second call on a missing directory does not raise
+    finally:
+        neighbour.rmdir()
+    runtime.stop()
+    assert unregistered == registered  # stop() drops the handler it registered
+
+
+def test_a_given_directory_registers_no_atexit_handler(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registered, unregistered = _record_atexit(monkeypatch)
+    given = tmp_path / "state"
+    given.mkdir()
+    runtime = _runtime(made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]), given)
+    runtime.start()
+    runtime.stop()
+    assert registered == []
+    assert unregistered == []
+    assert given.is_dir()
 
 
 def test_state_directory_env_is_ignored(

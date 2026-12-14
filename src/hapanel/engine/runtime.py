@@ -23,6 +23,8 @@ limit timer and the layer.json writes belong to the live path (M3.3).
 """
 
 import asyncio
+import atexit
+import functools
 import logging
 import shutil
 import tempfile
@@ -59,6 +61,11 @@ STOP_TIMEOUT = 5.0
 THREAD_NAME = "hapanel-runtime"
 
 Sleep = Callable[[float], Awaitable[None]]
+
+
+def _remove_dir(path: Path) -> None:
+    """The atexit handler: remove exactly this directory, never raising."""
+    shutil.rmtree(path, ignore_errors=True)
 
 
 class PanelRuntimeError(Exception):
@@ -103,6 +110,7 @@ class PanelRuntime:
         self._given_dir = state_dir
         self._state_dir: Path | None = state_dir
         self._made_dir = False
+        self._atexit: Callable[[], None] | None = None
         self._scenario: Scenario = read_scenario(switches.fake)
         result = import_dashboard(
             self._scenario.dashboard,
@@ -160,6 +168,8 @@ class PanelRuntime:
         if self._given_dir is None:
             self._state_dir = Path(tempfile.mkdtemp(prefix=FAKE_DIR_PREFIX))
             self._made_dir = True
+            self._atexit = functools.partial(_remove_dir, self._state_dir)
+            atexit.register(self._atexit)
         if self._config.ha_url is not None:
             log.info("fake mode: the [ha] url in config.toml is ignored; no connection is made")
         else:
@@ -230,6 +240,9 @@ class PanelRuntime:
             log.warning("cannot remove the fake state directory (%s)", type(error).__name__)
             return
         self._made_dir = False
+        if self._atexit is not None:
+            atexit.unregister(self._atexit)
+            self._atexit = None
 
     # -- the loop thread ------------------------------------------------------------------
 
