@@ -39,7 +39,11 @@ MAX_ROWS = 100
 def _num(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # an int too large for a float
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _whole(value: float) -> int | float:
@@ -78,9 +82,12 @@ def default_grid_options(type: str, fields: Mapping[str, Any]) -> GridOptions:  
     if type == "custom:bubble-card":  # ha_card_bubble src/index.js:564-577
         cfg_columns = _num(fields.get("columns"))
         cfg_rows = _num(fields.get("rows"))
-        columns = round(cfg_columns * 3) if cfg_columns is not None else 12
-        if not 1 <= columns <= BASE_COLUMNS:
-            columns = 12
+        columns = 12
+        # Range check on the raw value first, so the multiply and round cannot overflow.
+        if cfg_columns is not None and 0 < cfg_columns <= BASE_COLUMNS:
+            columns = round(cfg_columns * 3)
+            if not 1 <= columns <= BASE_COLUMNS:
+                columns = 12
         bubble_rows: int | float | str = "auto"
         if cfg_rows is not None and 1 <= cfg_rows <= MAX_ROWS:
             bubble_rows = _whole(cfg_rows)

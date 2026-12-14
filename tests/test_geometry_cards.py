@@ -229,12 +229,19 @@ def test_results_rounded_to_hundredths() -> None:
         assert p.width == round(p.width, 2) and p.x == round(p.x, 2)
 
 
+@pytest.mark.parametrize("value", [1e308, 10**400, 6e307, float("inf"), -5, 0])
+def test_huge_bubble_values_fall_back(value: float) -> None:
+    card = {"type": "custom:bubble-card", "card_type": "button", "columns": value, "rows": value}
+    placed = place(section([card]))
+    assert len(placed) == 1
+    assert placed[0].columns == 12 and placed[0].rows is None
+
+
 def test_clamped_values_place_quickly() -> None:
     cards = [
         {"type": "tile", "entity": "light.a", "grid_options": {"rows": 1000000000}},
-        {"type": "custom:bubble-card", "card_type": "button", "rows": 1000000000},
         {"type": "tile", "entity": "light.a", "grid_options": {"rows": float("nan")}},
     ]
     placed = place(section(cards))
-    assert len(placed) == 3
+    assert len(placed) == 2
     assert all(p.rows is None or p.rows <= 100 for p in placed)
