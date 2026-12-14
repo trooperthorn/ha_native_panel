@@ -9,7 +9,7 @@ import os
 import stat
 import subprocess
 import sys
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -31,7 +31,15 @@ def make_jwt(claims: dict[str, Any] | None = None, *, exp_days: float = 100.5) -
         exp = (datetime.now(UTC) + timedelta(days=exp_days)).timestamp()
         claims = {"iss": "made-up", "exp": exp}
     header = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
-    return f"{header}.{_b64(json.dumps(claims).encode())}.{_b64(b'made-up-signature')}"
+    token = f"{header}.{_b64(json.dumps(claims).encode())}.{_b64(b'made-up-signature')}"
+    _secrets.append(token)
+    return token
+
+
+# Every made-up token and every input fed to main() in the running test; the no-leak fixture
+# checks each of them against all captured output at teardown.
+_secrets: list[str] = []
+_runs: list["Run"] = []
 
 
 @pytest.fixture(autouse=True)
@@ -45,6 +53,25 @@ def _no_real_subprocess(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(subprocess, "Popen", boom)
     monkeypatch.setattr(os, "execvp", boom)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_token_leak(
+    caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
+) -> Iterator[None]:
+    """Whatever a test does, no token or secret bad-shape input reaches any output."""
+    caplog.set_level(logging.DEBUG)
+    _secrets.clear()
+    _runs.clear()
+    yield
+    pieces = {piece for text in _secrets for piece in (text.strip(), *text.split("."))}
+    secrets = {piece for piece in pieces if len(piece) > 6}
+    captured = capsys.readouterr()
+    haystacks = [caplog.text, captured.out, captured.err]
+    haystacks += [r.output for r in _runs]
+    for secret in secrets:
+        for hay in haystacks:
+            assert secret not in hay, "a token or rejected input leaked into an output"
 
 
 @pytest.fixture(autouse=True)
@@ -76,8 +103,11 @@ class Run:
         self.euid = 0
         self.out = io.StringIO()
         self.err = io.StringIO()
+        _runs.append(self)
 
     def go(self, text: str | None, argv: Sequence[str] = ()) -> int:
+        _secrets.append(text or "")
+        _secrets.extend(a for a in argv if not a.startswith("--"))
         return settoken.main(
             argv,
             io.StringIO(text or ""),
@@ -462,6 +492,15 @@ def test_default_runner_passes_argv_list_and_maps_errors(monkeypatch: pytest.Mon
     assert settoken.run_command(["systemctl"]) == 127
 
 
-def test_runner_type_is_callable() -> None:
-    runner: Callable[[Sequence[str]], int] = settoken.run_command
-    assert callable(runner)
+def test_failed_reset_failed_still_restarts(run: Run) -> None:
+    run.runner = Recorder([0, 1, 0])
+    assert run.go(make_jwt()) == 0
+    assert [c[1] for c in run.runner.calls] == ["is-enabled", "reset-failed", "restart"]
+    assert "service restarted" in run.out.getvalue()
+
+
+def test_failed_reset_failed_then_failed_restart_exits_1(run: Run) -> None:
+    run.runner = Recorder([0, 1, 1])
+    assert run.go(make_jwt()) == 1
+    assert [c[1] for c in run.runner.calls] == ["is-enabled", "reset-failed", "restart"]
+    assert "did not restart" in run.err.getvalue()
