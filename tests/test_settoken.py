@@ -1,0 +1,406 @@
+"""hapanel-set-token: shape check, atomic root-owned write, and no token in any output."""
+
+import base64
+import getpass
+import io
+import json
+import logging
+import os
+import stat
+import subprocess
+import sys
+from collections.abc import Callable, Iterator, Sequence
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from hapanel import settoken
+from hapanel.engine.ha.auth import AuthLatch
+
+linux_only = pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes and symlinks")
+
+
+def _b64(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def make_jwt(claims: dict[str, Any] | None = None, *, exp_days: float = 100.5) -> str:
+    if claims is None:
+        exp = (datetime.now(UTC) + timedelta(days=exp_days)).timestamp()
+        claims = {"iss": "made-up", "exp": exp}
+    header = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+    return f"{header}.{_b64(json.dumps(claims).encode())}.{_b64(b'made-up-signature')}"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_subprocess(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A run as root on Linux must never reach the real systemctl."""
+
+    def boom(*args: object, **kwargs: object) -> Any:
+        raise AssertionError("real subprocess or exec reached from a test")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    monkeypatch.setattr(os, "execvp", boom)
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _fake_chown(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
+    calls: list[tuple[int, int]] = []
+
+    def fchown(fd: int, uid: int, gid: int) -> None:
+        calls.append((uid, gid))
+
+    monkeypatch.setattr(os, "fchown", fchown, raising=False)
+    return calls
+
+
+class Recorder:
+    def __init__(self, codes: Sequence[int] = (0, 0)) -> None:
+        self.calls: list[list[str]] = []
+        self._codes = list(codes)
+
+    def __call__(self, argv: Sequence[str]) -> int:
+        self.calls.append(list(argv))
+        return self._codes.pop(0) if self._codes else 0
+
+
+class Run:
+    def __init__(self, tmp_path: Path) -> None:
+        self.target = tmp_path / "credstore" / "hapanel-ha-token"
+        self.latch = tmp_path / "state" / "auth-latch.json"
+        self.runner = Recorder()
+        self.euid = 0
+        self.out = io.StringIO()
+        self.err = io.StringIO()
+
+    def go(self, text: str | None, argv: Sequence[str] = ()) -> int:
+        return settoken.main(
+            argv,
+            io.StringIO(text or ""),
+            self.out,
+            self.err,
+            target=self.target,
+            latch_path=self.latch,
+            runner=self.runner,
+            geteuid=lambda: self.euid,
+        )
+
+    @property
+    def output(self) -> str:
+        return self.out.getvalue() + self.err.getvalue()
+
+    def temps(self) -> list[Path]:
+        parent = self.target.parent
+        return [p for p in parent.iterdir() if p != self.target] if parent.exists() else []
+
+
+@pytest.fixture
+def run(tmp_path: Path) -> Run:
+    return Run(tmp_path)
+
+
+def test_valid_token_written_with_exact_content(run: Run) -> None:
+    token = make_jwt()
+    assert run.go(token + "\n") == 0
+    assert run.target.read_bytes() == (token + "\n").encode()
+    assert "expires in 100 days" in run.out.getvalue()
+    assert token not in run.output
+    assert run.temps() == []
+
+
+def test_chown_to_root_requested(run: Run, _fake_chown: list[tuple[int, int]]) -> None:
+    assert run.go(make_jwt()) == 0
+    assert _fake_chown == [(0, 0)]
+
+
+def test_expired_token_reported_and_still_written(run: Run) -> None:
+    token = make_jwt(exp_days=-3)
+    assert run.go(token) == 0
+    assert "expired" in run.out.getvalue()
+    assert run.target.read_text().strip() == token
+
+
+@linux_only
+def test_modes_and_directory_created_0700(run: Run) -> None:
+    assert run.go(make_jwt()) == 0
+    assert stat.S_IMODE(run.target.stat().st_mode) == 0o600
+    assert stat.S_IMODE(run.target.parent.stat().st_mode) == 0o700
+
+
+@linux_only
+def test_existing_directory_mode_left_alone(run: Run) -> None:
+    run.target.parent.mkdir(mode=0o755)
+    run.target.parent.chmod(0o755)
+    assert run.go(make_jwt()) == 0
+    assert stat.S_IMODE(run.target.parent.stat().st_mode) == 0o755
+
+
+@linux_only
+def test_symlink_target_refused(run: Run, tmp_path: Path) -> None:
+    run.target.parent.mkdir()
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.write_text("old")
+    run.target.symlink_to(elsewhere)
+    token = make_jwt()
+    assert run.go(token) == 1
+    assert elsewhere.read_text() == "old"
+    assert "symbolic link" in run.err.getvalue()
+    assert token not in run.output
+    assert run.runner.calls == []
+
+
+def test_non_root_refused_without_reading(run: Run) -> None:
+    run.euid = 1000
+    token = make_jwt()
+    assert run.go(token) == 1
+    assert not run.target.exists()
+    assert "root" in run.err.getvalue()
+    assert token not in run.output
+
+
+def test_missing_geteuid_refused(run: Run) -> None:
+    code = settoken.main(
+        [],
+        io.StringIO(make_jwt()),
+        run.out,
+        run.err,
+        target=run.target,
+        latch_path=run.latch,
+        runner=run.runner,
+        geteuid=None,
+    )
+    assert code == 1
+    assert not run.target.exists()
+
+
+def test_argv_refused_without_echo(run: Run) -> None:
+    token = make_jwt()
+    assert run.go(token, argv=[token]) == 2
+    assert token not in run.output
+    assert not run.target.exists()
+
+
+class _Tty(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def _tty_run(run: Run) -> int:
+    return settoken.main(
+        [],
+        _Tty(),
+        run.out,
+        run.err,
+        target=run.target,
+        latch_path=run.latch,
+        runner=run.runner,
+        geteuid=lambda: 0,
+    )
+
+
+def test_tty_reads_with_getpass(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    token = make_jwt()
+    seen: dict[str, Any] = {}
+
+    def fake_getpass(prompt: str = "", stream: Any = None) -> str:
+        seen["stream"] = stream
+        return token
+
+    monkeypatch.setattr(getpass, "getpass", fake_getpass)
+    assert _tty_run(run) == 0
+    assert seen["stream"] is run.err
+    assert run.target.read_text() == token + "\n"
+
+
+def test_getpass_warning_refused(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    import warnings
+
+    def warns(prompt: str = "", stream: Any = None) -> str:
+        warnings.warn("Can not control echo on the terminal.", getpass.GetPassWarning, stacklevel=1)
+        return make_jwt()
+
+    monkeypatch.setattr(getpass, "getpass", warns)
+    assert _tty_run(run) == 1
+    assert not run.target.exists()
+    assert "cannot hide" in run.err.getvalue()
+
+
+def test_getpass_eof_refused(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    def eof(prompt: str = "", stream: Any = None) -> str:
+        raise EOFError
+
+    monkeypatch.setattr(getpass, "getpass", eof)
+    assert _tty_run(run) == 1
+    assert not run.target.exists()
+
+
+def _bad_shapes() -> list[tuple[str, str]]:
+    good = make_jwt()
+    header, payload, sig = good.split(".")
+    nonjson = _b64(b"not json at all")
+    array = _b64(b"[1, 2]")
+    return [
+        ("two_parts", f"{header}.{payload}"),
+        ("four_parts", good + ".extra"),
+        ("bad_base64_length", f"{header}.abcde.{sig}"),
+        ("bad_base64_chars", f"{header}.pay!load.{sig}"),
+        ("header_not_json", f"{nonjson}.{payload}.{sig}"),
+        ("payload_not_json", f"{header}.{nonjson}.{sig}"),
+        ("header_array", f"{array}.{payload}.{sig}"),
+        ("payload_array", f"{header}.{array}.{sig}"),
+        ("missing_exp", make_jwt({"iss": "x"})),
+        ("string_exp", make_jwt({"exp": "soon"})),
+        ("bool_exp", make_jwt({"exp": True})),
+        ("null_exp", make_jwt({"exp": None})),
+        ("empty_segment", f"{header}..{sig}"),
+        ("empty", ""),
+        ("blank_line", "\n"),
+        ("multi_line", good + "\n" + good + "\n"),
+        ("embedded_space", good[:20] + " " + good[20:]),
+        ("non_ascii", good + "\u00e9"),
+        ("too_long", good + "A" * settoken.MAX_INPUT_CHARS),
+    ]
+
+
+@pytest.mark.parametrize(("name", "text"), _bad_shapes(), ids=[n for n, _ in _bad_shapes()])
+def test_bad_shapes_refused(
+    run: Run, caplog: pytest.LogCaptureFixture, name: str, text: str
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    assert run.go(text) == 1
+    assert not run.target.exists()
+    assert run.runner.calls == []
+    assert "expected shape" in run.err.getvalue() or "no token" in run.err.getvalue()
+    for secret in {text.strip(), *text.split(".")} - {""}:
+        if len(secret) > 6:
+            assert secret not in run.output
+            assert secret not in caplog.text
+
+
+def test_nonfinite_exp_refused(run: Run) -> None:
+    header = _b64(b'{"alg":"none"}')
+    for literal in ("Infinity", "NaN", "1e999"):
+        payload = _b64(f'{{"exp": {literal}}}'.encode())
+        assert run.go(f"{header}.{payload}.sig") == 1
+    assert not run.target.exists()
+
+
+def test_token_never_in_output_on_success_or_failure(
+    run: Run, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    token = make_jwt()
+    run.runner = Recorder([0, 1])
+    assert run.go(token) == 1
+    assert "did not restart" in run.err.getvalue()
+    assert token not in run.output
+    assert token not in caplog.text
+
+    def failing_replace(src: object, dst: object) -> None:
+        raise OSError(f"cannot replace {token}")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    run2 = Run(run.target.parent.parent / "second")
+    assert run2.go(token) == 1
+    assert token not in run2.output
+    assert token not in caplog.text
+
+
+def test_failure_mid_write_keeps_old_file_and_leaves_no_temp(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run.target.parent.mkdir()
+    run.target.write_text("old-token\n")
+
+    def failing_fsync(fd: int) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "fsync", failing_fsync)
+    assert run.go(make_jwt()) == 1
+    assert run.target.read_text() == "old-token\n"
+    assert run.temps() == []
+    assert "OSError" in run.err.getvalue()
+    assert run.runner.calls == []
+
+
+def test_failure_at_replace_keeps_old_file_and_leaves_no_temp(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run.target.parent.mkdir()
+    run.target.write_text("old-token\n")
+
+    def failing_replace(src: object, dst: object) -> None:
+        raise PermissionError("no")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    assert run.go(make_jwt()) == 1
+    assert run.target.read_text() == "old-token\n"
+    assert run.temps() == []
+
+
+def test_replaces_existing_token(run: Run) -> None:
+    run.target.parent.mkdir()
+    run.target.write_text("old-token\n")
+    token = make_jwt()
+    assert run.go(token) == 0
+    assert run.target.read_text() == token + "\n"
+
+
+def test_latch_cleared_and_service_restarted_when_enabled(run: Run) -> None:
+    AuthLatch(run.latch).latch("old-token", datetime.now(UTC))
+    assert run.latch.exists()
+    assert run.go(make_jwt()) == 0
+    assert not run.latch.exists()
+    assert run.runner.calls == [
+        ["systemctl", "is-enabled", "--quiet", "hapanel.service"],
+        ["systemctl", "restart", "hapanel.service"],
+    ]
+
+
+def test_no_restart_when_not_enabled(run: Run) -> None:
+    run.runner = Recorder([1])
+    assert run.go(make_jwt()) == 0
+    assert run.runner.calls == [["systemctl", "is-enabled", "--quiet", "hapanel.service"]]
+    assert "not restarted" in run.out.getvalue()
+
+
+def test_missing_latch_is_fine(run: Run) -> None:
+    assert not run.latch.exists()
+    assert run.go(make_jwt()) == 0
+
+
+def test_autouse_guard_blocks_real_subprocess() -> None:
+    with pytest.raises(AssertionError):
+        subprocess.run(["systemctl", "status"], check=False)  # noqa: S607
+    with pytest.raises(AssertionError):
+        subprocess.Popen(["systemctl"])  # noqa: S607
+    with pytest.raises(AssertionError):
+        os.execvp("systemctl", ["systemctl"])  # noqa: S606, S607
+
+
+def test_default_runner_passes_argv_list_and_maps_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Any] = []
+
+    def fake_run(argv: Any, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        seen.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 3)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert settoken.run_command(["systemctl", "restart", "x"]) == 3
+    assert seen[0][0] == ["systemctl", "restart", "x"]
+    assert "shell" not in seen[0][1]
+
+    def missing(argv: Any, **kwargs: Any) -> Any:
+        raise FileNotFoundError
+
+    monkeypatch.setattr(subprocess, "run", missing)
+    assert settoken.run_command(["systemctl"]) == 127
+
+
+def test_runner_type_is_callable() -> None:
+    runner: Callable[[Sequence[str]], int] = settoken.run_command
+    assert callable(runner)
