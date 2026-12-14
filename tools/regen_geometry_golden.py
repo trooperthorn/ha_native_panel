@@ -6,9 +6,10 @@ Run from the dev venv:
 
 Each case is a synthetic view: a viewport width, the view settings and a list of sections with
 their column span, row span, hidden flag and own height. The golden file holds the column layout
-and the section rectangles `hapanel.engine.layout.place_sections` gives. The expected numbers of
-the cases were worked out by hand from views/hui-sections-view.ts in tests/test_geometry_view.py;
-this file only freezes them. tests/test_geometry_view.py checks that regeneration gives no diff.
+and the section rectangles `hapanel.engine.layout.place_sections` gives. A few values of
+these cases are checked by hand in tests/test_geometry_view.py; the rest is frozen output of
+place_sections, and the M3 browser dump is the acceptance test. tests/test_geometry_view.py checks
+that regeneration gives no diff.
 """
 
 import argparse
