@@ -214,12 +214,26 @@ def test_ci_deb_job_is_pinned_and_attests_on_push() -> None:
     job = ci.split("\n  deb:\n", 1)[1]
     assert re.search(r"image: debian:trixie@sha256:[0-9a-f]{64}\n", job)
     assert "runs-on: ubuntu-24.04-arm" in job
-    for perm in ("contents: read", "id-token: write", "attestations: write"):
-        assert perm in job
-    assert ci.split("jobs:", 1)[0].count("id-token") == 0
-    attest = job.split("actions/attest-build-provenance@", 1)
+    head = ci.split("jobs:", 1)[0]
+    assert re.search(r"^permissions:\n  contents: read\n\n", head, re.M)
+    assert len(re.findall(r"^\s*[a-z-]+: (?:read|write|none)$", head, re.M)) == 1
+    deb_job, attest_job = job.split("\n  attest:\n", 1)
+    for perm in ("id-token", "attestations"):
+        assert perm not in deb_job
+        assert perm in attest_job
+    assert ci.count("id-token") == attest_job.count("id-token")
+    assert ci.count("attestations") == attest_job.count("attestations")
+    deb_perms = re.search(r"\n    permissions:\n((?:      .*\n)+)", deb_job)
+    assert deb_perms is not None
+    assert deb_perms.group(1) == "      contents: read\n"
+    assert "run:" not in attest_job
+    assert "checkout" not in attest_job
+    assert "needs: deb" in attest_job
+    assert "if: github.event_name == 'push'" in attest_job
+    assert "sha256sum" in deb_job
+    attest = attest_job.split("actions/attest-build-provenance@", 1)
     assert re.match(r"[0-9a-f]{40} ", attest[1])
-    assert "if: github.event_name == 'push'" in attest[0].rsplit("- name:", 1)[1]
+    assert "subject-digest: sha256:${{ needs.deb.outputs." in attest[1]
     assert "lintian --fail-on error,warning --allow-root" in job
 
 
