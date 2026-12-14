@@ -142,10 +142,11 @@ def types(fake: FakeHA) -> list[str]:
 
 
 FETCH_TYPES = [
-    "supported_features", "auth/current_user", *["subscribe_events"] * 7, "get_config",
+    "supported_features", "auth/current_user", *["subscribe_events"] * 8, "get_config",
     "config/entity_registry/list", "config/device_registry/list",
     "config/area_registry/list", "config/floor_registry/list", "config/label_registry/list",
-    "get_states", "lovelace/config", "subscribe_entities", "render_template",
+    "get_states", "lovelace/config", "frontend/get_themes", "subscribe_entities",
+    "render_template",
 ]
 
 
@@ -161,7 +162,7 @@ async def test_message_order_ids_and_handoff_payloads(
     assert [c["event_type"] for c in fake.of_type("subscribe_events")] == [
         "core_config_updated", "lovelace_updated", "entity_registry_updated",
         "device_registry_updated", "area_registry_updated", "floor_registry_updated",
-        "label_registry_updated",
+        "label_registry_updated", "themes_updated",
     ]
     assert by_type["lovelace/config"]["force"] is False
     assert "url_path" not in by_type["lovelace/config"]
