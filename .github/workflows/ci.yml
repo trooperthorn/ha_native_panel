@@ -40,6 +40,43 @@ jobs:
       - name: Pytest
         run: python -m pytest -q
 
+  qt:
+    # The Qt tests (tests/qt) run against Debian trixie's own PySide6 and QML modules, the
+    # stack the Pi runs. The digest is the multi-arch index and covers amd64. Whether offscreen
+    # plus the software backend renders here is settled by this job's first run; the fallback
+    # is xvfb-run with Debian's xvfb. A job-level permissions block sets every unlisted
+    # permission to none, so contents: read is repeated for actions/checkout.
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
+    permissions:
+      contents: read
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      QT_QPA_PLATFORM: offscreen
+      QT_QUICK_BACKEND: software
+    steps:
+      - name: Install Qt from Debian
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates python3 python3-venv python3-pip python3-aiohttp python3-yaml python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtqml python3-pyside6.qtquick python3-pyside6.qtnetwork python3-pyside6.qttest qml6-module-qtquick qml6-module-qtquick-shapes qml6-module-qtquick-controls qml6-module-qtquick-layouts qml6-module-qttest pyside6-tools
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install test tools
+        # --system-site-packages exposes Debian's PySide6, aiohttp and PyYAML. Only the test
+        # tools come from PyPI, at the pyproject pins; --no-deps keeps pip from fetching any
+        # runtime dependency.
+        run: |
+          set -eu
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install pytest==9.2.0 pytest-asyncio==1.5.0
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --no-deps -e .
+      - name: Qt tests
+        run: |
+          set -eu
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -q -p no:cacheprovider tests/qt -rs
+
   deb:
     # The .deb is built on arm64 in a trixie container, the release target (PLAN.md 12.5, D37).
     # That JavaScript actions run inside this container was verified in CI run 49382057102
