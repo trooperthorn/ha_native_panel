@@ -536,9 +536,13 @@ _AE_ENTRY_KEYS = frozenset(
 _AE_ATTRIBUTE_KEYS = frozenset({"device_class"})
 _AE_SORT_METHODS = frozenset({"name", "state"})
 _AE_CARD_PARAMS = frozenset({"cards", "entities", "badges"})
+# Deepest `not` nesting a filter entry may have; deeper is a PLACEHOLDER, not a RecursionError.
+AE_MAX_NOT_DEPTH = 8
 
 
-def _unsupported_entry_key(entry: Any, path: str) -> str | None:
+def _unsupported_entry_key(entry: Any, path: str, depth: int = 0) -> str | None:
+    if depth > AE_MAX_NOT_DEPTH:
+        return f"{path} (too deep)"
     if not isinstance(entry, dict):
         return f"{path} (not a map)"
     for key, value in entry.items():
@@ -552,7 +556,7 @@ def _unsupported_entry_key(entry: Any, path: str) -> str | None:
                 if str(attr) not in _AE_ATTRIBUTE_KEYS:
                     return f"{path}.attributes.{attr}"
         elif name == "not":
-            bad = _unsupported_entry_key(value, f"{path}.not")
+            bad = _unsupported_entry_key(value, f"{path}.not", depth + 1)
             if bad is not None:
                 return bad
     return None

@@ -179,6 +179,27 @@ def test_candidates_superset_of_members() -> None:
         assert set(r.member_ids) <= set(r.candidate_ids)
 
 
+def test_deep_not_chain_is_placeholder() -> None:
+    entry: dict[str, Any] = {"domain": "sensor"}
+    for _ in range(50):
+        entry = {"not": entry}
+    result = inc(entry)
+    assert result.card_class is CardClass.PLACEHOLDER
+    assert "too deep" in result.reason
+    assert result.card is None
+    shallow: dict[str, Any] = {"domain": "sensor"}
+    for _ in range(auto_entities.AE_MAX_NOT_DEPTH):
+        shallow = {"not": shallow}
+    assert inc(shallow).card_class is CardClass.NATIVE
+
+
+def test_registry_only_entity_not_candidate() -> None:
+    regs = Registries.from_payloads(entities=[{"entity_id": "sensor.ghost", "platform": "zha"}])
+    result = evaluate({"filter": {"include": [{"integration": "zha"}]}}, regs, STATES)
+    assert result.candidate_ids == ()
+    assert result.member_ids == ()
+
+
 def _two(**fields: Any) -> Any:
     states = {
         s.entity_id: s

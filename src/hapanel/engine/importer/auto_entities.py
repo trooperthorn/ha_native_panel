@@ -37,7 +37,12 @@ model validates against the registry like any other card (C17).
 Subscription rule (PLAN.md 4.2 step 8): `candidate_ids` are the entities in `states` that pass
 every rule that does not read state (domain, integration, entity_id, attributes.device_class,
 including inside `not`), after dropping those that a state-free `exclude` entry removes in any
-state. They are what the panel subscribes to. `member_ids` are the current result and are always a
+state. They are what the panel subscribes to. Candidates are drawn from the current `states`
+only, so a registry entity with no state is not a candidate, and the set refreshes when the card
+is re-imported. `attributes.device_class` is read from the live state attributes, not the
+registry, so it too refreshes only at re-import. `not` nests at most `AE_MAX_NOT_DEPTH` (8)
+levels; a deeper filter is a PLACEHOLDER naming `filter...not (too deep)`.
+`member_ids` are the current result and are always a
 subset of them. State comparisons stay live: a change of state moves an entity in or out of
 `member_ids` with no new subscription.
 """
@@ -52,6 +57,7 @@ from typing import Any
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState
 from hapanel.engine.importer.cards import (
+    AE_MAX_NOT_DEPTH,
     CardClass,
     _first_unsupported_auto_entities_key,
 )
@@ -137,11 +143,13 @@ def _rules(entry: Mapping[str, Any]) -> list[str]:
     return [str(key) for key in entry if str(key) != "options"]
 
 
-def _reads_state(entry: Mapping[str, Any]) -> bool:
+def _reads_state(entry: Mapping[str, Any], depth: int = 0) -> bool:
+    if depth > AE_MAX_NOT_DEPTH:
+        raise _BadFilter("not nesting too deep")
     for key, value in entry.items():
         if str(key) == "state":
             return True
-        if str(key) == "not" and isinstance(value, Mapping) and _reads_state(value):
+        if str(key) == "not" and isinstance(value, Mapping) and _reads_state(value, depth + 1):
             return True
     return False
 
@@ -153,8 +161,11 @@ def _entry_matches(
     registries: Registries,
     *,
     ignore_state: bool,
+    depth: int = 0,
 ) -> bool:
     """True when every rule passes. With ignore_state, a rule that reads state passes."""
+    if depth > AE_MAX_NOT_DEPTH:
+        raise _BadFilter("not nesting too deep")
     rules = _rules(entry)
     if not rules:
         return False
@@ -174,11 +185,11 @@ def _entry_matches(
         elif key == "state":
             ok = ignore_state or _matches(value, state.state)
         elif key == "not":
-            if ignore_state and _reads_state(value):
+            if ignore_state and _reads_state(value, depth + 1):
                 ok = True
             else:
                 ok = not _entry_matches(
-                    value, entity_id, state, registries, ignore_state=ignore_state
+                    value, entity_id, state, registries, ignore_state=ignore_state, depth=depth + 1
                 )
         else:  # pragma: no cover - the classify check rejects other keys first
             raise _BadFilter(f"unsupported auto-entities key: {key}")
