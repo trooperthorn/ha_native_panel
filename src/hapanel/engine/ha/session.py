@@ -6,6 +6,9 @@ configured. The ids are lowercased and validated when the session is built, beca
 makes Home Assistant fail the whole subscribe; a bad id raises ValueError there and nothing is
 sent. An empty or absent set subscribes to everything and logs that it did.
 
+`set_entity_ids` swaps the set: while connected it subscribes with the new ids first (its first
+event goes to `store.replace`), then unsubscribes the old id; events of the old stream are ignored.
+
 The first event after each subscribe is the snapshot and goes to `EntityStore.replace()`, so a
 reconnect emits only the diff; later events go to `apply()`. The subscription id is dropped when the
 connection drops. `on_connected` stays pending until the connection closes, so staleness is known
@@ -26,7 +29,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Protocol
 
-from hapanel.engine.ha.conn import HAConnection
+from hapanel.engine.ha.conn import HAConnection, HAConnectionError
 from hapanel.engine.ha.store import Change, ChangeKind, EntityStore
 from hapanel.engine.ha.supervisor import ConnState, Sleep
 
@@ -152,6 +155,7 @@ class EntitySession:
         self._batcher = ChangeBatcher(sink, clock, sleep)
         self._connected = False
         self._active: _Subscription | None = None
+        self._conn: HAConnection | None = None
 
     @property
     def is_stale(self) -> bool:
@@ -165,11 +169,27 @@ class EntitySession:
 
     async def on_connected(self, conn: HAConnection) -> None:
         """Supervisor on_connected: subscribe, then hold until the connection closes."""
+        self._conn = conn
+        try:
+            sub = await self._subscribe(conn)
+            if self._active is not sub:
+                # set_entity_ids replaced this subscription while the command was in flight.
+                await self._drop(conn, sub)
+            await conn.wait_closed()
+        finally:
+            # Subscription ids belong to the socket; the next connection starts afresh.
+            if self._active is not None:
+                self._active.sub_id = None
+            self._active = None
+            self._conn = None
+            self._connected = False
+
+    async def _subscribe(self, conn: HAConnection) -> _Subscription:
         sub = _Subscription()
         self._active = sub
         fields: dict[str, Any] = {}
         if self._entity_ids:
-            fields["entity_ids"] = self._entity_ids
+            fields["entity_ids"] = list(self._entity_ids)
         else:
             log.info("subscribing to every entity: no entity_ids filter is configured")
 
@@ -177,15 +197,37 @@ class EntitySession:
             if self._active is sub:
                 self._handle(sub, event)
 
+        sub.sub_id = await conn.subscribe("subscribe_entities", on_event, **fields)
+        return sub
+
+    @staticmethod
+    async def _drop(conn: HAConnection, sub: _Subscription) -> None:
+        sub_id, sub.sub_id = sub.sub_id, None
+        if sub_id is None:
+            return
         try:
-            sub.sub_id = await conn.subscribe("subscribe_entities", on_event, **fields)
-            await conn.wait_closed()
-        finally:
-            # Subscription ids belong to the socket; the next connection starts afresh.
-            sub.sub_id = None
-            if self._active is sub:
-                self._active = None
-            self._connected = False
+            await conn.unsubscribe(sub_id)
+        except HAConnectionError as exc:
+            log.warning("unsubscribe failed: %s", type(exc).__name__)
+
+    async def set_entity_ids(self, entity_ids: Iterable[str] | None) -> None:
+        """Replace the subscribed ids. Raises ValueError for a bad id before changing anything.
+
+        While connected: subscribe with the new ids first, so its snapshot goes to
+        `EntityStore.replace()`, then unsubscribe the old id. Events of the old stream are
+        ignored from the moment the new subscription is registered.
+        """
+        self._entity_ids = validate_entity_ids(entity_ids)
+        conn, old = self._conn, self._active
+        if conn is None or old is None or not self._connected:
+            return
+        try:
+            await self._subscribe(conn)
+        except HAConnectionError:
+            # The new subscribe failed; the old one is still live and keeps feeding the store.
+            self._active = old
+            raise
+        await self._drop(conn, old)
 
     def _handle(self, sub: _Subscription, event: Any) -> None:
         if not sub.snapshot_applied:

@@ -157,6 +157,18 @@ class HAConnection:
             await future
             return sub_id
 
+    async def unsubscribe(self, sub_id: int) -> None:
+        """Stop a subscription: drop its callback, then send unsubscribe_events.
+
+        A not_found answer counts as done, because the subscription is already gone (P7).
+        """
+        self._subs.pop(sub_id, None)
+        try:
+            await self.send_command("unsubscribe_events", subscription=sub_id)
+        except CommandError as exc:
+            if exc.code != "not_found":
+                raise
+
     async def ping(self) -> None:
         """Send a ping and wait for its pong. Ping is not counted against the command cap."""
         future: asyncio.Future[None] = asyncio.get_running_loop().create_future()

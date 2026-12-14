@@ -1,0 +1,71 @@
+"""The entity subscription set (PLAN.md 4.2 step 8, 7.2, 9.1).
+
+`subscription_ids(model, config)` is the union of the entity refs of every live node, the matched
+ids of every auto-entities and for_each CandidateSet on those nodes, the control set and the
+`[cameras]` allowlist. The refs of a node already hold the extractor ids and every action's
+entity and target ids, so a perform-action target used nowhere else is subscribed and the gate's
+bounds can read it from the store. The nodes of a DROPPED pop-up, its header included, are not
+live and add nothing. `model` may be None: the set is then the control set plus the allowlist.
+
+An id that fails `validate_entity_ids` is dropped and a note names the path it came from, never
+the value. An empty set is refused with SubscriptionError, because an empty filter would subscribe
+to every entity. Nothing here raises ValueError, so the supervisor never sees one (protocol P4).
+"""
+
+import logging
+from dataclasses import dataclass
+
+from hapanel.engine.config import Config
+from hapanel.engine.ha.session import validate_entity_ids
+from hapanel.engine.importer.model import Dashboard
+
+log = logging.getLogger(__name__)
+
+# input_select console state, the override timer, the ELK alarm area and the threat test switch.
+CONTROL_IDS: tuple[str, ...] = (
+    "input_select.console_state",
+    "timer.console_override",
+    "alarm_control_panel.elk_m1_area_1",
+    "input_boolean.console_threat_test",
+)
+
+
+class SubscriptionError(Exception):
+    """The subscription set could not be built."""
+
+
+@dataclass(frozen=True)
+class SubscriptionSet:
+    ids: tuple[str, ...]
+    notes: tuple[str, ...] = ()  # one per dropped id: the path, never the value
+
+
+def subscription_ids(model: Dashboard | None, config: Config) -> SubscriptionSet:
+    """Build the set for `EntitySession.set_entity_ids`."""
+    ids: dict[str, None] = {}
+    notes: list[str] = []
+
+    def add(raw: object, path: str) -> None:
+        try:
+            (entity_id,) = validate_entity_ids([raw])  # type: ignore[list-item]
+        except ValueError:
+            notes.append(f"dropped an invalid entity id at {path}")
+            return
+        ids.setdefault(entity_id)
+
+    for index, raw in enumerate(CONTROL_IDS):
+        add(raw, f"control[{index}]")
+    for index, raw in enumerate(config.camera_allowlist):
+        add(raw, f"cameras.allowlist[{index}]")
+    if model is not None:
+        for node in model.live_nodes():
+            for index, raw in enumerate(node.entity_refs):
+                add(raw, f"{node.path}.entity_refs[{index}]")
+            for set_index, candidates in enumerate(node.candidate_sets):
+                for index, raw in enumerate(candidates.matched):
+                    add(raw, f"{node.path}.candidate_sets[{set_index}].matched[{index}]")
+    for note in notes:
+        log.warning("%s", note)
+    if not ids:
+        raise SubscriptionError("the subscription set is empty; refusing to subscribe to all")
+    return SubscriptionSet(tuple(ids), tuple(notes))

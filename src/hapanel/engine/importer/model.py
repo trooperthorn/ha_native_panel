@@ -53,7 +53,8 @@ Deviation: the fork treats any `group_by` as grouped; here only `area` groups, a
 does.
 
 `custom:auto-entities` cards are evaluated with `auto_entities.evaluate`; the generated card is
-validated like any other card and becomes the node's single child. The node keeps its CandidateSet.
+validated like any other card and becomes the node's single child. The node keeps its CandidateSet,
+whose `matched` holds the evaluation's `candidate_ids` (the subscription rule, PLAN.md 4.2 step 8).
 Missing entities are tolerated: a reference to an entity that is not in `states` is kept. Key
 paths the entity extractor could not use are added to the side table too.
 """
@@ -621,6 +622,11 @@ class _Builder:
             if card_class is not CardClass.PLACEHOLDER:
                 evaluated = fields if template_card is None else {**fields, "card": template_card}
                 result = auto_entities.evaluate(evaluated, self.registries, self.states)
+                candidate_sets = tuple(
+                    dataclasses.replace(c, matched=result.candidate_ids)
+                    if c.source == auto_entities.SOURCE else c
+                    for c in candidate_sets
+                )
                 if result.card_class is CardClass.PLACEHOLDER:
                     card_class, reason = CardClass.PLACEHOLDER, result.reason
                 elif result.card is not None:

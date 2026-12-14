@@ -23,6 +23,7 @@ from hapanel.engine.ha.conn import (
 
 TOKEN = "made-up-token-CCCC"
 NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
+UNKNOWN_SUB = 9999
 
 
 class FakeHA:
@@ -67,6 +68,9 @@ class FakeHA:
         elif kind == "auth/current_user":
             user = {"is_admin": self.is_admin, "is_owner": self.is_owner}
             await ws.send_json({"id": msg_id, "type": "result", "success": True, "result": user})
+        elif kind == "unsubscribe_events" and data["subscription"] == UNKNOWN_SUB:
+            error = {"code": "not_found", "message": "Subscription not found."}
+            await ws.send_json({"id": msg_id, "type": "result", "success": False, "error": error})
         elif kind == "fail":
             error = {"code": "not_found", "message": "nope"}
             await ws.send_json({"id": msg_id, "type": "result", "success": False, "error": error})
@@ -401,3 +405,46 @@ async def test_token_never_logged(
     assert "made-up-token-BAD" not in repr(info.value) + str(info.value) + repr(bad)
     assert TOKEN not in caplog.text
     assert "made-up-token-BAD" not in caplog.text
+
+
+async def test_unsubscribe_sends_the_command_and_removes_the_callback(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    events: list[Any] = []
+    try:
+        sub_id = await conn.subscribe("subscribe_entities", events.append)
+        assert sub_id in conn._subs
+        await conn.unsubscribe(sub_id)
+        assert sub_id not in conn._subs
+    finally:
+        await conn.close()
+    sent = [m for m in fake.received if m["type"] == "unsubscribe_events"]
+    assert [m["subscription"] for m in sent] == [sub_id]
+
+
+async def test_unsubscribe_tolerates_not_found_and_raises_other_errors(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    try:
+        await conn.unsubscribe(UNKNOWN_SUB)  # not_found counts as done
+        last = fake.received[-1]
+        assert (last["type"], last["subscription"]) == ("unsubscribe_events", UNKNOWN_SUB)
+        with pytest.raises(CommandError) as info:
+            await conn.send_command("fail")
+        assert info.value.code == "not_found"  # the same code is only tolerated by unsubscribe
+    finally:
+        await conn.close()
+
+
+async def test_unsubscribe_on_a_closed_connection_raises_connection_closed(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    await conn.close()
+    with pytest.raises(ConnectionClosed):
+        await conn.unsubscribe(1)

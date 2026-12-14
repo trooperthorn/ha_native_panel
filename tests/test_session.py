@@ -48,6 +48,8 @@ class FakeHA:
         self.hold_snapshot: asyncio.Event | None = None
         self.subscribes: list[dict[str, Any]] = []
         self.subscribed = asyncio.Event()
+        self.commands: list[tuple[str, int]] = []  # (type, sub id or message id), in order
+        self.unsubscribes: list[int] = []
         self.ws: web.WebSocketResponse | None = None
         self.sub_id = 0
         self.url = ""
@@ -62,6 +64,10 @@ class FakeHA:
             if msg.type != aiohttp.WSMsgType.TEXT:
                 break
             data = json.loads(msg.data)
+            if data["type"] == "unsubscribe_events":
+                self.unsubscribes.append(data["subscription"])
+            if data["type"] in ("subscribe_entities", "unsubscribe_events"):
+                self.commands.append((data["type"], data.get("subscription", data["id"])))
             result = {"is_admin": False, "is_owner": False}
             if data["type"] != "auth/current_user":
                 result = None  # type: ignore[assignment]
@@ -77,9 +83,10 @@ class FakeHA:
                 await self.push({"a": self.snapshot})
         return ws
 
-    async def push(self, event: dict[str, Any]) -> None:
+    async def push(self, event: dict[str, Any], sub_id: int | None = None) -> None:
         assert self.ws is not None
-        await self.ws.send_json({"id": self.sub_id, "type": "event", "event": event})
+        msg_id = self.sub_id if sub_id is None else sub_id
+        await self.ws.send_json({"id": msg_id, "type": "event", "event": event})
 
     async def drop(self) -> None:
         assert self.ws is not None
@@ -457,3 +464,69 @@ async def test_close_delivers_pending_changes() -> None:
     c.batcher.add([Change("light.a", ChangeKind.ADDED)])
     await c.batcher.aclose()
     assert await c.sink.next() == [Change("light.a", ChangeKind.ADDED)]
+
+
+async def test_set_entity_ids_while_connected_subscribes_then_unsubscribes_the_old_id(
+    fake: FakeHA, make_rig: Any
+) -> None:
+    fake.snapshot = {"light.a": rec("on"), "light.b": rec("on")}
+    rig: Rig = make_rig(["light.a", "light.b"])
+    rig.start()
+    await rig.sink.next()
+    old_id = fake.sub_id
+
+    fake.snapshot = {"light.a": rec("on"), "light.c": rec("off")}
+    await rig.session.set_entity_ids(["Light.A", "light.c"])
+    async with asyncio.timeout(TIMEOUT):
+        await until(lambda: len(fake.commands) == 3)
+    assert [m["entity_ids"] for m in fake.subscribes] == [
+        ["light.a", "light.b"], ["light.a", "light.c"]
+    ]
+    new_id = fake.sub_id
+    assert new_id != old_id
+    assert fake.commands == [
+        ("subscribe_entities", old_id),
+        ("subscribe_entities", new_id),
+        ("unsubscribe_events", old_id),
+    ]
+
+    # The new first event is a snapshot, so the store gets only the diff.
+    batch = by_id(await rig.sink.next())
+    assert batch["light.b"].kind is ChangeKind.REMOVED
+    assert batch["light.c"].kind is ChangeKind.ADDED
+    assert "light.b" not in rig.store and "light.c" in rig.store
+
+    # Events of the old stream are ignored; the new stream still applies.
+    await fake.push({"c": {"light.a": {"+": {"s": "stale"}}}}, sub_id=old_id)
+    await fake.push({"c": {"light.a": {"+": {"s": "fresh"}}}}, sub_id=new_id)
+    await rig.sink.next()
+    state = rig.store.get("light.a")
+    assert state is not None and state.state == "fresh"
+    assert not rig.session.is_stale
+
+
+async def test_set_entity_ids_while_disconnected_only_stores_the_ids(
+    fake: FakeHA, make_rig: Any
+) -> None:
+    fake.snapshot = {"light.a": rec("on")}
+    rig: Rig = make_rig(["light.a"])
+    await rig.session.set_entity_ids(["light.z"])
+    assert fake.commands == []
+    rig.start()
+    await rig.sink.next()
+    assert [m["entity_ids"] for m in fake.subscribes] == [["light.z"]]
+
+
+async def test_set_entity_ids_with_a_bad_id_raises_and_changes_nothing(
+    fake: FakeHA, make_rig: Any
+) -> None:
+    fake.snapshot = {"light.a": rec("on")}
+    rig: Rig = make_rig(["light.a"])
+    rig.start()
+    await rig.sink.next()
+    with pytest.raises(ValueError):
+        await rig.session.set_entity_ids(["light.a", "Not An Id"])
+    assert len(fake.subscribes) == 1 and fake.unsubscribes == []
+    await rig.session.set_entity_ids(["light.a", "light.d"])
+    await until(lambda: fake.unsubscribes != [])
+    assert fake.subscribes[1]["entity_ids"] == ["light.a", "light.d"]
