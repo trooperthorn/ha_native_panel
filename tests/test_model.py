@@ -113,7 +113,36 @@ def test_grid_options_win_over_layout_options() -> None:
         "layout_options": {"grid_columns": 12, "grid_rows": 2},
     }]}]}]}
     node = build_model(config, REGS, STATES, INPUTS).views[0].sections[0].cards[0]
-    assert node.grid_options.columns == 3 and node.grid_options.rows == 2
+    assert node.grid_options.columns == 3 and node.grid_options.rows is None
+
+
+def test_layout_options_columns_multiplied() -> None:
+    config = {"views": [{"sections": [{"cards": [{
+        "type": "tile", "entity": "light.a",
+        "layout_options": {"grid_columns": 2, "grid_rows": 1, "grid_min_columns": 1},
+    }]}]}]}
+    node = build_model(config, REGS, STATES, INPUTS).views[0].sections[0].cards[0]
+    assert (node.grid_options.columns, node.grid_options.rows) == (6, 1)
+    assert node.grid_options.min_columns == 3
+
+
+def test_grid_options_out_of_range_go_to_the_side_table() -> None:
+    config = {"views": [{"sections": [{"cards": [{
+        "type": "tile", "entity": "light.a",
+        "grid_options": {"columns": 13, "rows": 1000000000, "min_rows": 2},
+    }]}]}]}
+    model = build_model(config, REGS, STATES, INPUTS)
+    grid = model.views[0].sections[0].cards[0].grid_options
+    assert (grid.columns, grid.rows, grid.min_rows) == (None, None, 2)
+    assert "views[0].sections[0].cards[0].grid_options.columns" in model.side_table
+    assert "views[0].sections[0].cards[0].grid_options.rows" in model.side_table
+
+
+def test_row_span_bounded() -> None:
+    config = {"views": [{"sections": [{"row_span": 1000000000, "cards": []}]}]}
+    model = build_model(config, REGS, STATES, INPUTS)
+    assert model.views[0].sections[0].row_span == 1
+    assert "views[0].sections[0].row_span" in model.side_table
 
 
 def test_nested_stack_paths_are_stable(model: Dashboard) -> None:

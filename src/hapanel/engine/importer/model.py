@@ -14,10 +14,14 @@ card fields whatever else refused it. A card left unexpanded keeps a fixed
 Defaults (frontend 20261125.5, read through the cards review): a view's `max_columns` is 4
 (views/const.ts DEFAULT_MAX_COLUMNS) and a section's `column_span` and `row_span` are 1
 (data/lovelace/config/section.ts:6, 15-33). The view `type` defaults to `masonry` and a section's
-to `grid`. The header's `badges_position` default of `bottom` is UNVERIFIED (view.ts:37-42, 58-85
-were not re-read here). The legacy `layout_options` keys are migrated to `grid_options` keys as
-common/compute-card-grid-size.ts:11-28 does; where both name a key, `grid_options` wins
-(UNVERIFIED: the precedence is read from the cards review, not from the source).
+to `grid`. The header's `badges_position` default of `bottom` is read from
+hui-view-header.ts:26,202. A card's `grid_options` map is used as it is, and only its keys;
+`layout_options` is read only when `grid_options` is not a map (cards/hui-card.ts:101-110) and its
+keys are migrated as common/compute-card-grid-size.ts:4,11-28 does: `grid_columns`,
+`grid_min_columns` and `grid_max_columns` times 3 when numeric ("full" unchanged), rows unchanged.
+Columns are kept only as 1..12 or "full", rows as 1..100 or "auto", min and max as numbers in the
+same ranges, all finite; a section's spans and a view's `max_columns` are integers 1..12.
+Anything else goes to the side table and the default applies.
 
 Paths are stable: `views[0]`, `views[0].sections[1]`, `views[0].sections[1].cards[2]`, a stack's
 children `<path>.cards[n]`, a conditional's card `<path>.card`, an auto-entities card's generated
@@ -69,6 +73,7 @@ paths the entity extractor could not use are added to the side table too.
 from __future__ import annotations
 
 import dataclasses
+import math
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -134,6 +139,10 @@ _VIEW_KEYS = frozenset({
 })
 _SECTION_KEYS = frozenset({"type", "column_span", "row_span", "visibility", "disabled", "cards"})
 _HEADER_KEYS = frozenset({"layout", "badges_position", "card"})
+MAX_GRID_COLUMNS = 12
+MAX_GRID_ROWS = 100
+MAX_SPAN = 12  # a view's max_columns, a section's column_span and row_span
+
 _LAYOUT_TO_GRID = {
     "grid_columns": "columns", "grid_rows": "rows", "grid_min_columns": "min_columns",
     "grid_max_columns": "max_columns", "grid_min_rows": "min_rows", "grid_max_rows": "max_rows",
@@ -295,16 +304,50 @@ def iter_nodes(node: CardNode) -> Iterator[CardNode]:
         yield from iter_nodes(child)
 
 
-def _grid_options(fields: Mapping[str, Any]) -> GridOptions:
-    merged: dict[str, Any] = {}
-    layout = fields.get("layout_options")
-    if isinstance(layout, Mapping):
-        for old, new in _LAYOUT_TO_GRID.items():
-            if old in layout:
-                merged[new] = layout[old]
+def _in_range(value: Any, low: float, high: float, word: str | None) -> bool:
+    if isinstance(value, str):
+        return word is not None and value == word
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return (isinstance(value, int) or math.isfinite(value)) and low <= value <= high
+
+
+def _grid_value_ok(key: str, value: Any) -> bool:
+    if key == "columns":
+        return _in_range(value, 1, MAX_GRID_COLUMNS, "full")
+    if key == "rows":
+        return _in_range(value, 1, MAX_GRID_ROWS, "auto")
+    if key.endswith("columns"):
+        return _in_range(value, 1, MAX_GRID_COLUMNS, None)
+    return _in_range(value, 1, MAX_GRID_ROWS, None)
+
+
+def _grid_options(fields: Mapping[str, Any], path: str, side: list[str]) -> GridOptions:
+    """`grid_options` when it is a map, else the migrated `layout_options`. A value out of range
+    or not finite goes to the side table and the key is left unset."""
     grid = fields.get("grid_options")
+    chosen: dict[str, Any] = {}
     if isinstance(grid, Mapping):
-        merged.update({k: v for k, v in grid.items() if k in _LAYOUT_TO_GRID.values()})
+        name = "grid_options"
+        chosen = {k: v for k, v in grid.items() if k in _LAYOUT_TO_GRID.values()}
+    else:
+        layout = fields.get("layout_options")
+        name = "layout_options"
+        if isinstance(layout, Mapping):
+            for old, new in _LAYOUT_TO_GRID.items():
+                if old in layout:
+                    value = layout[old]
+                    if old.endswith("columns") and isinstance(value, (int, float)) \
+                            and not isinstance(value, bool):
+                        value = value * 3  # compute-card-grid-size.ts:11-28
+                    chosen[new] = value
+    merged: dict[str, Any] = {}
+    for key, value in chosen.items():
+        if _grid_value_ok(key, value):
+            merged[key] = value
+        else:
+            old_key = next((o for o, n in _LAYOUT_TO_GRID.items() if n == key), key)
+            side.append(f"{path}.{name}.{key if name == 'grid_options' else old_key}")
     return GridOptions(**merged)
 
 
@@ -686,7 +729,10 @@ class _Builder:
         return CardNode(
             path=path,
             type=type_name,
-            grid_options=grid_override if grid_override is not None else _grid_options(fields),
+            grid_options=(
+                grid_override if grid_override is not None
+                else _grid_options(fields, path, self.side)
+            ),
             fields=_freeze(fields),
             children=children,
             entity_refs=tuple(dict.fromkeys((*refs.ids, *action_ids))),
@@ -728,7 +774,7 @@ class _Builder:
 
     def _number(self, cfg: Mapping[str, Any], key: str, default: int, path: str) -> int:
         value = cfg.get(key, default)
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_SPAN:
             self.side.append(f"{path}.{key}")
             return default
         return value

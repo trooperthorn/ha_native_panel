@@ -22,6 +22,7 @@ a card type: the key is recorded as dropped (the theme rule is PLAN.md 5.7).
 from __future__ import annotations
 
 import enum
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -407,6 +408,8 @@ def _type_ok(spec: FieldSpec, value: Any) -> bool:
         return not spec.strings or value in spec.strings
     if isinstance(value, bool):
         return bool in spec.types
+    if isinstance(value, float) and not math.isfinite(value):
+        return False
     return isinstance(value, tuple(t for t in spec.types if t is not bool and t is not str))
 
 

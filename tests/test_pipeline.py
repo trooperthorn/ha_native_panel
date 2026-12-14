@@ -361,3 +361,12 @@ def test_confirmation_unknown_key_not_saved(tmp_path: Path) -> None:
     })
     _, text = _saved_text(config, tmp_path)
     assert SENTINEL not in text
+
+
+@pytest.mark.parametrize("rows", [float("nan"), float("inf"), -1, 1e9])
+def test_nonfinite_and_huge_rows_import(rows: float) -> None:
+    card = {"type": "tile", "entity": "light.a", "grid_options": {"rows": rows}}
+    result = run(with_cards(card))
+    assert result.model is not None and result.model_hash
+    node = result.model.views[0].sections[0].cards[-1]
+    assert node.grid_options.rows in (None, "auto") or node.card_class.name == "PLACEHOLDER"

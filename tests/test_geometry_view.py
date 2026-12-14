@@ -149,6 +149,22 @@ def test_row_span_holds_the_cells_below() -> None:
     assert rect(grid, "s0").height == 100.0
 
 
+def test_huge_row_span_model_places_at_once() -> None:
+    from hapanel.engine.ha.registries import Registries
+    from hapanel.engine.importer.model import PolicyInputs, build_model
+
+    class _A:
+        confirm_entities: tuple[str, ...] = ()
+        pin_entities: tuple[str, ...] = ()
+
+    config = {"views": [{"type": "sections", "sections": [
+        {"row_span": 1000000000, "cards": []}, {"cards": []}]}]}
+    view = build_model(config, Registries.from_payloads(), {}, PolicyInputs(_A())).views[0]
+    grid = place_sections(450, view, lambda *_: 10, lambda _s: True)
+    assert [p.path for p in grid.sections] == [s.path for s in view.sections]
+    assert rect(grid, view.sections[0].path).rows == 1
+
+
 def test_row_span_grows_its_rows_when_it_is_the_tallest() -> None:
     grid = place(450, [sec(0, rows=2), sec(1), sec(2)], {"s0": 100, "s1": 20, "s2": 20})
     # rows hold 20 and 20 with a 2 px gap = 42; s0 needs 58 more, 29 per row

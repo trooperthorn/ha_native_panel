@@ -227,3 +227,14 @@ def test_results_rounded_to_hundredths() -> None:
              for i in "abc"]
     for p in place(section(cards), width=1001.0):
         assert p.width == round(p.width, 2) and p.x == round(p.x, 2)
+
+
+def test_clamped_values_place_quickly() -> None:
+    cards = [
+        {"type": "tile", "entity": "light.a", "grid_options": {"rows": 1000000000}},
+        {"type": "custom:bubble-card", "card_type": "button", "rows": 1000000000},
+        {"type": "tile", "entity": "light.a", "grid_options": {"rows": float("nan")}},
+    ]
+    placed = place(section(cards))
+    assert len(placed) == 3
+    assert all(p.rows is None or p.rows <= 100 for p in placed)

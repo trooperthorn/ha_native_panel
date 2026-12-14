@@ -268,10 +268,11 @@ def import_dashboard(
     issues = tuple(ImportIssue(reason_code(e.reason), e.path) for e in expansion.errors)
     try:
         model = build_model(expansion.config, registries, states, policy_inputs)
+        digest = model_hash(model)
     except Exception as error:
         _LOG.warning("model build raised %s", type(error).__name__)
         return ImportResult(None, (*issues, ImportIssue(CODE_BUILD_RAISED)))
-    return ImportResult(model, issues, model_hash(model), expansion.expanded)
+    return ImportResult(model, issues, digest, expansion.expanded)
 
 
 def import_and_store(
