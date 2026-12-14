@@ -41,6 +41,11 @@ Attribute names used for bounds, from core tag 2026.12.0 (repos/ha-core-referenc
 - number and input_number `min`, `max`, `step`: components/number/entity.py:158-160 (input_number
   is a RestoreNumber, input_number/entity.py:29).
 - fan `percentage_step` (present with SET_SPEED): components/fan/entity.py:259.
+- fan percentage 0-100, an int: components/fan/services.py:20-22 (turn_on), :71-74 (set_percentage)
+- humidifier `min_humidity`, `max_humidity` (humidity, an int) and `available_modes`.
+- option fields must be a string in the entity's own list: climate `hvac_modes` and `fan_modes`
+  (components/climate/const.py:129, :119), humidifier `available_modes`, media_player
+  `source_list` (components/media_player/entity.py:182).
 - light `brightness` 0-255 and `brightness_pct` 0-100: components/light/const.py:153-154.
 - media_player `volume_level` 0-1: components/media_player/services.py:171-175 (cv.small_float).
 - cover `position` 0-100, an int: components/cover/services.py:38-40.
@@ -228,6 +233,7 @@ class _Field:
     step: str | None = None  # entity attribute naming the step
     step_required: bool = False
     integer: bool = False
+    options: str | None = None  # entity attribute holding the allowed strings; low and high unused
 
 
 _TEMPERATURE = _Field("min_temp", "max_temp", "target_temp_step")
@@ -251,6 +257,13 @@ _BOUNDS: dict[tuple[str, str], dict[str, _Field]] = {
         "percentage": _Field(0.0, 100.0, "percentage_step", integer=True)
     },
     ("cover", "set_cover_position"): {"position": _Field(0.0, 100.0, integer=True)},
+    ("humidifier", "set_humidity"): {
+        "humidity": _Field("min_humidity", "max_humidity", integer=True)
+    },
+    ("climate", "set_hvac_mode"): {"hvac_mode": _Field(0.0, 0.0, options="hvac_modes")},
+    ("climate", "set_fan_mode"): {"fan_mode": _Field(0.0, 0.0, options="fan_modes")},
+    ("humidifier", "set_mode"): {"mode": _Field(0.0, 0.0, options="available_modes")},
+    ("media_player", "select_source"): {"source": _Field(0.0, 0.0, options="source_list")},
 }
 
 
@@ -269,14 +282,20 @@ def _bound(which: float | str, state: EntityState | None) -> float | None:
     return _finite(state.attributes.get(which))
 
 
-def _clamp_field(field_spec: _Field, value: Any, state: EntityState | None) -> float | int | None:
-    """The value typed, clamped and snapped to the step; None when it must be refused."""
+def _clamp_field(field_spec: _Field, value: Any, state: EntityState | None) -> Any:
+    """The value typed, clamped and snapped to the step; None when it must be refused. An option
+    field passes only as a string that is a member of the entity's own list."""
+    if field_spec.options is not None:
+        allowed = None if state is None else state.attributes.get(field_spec.options)
+        if not isinstance(allowed, (list, tuple)) or not isinstance(value, str):
+            return None
+        return value if value in allowed else None
     number = _finite(value)
     if number is None:
         return None
     low = _bound(field_spec.low, state)
     high = _bound(field_spec.high, state)
-    if low is None or high is None or low > high:
+    if low is None or high is None or low > high or not math.isfinite(high - low):
         return None
     step: float | None = None
     if field_spec.step is not None:
@@ -290,7 +309,10 @@ def _clamp_field(field_spec: _Field, value: Any, state: EntityState | None) -> f
                 return None
     number = min(max(number, low), high)
     if step is not None:
-        number = low + round((number - low) / step) * step
+        quotient = (number - low) / step
+        if not math.isfinite(quotient) or abs(quotient) > 1e9:
+            return None
+        number = low + round(quotient) * step
         number = min(max(number, low), high)
     number = round(number, 10)
     return int(round(number)) if field_spec.integer else number

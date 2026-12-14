@@ -536,6 +536,74 @@ def test_homeassistant_turn_on_clamps_by_the_target_domain() -> None:
     assert result.allowed and sender.sent[0]["service_data"]["brightness_pct"] == 100.0
 
 
+def test_hvac_mode_in_list_passes() -> None:
+    result, sender = bounded(
+        ("climate", "set_hvac_mode"), "climate.t", {"hvac_modes": ["off", "heat"]},
+        hvac_mode="heat",
+    )
+    assert result.allowed
+    assert sender.sent[0]["service_data"] == {"hvac_mode": "heat"}
+
+
+@pytest.mark.parametrize(
+    ("attrs", "value"),
+    [
+        ({"hvac_modes": ["off", "heat"]}, "cool"),
+        ({"hvac_modes": ["off", "heat"]}, 5),
+        ({}, "heat"),
+        ({"hvac_modes": "heat"}, "heat"),
+    ],
+)
+def test_hvac_mode_refused(attrs: dict[str, Any], value: Any) -> None:
+    result, sender = bounded(("climate", "set_hvac_mode"), "climate.t", attrs, hvac_mode=value)
+    assert (result.allowed, result.reason) == (False, Reason.BOUNDS)
+    assert sender.sent == []
+
+
+@pytest.mark.parametrize(
+    ("service", "entity", "attr", "field"),
+    [
+        (("climate", "set_fan_mode"), "climate.t", "fan_modes", "fan_mode"),
+        (("humidifier", "set_mode"), "humidifier.h", "available_modes", "mode"),
+        (("media_player", "select_source"), "media_player.m", "source_list", "source"),
+    ],
+)
+def test_other_option_fields_check_the_entity_list(
+    service: tuple[str, str], entity: str, attr: str, field: str
+) -> None:
+    result, _ = bounded(service, entity, {attr: ["a", "b"]}, **{field: "a"})
+    assert result.allowed
+    result, sender = bounded(service, entity, {attr: ["a", "b"]}, **{field: "c"})
+    assert (result.allowed, result.reason) == (False, Reason.BOUNDS)
+    assert sender.sent == []
+
+
+def test_humidity_bounds() -> None:
+    attrs = {"min_humidity": 30, "max_humidity": 70}
+    result, sender = bounded(("humidifier", "set_humidity"), "humidifier.h", attrs, humidity=90)
+    assert result.allowed and sender.sent[0]["service_data"]["humidity"] == 70
+    result, sender = bounded(("humidifier", "set_humidity"), "humidifier.h", attrs, humidity=10)
+    assert result.allowed and sender.sent[0]["service_data"]["humidity"] == 30
+    result, _ = bounded(("humidifier", "set_humidity"), "humidifier.h", {}, humidity=50)
+    assert result.reason is Reason.BOUNDS
+
+
+def test_tiny_step_no_overflow() -> None:
+    result, sender = bounded(
+        ("number", "set_value"), "number.x", {"min": 0, "max": 100, "step": 5e-324}, value=50
+    )
+    assert (result.allowed, result.reason) == (False, Reason.BOUNDS)
+    assert sender.sent == []
+
+
+def test_huge_span_no_overflow() -> None:
+    result, sender = bounded(
+        ("number", "set_value"), "number.x", {"min": -1e308, "max": 1e308, "step": 1}, value=5
+    )
+    assert (result.allowed, result.reason) == (False, Reason.BOUNDS)
+    assert sender.sent == []
+
+
 def test_code_is_sent_as_a_string_and_a_non_string_is_refused() -> None:
     gate, sender, _ = make(Allowlist([]))
     run(gate.submit(req("alarm_control_panel", "alarm_disarm", ELK, code="0123"), "normal"))
