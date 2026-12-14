@@ -5,7 +5,7 @@ scalars:
   yes_word: yes
   off_word: off
   null_word: ~
-  quoted: "café = [[x]]"
+  quoted: "caf\u00e9 = [[x]]"
   folded: >
     one
     two

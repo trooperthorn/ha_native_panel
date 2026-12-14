@@ -1,6 +1,10 @@
 """Offline dashboard YAML loader: include semantics, refusals and path confinement."""
 
+import hashlib
+import importlib.util
+import json
 import logging
+import sys
 from pathlib import Path
 
 import pytest
@@ -117,6 +121,14 @@ def test_merge_named_ignores_non_dicts_and_later_wins(tmp_path: Path) -> None:
     assert load_dashboard(tmp_path, "main.yaml") == {"x": {"k": 2, "j": 1}}
 
 
+def test_merge_named_skips_empty_files(tmp_path: Path) -> None:
+    put(tmp_path, "main.yaml", "x: !include_dir_merge_named d\n")
+    put(tmp_path, "d/a.yaml", "k: 1\n")
+    put(tmp_path, "d/b.yaml", "")
+    put(tmp_path, "d/c.yaml", "j: 2\n")
+    assert load_dashboard(tmp_path, "main.yaml") == {"x": {"k": 1, "j": 2}}
+
+
 @pytest.mark.parametrize(
     "tag",
     ["!include", "!include_dir_list", "!include_dir_named", "!include_dir_merge_list",
@@ -209,6 +221,31 @@ def test_syntax_error_names_file_and_line_without_content(tmp_path: Path) -> Non
 def test_log_holds_hash_and_never_content(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     put(tmp_path, "main.yaml", "title: distinctive-content-marker\n")
     with caplog.at_level(logging.DEBUG):
-        load_dashboard(tmp_path, "main.yaml")
-    assert "sha256=" in caplog.text
+        data = load_dashboard(tmp_path, "main.yaml")
+    digest = hashlib.sha256(
+        json.dumps(data, default=str, ensure_ascii=True).encode("utf-8")
+    ).hexdigest()
+    assert f"sha256={digest}" in caplog.text
     assert "distinctive-content-marker" not in caplog.text
+
+
+def test_golden_tool_keeps_old_file_when_render_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("annotatedyaml")
+    path = Path(__file__).parent.parent / "tools" / "ha_yaml_golden.py"
+    spec = importlib.util.spec_from_file_location("ha_yaml_golden_main_test", path)
+    assert spec is not None and spec.loader is not None
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    out = tmp_path / "golden.json"
+    out.write_text("old", encoding="ascii")
+
+    def broken() -> str:
+        raise RuntimeError("fixture failed")
+
+    monkeypatch.setattr(tool, "render", broken)
+    monkeypatch.setattr(sys, "argv", ["ha_yaml_golden.py", "--out", str(out)])
+    with pytest.raises(RuntimeError, match="fixture failed"):
+        tool.main()
+    assert out.read_text(encoding="ascii") == "old"

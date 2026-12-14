@@ -13,8 +13,9 @@ differences:
   (Home Assistant leaves their order to the filesystem).
 
 Directory tags match only `*.yaml`, prune names that start with '.', skip `secrets.yaml` without
-opening it and sort files by name. Only the SHA-256 of the loaded config is logged, never content,
-and error messages carry file and line but no YAML text.
+opening it and sort files by name. Errors name the file and line and PyYAML's problem
+description, which can quote a short token from the file (an anchor, tag or escape character).
+Dashboard content is never logged, only its SHA-256.
 """
 
 import hashlib

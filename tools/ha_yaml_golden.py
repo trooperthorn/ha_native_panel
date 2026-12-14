@@ -38,8 +38,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--out", type=Path, default=GOLDEN)
     args = parser.parse_args()
+    text = render()
     with args.out.open("w", encoding="ascii", newline="\n") as handle:
-        handle.write(render())
+        handle.write(text)
     return 0
 
 
