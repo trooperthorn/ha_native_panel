@@ -45,6 +45,8 @@ hapanel = ["py.typed"]
 target-version = "py313"
 line-length = 100
 src = ["src", "tests"]
+# The CI checkout of the decluttering fork (the Node oracle source) is not this repository.
+extend-exclude = ["decluttering-card"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S"]

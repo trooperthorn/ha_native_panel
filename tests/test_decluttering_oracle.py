@@ -74,7 +74,9 @@ def run_oracle(cases: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     payload = [
         {key: case[key] for key in ("template", "variables") if key in case} for case in cases
     ]
-    env = {**os.environ, "DECLUTTERING_SRC": str(source)}
+    # A minimal environment: the child needs no token or other variable of the caller's shell.
+    env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT") if key in os.environ}
+    env["DECLUTTERING_SRC"] = str(source)
     proc = subprocess.run(  # noqa: S603  (fixed argument list, no shell, no network)
         [
             node,
@@ -133,6 +135,7 @@ def _load_fixture() -> dict[str, Any]:
 FIXTURE = _load_fixture()
 CASES: list[dict[str, Any]] = FIXTURE["cases"]
 FOR_EACH_CASES: list[dict[str, Any]] = FIXTURE["for_each"]
+KNOWN_DIFFERENCES: list[dict[str, Any]] = FIXTURE["known_differences"]
 
 
 @pytest.fixture(scope="module")
@@ -199,6 +202,15 @@ def test_parity_cases_include_both_outcomes(parity_results: list[dict[str, Any]]
     assert kinds == {OK, ERROR}
 
 
+def test_known_differences_are_pinned() -> None:
+    """Differences the port keeps on purpose, outside the zero-diff table, stay as recorded."""
+    results = run_oracle(KNOWN_DIFFERENCES)
+    for case, result in zip(KNOWN_DIFFERENCES, results, strict=True):
+        assert oracle_outcome(result)[0] == case["oracle"], (case["id"], result)
+        actual = python_outcome(case["template"], case.get("variables"))
+        assert actual[0] == case["python"], (case["id"], actual)
+
+
 def _declutter_cards(node: Any) -> Iterator[Mapping[str, Any]]:
     if isinstance(node, list):
         for item in node:
@@ -240,6 +252,17 @@ _TEXT_SIGNIFICANT = re.compile(r"[\"\\\x00-\x1f]|\$[$&`']")
 def significant(text: str) -> bool:
     """Text the text engine does not escape or reads as a pattern (a quote, `\\`, `$$`, `$&`)."""
     return _TEXT_SIGNIFICANT.search(text) is not None
+
+
+def config_strings(case: Mapping[str, Any]) -> list[str]:
+    """String values the card's own variables supply; the text engine reads them as text too."""
+    return [
+        value
+        for variable in case.get("variables") or []
+        if isinstance(variable, Mapping)
+        for value in variable.values()
+        if isinstance(value, str)
+    ]
 
 
 def build_for_each(case: Mapping[str, Any]) -> tuple[list[Any], list[dict[str, Any]], list[Any]]:
@@ -287,13 +310,16 @@ def test_for_each_cases_match_or_differ_as_expected(
         FOR_EACH_CASES, for_each_runs, strict=True
     ):
         expected_diff: dict[str, str] = case.get("expect_diff", {})
+        config_significant = any(significant(value) for value in config_strings(case))
         flagged = {
             match.entity_id
             for match in matches
-            if any(significant(value) for value in match.variables.values())
+            if config_significant or any(significant(value) for value in match.variables.values())
         }
         if flagged != set(expected_diff):
             problems.append(f"{case['id']}: significant {sorted(flagged)} != {expected_diff}")
+        # Known differences with no significant value: a token in a map key, `$&` in a fallback.
+        expected_diff = {**expected_diff, **case.get("known_diff", {})}
         for match, card, result in zip(matches, cards, results, strict=True):
             checked += 1
             structural = canon(card.config)
@@ -317,6 +343,7 @@ def test_for_each_cases_match_or_differ_as_expected(
 def test_expected_diffs_name_both_kinds() -> None:
     kinds = {kind for case in FOR_EACH_CASES for kind in case.get("expect_diff", {}).values()}
     assert kinds == {"error", "differs"}
+    assert sum("known_diff" in case for case in FOR_EACH_CASES) >= 2
 
 
 # --- nightly property tests --------------------------------------------------------------------
@@ -420,11 +447,13 @@ def test_nightly_for_each_parity(
     try:
         matches, oracle_cases, cards = build_for_each(case)
     except ExpansionError:
+        # The one documented rejection: a token in a longer string given a value that is not a
+        # string. Anything else the fork accepts would be a real difference.
+        values = [v for variable in variables for v in variable.values()]
+        assert any(v is not None and not isinstance(v, str) for v in values), case
         return
     results = run_oracle(oracle_cases)
     for match, card, result in zip(matches, cards, results, strict=True):
-        supplied = [*match.variables.values()]
-        for variable in variables:
-            supplied.extend(v for v in variable.values() if isinstance(v, str))
+        supplied = [*match.variables.values(), *config_strings(case)]
         if not any(significant(value) for value in supplied):
             assert oracle_outcome(result) == (OK, canon(card.config)), (case, result)

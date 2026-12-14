@@ -4110,7 +4110,7 @@
    }
   },
   {
-   "id": "config-variable-quote-is-not-for-each-supplied",
+   "id": "config-variable-quote-differs-like-a-for-each-value",
    "for_each": {
     "domain": "light"
    },
@@ -4254,9 +4254,84 @@
    ],
    "variables": [
     {
-     "name": "ok"
+     "name": "Say \"hi\""
     }
-   ]
+   ],
+   "expect_diff": {
+    "light.den": "error"
+   }
+  },
+  {
+   "id": "known-token-in-map-key",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "[[name]]": "x"
+    }
+   },
+   "registries": {
+    "entities": [
+     {
+      "entity_id": "light.x",
+      "name": "Cost $5"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "light.x",
+     "state": "on",
+     "attributes": {}
+    }
+   ],
+   "known_diff": {
+    "light.x": "differs"
+   }
+  },
+  {
+   "id": "known-dollar-ampersand-in-fallback",
+   "for_each": {},
+   "template": {
+    "card": {
+     "type": "tile",
+     "tag": "[[nope|a$&b]]"
+    }
+   },
+   "registries": {
+    "entities": [
+     {
+      "entity_id": "light.x",
+      "name": "Cost $5"
+     }
+    ]
+   },
+   "states": [
+    {
+     "entity_id": "light.x",
+     "state": "on",
+     "attributes": {}
+    }
+   ],
+   "known_diff": {
+    "light.x": "differs"
+   }
+  }
+ ],
+ "known_differences": [
+  {
+   "id": "non-map-entry-in-variables",
+   "template": {
+    "card": {
+     "type": "tile",
+     "name": "[[0]]"
+    }
+   },
+   "variables": [
+    "ab"
+   ],
+   "python": "error",
+   "oracle": "ok"
   }
  ]
 }
