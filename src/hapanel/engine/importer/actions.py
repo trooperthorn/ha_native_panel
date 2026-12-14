@@ -318,6 +318,8 @@ _Control = tuple[str, str | None, str | None]
 # feature type -> (host domains, controls). A service written "*.name" uses the host's domain
 # (hui-numeric-input-card-feature.ts:100-102, hui-target-temperature-card-feature.ts:175-188,
 # hui-target-humidity-card-feature.ts:125-130).
+# The kind does not fix the range: the tile light-brightness feature sends `brightness_pct`
+# (0-100) and the bubble slider sends `brightness` (0-255), so the gate reads `variable` too.
 _FEATURES: dict[str, tuple[frozenset[str], tuple[_Control, ...]]] = {
     # hui-light-brightness-card-feature.ts:124
     "light-brightness": (
@@ -341,6 +343,8 @@ _FEATURES: dict[str, tuple[frozenset[str], tuple[_Control, ...]]] = {
         frozenset({"lock"}), (("lock.lock", "code", "code"), ("lock.unlock", "code", "code"))
     ),
     # hui-lock-open-door-card-feature.ts:111 with data/lock.ts:23 (ProtectedLockService)
+    # The frontend asks for a second tap first (_open(), buttonState "confirm"), so the spec
+    # records confirmation=True.
     "lock-open-door": (frozenset({"lock"}), (("lock.open", "code", "code"),)),
     # hui-numeric-input-card-feature.ts:30-31,100-105
     "numeric-input": (
@@ -419,10 +423,29 @@ def _control(
     )
 
 
+def _toggle_control(entity_id: str) -> ActionSpec:
+    return ActionSpec(
+        "toggle", entity_id, _toggle_services(entity_id), frozenset({entity_id})
+    )
+
+
 def _controls(
     entity_id: str, controls: tuple[_Control, ...], confirmation: bool = False
 ) -> list[ActionSpec]:
     return [_control(entity_id, svc, var, kind, confirmation) for svc, var, kind in controls]
+
+
+_CONFIRMED_FEATURES = frozenset({"lock-open-door"})
+
+
+def _range_specs(entity_id: str) -> list[ActionSpec]:
+    """Two set points: the frontend sends target_temp_low or target_temp_high to the same
+    service (hui-target-temperature-card-feature.ts:175-188,
+    ha-state-control-climate-temperature.ts:141-153)."""
+    return [
+        _control(entity_id, "climate.set_temperature", "target_temp_low", "temperature"),
+        _control(entity_id, "climate.set_temperature", "target_temp_high", "temperature"),
+    ]
 
 
 def _feature_specs(features: Any, entity_id: str | None) -> list[ActionSpec]:
@@ -441,11 +464,16 @@ def _feature_specs(features: Any, entity_id: str | None) -> list[ActionSpec]:
         elif entity_id.split(".", 1)[0] not in entry[0]:
             out.append(_refused(_WRONG_DOMAIN))
         else:
-            out.extend(_controls(entity_id, entry[1]))
+            out.extend(_controls(entity_id, entry[1], confirmation=kind in _CONFIRMED_FEATURES))
+            if kind == "target-temperature" and entity_id.startswith("climate."):
+                out.extend(_range_specs(entity_id))
     return out
 
 
-def _row_specs(row: Any) -> list[ActionSpec]:
+_MAX_ROW_DEPTH = 8
+
+
+def _row_specs(row: Any, depth: int = 0) -> list[ActionSpec]:
     """Controls of one `entities` row (entity-rows/types.ts:56-65; special-rows)."""
     if isinstance(row, str):
         row = {"entity": row}
@@ -453,18 +481,28 @@ def _row_specs(row: Any) -> list[ActionSpec]:
         return []
     kind = row.get("type")
     if kind == "conditional":
-        return _row_specs(row.get("row"))
+        if depth >= _MAX_ROW_DEPTH:
+            return [_refused("row nesting too deep")]
+        return _row_specs(row.get("row"), depth + 1)
     confirmation = _truthy(row.get("confirmation"))
     if kind in ("call-service", "perform-action"):
-        # hui-call-service-row.ts:22-32: a button row whose tap is perform-action. The service
-        # is `action`, else `service`; `data`, else `service_data`. The frontend does not read a
-        # row-level `confirmation` here; honouring it only adds a prompt.
-        service = row.get("action") or row.get("service")
-        data = row.get("data") or row.get("service_data")
-        action: dict[str, Any] = {"action": "perform-action", "perform_action": service}
-        if data is not None:
-            action["data"] = data
-        return [_perform(action, confirmation)]
+        # hui-call-service-row.ts:22-32: a button row whose tap is perform-action, with the row
+        # config spread after it, so an explicit tap_action replaces the service call and hold
+        # and double-tap actions are added. The service is `action`, else `service`; `data`,
+        # else `service_data`. The frontend does not read a row-level `confirmation` here;
+        # honouring it only adds a prompt.
+        out = []
+        if row.get("tap_action") is None:
+            service = row.get("action") or row.get("service")
+            data = row.get("data") or row.get("service_data")
+            action: dict[str, Any] = {"action": "perform-action", "perform_action": service}
+            if data is not None:
+                action["data"] = data
+            out.append(_perform(action, confirmation))
+        for slot in _BADGE_SLOTS:
+            if row.get(slot) is not None:
+                out.append(_spec(row[slot], row))
+        return [s for s in out if s.kind in ("toggle", "perform_action", "refused")]
     if kind == "button":
         # hui-button-row.ts:27-45: tap toggles for the toggle domains, otherwise more-info;
         # only the toggle default and explicit actions call a service.
@@ -477,7 +515,7 @@ def _row_specs(row: Any) -> list[ActionSpec]:
                 slot == "tap_action" and entity_id is not None
                 and entity_id.split(".", 1)[0] in _ROW_TOGGLE_DOMAINS
             ):
-                out.append(ActionSpec("toggle", entity_id, _toggle_services(entity_id)))
+                out.append(_toggle_control(entity_id))
         return [s for s in out if s.kind in ("toggle", "perform_action", "refused")]
     entity_id = _entity(row.get("entity"))
     if entity_id is None:
@@ -496,7 +534,17 @@ _ROW_TOGGLE_DOMAINS = frozenset({
 })
 
 
+def _media_specs(entity_id: str | None) -> list[ActionSpec]:
+    if entity_id is None:
+        return [_refused(_NO_ENTITY)]
+    if not entity_id.startswith("media_player."):
+        return [_refused(_WRONG_DOMAIN)]
+    return _controls(entity_id, _MEDIA_CONTROLS)
+
+
 def _alarm_specs(entity_id: str, modes: list[str]) -> list[ActionSpec]:
+    if not entity_id.startswith("alarm_control_panel."):
+        return [_refused(_WRONG_DOMAIN)]
     out = [_control(entity_id, svc, "code", "code") for svc in modes]
     out.append(_control(entity_id, _ALARM_DISARM, "code", "code"))
     return out
@@ -520,14 +568,19 @@ def _alarm_panel(fields: Mapping[str, Any], entity_id: str) -> list[ActionSpec]:
 
 def _alarmo(fields: Mapping[str, Any], entity_id: str) -> list[ActionSpec]:
     states = fields.get("states")
+    if states is None:
+        states = {}
+    if not isinstance(states, dict):
+        return [_refused(_UNVERIFIED)]
+    refused = [_refused(_UNVERIFIED) for key in states if key not in _ALARMO_MODES]
     hidden = {
-        key for key, value in (states.items() if isinstance(states, dict) else ())
+        key for key, value in states.items()
         if isinstance(value, dict) and _truthy(value.get("hide"))
     }
     services = [
         _ALARM_ARM[mode] for key, mode in _ALARMO_MODES.items() if key not in hidden
     ]
-    return _alarm_specs(entity_id, services)
+    return _alarm_specs(entity_id, services) + refused
 
 
 def _bubble_slider(fields: Mapping[str, Any], entity_id: str) -> list[ActionSpec]:
@@ -565,15 +618,15 @@ def _bubble(fields: Mapping[str, Any], entity_id: str | None) -> list[ActionSpec
             return [_refused(_NO_ENTITY)]
         return _bubble_slider(fields, entity_id)
     if card == "media-player":
-        if entity_id is None:
-            return [_refused(_NO_ENTITY)]
-        return _controls(entity_id, _MEDIA_CONTROLS)
+        return _media_specs(entity_id)
     if card == "pop-up" and button_type == "switch" and entity_id is not None:
-        # The header reuses the button module; its switch default taps toggle
-        # (cards/button/create.js:21-28). An explicit tap_action replaces it and is read by
-        # extract_actions.
-        if fields.get("tap_action") is None:
-            return [ActionSpec("toggle", entity_id, _toggle_services(entity_id))]
+        # The header background reuses the button module; its switch default taps toggle
+        # (cards/button/create.js:21-28) and only `button_action.tap_action` replaces it
+        # (base-card/create.js:146-153). The top-level `tap_action` is the icon's and does not
+        # matter here (base-card/create.js:136-144). extract_actions reads the explicit one.
+        button_action = fields.get("button_action")
+        if not isinstance(button_action, dict) or button_action.get("tap_action") is None:
+            return [_toggle_control(entity_id)]
     return []
 
 
@@ -599,13 +652,17 @@ def control_actions(
                 out.append(_control(
                     entity_id, "climate.set_temperature", "temperature", "temperature"
                 ))
+                out.extend(_range_specs(entity_id))
             else:
                 out.append(_refused(_WRONG_DOMAIN))
         elif card_type == "humidifier" and entity_id is not None:
             # hui-humidifier-card.ts:146 -> ha-state-control-humidifier-humidity.ts:89-93
-            out.append(_control(
-                entity_id, "humidifier.set_humidity", "humidity", "humidity"
-            ))
+            if entity_id.startswith("humidifier."):
+                out.append(_control(
+                    entity_id, "humidifier.set_humidity", "humidity", "humidity"
+                ))
+            else:
+                out.append(_refused(_WRONG_DOMAIN))
     elif card_type == "entities":
         rows = fields.get("entities")
         for row in rows if isinstance(rows, list) else []:
@@ -615,7 +672,7 @@ def control_actions(
     elif card_type == "custom:alarmo-card":
         out.extend(_alarmo(fields, entity_id) if entity_id else [_refused(_NO_ENTITY)])
     elif card_type == "custom:mini-media-player":
-        out.extend(_controls(entity_id, _MEDIA_CONTROLS) if entity_id else [_refused(_NO_ENTITY)])
+        out.extend(_media_specs(entity_id))
     elif card_type == "custom:bubble-card":
         out.extend(_bubble(fields, entity_id))
     return tuple(out)

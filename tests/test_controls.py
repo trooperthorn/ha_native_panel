@@ -130,8 +130,8 @@ def test_alarmo_card_hides_modes():
 
 
 def test_thermostat_and_humidifier_set_points():
-    found = specs("thermostat", {"entity": "climate.hall"})
-    check(found["climate.set_temperature"], "climate.hall", "temperature", "temperature")
+    first = control_actions("thermostat", {"entity": "climate.hall"}, "climate.hall")[0]
+    check(first, "climate.hall", "temperature", "temperature")
     found = specs("humidifier", {"entity": "humidifier.dehu"})
     check(found["humidifier.set_humidity"], "humidifier.dehu", "humidity", "humidity")
     (spec,) = control_actions("thermostat", {"entity": "sensor.s"}, "sensor.s")
@@ -177,18 +177,68 @@ def test_bubble_slider_domains(entity, services):
 
 
 def test_popup_header_switch_toggles_its_entity():
+    host = "switch.garage_ev_charger"
     (spec,) = control_actions("custom:bubble-card", {
-        "card_type": "pop-up", "hash": "#ev", "entity": "switch.garage_ev_charger",
-        "button_type": "switch"}, "switch.garage_ev_charger")
-    assert spec.kind == "toggle" and spec.entity_id == "switch.garage_ev_charger"
+        "card_type": "pop-up", "hash": "#ev", "entity": host,
+        "button_type": "switch"}, host)
+    assert spec.kind == "toggle" and spec.entity_id == host
+    assert spec.target_entity_ids == frozenset({host})
     assert spec.services == ("switch.turn_on", "switch.turn_off")
-    # A state header, or an explicit tap_action, adds no control spec.
+    # A state header adds no control spec.
     assert control_actions("custom:bubble-card", {
         "card_type": "pop-up", "hash": "#s", "entity": "switch.s", "button_type": "state"},
         "switch.s") == ()
+
+
+def test_popup_header_switch_follows_button_action_not_icon_tap():
+    base = {"card_type": "pop-up", "hash": "#s", "entity": "switch.s", "button_type": "switch"}
+    # The top-level tap_action is the icon's; the background still toggles.
+    (spec,) = control_actions(
+        "custom:bubble-card", {**base, "tap_action": {"action": "none"}}, "switch.s")
+    assert spec.kind == "toggle"
+    # Only button_action.tap_action replaces the background toggle.
     assert control_actions("custom:bubble-card", {
-        "card_type": "pop-up", "hash": "#s", "entity": "switch.s", "button_type": "switch",
-        "tap_action": {"action": "none"}}, "switch.s") == ()
+        **base, "button_action": {"tap_action": {"action": "none"}}}, "switch.s") == ()
+
+
+def test_target_temperature_range_and_confirmed_lock_open():
+    found = control_actions("thermostat", {"entity": "climate.h"}, "climate.h")
+    assert [s.variable for s in found] == [
+        "temperature", "target_temp_low", "target_temp_high"]
+    found = control_actions("tile", {"features": [{"type": "target-temperature"}]}, "climate.h")
+    assert [s.variable for s in found] == [
+        "temperature", "target_temp_low", "target_temp_high"]
+    (spec,) = control_actions("tile", {"features": [{"type": "lock-open-door"}]}, "lock.d")
+    assert spec.services == ("lock.open",) and spec.confirmation is True
+
+
+def test_alarmo_unknown_states_and_wrong_domains_refused():
+    host = "alarm_control_panel.a"
+    assert control_actions("custom:alarmo-card", {"states": ["armed_home"]}, host)[-1].reason == (
+        "unverified control")
+    found = control_actions("custom:alarmo-card", {"states": {"bogus": {}}}, host)
+    assert [s.reason for s in found if s.kind == "refused"] == ["unverified control"]
+    for card, entity in (
+        ("alarm-panel", "switch.x"), ("custom:alarmo-card", "switch.x"),
+        ("custom:mini-media-player", "switch.x"), ("humidifier", "switch.x"),
+    ):
+        (spec,) = control_actions(card, {}, entity)
+        assert spec.reason == "control on the wrong domain", card
+    (spec,) = control_actions("custom:bubble-card", {"card_type": "media-player"}, "switch.x")
+    assert spec.reason == "control on the wrong domain"
+
+
+def test_call_service_row_with_own_tap_action_and_deep_conditional():
+    found = control_actions("entities", {"entities": [{
+        "type": "call-service", "action": "script.a",
+        "tap_action": {"action": "perform-action", "perform_action": "script.b"},
+        "hold_action": {"action": "perform-action", "perform_action": "script.c"},
+    }]}, None)
+    assert [s.services for s in found] == [("script.b",), ("script.c",)]
+    row: dict[str, Any] = {"type": "conditional", "conditions": []}
+    row["row"] = row  # what a YAML anchor and alias build
+    (spec,) = control_actions("entities", {"entities": [row]}, None)
+    assert spec.reason == "row nesting too deep"
 
 
 def test_mini_media_player_volume_and_source():
