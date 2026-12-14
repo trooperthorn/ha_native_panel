@@ -8,3 +8,17 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Runtime dependencies are pinned to the versions Debian trixie ships (pyproject.toml),
+    # because the panel runs on Debian's packages. They move only when Debian moves them,
+    # so Dependabot updates only the test-only tools.
+    ignore:
+      - dependency-name: aiohttp
+      - dependency-name: multidict
+      - dependency-name: yarl
+      - dependency-name: frozenlist
+      - dependency-name: aiosignal
+      - dependency-name: propcache
+      - dependency-name: aiohappyeyeballs
+      - dependency-name: attrs
+      - dependency-name: idna
+      - dependency-name: PyYAML
