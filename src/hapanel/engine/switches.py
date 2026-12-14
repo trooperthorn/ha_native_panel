@@ -45,7 +45,7 @@ def _parse_readonly(env: Mapping[str, str]) -> bool:
         return True
     if value == "0":
         return False
-    raise ValueError(f"{READONLY_VAR} must be unset, '0' or '1', got {value!r}")
+    raise ValueError(f"{READONLY_VAR} must be unset, '0' or '1'")
 
 
 def _parse_on_off(env: Mapping[str, str], name: str) -> bool:
@@ -55,7 +55,7 @@ def _parse_on_off(env: Mapping[str, str], name: str) -> bool:
         return True
     if value == "on":
         return False
-    raise ValueError(f"{name} must be unset, 'on' or 'off', got {value!r}")
+    raise ValueError(f"{name} must be unset, 'on' or 'off'")
 
 
 def _parse_ha_url(env: Mapping[str, str]) -> str | None:

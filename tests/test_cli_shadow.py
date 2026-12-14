@@ -34,6 +34,12 @@ USER_NAME = "Panel User"
 SWITCH_VARS = ("HAPANEL_READONLY", "HAPANEL_ACTIONS", "HAPANEL_BRIDGE", "HAPANEL_MEDIA")
 
 
+@pytest.fixture(autouse=True)
+def debug_logging(caplog: pytest.LogCaptureFixture) -> None:
+    """Capture every level, so the secret checks see what a DEBUG run would write."""
+    caplog.set_level(logging.DEBUG)
+
+
 @pytest.fixture
 async def fake() -> AsyncIterator[FakeHA]:
     ha = FakeHA(user_name=USER_NAME)
@@ -79,7 +85,6 @@ async def test_once_completes_with_env_url(
     fake: FakeHA, tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    caplog.set_level(logging.INFO)
     monkeypatch.setenv("HAPANEL_HA_URL", fake.url)
     assert await shadow(tmp_path, write_config(tmp_path), "--once") == EXIT_OK
     assert "using the Home Assistant address from HAPANEL_HA_URL" in caplog.text
@@ -100,7 +105,6 @@ async def test_once_with_config_url_logs_the_source(
     fake: FakeHA, tmp_path: Path, env: dict[str, str],
     caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    caplog.set_level(logging.INFO)
     assert await shadow(tmp_path, write_config(tmp_path, fake.url), "--once") == EXIT_OK
     assert "using the Home Assistant address from config.toml" in caplog.text
     assert_no_secrets(caplog, capsys)
@@ -129,6 +133,18 @@ async def test_unsafe_switch_refuses(
     monkeypatch.setenv(name, value)
     assert await shadow(tmp_path, write_config(tmp_path, fake.url), "--once") == EXIT_REFUSED
     assert name in capsys.readouterr().err
+    assert fake.connections == 0
+
+
+async def test_invalid_switch_value_not_echoed(
+    fake: FakeHA, tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setenv("HAPANEL_ACTIONS", "maybe")
+    assert await shadow(tmp_path, write_config(tmp_path, fake.url), "--once") == EXIT_REFUSED
+    err = capsys.readouterr().err
+    assert "HAPANEL_ACTIONS" in err
+    assert "maybe" not in err
     assert fake.connections == 0
 
 
@@ -186,7 +202,6 @@ async def test_banned_with_once(
 async def test_stop_event_ends_a_continuous_run_cleanly(
     fake: FakeHA, tmp_path: Path, env: dict[str, str], caplog: pytest.LogCaptureFixture
 ) -> None:
-    caplog.set_level(logging.INFO)
     stop = asyncio.Event()
     full_env = {**env, "HAPANEL_HA_URL": fake.url}
     task = asyncio.ensure_future(

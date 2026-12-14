@@ -19,7 +19,7 @@ Ids such as C18 refer to the Controls register at the end of this document. Ids 
 
 ## Isolation switches
 
-These environment variables keep development and tests away from production. `hapanel.engine.switches.Switches.from_env` reads and validates them. Any value outside the table raises `ValueError` naming the variable (a URL's value is never echoed, because it could carry userinfo). Unset is safe (PLAN.md D30): read-only on, actions, bridge and media off. The production unit sets each one explicitly.
+These environment variables keep development and tests away from production. `hapanel.engine.switches.Switches.from_env` reads and validates them. Any value outside the table raises `ValueError` naming the variable and the allowed values (the offending value is never echoed; a URL could carry userinfo). Unset is safe (PLAN.md D30): read-only on, actions, bridge and media off. The production unit sets each one explicitly.
 
 | Variable | Accepted values | Unset means | Meaning |
 |---|---|---|---|
