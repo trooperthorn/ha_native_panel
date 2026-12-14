@@ -46,3 +46,5 @@ hapanel digest ENTITY_ID STATE LAST_CHANGED
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the stack, the process and module layout, the Home Assistant connection rules, the action gate, the security model and the isolation switches.
 
 The engine reads `/etc/hapanel/config.toml` (`hapanel.engine.config`); `HAPANEL_HA_URL` overrides its `[ha] url`, and the token comes only from `$CREDENTIALS_DIRECTORY/hapanel-ha-token`.
+
+**Bench runbook (M2).** `docs/BENCH.md` is the Sean-only install, soak and rollback runbook: attestation check, `apt install`, the `ha-address.conf` drop-in, the `[ha] url` IP literal matching `IPAddressAllow=`, `sudo hapanel-set-token`, `systemctl enable --now hapanel-shadow`, `systemd-analyze security`; the persistent 64 MB journal drop-in for the seven-day evidence, reading the health lines and `memory_peak` against the 600 MB target, and the 20 `--digest` spot checks; and the rollback (`systemctl disable --now hapanel-shadow`, optional `apt purge hapanel`, nothing on Home Assistant changes). No agent runs it. Tests: `tests/test_docs_runbook.py` (offline).
