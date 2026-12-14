@@ -204,11 +204,122 @@ def test_homeassistant_dispatch_needs_the_domain_pair_too() -> None:
     )
 
 
-def test_homeassistant_cover_turn_on_needs_open_cover() -> None:
+def test_homeassistant_cover_turn_on_has_no_alias() -> None:
+    # Core calls cover.turn_on, which does not exist; open_cover is not what it reaches.
     gate, _, _ = make(pairs(
         ("homeassistant.turn_on", "cover.g"), ("cover.open_cover", "cover.g"),
     ))
-    assert gate.check(req("homeassistant", "turn_on", "cover.g"), "normal").allowed
+    assert gate.check(req("homeassistant", "turn_on", "cover.g"), "normal").reason is (
+        Reason.NOT_ALLOWED
+    )
+
+
+def group_states(**groups: list[str]) -> dict[str, EntityState]:
+    return {
+        name: EntityState(name, "on", {"entity_id": members}) for name, members in groups.items()
+    }
+
+
+def test_group_target_checks_every_member_pair() -> None:
+    states = group_states(**{"group.lamps": ["light.a", "light.b"]})
+    only_group = pairs(("homeassistant.turn_on", "group.lamps"))
+    gate, _, _ = make(only_group, states)
+    assert gate.check(req("homeassistant", "turn_on", "group.lamps"), "n").reason is (
+        Reason.NOT_ALLOWED
+    )
+    partial = pairs(("homeassistant.turn_on", "group.lamps"), ("light.turn_on", "light.a"))
+    gate, _, _ = make(partial, states)
+    assert not gate.check(req("homeassistant", "turn_on", "group.lamps"), "n").allowed
+    full = pairs(
+        ("homeassistant.turn_on", "group.lamps"),
+        ("light.turn_on", "light.a"), ("light.turn_on", "light.b"),
+    )
+    gate, sender, _ = make(full, states)
+    result = run(gate.submit(req("homeassistant", "turn_on", "group.lamps"), "n"))
+    assert result.allowed
+    assert sender.sent[0]["target"] == {"entity_id": ["group.lamps"]}
+
+
+def test_unknown_or_empty_group_is_refused() -> None:
+    allow = pairs(("homeassistant.turn_on", "group.lamps"))
+    for states in ({}, group_states(**{"group.lamps": []}), {"group.lamps": state("group.lamps")}):
+        gate, _, _ = make(allow, states)
+        assert gate.check(req("homeassistant", "turn_on", "group.lamps"), "n").reason is (
+            Reason.NOT_ALLOWED
+        )
+
+
+def test_group_with_denied_members_is_denied() -> None:
+    for member in (
+        "automation.a", "script.console_x", "input_select.console_state",
+    ):
+        states = group_states(**{"group.g": ["light.a", member]})
+        allow = pairs(("homeassistant.turn_off", "group.g"), ("light.turn_off", "light.a"))
+        gate, _, _ = make(allow, states)
+        assert gate.check(req("homeassistant", "turn_off", "group.g"), "n").reason is (
+            Reason.DENIED
+        ), member
+
+
+def test_group_with_end_override_member_needs_owner_override() -> None:
+    states = group_states(**{"group.g": [END_OVERRIDE_ENTITY]})
+    allow = pairs(("homeassistant.turn_on", "group.g"))
+    gate, _, _ = make(allow, states)
+    call = req("homeassistant", "turn_on", "group.g")
+    assert gate.check(call, "normal").reason is Reason.NOT_ALLOWED
+    assert gate.check(call, "owner_override").allowed
+
+
+def test_nested_group_is_expanded_and_a_cycle_is_refused() -> None:
+    states = group_states(**{
+        "group.outer": ["group.inner"], "group.inner": ["light.a"],
+        "group.x": ["group.y"], "group.y": ["group.x"],
+    })
+    allow = pairs(
+        ("homeassistant.turn_on", "group.outer"), ("homeassistant.turn_on", "group.x"),
+        ("light.turn_on", "light.a"),
+    )
+    gate, _, _ = make(allow, states)
+    assert gate.check(req("homeassistant", "turn_on", "group.outer"), "n").allowed
+    assert not gate.check(req("homeassistant", "turn_on", "group.x"), "n").allowed
+
+
+def test_group_member_garage_cover_is_classified() -> None:
+    states = group_states(**{"group.g": ["cover.door"]})
+    states["cover.door"] = state("cover.door", device_class="garage")
+    allow = pairs(("homeassistant.toggle", "group.g"), ("cover.toggle", "cover.door"))
+    gate, _, _ = make(allow, states)
+    result = gate.check(req("homeassistant", "toggle", "group.g"), "n")
+    assert result.allowed and result.gate_class is not None and result.gate_class.confirm
+
+
+def test_allowlist_pairs_match_the_exact_target_set() -> None:
+    multi = Allowlist([("light.turn_on", frozenset({"light.a", "light.b"}))])
+    gate, _, _ = make(multi, {"light.a": state("light.a"), "light.b": state("light.b")})
+    both = CallRequest("light", "turn_on", {"entity_id": ["light.a", "light.b"]})
+    assert gate.check(both, "n").allowed
+    assert gate.check(req("light", "turn_on", "light.a"), "n").reason is Reason.NOT_ALLOWED
+    singles = pairs(("light.turn_on", "light.a"), ("light.turn_on", "light.b"))
+    gate, _, _ = make(singles)
+    assert gate.check(both, "n").reason is Reason.NOT_ALLOWED
+
+
+def test_allowlist_is_immutable() -> None:
+    allowlist = Allowlist([])
+    assert isinstance(allowlist.pairs, frozenset)
+    with pytest.raises(AttributeError):
+        allowlist.pairs.add(("light.turn_on", frozenset({"light.x"})))  # type: ignore[attr-defined]
+    with pytest.raises(AttributeError):
+        allowlist.extra = 1  # type: ignore[attr-defined]
+
+
+def test_repr_of_request_and_result_hides_the_code() -> None:
+    call = req("alarm_control_panel", "alarm_disarm", ELK, code="98765")
+    assert "98765" not in repr(call)
+    gate, _, _ = make(Allowlist([]), switches=_Switches(actions_off=True))
+    result = gate.check(call, "normal")
+    assert result.reason is Reason.ACTIONS_OFF and result.message is None
+    assert "98765" not in repr(result)
 
 
 def test_fixed_pairs_present_and_end_override_needs_owner_override() -> None:
@@ -378,10 +489,12 @@ def test_homeassistant_turn_on_clamps_by_the_target_domain() -> None:
     assert result.allowed and sender.sent[0]["service_data"]["brightness_pct"] == 100.0
 
 
-def test_code_is_sent_as_a_string() -> None:
+def test_code_is_sent_as_a_string_and_a_non_string_is_refused() -> None:
     gate, sender, _ = make(Allowlist([]))
-    run(gate.submit(req("alarm_control_panel", "alarm_disarm", ELK, code=1234), "normal"))
-    assert sender.sent[0]["service_data"] == {"code": "1234"}
+    run(gate.submit(req("alarm_control_panel", "alarm_disarm", ELK, code="0123"), "normal"))
+    assert sender.sent[0]["service_data"] == {"code": "0123"}
+    as_int = gate.check(req("alarm_control_panel", "alarm_disarm", ELK, code=123), "normal")
+    assert as_int.reason is Reason.BOUNDS
     bad = gate.check(req("alarm_control_panel", "alarm_disarm", ELK, code=["1"]), "normal")
     assert bad.reason is Reason.BOUNDS
 

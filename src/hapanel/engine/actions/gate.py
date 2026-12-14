@@ -9,8 +9,13 @@ pairs are added (PLAN.md 7.2). Nothing pushed at run time can add a pair: the al
 
 1. HAPANEL_READONLY refuses everything (D30).
 2. `policy.normalise_call`, then `policy.is_denied`.
-3. The allowlist. For `homeassistant.turn_on`, `turn_off` and `toggle` every target also needs the
-   matching `<domain>.<service>` pair (protocol P9: the call fans out to that domain service).
+3. The allowlist: the exact (service, target set) must be a pair. For `homeassistant.turn_on`,
+   `turn_off` and `toggle` a group target is first expanded to its members from the group's
+   `entity_id` attribute in the store (core expands it, helpers/target.py:292-295; an unknown,
+   empty, cyclic or oversized group is refused). Every member then gets `is_denied`, the
+   end-override rule, the bounds and classification, and needs the matching `<domain>.<service>`
+   pair, verbatim (protocol P9: core calls that service per member domain and skips a domain
+   without it, homeassistant/services.py:77-121, so cover and valve have no alias).
 4. Bounds: variable fields are typed and clamped to the entity's own attributes (A5). A missing
    or non-finite bound refuses the call. `code` is sent as a string.
 5. HAPANEL_ACTIONS off: the service and entity ids are logged, never the data (C7, A6), and
@@ -75,13 +80,10 @@ MAX_CONTACT_SECONDS = 30.0
 MAX_IN_FLIGHT = 2
 
 _HA_DISPATCH = frozenset({"turn_on", "turn_off", "toggle"})
-# homeassistant.turn_on and turn_off reach a cover or valve as open and close (as in policy).
-_HA_ALIAS = {
-    ("cover", "turn_on"): "open_cover",
-    ("cover", "turn_off"): "close_cover",
-    ("valve", "turn_on"): "open_valve",
-    ("valve", "turn_off"): "close_valve",
-}
+# Core calls <member domain>.<service> verbatim and skips a domain without that service
+# (homeassistant/services.py:107-109), so cover and valve have no alias: no pair, no call.
+_MAX_GROUP_DEPTH = 4
+_MAX_GROUP_MEMBERS = 200
 
 
 class Reason(enum.Enum):
@@ -107,7 +109,7 @@ class CallRequest:
     domain: Any
     service: Any
     target: Any = None
-    service_data: Any = None
+    service_data: Any = field(default=None, repr=False)
     card: str = ""
     contact_seconds: float = 0.0
 
@@ -117,7 +119,7 @@ class GateResult:
     allowed: bool
     reason: Reason
     gate_class: GateClass | None = None
-    # The exact message the sender gets (allowed, or refused only by the ACTIONS switch).
+    # The exact message the sender gets (set only when the call is allowed).
     message: Mapping[str, Any] | None = field(default=None, repr=False)
 
 
@@ -179,13 +181,19 @@ class Allowlist:
         return entity_id in self._index.get(service, ())
 
     def allows(self, service: str, entity_ids: tuple[str, ...], console_state: str) -> bool:
-        """True when every target is allowlisted for the service; a call with no target needs a
-        pair with no target. The end-override entity is reachable only in `owner_override`."""
+        """True when (service, the exact set of targets) is one pair of the allowlist; a call
+        with no target needs a pair with no target. The end-override entity is reachable only in
+        `owner_override`."""
         if END_OVERRIDE_ENTITY in entity_ids and console_state != END_OVERRIDE_STATE:
             return False
-        if not entity_ids:
-            return (service, frozenset()) in self.pairs
-        return all(self.has_pair(service, entity_id) for entity_id in entity_ids)
+        return (service, frozenset(entity_ids)) in self.pairs
+
+    def allows_member(self, service: str, entity_id: str, console_state: str) -> bool:
+        """The per-entity P9 test: some pair of the service names the entity (the fan-out of a
+        homeassistant.* call is not itself a YAML pair)."""
+        if entity_id == END_OVERRIDE_ENTITY and console_state != END_OVERRIDE_STATE:
+            return False
+        return self.has_pair(service, entity_id)
 
 
 # --- bounds ---------------------------------------------------------------------------------
@@ -322,18 +330,30 @@ class Gate:
             return GateResult(False, Reason.MALFORMED)
         if is_denied(normalised, self._registries):
             return GateResult(False, Reason.DENIED)
-        if not self._allowed(normalised, console_state):
+        # What the call really reaches: homeassistant.* expands a group to its members (core
+        # helpers/target.py:292-295), so the members get every check the targets get.
+        members = self._members(normalised)
+        if members is None:
+            return GateResult(False, Reason.NOT_ALLOWED)
+        effective = normalised
+        if members != normalised.entity_ids:
+            effective = NormalisedCall(normalised.domain, normalised.service, members)
+            if is_denied(effective, self._registries):
+                return GateResult(False, Reason.DENIED)
+        if not self._allowed(normalised, members, console_state):
             return GateResult(False, Reason.NOT_ALLOWED)
         data = self._data(call.service_data)
-        if data is None or not _apply_bounds(normalised, data, self._states):
+        if data is None or not _apply_bounds(effective, data, self._states):
             return GateResult(False, Reason.BOUNDS)
-        if "code" in data:
-            code = data["code"]
-            if isinstance(code, bool) or not isinstance(code, (str, int)):
-                return GateResult(False, Reason.BOUNDS)
-            data["code"] = str(code)
+        if "code" in data and not isinstance(data["code"], str):
+            return GateResult(False, Reason.BOUNDS)
         gate_class = classify(
-            normalised, self._states, self._actions_config, self._pin_enabled
+            NormalisedCall(
+                normalised.domain,
+                normalised.service,
+                tuple(dict.fromkeys(normalised.entity_ids + members)),
+            ),
+            self._states, self._actions_config, self._pin_enabled,
         )
         message: dict[str, Any] = {
             "type": "call_service",
@@ -348,7 +368,7 @@ class Gate:
                 "actions off, call not sent: %s.%s on %s",
                 normalised.domain, normalised.service, ",".join(normalised.entity_ids) or "-",
             )
-            return GateResult(False, Reason.ACTIONS_OFF, gate_class, message)
+            return GateResult(False, Reason.ACTIONS_OFF, gate_class)
         return GateResult(True, Reason.OK, gate_class, message)
 
     async def submit(self, call: CallRequest, console_state: str) -> GateResult:
@@ -380,19 +400,47 @@ class Gate:
             self._in_flight -= 1
         return result
 
-    def _allowed(self, call: NormalisedCall, console_state: str) -> bool:
+    def _members(self, call: NormalisedCall) -> tuple[str, ...] | None:
+        """The entities the call reaches. Only homeassistant.turn_on, turn_off and toggle expand
+        a group, from the group's `entity_id` attribute in the store; None when a group is
+        unknown, empty, cyclic or too large (fail closed)."""
+        if call.domain != "homeassistant" or call.service not in _HA_DISPATCH:
+            return call.entity_ids
+        out: dict[str, None] = {}
+        for entity_id in call.entity_ids:
+            if not self._expand(entity_id, out, 0):
+                return None
+        return tuple(out)
+
+    def _expand(self, entity_id: str, out: dict[str, None], depth: int) -> bool:
+        if not entity_id.startswith("group."):
+            out[entity_id] = None
+            return len(out) <= _MAX_GROUP_MEMBERS
+        if depth >= _MAX_GROUP_DEPTH:
+            return False
+        state = self._states.get(entity_id)
+        raw = None if state is None else state.attributes.get("entity_id")
+        if not isinstance(raw, (list, tuple)) or not raw:
+            return False
+        for member in raw:
+            if not isinstance(member, str) or "." not in member:
+                return False
+            if not self._expand(member.strip().lower(), out, depth + 1):
+                return False
+        return True
+
+    def _allowed(
+        self, call: NormalisedCall, members: tuple[str, ...], console_state: str
+    ) -> bool:
         service = f"{call.domain}.{call.service}"
         if not self._allowlist.allows(service, call.entity_ids, console_state):
             return False
         if call.domain == "homeassistant" and call.service in _HA_DISPATCH:
-            for entity_id in call.entity_ids:
+            for entity_id in members:
                 domain = entity_id.partition(".")[0]
-                if domain == "group":
-                    # A group's own toggle is homeassistant.* on the group (actions.py
-                    # _TOGGLE_PAIRS); the group has no service of its own to match.
-                    continue
-                reached = _HA_ALIAS.get((domain, call.service), call.service)
-                if not self._allowlist.allows(f"{domain}.{reached}", (entity_id,), console_state):
+                if not self._allowlist.allows_member(
+                    f"{domain}.{call.service}", entity_id, console_state
+                ):
                     return False
         return True
 
