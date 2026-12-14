@@ -1,12 +1,10 @@
 """auto-entities filter evaluation, a port of the semantics of lovelace-auto-entities.
 
 Source of the semantics: github.com/thomasloven/lovelace-auto-entities, tag v1.16.1, files
-src/filter.ts and src/match.ts, read through a text summary on 2026-12-14. The upstream licence is
-MIT (GitHub licence metadata; the tag has no LICENSE at the raw path that was tried, so the text
-itself was not read: UNVERIFIED). Only the semantics are ported; no code is copied, so the licence
-does not constrain this module. `include`/`exclude` combination, `sort` and `unique` follow the
-card's README and dashboard-inventory.md 1.3, not a read of src/auto-entities.ts (404 at the path
-tried): UNVERIFIED.
+src/filter.ts, src/match.ts, src/main.ts (card merge order, `unique`) and src/sort.ts (`compare`),
+with LICENSE.txt (MIT). Only the semantics are ported; no code is copied, so the licence does not
+constrain this module. UNVERIFIED: the include/exclude combination order and the placement of
+`sort` before `unique` follow the card's README and dashboard-inventory.md 1.3.
 
 `evaluate(fields, registries, states)` takes `CardValidation.fields` of a `custom:auto-entities`
 card. Supported filter rules: `domain`, `integration` (the registry `platform`; an entity with no
@@ -23,11 +21,15 @@ except `!` and `!=`, which pass); any pattern also matches by full string equali
 `.` in a glob is literal (upstream leaves it as a regex dot) and a bad regular expression makes the
 card a PLACEHOLDER. Upstream also matches the formatted state; only the raw state exists here.
 
-Items are `{"entity": id, **options}` (options deep-copied per item) placed in
-`card[card_param]` (`entities` by default, or `cards` or `badges`) of a copy of `card` (default
-`{"type": "entities"}`). `sort` by `name` (friendly name, else entity id, en-US collation) or by
-`state` (numbers before other text), `reverse`. `unique` true or "entity" keeps the first item per
-entity id. `show_empty: false` with no member gives no card. The result card is plain config the
+Items are `{"entity": id, **options}` (options deep-copied per item). The result card is
+`{"type": "entities", card_param: items, **card}` as in main.ts, so every key of the configured
+`card` wins, including an `entities` list it already holds; `card_param` is `entities` by default,
+or `cards` or `badges`. `sort` by `name` (friendly name, else the object id after the dot) or by
+`state` follows sort.ts `compare`: strings are compared (en-US collation, as `localeCompare`)
+unless `sort.numeric` is set, which compares `parseFloat` values with non-numbers last;
+`ignore_case` lower-cases first; `reverse`. `unique: true` drops an item only when its entity id
+and options both equal an earlier item; `unique: "entity"` keeps the first item per entity id.
+`show_empty: false` with no member gives no card. The result card is plain config the
 model validates against the registry like any other card (C17).
 
 Subscription rule (PLAN.md 4.2 step 8): `candidate_ids` are the entities in `states` that pass
@@ -184,21 +186,29 @@ def _entry_matches(
 
 def _name(entity_id: str, state: EntityState) -> str:
     friendly = state.attributes.get("friendly_name")
-    return friendly if isinstance(friendly, str) and friendly else entity_id
+    if isinstance(friendly, str) and friendly:
+        return friendly
+    return entity_id.partition(".")[2]
 
 
-def _sort_key(method: str, states: Mapping[str, EntityState]) -> Callable[[str], Any]:
-    def by_name(entity_id: str) -> Any:
-        return collation_key(_name(entity_id, states[entity_id]))
+def _sort_key(
+    method: str, sort: Mapping[str, Any], states: Mapping[str, EntityState]
+) -> Callable[[str], Any]:
+    numeric = sort.get("numeric") is True
+    ignore_case = sort.get("ignore_case") is True
 
-    def by_state(entity_id: str) -> Any:
-        raw = states[entity_id].state
-        number = _parse_float(raw)
-        if number is not None:
-            return (0, number, ())
-        return (1, 0.0, collation_key(raw))
+    def value(entity_id: str) -> str:
+        state = states[entity_id]
+        return _name(entity_id, state) if method == "name" else state.state
 
-    return by_name if method == "name" else by_state
+    def key(entity_id: str) -> Any:
+        text = value(entity_id)
+        if numeric:
+            number = _parse_float(text)
+            return (0, number, ()) if number is not None else (1, 0.0, ())
+        return (0, 0.0, collation_key(text.lower() if ignore_case else text))
+
+    return key
 
 
 def _placeholder(reason: str) -> AutoEntitiesResult:
@@ -230,14 +240,17 @@ def evaluate(
 
     sort = fields.get("sort")
     if isinstance(sort, Mapping) and sort.get("method") in ("name", "state"):
-        key = _sort_key(str(sort["method"]), states)
+        key = _sort_key(str(sort["method"]), sort, states)
         items.sort(key=lambda item: key(item[0]), reverse=bool(sort.get("reverse")))
-    if fields.get("unique") in (True, "entity"):
-        seen: set[str] = set()
-        kept = []
+    unique = fields.get("unique")
+    if unique == "entity" or unique is True:
+        kept: list[tuple[str, Mapping[str, Any]]] = []
         for item in items:
-            if item[0] not in seen:
-                seen.add(item[0])
+            if unique is True:
+                duplicate = any(item == earlier for earlier in kept)
+            else:
+                duplicate = any(item[0] == earlier[0] for earlier in kept)
+            if not duplicate:
                 kept.append(item)
         items = kept
 
@@ -252,10 +265,11 @@ def evaluate(
     if not generated and fields.get("show_empty") is False:
         return AutoEntitiesResult(CardClass.NATIVE, "", None, candidates, member_ids)
     card_in = fields.get("card")
-    card: dict[str, Any] = (
-        copy.deepcopy(dict(card_in)) if isinstance(card_in, Mapping) else {"type": "entities"}
-    )
-    card[str(param)] = generated
+    card: dict[str, Any] = {
+        "type": "entities",
+        str(param): generated,
+        **(copy.deepcopy(dict(card_in)) if isinstance(card_in, Mapping) else {}),
+    }
     return AutoEntitiesResult(CardClass.NATIVE, "", card, candidates, member_ids)
 
 

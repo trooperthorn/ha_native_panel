@@ -177,3 +177,67 @@ def test_candidates_superset_of_members() -> None:
     ):
         r = run(filter=case)
         assert set(r.member_ids) <= set(r.candidate_ids)
+
+
+def _two(**fields: Any) -> Any:
+    states = {
+        s.entity_id: s
+        for s in (
+            st("light.z", "on"),
+            st("sensor.n10", "10"),
+            st("sensor.n9", "9"),
+            st("sensor.b_x", "1"),
+            st("light.c_y", "1"),
+            st("sensor.Cap", "1", friendly_name="Zed"),
+            st("sensor.low", "1", friendly_name="apple"),
+            st("light.a", "on"),
+        )
+    }
+    return evaluate(fields, Registries.from_payloads(entities=[]), states)
+
+
+def test_card_keys_win() -> None:
+    flt = {"include": [{"entity_id": "light.a"}]}
+    kept = _two(card={"type": "entities", "entities": ["light.z"]}, filter=flt)
+    assert kept.card == {"type": "entities", "entities": ["light.z"]}
+    glance = _two(card={"type": "glance"}, filter=flt)
+    assert glance.card == {"type": "glance", "entities": [{"entity": "light.a"}]}
+
+
+def test_state_sort_string_vs_numeric() -> None:
+    flt = {"include": [{"entity_id": "sensor.n*"}]}
+    plain = _two(filter=flt, sort={"method": "state"})
+    assert ids(plain) == ["sensor.n10", "sensor.n9"]
+    numeric = _two(filter=flt, sort={"method": "state", "numeric": True})
+    assert ids(numeric) == ["sensor.n9", "sensor.n10"]
+
+
+def test_name_sort_object_id_fallback() -> None:
+    flt = {"include": [{"entity_id": "/^(sensor.b_x|light.c_y)$/"}]}
+    assert ids(_two(filter=flt, sort={"method": "name"})) == ["sensor.b_x", "light.c_y"]
+
+
+def test_ignore_case_sort() -> None:
+    states = {
+        "sensor.a": st("sensor.a", "1", friendly_name="A"),
+        "sensor.b": st("sensor.b", "1", friendly_name="a"),
+        "sensor.c": st("sensor.c", "1", friendly_name="B"),
+    }
+    flt = {"include": [{"domain": "sensor"}]}
+    plain = evaluate({"filter": flt, "sort": {"method": "name"}}, REGS, states)
+    assert ids(plain) == ["sensor.b", "sensor.a", "sensor.c"]
+    lowered = evaluate(
+        {"filter": flt, "sort": {"method": "name", "ignore_case": True}}, REGS, states
+    )
+    assert ids(lowered) == ["sensor.a", "sensor.b", "sensor.c"]
+
+
+def test_unique_true_keeps_different_options() -> None:
+    entries = (
+        {"entity_id": "light.a", "options": {"name": "A"}},
+        {"entity_id": "light.a", "options": {"name": "B"}},
+    )
+    both = _two(filter={"include": list(entries)}, unique=True)
+    assert [i["name"] for i in both.card["entities"]] == ["A", "B"]
+    one = _two(filter={"include": list(entries)}, unique="entity")
+    assert [i["name"] for i in one.card["entities"]] == ["A"]
