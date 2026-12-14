@@ -296,3 +296,63 @@ def test_bad_shapes_do_not_raise() -> None:
     (section,) = view.sections
     assert [c.card_class for c in section.cards] == [CardClass.PLACEHOLDER] * 3
     assert "views[0]" in model.side_table
+
+
+def _one_card_action(entity: str, path: str) -> Any:
+    config = {"views": [
+        {"path": "media", "sections": []},
+        {"sections": [{"cards": [{
+            "type": "tile", "entity": entity,
+            "tap_action": {"action": "navigate", "navigation_path": path},
+        }]}]},
+    ]}
+    node = build_model(config, REGS, STATES, INPUTS).views[1].sections[0].cards[0]
+    return node.actions[0].spec
+
+
+def test_navigate_paths() -> None:
+    from hapanel.engine.importer.model import REASON_NAVIGATE_UNKNOWN
+
+    for kept in ("media", "/lovelace/media"):
+        spec = _one_card_action("light.a", kept)
+        assert spec.kind == "navigate" and spec.navigation_path == kept
+    for refused in ("/media", "/other/media"):
+        spec = _one_card_action("light.a", refused)
+        assert spec.kind == "refused" and spec.reason == REASON_NAVIGATE_UNKNOWN
+
+
+def test_badge_visibility_and_unknown_keys() -> None:
+    badge = {
+        "entity": "light.a", "visibility": [{"condition": "state", "state": "on"}], "x_new": 1,
+    }
+    model = build_model({"views": [{"badges": [badge]}]}, REGS, STATES, INPUTS)
+    node = model.views[0].badges[0]
+    assert node.visibility
+    assert "views[0].badges[0].x_new" in model.side_table
+    assert "x_new" not in node.fields
+
+
+def test_masonry_view_reported() -> None:
+    config = {"views": [{"type": "masonry", "cards": [{"type": "tile"}], "subview": True}]}
+    model = build_model(config, REGS, STATES, INPUTS)
+    assert "views[0].cards" in model.side_table
+    assert "views[0].subview" in model.side_table
+    assert model.views[0].sections == ()
+
+
+def test_action_data_and_selector_immutable() -> None:
+    config = {"views": [{"sections": [{"cards": [
+        {"type": "tile", "entity": "light.a", "tap_action": {
+            "action": "perform-action", "perform_action": "light.turn_on",
+            "target": {"entity_id": "light.a"}, "data": {"brightness": 5}}},
+        {"type": "custom:auto-entities", "filter": {"include": [{"domain": "light"}]},
+         "card": {"type": "entities"}},
+    ]}]}]}
+    model = build_model(config, REGS, STATES, INPUTS)
+    tile, auto = model.views[0].sections[0].cards
+    spec = tile.actions[0].spec
+    assert spec.kind == "perform_action" and spec.data is not None
+    with pytest.raises(TypeError):
+        spec.data["x"] = 1  # type: ignore[index]
+    with pytest.raises(TypeError):
+        auto.candidate_sets[0].selector["x"] = 1  # type: ignore[index]

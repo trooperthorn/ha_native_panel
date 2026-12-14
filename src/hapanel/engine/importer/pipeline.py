@@ -112,13 +112,9 @@ class _Undecodable(Exception):
     pass
 
 
-# Fields the builder keeps as the plain dicts and lists of the config; every other Any is frozen.
-_PLAIN_FIELDS = frozenset({"selector", "data"})
-
-
-def _decode(value: Any, hint: Any, plain: bool = False) -> Any:
+def _decode(value: Any, hint: Any) -> Any:
     if hint is Any:
-        return value if plain else _freeze(value)
+        return _freeze(value)
     origin = typing.get_origin(hint)
     args = typing.get_args(hint)
     if origin in (typing.Union, types.UnionType):
@@ -128,7 +124,7 @@ def _decode(value: Any, hint: Any, plain: bool = False) -> Any:
             raise _Undecodable
         options = [a for a in args if a is not type(None)]
         if len(options) == 1:
-            return _decode(value, options[0], plain)
+            return _decode(value, options[0])
         if isinstance(value, (int, float, str)) and not isinstance(value, bool):
             return value
         raise _Undecodable
@@ -136,7 +132,7 @@ def _decode(value: Any, hint: Any, plain: bool = False) -> Any:
         if not isinstance(value, list):
             raise _Undecodable
         if len(args) == 2 and args[1] is Ellipsis:
-            return tuple(_decode(v, args[0], plain) for v in value)
+            return tuple(_decode(v, args[0]) for v in value)
         if len(args) != len(value):
             raise _Undecodable
         return tuple(_decode(v, a) for v, a in zip(value, args, strict=True))
@@ -147,8 +143,7 @@ def _decode(value: Any, hint: Any, plain: bool = False) -> Any:
     if origin in (Mapping, dict):
         if not isinstance(value, dict):
             raise _Undecodable
-        items = {k: _decode(v, args[1], plain) for k, v in value.items()}
-        return items if plain else MappingProxyType(items)
+        return MappingProxyType({k: _decode(v, args[1]) for k, v in value.items()})
     if isinstance(hint, type):
         if issubclass(hint, enum.Enum):
             return hint(value)
@@ -178,7 +173,7 @@ def _decode_dataclass(value: Any, cls: type) -> Any:
                 for pair in _pairs(raw)
             )
         else:
-            kwargs[f.name] = _decode(raw, hints[f.name], f.name in _PLAIN_FIELDS)
+            kwargs[f.name] = _decode(raw, hints[f.name])
     return cls(**kwargs)
 
 

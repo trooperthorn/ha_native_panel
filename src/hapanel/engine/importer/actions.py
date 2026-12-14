@@ -81,6 +81,8 @@ _REFUSED_KINDS = {
 
 @dataclass(frozen=True)
 class ActionSpec:
+    """One action. Frozen, but not hashable: `data` is a mapping. The model freezes it."""
+
     kind: str  # toggle | more_info | navigate | perform_action | none | refused
     entity_id: str | None = None
     services: tuple[str, ...] = ()

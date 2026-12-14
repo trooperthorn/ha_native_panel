@@ -35,10 +35,11 @@ specs, the latter kept in `actions` under the path `controls[n]`), each checked 
 service, from `policy.classify`. A spec that cannot be normalised, or that `policy.is_denied`
 matches, becomes `refused` with a fixed reason.
 
-Navigate: a `navigation_path` equal to a view path of this dashboard, with at most one leading
-"/", is kept; a "#hash" naming a collected pop-up is kept, any other "#hash" is refused as
-"unknown pop-up"; any other navigate is refused. The walk runs twice when it finds pop-ups, so a
-navigate that comes before its pop-up in the config still resolves.
+Navigate: a `navigation_path` equal to a view path of this dashboard, or "/lovelace/<view path>"
+(`lovelace` is the default dashboard's url_path), is kept; a bare "/<view path>" and any other
+"/..." path are refused; a "#hash" naming a collected pop-up is kept, any other "#hash" is
+refused as "unknown pop-up"; any other navigate is refused. The walk runs twice when it finds
+pop-ups, so a navigate that comes before its pop-up in the config still resolves.
 
 Pop-ups: a valid `custom:bubble-card` pop-up in a section, a stack or another pop-up is collected
 into `Dashboard.popups` as `PopupDef(hash, name, header, cards, card_class)` and is not a card of
@@ -68,6 +69,13 @@ validated like any other card and becomes the node's single child. The node keep
 whose `matched` holds the evaluation's `candidate_ids` (the subscription rule, PLAN.md 4.2 step 8).
 Missing entities are tolerated: a reference to an entity that is not in `states` is kept. Key
 paths the entity extractor could not use are added to the side table too.
+
+A view badge keeps its visibility on `CardNode.visibility` (the host entity is the badge entity,
+hui-badge.ts:106) and the keys of an entity badge in `fields`; any other badge key is a side
+table path. Release 1 builds `sections` views only: the cards of a masonry view and the view keys
+the model does not read (title, icon, visible, subview, back_path, background, panel) are
+reported as side table paths. `ActionSpec.data` and a `CandidateSet.selector` are frozen, so the
+model is immutable all the way down.
 """
 
 from __future__ import annotations
@@ -122,6 +130,7 @@ REASON_POPUP_IN_CONDITIONAL = "pop-up inside conditional"
 REASON_FOR_EACH_DEBUG = "for_each debug mode"
 DEFAULT_FOR_EACH_COLUMNS = 2
 FOR_EACH_GRID_COLUMNS = 12
+DEFAULT_DASHBOARD = "lovelace"  # url_path of the default dashboard
 REASON_NAVIGATE_UNKNOWN = "navigate target is not a view of this dashboard"
 REASON_DENIED = "denied by action policy"
 REASON_HARDCODED_CODE = "hardcoded code"
@@ -137,6 +146,11 @@ _VIEW_KEYS = frozenset({
     "type", "path", "title", "icon", "theme", "subview", "back_path", "visible", "background",
     "max_columns", "dense_section_placement", "badges", "header", "sections", "panel",
 })
+_BADGE_KEYS = frozenset({
+    "type", "entity", "name", "icon", "color", "show_name", "show_state", "show_icon",
+    "state_content", "visibility", "tap_action", "hold_action", "double_tap_action",
+})
+_UNREAD_VIEW_KEYS = ("title", "icon", "visible", "subview", "back_path", "background", "panel")
 _SECTION_KEYS = frozenset({"type", "column_span", "row_span", "visibility", "disabled", "cards"})
 _HEADER_KEYS = frozenset({"layout", "badges_position", "card"})
 MAX_GRID_COLUMNS = 12
@@ -373,6 +387,12 @@ def _without_codes(value: Any) -> Any:
     return value
 
 
+def _frozen_data(spec: ActionSpec) -> ActionSpec:
+    if spec.data is None:
+        return spec
+    return dataclasses.replace(spec, data=_freeze(spec.data))
+
+
 def _refuse(spec: ActionSpec, reason: str) -> ActionSpec:
     return dataclasses.replace(spec, kind="refused", reason=reason, gate_classes=())
 
@@ -430,7 +450,11 @@ class _Builder:
             path = spec.navigation_path or ""
             if path.startswith("#"):
                 return spec if path in self.popup_hashes else _refuse(spec, REASON_UNKNOWN_POPUP)
-            if path.removeprefix("/") not in self.view_paths:
+            if path.startswith("/"):
+                dashboard, _, path = path[1:].partition("/")
+                if dashboard != DEFAULT_DASHBOARD:
+                    return _refuse(spec, REASON_NAVIGATE_UNKNOWN)
+            if path not in self.view_paths:
                 return _refuse(spec, REASON_NAVIGATE_UNKNOWN)
             return spec
         if spec.kind not in ("toggle", "perform_action"):
@@ -480,7 +504,7 @@ class _Builder:
                 entity_id = _valid_id(value)
                 if entity_id is not None and entity_id not in ids:
                     ids.append(entity_id)
-        gated = tuple(ActionEntry(e.path, self._gate(e.spec)) for e in entries)
+        gated = tuple(ActionEntry(e.path, _frozen_data(self._gate(e.spec))) for e in entries)
         return gated, tuple(ids)
 
     # --- card lists, pop-ups and for_each -------------------------------------------------
@@ -664,7 +688,9 @@ class _Builder:
         grid_override: GridOptions | None = None
         for_each_node: ForEachNode | None = None
         prebuilt: tuple[CardNode, ...] | None = None
-        candidate_sets = refs.candidate_sets
+        candidate_sets = tuple(
+            dataclasses.replace(c, selector=_freeze(c.selector)) for c in refs.candidate_sets
+        )
         if type_name == DECLUTTERING_TYPE:
             template = cfg.get("template")
             provenance = Provenance(
@@ -754,17 +780,26 @@ class _Builder:
         refs = extract_view_badges([badge], "badges")
         self.side.extend(f"{path}.{p}" for p in refs.unsupported)
         entries, action_ids = self._actions("heading", {"badges": [dict(cfg) if is_map else badge]})
+        self._unknown(cfg, _BADGE_KEYS, path)
+        fields = {k: v for k, v in cfg.items() if k in _BADGE_KEYS and k != "visibility"}
+        visibility: tuple[Any, ...] = ()
+        vis = cfg.get("visibility")
+        if isinstance(vis, list):
+            visibility, unknown = clean_visibility(vis, f"{path}.visibility")
+            self.side.extend(unknown)
+        elif vis is not None:
+            self.side.append(f"{path}.visibility")
         native = type_name == "entity"
         return CardNode(
             path=path,
             type=type_name,
             grid_options=GridOptions(),
-            fields=_freeze({k: v for k, v in cfg.items() if k in ("type", "entity")}),
+            fields=_freeze(_without_codes(fields)),
             children=(),
             entity_refs=tuple(dict.fromkeys((*refs.ids, *action_ids))),
             candidate_sets=(),
             actions=entries,
-            visibility=(),
+            visibility=visibility,
             disabled=False,
             card_class=CardClass.NATIVE if native else CardClass.PLACEHOLDER,
             reason="" if native else REASON_BAD_BADGE,
@@ -854,6 +889,9 @@ class _Builder:
         if not isinstance(sections, list):
             self.side.append(f"{path}.sections")
             sections = []
+        self.side.extend(f"{path}.{k}" for k in _UNREAD_VIEW_KEYS if k in raw)
+        if "cards" in raw:
+            self.side.append(f"{path}.cards")
         built = [self.section(s, f"{path}.sections[{i}]") for i, s in enumerate(sections)]
         return View(
             path=url_path if isinstance(url_path, str) and url_path else str(index),
