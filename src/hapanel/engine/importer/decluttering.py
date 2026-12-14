@@ -145,10 +145,14 @@ def _js_number(value: float) -> str:
     return f"{sign}{body}e{mark}{abs(e)}"
 
 
-def _number_text(value: int | float) -> str:
+def number_text(value: int | float) -> str:
     if isinstance(value, int) and abs(value) <= 2**53:
         return str(value)
-    return _js_number(float(value))
+    try:
+        number = float(value)
+    except OverflowError:  # an int too large for a double is Infinity in JavaScript
+        return "Infinity" if value > 0 else "-Infinity"
+    return _js_number(number)
 
 
 def _js_string(value: Any) -> str:
@@ -158,7 +162,7 @@ def _js_string(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int | float):
-        return _number_text(value)
+        return number_text(value)
     if isinstance(value, str):
         return value
     if isinstance(value, datetime.date):
@@ -188,7 +192,7 @@ def _stringify(value: Any) -> str:
     if isinstance(value, int | float):
         if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
             return "null"
-        return _number_text(value)
+        return number_text(value)
     if isinstance(value, str):
         return json.dumps(value, ensure_ascii=False)
     if isinstance(value, list | tuple):

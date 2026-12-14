@@ -24,6 +24,7 @@ from hapanel.engine.ha.templates import (
     ERR_COMMAND_PREFIX,
     ERR_RENDER,
     ERR_RESULT_TYPE,
+    TemplateResult,
     TemplateSession,
     TemplateSpec,
     collect_templates,
@@ -186,6 +187,11 @@ def test_js_text(value: Any, text: str | None) -> None:
     assert js_text(value) == text
 
 
+def test_js_text_huge_int() -> None:
+    assert js_text(10**400) == "Infinity"
+    assert js_text(-(10**400)) == "-Infinity"
+
+
 # --- subscriptions ----------------------------------------------------------------------------
 
 
@@ -249,6 +255,20 @@ async def test_result_values(
     got = session.result(spec)
     assert got is not None
     assert (got.text, got.error) == (text, error)
+    await running.stop()
+
+
+async def test_session_huge_int_result(fake: FakeHA, connect: Callable[[], Any]) -> None:
+    spec = make_spec("{{ x }}", {})
+    session = TemplateSession()
+    await session.set_specs([spec])
+    running = await start(session, connect)
+    await wait_subscribed(fake, session, 1)
+    await fake.push(sub_id(fake, "{{ x }}"), {"result": 10**400})
+    await until(lambda: not session.result(spec).stale)  # type: ignore[union-attr]
+    got = session.result(spec)
+    assert got is not None
+    assert (got.text, got.stale, got.error) == ("Infinity", False, None)
     await running.stop()
 
 
@@ -457,3 +477,7 @@ def test_spec_repr_does_not_show_the_template() -> None:
     spec: TemplateSpec = make_spec("{{ secret }}", {"user": "Panel User"})
     assert "secret" not in repr(spec)
     assert "Panel User" not in repr(spec)
+
+
+def test_template_result_repr_hides_text() -> None:
+    assert "SECRET" not in repr(TemplateResult("SECRET", None, 0, False))

@@ -39,7 +39,7 @@ from typing import Any
 
 from hapanel.engine.ha.conn import CommandError, HAConnection, HAConnectionError
 from hapanel.engine.importer.cards import CardClass, schema_for
-from hapanel.engine.importer.decluttering import _number_text
+from hapanel.engine.importer.decluttering import number_text
 from hapanel.engine.importer.model import CardNode, Dashboard
 
 log = logging.getLogger(__name__)
@@ -63,7 +63,8 @@ class TemplateSpec:
 class TemplateResult:
     """What the panel shows for one template."""
 
-    text: str | None  # the last good result; None before one arrived or after an error
+    # the last good result; None before one arrived or after an error; kept out of repr
+    text: str | None = field(repr=False)
     error: str | None  # a fixed marker, never the server's text
     warnings: int
     stale: bool
@@ -142,7 +143,7 @@ def js_text(value: Any) -> str | None:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, int | float):
-        return _number_text(value)
+        return number_text(value)
     return None
 
 
