@@ -136,3 +136,38 @@ async def test_near_future_at_rate_limited(tmp_path: Path) -> None:
     outcome, _ = await guard(tmp_path, Clock(1000.0)).request(conn)
     assert outcome is ReloadOutcome.RATE_LIMITED
     assert conn.sent == []
+
+
+async def test_corrupt_file_flag_clears_after_a_successful_sent_write(tmp_path: Path) -> None:
+    path = tmp_path / "force-reload.json"
+    path.write_text("{not json")
+    conn = FakeConn()
+    g = guard(tmp_path, Clock(1000.0))
+    assert g.persisted_unreadable
+    path.write_text(json.dumps({"version": 1, "at": 0}))  # an operator repaired the file
+    assert g.persisted_unreadable  # a read alone does not clear it (D36)
+    outcome, _ = await g.request(conn)
+    assert outcome is ReloadOutcome.SENT
+    assert not g.persisted_unreadable
+    assert json.loads(path.read_text())["at"] == 1000.0
+
+
+async def test_flag_stays_when_the_write_fails(tmp_path: Path, monkeypatch: Any) -> None:
+    path = tmp_path / "force-reload.json"
+    path.write_text("{not json")
+    g = guard(tmp_path, Clock(1000.0))
+    path.write_text(json.dumps({"version": 1, "at": 0}))
+
+    def boom(src: str, dst: object) -> None:
+        raise OSError("disk")
+
+    monkeypatch.setattr("hapanel.engine.ha.reload.os.replace", boom)
+    conn = FakeConn()
+    try:
+        await g.request(conn)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("expected OSError")
+    assert g.persisted_unreadable
+    assert conn.sent == []

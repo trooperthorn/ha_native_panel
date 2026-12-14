@@ -348,7 +348,9 @@ async def test_save_failure_retried_on_reimport(
             raise OSError("disk full")
         return real_save(model, path)
 
-    async def no_wait(_delay: float) -> None:
+    async def no_wait(delay: float) -> None:
+        if delay == startup.RETRY_SECONDS:
+            await asyncio.Event().wait()  # the timer retry is covered by its own test
         await asyncio.sleep(0)
 
     monkeypatch.setattr(startup, "save_model", flaky)
@@ -371,6 +373,46 @@ async def test_save_failure_retried_on_reimport(
     assert loaded.model is not None
     assert model_hash(loaded.model) == rig.sink.models[0][1]
     assert len(rig.sink.models) == 1  # the hash did not change, so nothing is published again
+
+
+async def test_failed_save_is_retried_by_the_60s_timer_and_clears_unreadable(
+    fake: FakeHA, make_rig: Callable[..., Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_save = startup.save_model
+    calls: list[int] = []
+    gates: list[asyncio.Future[None]] = []
+    delays: list[float] = []
+
+    def flaky(model: Dashboard, path: Path) -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return real_save(model, path)
+
+    async def sleep(delay: float) -> None:
+        delays.append(delay)
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        gates.append(future)
+        await future  # released by the test: the clock only moves when it says so
+
+    monkeypatch.setattr(startup, "save_model", flaky)
+    rig = make_rig()
+    rig.model_path.write_bytes(b"{not json")
+    rig.seq = StartupSequence(
+        Config(camera_allowlist=(CAMERA,)), rig.entities, rig.templates, rig.sink,
+        model_path=rig.model_path, state_logger=rig.states.append, sleep=sleep,
+    )
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert len(calls) == 1
+    assert rig.seq.model_unreadable is True  # the failed save leaves the flag set
+    await until(lambda: delays == [startup.RETRY_SECONDS])
+    gates[0].set_result(None)  # 60 s pass
+    await until(lambda: len(calls) == 2)
+    await until(lambda: not rig.seq.model_unreadable)
+    assert load_model(rig.model_path).status is LoadStatus.OK
+    assert len(calls) == 2  # the saved hash caught up, so no further tick is armed
+    assert delays == [startup.RETRY_SECONDS]
 
 
 async def test_sink_error_logged_without_text(

@@ -299,18 +299,25 @@ class StartupSequence:
         if model is None:
             log.warning("import failed; keeping the last good model")
             return
-        if result.model_hash != self._saved_hash:
-            if self._model_unreadable:
-                log.warning("replacing the unreadable model.json with the imported model")
-            try:
-                save_model(model, self._model_path)
-            except OSError as exc:
-                log.error("model.json not saved: %s", type(exc).__name__)
-            else:
-                self._saved_hash = result.model_hash
-                self._model_unreadable = False
         self._last_hash = result.model_hash
         self._last_good = model
+        if result.model_hash != self._saved_hash:
+            self._save(model, result.model_hash)
+
+    def _save(self, model: Dashboard, model_hash: str) -> None:
+        """Write model.json; only a successful write moves the saved hash and clears the flag."""
+        if self._model_unreadable:
+            log.warning("replacing the unreadable model.json with the imported model")
+        try:
+            save_model(model, self._model_path)
+        except OSError as exc:
+            log.error("model.json not saved: %s", type(exc).__name__)
+        else:
+            self._saved_hash = model_hash
+            self._model_unreadable = False
+
+    def _save_pending(self) -> bool:
+        return self._last_good is not None and self._last_hash != self._saved_hash
 
     def _publish(self, model: Dashboard) -> None:
         self._published_hash = self._last_hash
@@ -371,25 +378,35 @@ class StartupSequence:
             return
 
     async def _idle(self) -> bool:
-        """Wait for an event (True) or, while the dashboard is failing, the retry timer (False)."""
-        self._wake.clear()
-        if self._pending:
-            return True
-        if not self._dashboard_failed:
-            await self._wake.wait()
-            return True
-        timer = asyncio.ensure_future(self._sleep(self._retry_interval))
-        event = asyncio.ensure_future(self._wake.wait())
-        try:
-            await asyncio.wait({timer, event}, return_when=asyncio.FIRST_COMPLETED)
-            if event.done():
+        """Wait for an event (True) or the dashboard retry timer (False).
+
+        The timer runs while the dashboard is failing or a model.json save is pending. A timer
+        tick retries a pending save in place (D36: a stuck unreadable flag keeps the panel
+        LOCKED), and returns only if the dashboard is failing.
+        """
+        while True:
+            self._wake.clear()
+            if self._pending:
                 return True
-            self._pending.add(_LOVELACE)
-            return False
-        finally:
-            for task in (timer, event):
-                task.cancel()
-            await asyncio.gather(timer, event, return_exceptions=True)
+            dashboard_failed = self._dashboard_failed
+            if not dashboard_failed and not self._save_pending():
+                await self._wake.wait()
+                return True
+            timer = asyncio.ensure_future(self._sleep(self._retry_interval))
+            event = asyncio.ensure_future(self._wake.wait())
+            try:
+                await asyncio.wait({timer, event}, return_when=asyncio.FIRST_COMPLETED)
+                if event.done():
+                    return True
+                if self._last_good is not None and self._save_pending():
+                    self._save(self._last_good, self._last_hash or "")
+                if dashboard_failed:
+                    self._pending.add(_LOVELACE)
+                    return False
+            finally:
+                for task in (timer, event):
+                    task.cancel()
+                await asyncio.gather(timer, event, return_exceptions=True)
 
     async def _reimport(
         self, conn: HAConnection, changed: asyncio.Event, taken: set[str]

@@ -100,7 +100,6 @@ class ForcedReload:
         except _Unreadable:
             self._unreadable = True
             return ReloadOutcome.UNREADABLE, None
-        self._unreadable = False
         now = self._clock()
         if last is not None:
             if now - last < -MIN_INTERVAL_SECONDS:
@@ -108,6 +107,7 @@ class ForcedReload:
             elif now - last < MIN_INTERVAL_SECONDS:
                 return ReloadOutcome.RATE_LIMITED, None
         self._write(now)
+        self._unreadable = False  # D36: cleared by a successful rewrite, not by a read
         result = await conn.send_command("lovelace/config", force=True)
         return ReloadOutcome.SENT, result
 

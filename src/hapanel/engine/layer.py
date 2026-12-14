@@ -64,6 +64,16 @@ class LayerLoad(enum.Enum):
 
 @dataclass(frozen=True, slots=True)
 class LayerInputs:
+    """Inputs of `resolve_layer`.
+
+    `persisted_unreadable` is the OR of three per-file flags: `LayerStore.unreadable`,
+    `StartupSequence.model_unreadable` and `ForcedReload.persisted_unreadable`. Each flag clears
+    once its own file has been rewritten successfully (D36): layer.json on the next save,
+    model.json on the next successful `save_model`, force-reload.json on the next successful
+    write. A failed rewrite leaves the flag set. Until every flag has cleared the panel is LOCKED,
+    even with a fresh, normal `console_state`.
+    """
+
     console_state: str | None  # latest value in the store; None if absent from the snapshot
     stale: bool  # EntitySession.is_stale
     conn: ConnState
@@ -167,12 +177,26 @@ class LayerStore:
 
     def __init__(self, path: Path = DEFAULT_LAYER_PATH) -> None:
         self._path = path
+        self._unreadable = False
+
+    @property
+    def unreadable(self) -> bool:
+        """True after `load` found layer.json unreadable, until a `save` succeeds (D36)."""
+        return self._unreadable
 
     def __repr__(self) -> str:
         return f"LayerStore(path={str(self._path)!r})"
 
     def load(self) -> LayerLoad:
-        """Never raises. A corrupt file or an unknown version is UNREADABLE (D33)."""
+        """Never raises. A corrupt file or an unknown version is UNREADABLE (D33).
+
+        Sets `unreadable` to match the result.
+        """
+        result = self._load()
+        self._unreadable = result is LayerLoad.UNREADABLE
+        return result
+
+    def _load(self) -> LayerLoad:
         try:
             raw = self._path.read_bytes()
         except FileNotFoundError:
@@ -198,7 +222,10 @@ class LayerStore:
         return LayerLoad.NOT_LOCKED if state in _FULL_STATES else LayerLoad.LOCKED
 
     def save(self, console_state: str, saved_at: datetime) -> None:
-        """Write the state atomically: temp file, fsync, `os.replace`, directory fsync."""
+        """Write the state atomically: temp file, fsync, `os.replace`, directory fsync.
+
+        Clears `unreadable` once the file is in place; a failed write leaves it set.
+        """
         payload = {
             "version": LAYER_VERSION,
             "console_state": console_state,
@@ -222,3 +249,4 @@ class LayerStore:
                 os.fsync(dfd)
             finally:
                 os.close(dfd)
+        self._unreadable = False

@@ -322,6 +322,45 @@ def test_store_unreadable(tmp_path: Path, content: bytes) -> None:
     assert LayerStore(path).load() is LayerLoad.UNREADABLE
 
 
+def test_unreadable_flag_locks_a_fresh_normal_console_state() -> None:
+    inputs = _inputs(persisted_unreadable=True, console_state="normal", stale=False)
+    assert resolve_layer(inputs).content is Content.LOCKED
+    assert resolve_layer(_inputs(persisted_unreadable=False)).content is Content.FULL
+
+
+def test_store_unreadable_flag_clears_after_a_successful_save(tmp_path: Path) -> None:
+    path = tmp_path / "layer.json"
+    path.write_bytes(b"{not json")
+    store = LayerStore(path)
+    assert store.unreadable is False  # nothing is read before load
+    assert store.load() is LayerLoad.UNREADABLE
+    assert store.unreadable is True
+    store.save("normal", NOW)
+    assert store.unreadable is False
+    assert store.load() is LayerLoad.NOT_LOCKED
+    assert store.unreadable is False
+
+
+def test_store_unreadable_flag_stays_when_save_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "layer.json"
+    path.write_bytes(b"{not json")
+    store = LayerStore(path)
+    store.load()
+
+    def boom(src: str, dst: object) -> None:
+        raise OSError("disk")
+
+    monkeypatch.setattr("hapanel.engine.layer.os.replace", boom)
+    with pytest.raises(OSError):
+        store.save("normal", NOW)
+    assert store.unreadable is True
+    monkeypatch.undo()
+    store.save("normal", NOW)
+    assert store.unreadable is False
+
+
 def test_store_directory_in_place_of_file_is_unreadable(tmp_path: Path) -> None:
     path = tmp_path / "layer.json"
     path.mkdir()
