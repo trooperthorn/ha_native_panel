@@ -1,0 +1,247 @@
+"""Static lint for the panel's QML, in pure Python, so it runs where there is no Qt.
+
+GUI-DESIGN.md section 8.1: text that comes from Home Assistant must never be
+interpreted as markup, and the QML must never load code or pictures from data.
+The scan reports file, line and rule, never file text.
+
+Rules: ``text-format`` (a Text, Label, TextEdit, TextInput, TextField or TextArea
+without ``textFormat: Text.PlainText``), ``rich-text`` (RichText, StyledText,
+MarkdownText), ``create-qml-object``, ``loader-source`` and ``image-source`` (a
+source that is not a literal or a fixed lookup), ``dynamic-source`` (a source
+assigned from script), ``network-helper`` (XMLHttpRequest, Qt.openUrlExternally),
+``path-svg``, ``vector-image``, ``import`` (not on the allowlist) and ``non-ascii``.
+
+A Loader source is a relative or ``qrc:/`` literal, ``Qt.resolvedUrl`` of such a
+literal, or a lookup in the ``CardRegistry`` singleton (``sourceComponent`` may
+also be an inline ``Component``). An image source is such a literal, or an
+``image://stills/`` literal, optionally followed by ``+ expression``.
+"""
+
+from __future__ import annotations
+
+import bisect
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import NamedTuple
+
+ALLOWED_IMPORTS: frozenset[str] = frozenset(
+    {"QtQuick", "QtQuick.Controls", "QtQuick.Layouts", "QtQuick.Shapes", "QtTest"}
+)
+OWN_MODULE = "HaPanel"
+QML_ROOT = Path(__file__).parent / "ui" / "qml"
+
+_TEXT_TYPES = frozenset({"Text", "Label", "TextEdit", "TextInput", "TextField", "TextArea"})
+_IMAGE_TYPES = frozenset({"Image", "AnimatedImage", "BorderImage"})
+_KEYWORDS = frozenset({"else", "try", "finally", "do"})
+
+_WORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\b(?:RichText|StyledText|MarkdownText)\b"), "rich-text"),
+    (re.compile(r"\bcreateQmlObject\b"), "create-qml-object"),
+    (re.compile(r"\bXMLHttpRequest\b|\bQt\s*\.\s*openUrlExternally\b"), "network-helper"),
+    (re.compile(r"\bPathSvg\b"), "path-svg"),
+    (re.compile(r"\.\s*source(?:Component)?\s*=(?!=)|\bsetSource\s*\("), "dynamic-source"),
+)
+_PROPERTY = re.compile(r"(?<![\w.])(textFormat|sourceComponent|source)[ \t]*:[ \t]*")
+_IMPORT = re.compile(r"(?:^|;)[ \t]*import[ \t]+([^\s;]+)", re.MULTILINE)
+_PLAIN = re.compile(r"(?:Text|TextEdit)\.PlainText")
+_RELATIVE = r"(?!/|\\)(?![A-Za-z][A-Za-z0-9+.-]*:)"
+_LITERAL = re.compile(
+    rf"^(?:\"{_RELATIVE}[^\"\\]*\"|'{_RELATIVE}[^'\\]*'|\"qrc:/[^\"\\]*\"|'qrc:/[^'\\]*')$"
+)
+_STILLS = re.compile(r"""^(?:"image://stills/[^"\\]*"|'image://stills/[^'\\]*')(?:\s*\+.+)?$""")
+_RESOLVED = re.compile(r"^Qt\s*\.\s*resolvedUrl\s*\(\s*(.+?)\s*\)$")
+_REGISTRY = re.compile(r"^CardRegistry\.\w+(?:\[[^\]]*\]|\([^)]*\))?$")
+_CONTINUES = "+-*/?:&|,"
+
+
+class Finding(NamedTuple):
+    path: Path
+    line: int
+    rule: str
+
+    def __str__(self) -> str:
+        return f"{self.path}:{self.line}: {self.rule}"
+
+
+@dataclass
+class _Block:
+    type: str
+    header: int
+    open: int
+    close: int = -1
+    children: list[_Block] = field(default_factory=list)
+
+
+def _strip(text: str) -> tuple[str, str]:
+    """Return (clean, skeleton): comments blanked; the skeleton also blanks string insides."""
+    clean: list[str] = []
+    skel: list[str] = []
+    i, n = 0, len(text)
+
+    def blank(chunk: str) -> str:
+        return "".join(ch if ch == "\n" else " " for ch in chunk)
+
+    while i < n:
+        c = text[i]
+        two = text[i : i + 2]
+        if two in ("//", "/*"):
+            if two == "//":
+                end = text.find("\n", i)
+                end = n if end < 0 else end
+            else:
+                end = text.find("*/", i + 2)
+                end = n if end < 0 else end + 2
+            clean.append(blank(text[i:end]))
+            skel.append(blank(text[i:end]))
+            i = end
+        elif c in "\"'`":
+            j = i + 1
+            while j < n and text[j] != c and not (text[j] == "\n" and c != "`"):
+                j += 2 if text[j] == "\\" else 1
+            closed = j < n and text[j] == c
+            end = min(j + 1, n) if closed else min(j, n)
+            inner = text[i + 1 : end - 1] if closed else text[i + 1 : end]
+            clean.append(text[i:end])
+            masked = "".join("\n" if ch == "\n" else "x" for ch in inner)
+            skel.append(c + masked + (c if closed else ""))
+            i = end
+        else:
+            clean.append(c)
+            skel.append(c)
+            i += 1
+    return "".join(clean), "".join(skel)
+
+
+def _blocks(skel: str) -> list[_Block]:
+    roots: list[_Block] = []
+    stack: list[_Block] = []
+    for i, c in enumerate(skel):
+        if c == "{":
+            j = i
+            while j > 0 and skel[j - 1].isspace():
+                j -= 1
+            k = j
+            while k > 0 and (skel[k - 1].isalnum() or skel[k - 1] in "_."):
+                k -= 1
+            name = skel[k:j].rsplit(".", 1)[-1]
+            typ = name if name[:1].isupper() and name not in _KEYWORDS else ""
+            block = _Block(typ, k, i)
+            (stack[-1].children if stack else roots).append(block)
+            stack.append(block)
+        elif c == "}" and stack:
+            stack.pop().close = i
+    for block in stack:
+        block.close = len(skel)
+    return roots
+
+
+def _direct(block: _Block, clean: str, skel: str) -> tuple[str, str, int]:
+    """The block's own text with every child body collapsed to ``{}``."""
+    parts_c: list[str] = []
+    parts_s: list[str] = []
+    pos = block.open + 1
+    for child in block.children:
+        parts_c.append(clean[pos : child.open] + "{}")
+        parts_s.append(skel[pos : child.open] + "{}")
+        pos = child.close + 1
+    parts_c.append(clean[pos : block.close])
+    parts_s.append(skel[pos : block.close])
+    return "".join(parts_c), "".join(parts_s), block.open + 1
+
+
+def _value(clean_d: str, skel_d: str, start: int) -> str:
+    """The property value starting at start: to ``;`` or a newline outside brackets."""
+    depth = 0
+    i, n = start, len(skel_d)
+    while i < n:
+        c = skel_d[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth <= 0 and (c == ";" or (c == "\n" and not _continues(skel_d, start, i))):
+            break
+        i += 1
+    return clean_d[start:i].strip()
+
+
+def _continues(skel_d: str, start: int, newline: int) -> bool:
+    before = skel_d[start:newline].rstrip()
+    return bool(before) and before[-1] in _CONTINUES
+
+
+def _valid_source(value: str, image: bool, component: bool) -> bool:
+    if _LITERAL.match(value):
+        return True
+    if image:
+        return bool(_STILLS.match(value))
+    if component and value == "Component {}":
+        return True
+    resolved = _RESOLVED.match(value)
+    if resolved and _LITERAL.match(resolved.group(1)):
+        return True
+    return bool(_REGISTRY.match(value))
+
+
+def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> None:
+    kind = block.type
+    if kind in _TEXT_TYPES or kind in _IMAGE_TYPES or kind == "Loader":
+        clean_d, skel_d, base = _direct(block, clean, skel)
+        found_plain = False
+        for m in _PROPERTY.finditer(skel_d):
+            name = m.group(1)
+            value = _value(clean_d, skel_d, m.end())
+            at = base + m.start()
+            if name == "textFormat":
+                found_plain = found_plain or bool(_PLAIN.fullmatch(value))
+            elif kind in _IMAGE_TYPES:
+                if name == "source" and not _valid_source(value, image=True, component=False):
+                    out.append((at, "image-source"))
+            elif kind == "Loader" and not _valid_source(
+                value, image=False, component=name == "sourceComponent"
+            ):
+                out.append((at, "loader-source"))
+        if kind in _TEXT_TYPES and not found_plain:
+            out.append((block.header, "text-format"))
+    for child in block.children:
+        _walk(child, clean, skel, out)
+
+
+def lint_source(text: str, path: Path) -> list[Finding]:
+    """Lint one file's text; ``path`` is only used in the findings."""
+    clean, skel = _strip(text)
+    starts = [0] + [m.end() for m in re.finditer("\n", text)]
+    hits: list[tuple[int, str]] = []
+    for pattern, rule in _WORD_RULES:
+        hits.extend((m.start(), rule) for m in pattern.finditer(clean))
+    for m in _IMPORT.finditer(skel):
+        module = m.group(1)
+        if module.startswith("QtQuick.VectorImage"):
+            hits.append((m.start(1), "vector-image"))
+        elif not (
+            module in ALLOWED_IMPORTS or module == OWN_MODULE or module.startswith(OWN_MODULE + ".")
+        ):
+            hits.append((m.start(1), "import"))
+    for root in _blocks(skel):
+        _walk(root, clean, skel, hits)
+    return sorted({Finding(path, bisect.bisect_right(starts, off), rule) for off, rule in hits})
+
+
+def lint_file(path: Path) -> list[Finding]:
+    data = path.read_bytes()
+    findings = [
+        Finding(path, number, "non-ascii")
+        for number, row in enumerate(data.split(b"\n"), start=1)
+        if any(byte > 127 for byte in row)
+    ]
+    findings.extend(lint_source(data.decode("ascii", errors="replace"), path))
+    return sorted(set(findings))
+
+
+def lint_tree(root: Path = QML_ROOT) -> list[Finding]:
+    """Lint every ``*.qml`` under root; a missing or empty tree has no findings."""
+    findings: list[Finding] = []
+    for path in sorted(root.rglob("*.qml")):
+        findings.extend(lint_file(path))
+    return findings

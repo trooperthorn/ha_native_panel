@@ -1,0 +1,206 @@
+"""The static QML lint (GUI-DESIGN.md 8.1) runs without Qt, on Windows and in the check job."""
+
+from pathlib import Path
+
+import pytest
+
+from hapanel import _qmllint
+from hapanel._qmllint import Finding, lint_tree
+
+HEAD = "import QtQuick 2.15\nimport QtQuick.Controls 2.15\n"
+PLAIN = "textFormat: Text.PlainText"
+
+
+def _lint(tmp_path: Path, body: str, head: str = HEAD) -> list[Finding]:
+    root = tmp_path / "qml"
+    root.mkdir(exist_ok=True)
+    (root / "Case.qml").write_text(head + body, encoding="ascii", newline="\n")
+    return lint_tree(root)
+
+
+def _rules(findings: list[Finding]) -> list[str]:
+    return [f.rule for f in findings]
+
+
+@pytest.mark.parametrize("kind", ["Text", "Label", "TextEdit", "TextInput"])
+def test_text_needs_plain_text(tmp_path: Path, kind: str) -> None:
+    assert _rules(_lint(tmp_path, f"Item {{ {kind} {{ text: 'a' }} }}\n")) == ["text-format"]
+    assert _lint(tmp_path, f"Item {{ {kind} {{ text: 'a'; {PLAIN} }} }}\n") == []
+
+
+def test_text_format_in_a_nested_block_counts(tmp_path: Path) -> None:
+    inner = f"Behavior on x {{ NumberAnimation {{}} }}\n      {PLAIN}"
+    body = f"Item {{\n  Row {{\n    Text {{\n      {inner}\n    }}\n  }}\n}}\n"
+    assert _lint(tmp_path, body) == []
+
+
+def test_text_format_in_a_child_block_does_not_count(tmp_path: Path) -> None:
+    body = f"Text {{\n  Item {{ {PLAIN} }}\n}}\n"
+    assert _rules(_lint(tmp_path, body)) == ["text-format"]
+
+
+def test_text_with_other_format_is_flagged(tmp_path: Path) -> None:
+    findings = _lint(tmp_path, "Text { textFormat: Text.AutoText }\n")
+    assert _rules(findings) == ["text-format"]
+    assert findings[0].line == 3
+
+
+def test_text_format_in_string_or_comment_does_not_count(tmp_path: Path) -> None:
+    body = f"Text {{ text: \"{PLAIN}\" }}\nText {{ // {PLAIN}\n}}\n"
+    assert _rules(_lint(tmp_path, body)) == ["text-format", "text-format"]
+
+
+@pytest.mark.parametrize("word", ["RichText", "StyledText", "MarkdownText"])
+def test_markup_formats_are_flagged(tmp_path: Path, word: str) -> None:
+    assert "rich-text" in _rules(_lint(tmp_path, f"Text {{ textFormat: Text.{word} }}\n"))
+    assert _lint(tmp_path, f"Text {{ {PLAIN} }} // never {word}\n") == []
+
+
+def test_create_qml_object(tmp_path: Path) -> None:
+    bad = "Item { Component.onCompleted: Qt.createQmlObject(src, this) }\n"
+    assert _rules(_lint(tmp_path, bad)) == ["create-qml-object"]
+    assert _lint(tmp_path, "Item { Component.onCompleted: x = 1 }\n") == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "source: model.url",
+        "source: 'http://host/x.qml'",
+        "source: '/abs/x.qml'",
+        "sourceComponent: cardFor(type)",
+        "source: 'file:///x.qml'",
+    ],
+)
+def test_loader_source_must_be_fixed(tmp_path: Path, line: str) -> None:
+    assert _rules(_lint(tmp_path, f"Loader {{ {line} }}\n")) == ["loader-source"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "source: 'Tile.qml'",
+        'source: "cards/Tile.qml"',
+        "source: 'qrc:/ui/Tile.qml'",
+        "source: Qt.resolvedUrl('Tile.qml')",
+        "sourceComponent: CardRegistry.component(card.type)",
+        "sourceComponent: CardRegistry.tile",
+        "sourceComponent: Component { Item {} }",
+        "active: true",
+    ],
+)
+def test_loader_source_fixed_is_fine(tmp_path: Path, line: str) -> None:
+    assert _lint(tmp_path, f"Loader {{ {line} }}\n") == []
+
+
+def test_loader_source_assigned_from_script(tmp_path: Path) -> None:
+    body = "Item { function f() { loader.source = name } }\n"
+    assert _rules(_lint(tmp_path, body)) == ["dynamic-source"]
+    assert _lint(tmp_path, "Item { function f() { return loader.source === name } }\n") == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "source: model.url",
+        "source: 'https://host/x.png'",
+        "source: 'image://other/x'",
+        "source: 'file:///x.png'",
+        "source: '/abs/x.png'",
+        "source: 'image://stills' + id",
+    ],
+)
+def test_image_source_must_be_literal(tmp_path: Path, line: str) -> None:
+    assert _rules(_lint(tmp_path, f"Image {{ {line} }}\n")) == ["image-source"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "source: 'image://stills/cam1'",
+        "source: 'image://stills/' + cameraId",
+        "source: 'icons/x.png'",
+        "source: 'qrc:/ui/x.png'",
+        "fillMode: Image.Stretch",
+    ],
+)
+def test_image_source_literal_is_fine(tmp_path: Path, line: str) -> None:
+    assert _lint(tmp_path, f"Image {{ {line} }}\n") == []
+
+
+@pytest.mark.parametrize(
+    ("snippet", "rule"),
+    [
+        ("Item { Component.onCompleted: new XMLHttpRequest() }", "network-helper"),
+        ("Item { Component.onCompleted: Qt.openUrlExternally(u) }", "network-helper"),
+        ("Shape { ShapePath { PathSvg { path: 'M 0 0' } } }", "path-svg"),
+    ],
+)
+def test_forbidden_names(tmp_path: Path, snippet: str, rule: str) -> None:
+    assert rule in _rules(_lint(tmp_path, snippet + "\n"))
+    assert _lint(tmp_path, "Item { Component.onCompleted: x = 1 }\n") == []
+
+
+def test_vector_image_import(tmp_path: Path) -> None:
+    findings = _lint(tmp_path, "Item {}\n", HEAD + "import QtQuick.VectorImage 6.8\n")
+    assert _rules(findings) == ["vector-image"]
+    assert findings[0].line == 3
+
+
+@pytest.mark.parametrize(
+    "imp",
+    [
+        "import QtQuick.Window 2.15",
+        "import QtQuick.Templates as T",
+        "import QtMultimedia",
+        "import Qt.labs.settings 1.0",
+        'import "../shared"',
+        "import QtQuick 2.15; import QtWebEngine",
+        "import HaPanelX",
+    ],
+)
+def test_import_outside_allowlist(tmp_path: Path, imp: str) -> None:
+    assert _rules(_lint(tmp_path, "Item {}\n", HEAD + imp + "\n")) == ["import"]
+
+
+@pytest.mark.parametrize(
+    "imp",
+    [
+        "import QtQuick",
+        "import QtQuick.Layouts 1.15",
+        "import QtQuick.Shapes 1.15 as S",
+        "import QtTest 1.2",
+        "import HaPanel 1.0",
+        "import HaPanel.Cards 1.0",
+    ],
+)
+def test_import_on_allowlist(tmp_path: Path, imp: str) -> None:
+    assert _lint(tmp_path, "Item {}\n", HEAD + imp + "\n") == []
+
+
+def test_non_ascii_fails(tmp_path: Path) -> None:
+    root = tmp_path / "qml"
+    root.mkdir()
+    (root / "Case.qml").write_bytes(HEAD.encode() + b"Item {\n  // caf\xc3\xa9\n}\n")
+    assert lint_tree(root) == [Finding(root / "Case.qml", 4, "non-ascii")]
+
+
+def test_findings_name_file_line_and_rule_only(tmp_path: Path) -> None:
+    secret = "SECRETVALUE"
+    findings = _lint(tmp_path, f"Image {{ source: {secret} }}\n")
+    assert [(f.path.name, f.line, f.rule) for f in findings] == [("Case.qml", 3, "image-source")]
+    assert secret not in str(findings[0])
+
+
+def test_alias_import_type_names_are_checked(tmp_path: Path) -> None:
+    assert _rules(_lint(tmp_path, "C.Label { text: 'a' }\n")) == ["text-format"]
+
+
+def test_missing_or_empty_tree_passes(tmp_path: Path) -> None:
+    assert lint_tree(tmp_path / "absent") == []
+    assert lint_tree(tmp_path) == []
+
+
+def test_repository_qml_tree_passes() -> None:
+    findings = lint_tree(_qmllint.QML_ROOT)
+    assert [str(f) for f in findings] == []
