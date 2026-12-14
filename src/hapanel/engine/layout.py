@@ -16,8 +16,11 @@ with fixed rows spans N tracks and is N x (56 + gap) - gap tall (:256, :264-269)
 Where a track holds both a fixed-row card and an auto card the rectangle is marked approximate
 (M3 compares it with a browser dump, decision i). A fractional fixed row count spans
 ceil(rows) tracks. `min_rows` and `max_rows` clamp a numeric `rows` only; they do not change the
-height of an auto card (UNVERIFIED against the browser). A tile feature counts as one row each
-(UNVERIFIED: hui-tile-card.ts:136-158 was read through the cards review).
+height of an auto card (UNVERIFIED against the browser). A tile gets one row per feature
+(below the name; inline keeps the first feature beside it) from hui-tile-card.ts getGridOptions,
+read in the local frontend checkout at tag 20260826.7, not 20261125.5 (recheck against the newer
+tag). The clock size default (small when `clock_size` is unset) is UNVERIFIED and listed for
+the M3 browser dump.
 """
 
 from __future__ import annotations
@@ -52,17 +55,24 @@ def _whole(value: float) -> int | float:
 
 def default_grid_options(type: str, fields: Mapping[str, Any]) -> GridOptions:  # noqa: A002
     """The frontend's own grid options for a card type, before the config overlay."""
-    if type == "tile":  # hui-tile-card.ts:136-158
+    if type == "tile":  # hui-tile-card.ts:118-141, card-features/common/feature-layout.ts:28-35
         features = fields.get("features")
-        rows = 1 + (len(features) if isinstance(features, list | tuple) else 0)
-        if fields.get("vertical") is True:
-            rows += 1
-        return GridOptions(columns=6, rows=rows, min_rows=rows)
+        count = len(features) if isinstance(features, list | tuple) else 0
+        vertical = bool(fields.get("vertical"))
+        inline = not vertical and fields.get("features_position") == "inline"
+        below = count
+        if inline and count:
+            below = count - 1  # the first feature sits beside the name
+        columns_used = min(below, 2) if inline else 1
+        feature_rows = math.ceil(below / max(columns_used, 1)) if count else 0
+        rows = 1 + feature_rows + (1 if vertical else 0)
+        min_columns = 3 if vertical else 12 if inline and count else 6
+        return GridOptions(columns=6, rows=rows, min_columns=min_columns, min_rows=rows)
     if type == "heading":  # hui-heading-card.ts:89-95
         return GridOptions(columns="full", rows="auto")
     if type == "calendar":  # hui-calendar-card.ts:143-150
         return GridOptions(columns=12, rows=6, min_rows=4)
-    if type == "clock":  # hui-clock-card.ts:43-95
+    if type == "clock":  # hui-clock-card.ts:43-95; default small when unset: UNVERIFIED
         size = fields.get("clock_size")
         rows = 2 if size in ("medium", "large") else 1
         return GridOptions(columns=6, rows=rows, max_rows=4)

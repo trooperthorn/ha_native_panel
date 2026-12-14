@@ -55,10 +55,33 @@ def opts(type_: str, **fields: Any) -> GridOptions:
 
 
 def test_tile_defaults() -> None:
-    assert opts("tile") == GridOptions(columns=6, rows=1, min_rows=1)
-    assert opts("tile", vertical=True) == GridOptions(columns=6, rows=2, min_rows=2)
-    assert opts("tile", features=[{}, {}]) == GridOptions(columns=6, rows=3, min_rows=3)
+    assert opts("tile") == GridOptions(columns=6, rows=1, min_columns=6, min_rows=1)
+    assert opts("tile", vertical=True) == GridOptions(
+        columns=6, rows=2, min_columns=3, min_rows=2
+    )
+    assert opts("tile", features=[{}, {}]) == GridOptions(
+        columns=6, rows=3, min_columns=6, min_rows=3
+    )
     assert opts("tile", features=[{}, {}], vertical=True).rows == 4
+
+
+def test_tile_features_inline_two_features() -> None:
+    # One feature sits beside the name, the other fills one row below; inline needs 12 columns.
+    got = opts("tile", features=[{}, {}], features_position="inline")
+    assert got == GridOptions(columns=6, rows=2, min_columns=12, min_rows=2)
+    # A single inline feature adds no row.
+    one = opts("tile", features=[{}], features_position="inline")
+    assert one == GridOptions(columns=6, rows=1, min_columns=12, min_rows=1)
+    # Inline with no features keeps min_columns 6.
+    assert opts("tile", features_position="inline").min_columns == 6
+    # Four features: three below in two columns is two rows.
+    assert opts("tile", features=[{}] * 4, features_position="inline").rows == 3
+
+
+def test_tile_vertical() -> None:
+    # Vertical forces the bottom position and min_columns 3.
+    got = opts("tile", vertical=True, features=[{}, {}], features_position="inline")
+    assert got == GridOptions(columns=6, rows=4, min_columns=3, min_rows=4)
 
 
 def test_table_defaults() -> None:
@@ -105,8 +128,10 @@ def test_gauge_effective_gets_columns_12() -> None:
 
 
 def test_config_overlays_key_by_key() -> None:
-    eff = effective_grid_options("tile", {}, GridOptions(columns=3))
-    assert eff == GridOptions(columns=3, rows=1, min_rows=1)
+    eff = effective_grid_options("tile", {}, GridOptions(columns=8))
+    assert eff == GridOptions(columns=8, rows=1, min_columns=6, min_rows=1)
+    # min_columns 6 clamps a tile narrower than half the grid.
+    assert effective_grid_options("tile", {}, GridOptions(columns=3)).columns == 6
     eff = effective_grid_options("tile", {}, GridOptions(rows="auto"))
     assert eff.rows == "auto" and eff.columns == 6
 
@@ -140,7 +165,8 @@ def test_two_tiles_side_by_side_and_thirds() -> None:
     a, b = place(section(cards), width=1000.0)
     assert (a.x, a.width, a.y) == (0.0, 499.0, 0.0)
     assert (b.x, b.width, b.y) == (501.0, 499.0, 0.0)
-    thirds = [{"type": "tile", "entity": f"light.{i}", "grid_options": {"columns": 4}}
+    thirds = [{"type": "tile", "entity": f"light.{i}", "vertical": True,
+               "grid_options": {"columns": 4}}
               for i in "abc"]
     a, b, c = place(section(thirds), width=1000.0)
     assert a.y == b.y == c.y == 0.0
@@ -171,7 +197,8 @@ def test_row_major_placement_without_dense_packing() -> None:
     cards = [
         {"type": "tile", "entity": "light.a", "grid_options": {"columns": 8, "rows": 2}},
         {"type": "tile", "entity": "light.b", "grid_options": {"columns": 8}},
-        {"type": "tile", "entity": "light.c", "grid_options": {"columns": 4}},
+        {"type": "tile", "entity": "light.c", "vertical": True,
+         "grid_options": {"columns": 4}},
     ]
     a, b, c = place(section(cards))
     assert (a.row, a.column) == (0, 0)
@@ -222,8 +249,21 @@ def test_purity() -> None:
     assert place(replace(sec), 777.7, 91.3) == place(sec, 777.7, 91.3)
 
 
+def test_conditional_ignores_inner_grid_options() -> None:
+    sec = section([{
+        "type": "conditional",
+        "conditions": [{"condition": "state", "entity": "light.a", "state": "on"}],
+        "card": {"type": "tile", "entity": "light.a", "grid_options": {"columns": 3, "rows": 4}},
+    }])
+    (card,) = sec.cards
+    eff = effective_grid_options(card.type, {}, card.grid_options)
+    assert eff.columns == 12
+    assert eff.rows == "auto"
+
+
 def test_results_rounded_to_hundredths() -> None:
-    cards = [{"type": "tile", "entity": f"light.{i}", "grid_options": {"columns": 4}}
+    cards = [{"type": "tile", "entity": f"light.{i}", "vertical": True,
+               "grid_options": {"columns": 4}}
              for i in "abc"]
     for p in place(section(cards), width=1001.0):
         assert p.width == round(p.width, 2) and p.x == round(p.x, 2)
