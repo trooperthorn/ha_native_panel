@@ -90,7 +90,7 @@ async def test_every_event_subscription_is_sent_before_get_config(
     subscribed = [c["event_type"] for c in fake.commands[:first_config]
                   if c["type"] == "subscribe_events"]
     assert sorted(subscribed) == sorted(
-        ["core_config_updated", "lovelace_updated", "themes_updated", *REGISTRIES]
+        ["core_config_updated", "lovelace_updated", *REGISTRIES]
     )
     assert order.index("lovelace/config") > first_config
 

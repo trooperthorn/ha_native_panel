@@ -44,6 +44,8 @@ is not a list, ends the session and the supervisor reconnects. Home Assistant te
    injected `theme_sink` only when they differ from the last published ones. A CommandError
    from `frontend/get_themes` is logged by code and keeps the last tokens (themes are cosmetic,
    so the session stays up). Unknown theme variables are logged as key paths, never values.
+   Without a `theme_sink` (the M2 shadow) none of this happens: no `themes_updated`
+   subscription and no `frontend/get_themes` command, so the shadow's wire traffic is unchanged.
 
 `frontend/get_translations` is deferred to M3.4: nothing consumes it yet.
 
@@ -227,15 +229,17 @@ class StartupSequence:
             await conn.subscribe(
                 "subscribe_events", self._registry_handler(name), event_type=event_type
             )
-        await conn.subscribe(
-            "subscribe_events", self._registry_handler(_THEMES), event_type="themes_updated"
-        )
+        if self._theme_sink is not None:
+            await conn.subscribe(
+                "subscribe_events", self._registry_handler(_THEMES), event_type="themes_updated"
+            )
         if not await self._wait_running(conn, changed):
             return
         self._registries, self._states = await self._fetch(conn)
         self._raw = await self._fetch_dashboard(conn)
         self._dashboard_failed = self._raw is None
-        await self._fetch_themes(conn)
+        if self._theme_sink is not None:
+            await self._fetch_themes(conn)
         if self._raw is not None:
             self._import(self._raw, self._registries, self._states)
         model = self._last_good

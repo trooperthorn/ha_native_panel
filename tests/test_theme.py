@@ -43,7 +43,7 @@ DEFAULT = "#123456"
         ("rgb(100%, 0%, 0%)", "#ff0000"),
         ("rgb(300, 0, 0)", "#ff0000"),
         ("rgba(0, 0, 0, 0.9)", "#e6000000"),
-        ("rgba(0,0,0,.9)", DEFAULT),
+        ("rgba(0,0,0,.9)", "#e6000000"),
         ("rgb(0 0 0 / 50%)", "#80000000"),
         ("RGBA(255, 255, 255, 1)", "#ffffff"),
         ("hsl(210 80% 50%)", "#1a80e6"),
@@ -400,8 +400,9 @@ async def test_unchanged_tokens_are_not_published_again(
 
 
 async def test_a_failed_themes_fetch_keeps_the_session_and_the_last_tokens(
-    fake: FakeHA, make_rig: Callable[..., Rig]
+    fake: FakeHA, make_rig: Callable[..., Rig], caplog: pytest.LogCaptureFixture
 ) -> None:
+    caplog.set_level("DEBUG")
     fake.results["frontend/get_themes"] = lambda _d: themes_payload("#0a0b0c")
     failing = {"on": False}
 
@@ -421,6 +422,31 @@ async def test_a_failed_themes_fetch_keeps_the_session_and_the_last_tokens(
     assert [t.card_on for t in sink.tokens] == ["#0a0b0c"]
     assert rig.seq.theme == sink.tokens[0]
     assert rig.seq.startup_complete.is_set()
+    assert "theme text must not be read" not in caplog.text
+    assert "frontend/get_themes failed" in caplog.text
+
+
+async def test_unknown_variable_values_are_never_logged(
+    fake: FakeHA, make_rig: Callable[..., Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("DEBUG")
+    fake.results["frontend/get_themes"] = lambda _d: {
+        "themes": {"optimized": {"mystery": "secret-value-xyz"}},
+        "default_theme": "optimized", "default_dark_theme": None, "theme": "optimized",
+    }
+    await started_with_theme(fake, make_rig, Sleeper())
+    assert "mystery" in caplog.text
+    assert "secret-value-xyz" not in caplog.text
+
+
+async def test_without_a_theme_sink_no_theme_command_or_subscription_is_sent(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert fake.of_type("frontend/get_themes") == []
+    assert "themes_updated" not in [c["event_type"] for c in fake.of_type("subscribe_events")]
 
 
 async def test_a_failed_first_themes_fetch_does_not_stop_startup(
