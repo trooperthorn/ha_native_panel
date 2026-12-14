@@ -3,7 +3,8 @@
 It answers the handshake, `supported_features`, `auth/current_user`, `ping`, `unsubscribe_events`
 and every other command with a null success, and records each command it receives. Hooks let a
 test shape the answers: `reject` returns an error `(code, message)` for a command, `on_command`
-runs after the result is sent. `push` sends an event to a subscription id, `drop` closes the
+runs after the result is sent, `results` maps a command type to a callable that gives its
+success result. `push` sends an event to a subscription id, `drop` closes the
 socket. Nothing here waits on the wall clock; tests wait on `connected` and `wait_command`.
 """
 
@@ -20,6 +21,7 @@ TIMEOUT = 10
 
 Reject = Callable[[dict[str, Any]], tuple[str, str] | None]
 OnCommand = Callable[[dict[str, Any]], Any]
+Result = Callable[[dict[str, Any]], Any]
 
 
 class FakeHA:
@@ -31,6 +33,8 @@ class FakeHA:
         self.connected = asyncio.Event()
         self.reject: Reject | None = None
         self.on_command: OnCommand | None = None
+        # Command type to a callable that gives the success result for that command.
+        self.results: dict[str, Result] = {}
         self.ws: web.WebSocketResponse | None = None
         self.url = ""
         self._runner: web.AppRunner | None = None
@@ -81,6 +85,8 @@ class FakeHA:
                 result = {"is_admin": self.is_admin, "is_owner": False}
                 if self.user_name is not None:
                     result["name"] = self.user_name
+            elif kind in self.results:
+                result = self.results[kind](data)
             reply = {"id": data["id"], "type": "result", "success": True, "result": result}
             await ws.send_json(reply)
         if self.on_command is not None:
