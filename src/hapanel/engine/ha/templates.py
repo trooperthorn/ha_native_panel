@@ -32,6 +32,7 @@ reconnect and are stale until the first result of the new connection.
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -46,6 +47,7 @@ log = logging.getLogger(__name__)
 ERR_RENDER = "render_error"
 ERR_RESULT_TYPE = "unsupported_result_type"
 ERR_COMMAND_PREFIX = "command_error:"
+_CODE = re.compile(r"[a-z_]{1,32}")
 
 
 @dataclass(frozen=True)
@@ -67,13 +69,23 @@ class TemplateResult:
     stale: bool
 
 
+def _plain(value: Any) -> Any:
+    """A JSON-ready copy: frozen maps become dicts and tuples become lists, at every depth."""
+    if isinstance(value, Mapping):
+        return {str(k): _plain(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_plain(v) for v in value]
+    return value
+
+
 def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def make_spec(template: str, variables: Mapping[str, Any]) -> TemplateSpec:
-    key = _canonical({"template": template, "variables": variables})
-    return TemplateSpec(key, template, variables)
+    plain = _plain(variables)
+    key = _canonical({"template": template, "variables": plain})
+    return TemplateSpec(key, template, plain)
 
 
 def has_template(text: str) -> bool:
@@ -191,14 +203,14 @@ class TemplateSession:
 
     async def on_connected(self, conn: HAConnection) -> None:
         """Supervisor on_connected: subscribe every spec, then hold until the connection closes."""
-        async with self._lock:
-            self._conn = conn
-            self._subs.clear()
-            for state in self._states.values():
-                state.stale = True
-            for spec in list(self._specs.values()):
-                await self._subscribe(conn, spec)
         try:
+            async with self._lock:
+                self._conn = conn
+                self._subs.clear()
+                for state in self._states.values():
+                    state.stale = True
+                for spec in list(self._specs.values()):
+                    await self._subscribe(conn, spec)
             await conn.wait_closed()
         finally:
             self._conn = None
@@ -224,10 +236,14 @@ class TemplateSession:
                 report_errors=True,
             )
         except CommandError as exc:
+            code = exc.code if _CODE.fullmatch(exc.code) else "unknown"
             state.text = None
-            state.error = ERR_COMMAND_PREFIX + exc.code
+            state.error = ERR_COMMAND_PREFIX + code
             state.stale = False
-            log.warning("render_template refused: %s", exc.code)
+            log.warning("render_template refused: %r", exc.code[:64])
+        except HAConnectionError as exc:
+            # The connection went away mid-subscribe; the next on_connected resubscribes.
+            log.info("render_template subscribe interrupted: %s", type(exc).__name__)
 
     @staticmethod
     def _handle(state: _State, event: Any) -> None:

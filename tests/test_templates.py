@@ -17,7 +17,7 @@ import pytest
 
 from fakeha import TIMEOUT, TOKEN, FakeHA
 from hapanel.engine.ha.auth import AuthLatch
-from hapanel.engine.ha.conn import HAConnection
+from hapanel.engine.ha.conn import ConnectionClosed, HAConnection
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState
 from hapanel.engine.ha.templates import (
@@ -315,11 +315,81 @@ async def test_reconnect_resubscribes_with_new_ids_and_stays_stale(
     await wait_subscribed(fake, session, 2, live=1)
     ids = [c["id"] for c in renders(fake)]
     assert len(ids) == 2
+    assert fake.connections == 2  # HA numbers ids per connection, so the new one is its own
     assert session.result(spec).stale  # type: ignore[union-attr]
     await fake.push(ids[1], {"result": "new"})
     await until(lambda: not session.result(spec).stale)  # type: ignore[union-attr]
     assert session.result(spec).text == "new"  # type: ignore[union-attr]
     await second.stop()
+
+
+async def test_nested_card_fields_are_sent_as_plain_json(
+    fake: FakeHA, connect: Callable[[], Any]
+) -> None:
+    model = build(
+        [
+            md(
+                "{{ config.title }}",
+                title="T",
+                grid_options={"columns": 6, "rows": "auto"},
+                visibility=[{"condition": "state", "entity": "light.a", "state": "on"}],
+                tap_action={"action": "none"},
+            )
+        ]
+    )
+    (spec,) = collect_templates(model, "Panel User")
+    json.dumps(spec.variables)  # plain dicts and lists, no frozen maps or tuples
+    assert "mappingproxy" not in spec.key
+    session = TemplateSession()
+    await session.set_specs([spec])
+    running = await start(session, connect)
+    await wait_subscribed(fake, session, 1)
+    (msg,) = renders(fake)
+    assert msg["variables"]["config"]["grid_options"] == {"columns": 6, "rows": "auto"}
+    assert isinstance(msg["variables"]["config"]["visibility"], list)
+    await running.stop()
+
+
+class _DyingConn:
+    """A connection whose subscribe fails the way a closing socket does."""
+
+    async def subscribe(self, *args: Any, **kwargs: Any) -> int:
+        raise ConnectionClosed("test")
+
+    async def wait_closed(self) -> None:
+        return None
+
+    async def unsubscribe(self, sub_id: int) -> None:
+        raise AssertionError("nothing was subscribed")
+
+
+async def test_a_connection_lost_while_subscribing_clears_the_session() -> None:
+    a, b = make_spec("{{ a }}", {}), make_spec("{{ b }}", {})
+    session = TemplateSession()
+    await session.set_specs([a])
+    await session.on_connected(_DyingConn())  # type: ignore[arg-type]
+    assert session.subscription_count == 0
+    await session.set_specs([a, b])  # no dead connection is kept, so this cannot raise
+    assert session.result(b) is not None
+    assert session.result(a).stale  # type: ignore[union-attr]
+
+
+async def test_a_hostile_command_error_code_is_not_logged_or_stored_raw(
+    fake: FakeHA, connect: Callable[[], Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    fake.reject = lambda d: (
+        ("bad\nFORGED log line", "m") if d["type"] == "render_template" else None
+    )
+    spec = make_spec("{{ x }}", {})
+    session = TemplateSession()
+    await session.set_specs([spec])
+    running = await start(session, connect)
+    await wait_subscribed(fake, session, 1, live=0)
+    await until(lambda: session.result(spec).error is not None)  # type: ignore[union-attr]
+    assert session.result(spec).error == ERR_COMMAND_PREFIX + "unknown"  # type: ignore[union-attr]
+    assert "\nFORGED" not in caplog.text
+    await running.stop()
 
 
 async def test_set_specs_adds_and_removes_subscriptions(
