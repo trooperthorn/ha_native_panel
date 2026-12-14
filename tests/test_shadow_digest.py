@@ -9,13 +9,17 @@ import hashlib
 import logging
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
 from fakeha import TIMEOUT, TOKEN, FakeHA
 from hapanel.cli import main
 from hapanel.engine.ha.digest import digest_of_text, format_last_changed
-from hapanel.shadow import EXIT_OK, ShadowError, run_shadow
+from hapanel.engine.ha.startup import StartupSequence
+from hapanel.engine.ha.store import Change, ChangeKind, EntityStore
+from hapanel.shadow import EXIT_OK, ShadowError, _log_started, _Sink, run_shadow
 
 DASHBOARD = {
     "views": [{
@@ -110,7 +114,7 @@ async def run_with(
             assert await task == EXIT_OK
 
 
-async def test_digest_lines_at_startup_and_after_a_change(
+async def test_digest_lines_after_first_snapshot_and_after_a_change(
     fake: FakeHA, tmp_path: Path, env: dict[str, str], caplog: pytest.LogCaptureFixture
 ) -> None:
     await run_with(fake, tmp_path, env, ["light.kitchen"], caplog)
@@ -213,3 +217,56 @@ def test_digest_command_refuses_bad_input(
     out = capsys.readouterr()
     assert out.out == ""
     assert "yesterday" not in out.err
+
+
+def seeded_store(**last_changed: float) -> EntityStore:
+    store = EntityStore()
+    store.apply({"a": {
+        f"light.{name}": {"s": STATE_ON, "a": {}, "c": "ctx", "lc": lc}
+        for name, lc in last_changed.items()
+    }})
+    return store
+
+
+def test_out_of_range_last_changed_logs_unavailable(caplog: pytest.LogCaptureFixture) -> None:
+    store = seeded_store(kitchen=1e300, hall=LC_ON)
+    ids = ["light.kitchen", "light.hall"]
+    _Sink(store, ids).log_digests(store)
+    lines = digest_lines(caplog)
+    assert f"digest light.hall {expected('light.hall', STATE_ON, LC_ON)}" in lines
+    assert "digest light.kitchen unavailable" in lines
+    assert len(lines) == 2
+    assert "1e+300" not in caplog.text
+
+
+async def test_run_shadow_survives_out_of_range_last_changed(
+    fake: FakeHA, tmp_path: Path, env: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text("", encoding="ascii")
+    stop = asyncio.Event()
+    task = asyncio.ensure_future(run_shadow(
+        config, tmp_path / "state", False, {**env, "HAPANEL_HA_URL": fake.url}, stop,
+        digest_ids=["light.kitchen"],
+    ))
+    try:
+        await fake.wait_command(lambda: bool(fake.of_type("subscribe_entities")))
+        await fake.push(fake.of_type("subscribe_entities")[0]["id"], snapshot(STATE_ON, 1e300))
+        await until(lambda: "digest light.kitchen unavailable" in caplog.text)
+    finally:
+        stop.set()
+        async with asyncio.timeout(TIMEOUT):
+            assert await task == EXIT_OK
+    assert "1e+300" not in caplog.text
+
+
+def test_log_started_logs_digest_for_seeded_store(caplog: pytest.LogCaptureFixture) -> None:
+    store = seeded_store(kitchen=LC_ON)
+    sink = _Sink(store, ["light.kitchen"])
+    sequence = cast(StartupSequence, SimpleNamespace(registries=None))
+    _log_started(store, sequence, sink)
+    assert digest_lines(caplog) == [
+        f"digest light.kitchen {expected('light.kitchen', STATE_ON, LC_ON)}"
+    ]
+    sink.on_changes([Change("light.kitchen", ChangeKind.CHANGED, frozenset())])
+    assert len(digest_lines(caplog)) == 1

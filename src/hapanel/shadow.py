@@ -145,7 +145,12 @@ class _Sink:
             if entity is None:
                 self._digests.pop(entity_id, None)
                 continue
-            prefix = digest_of_state(entity)
+            try:
+                prefix = digest_of_state(entity)
+            except (OverflowError, ValueError, OSError):
+                log.warning("digest %s unavailable", entity_id)
+                self._digests.pop(entity_id, None)
+                continue
             if self._digests.get(entity_id) != prefix:
                 self._digests[entity_id] = prefix
                 log.info("digest %s %s", entity_id, prefix)
