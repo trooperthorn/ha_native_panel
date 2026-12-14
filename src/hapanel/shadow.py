@@ -32,7 +32,7 @@ import os
 import signal
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -41,6 +41,7 @@ import aiohttp
 
 from hapanel.engine.config import ConfigError, TokenError, load_config, read_token, resolve_ha_url
 from hapanel.engine.ha.auth import AuthLatch
+from hapanel.engine.ha.digest import check_digest_ids, digest_of_state
 from hapanel.engine.ha.session import EntitySession
 from hapanel.engine.ha.startup import StartupSequence
 from hapanel.engine.ha.store import Change, EntityStore
@@ -109,8 +110,10 @@ def _fmt(counts: Mapping[str, Any]) -> str:
 class _Sink:
     """Model sink and change sink: logs numbers only."""
 
-    def __init__(self, store: EntityStore) -> None:
+    def __init__(self, store: EntityStore, digest_ids: Sequence[str] = ()) -> None:
         self._store = store
+        self._digest_ids = frozenset(digest_ids)
+        self._digests: dict[str, str] = {}
 
     def on_model(self, model: Dashboard, model_hash: str) -> None:
         report = build_report(model)
@@ -131,6 +134,21 @@ class _Sink:
 
     def on_changes(self, changes: list[Change]) -> None:
         log.info("entities %d (changed %d)", len(self._store), len(changes))
+        self.log_digests(c.entity_id for c in changes)
+
+    def log_digests(self, entity_ids: Iterable[str]) -> None:
+        """Log `digest <id> <prefix>` for listed entities whose prefix changed (--digest)."""
+        for entity_id in entity_ids:
+            if entity_id not in self._digest_ids:
+                continue
+            entity = self._store.get(entity_id)
+            if entity is None:
+                self._digests.pop(entity_id, None)
+                continue
+            prefix = digest_of_state(entity)
+            if self._digests.get(entity_id) != prefix:
+                self._digests[entity_id] = prefix
+                log.info("digest %s %s", entity_id, prefix)
 
 
 def _check_switches(switches: Switches) -> None:
@@ -196,13 +214,19 @@ async def run_shadow(
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     tick_sleep: Callable[[float], Awaitable[None]] | None = None,
     report_sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
+    digest_ids: Sequence[str] = (),
 ) -> int:
     """Run the shadow and return the exit code. `stop` is set by a signal when not injected.
 
     `notifier` defaults to `SdNotifier.from_env(env)`. `clock` and `sleep` drive the watchdog
     task; `tick_sleep` (default `sleep`) drives the loop ticker, so a test can stall it alone.
-    `report_sleep` paces the health report.
+    `report_sleep` paces the health report. `digest_ids` (--digest, bench only) lists entities
+    whose SHA-256 prefix is logged after startup and on each change.
     """
+    try:
+        digests = check_digest_ids(digest_ids)
+    except ValueError as error:
+        raise ShadowError(f"--digest: {error}") from None
     try:
         config = load_config(config_path)
         switches = Switches.from_env(env)
@@ -224,7 +248,7 @@ async def run_shadow(
     stop_event = asyncio.Event() if stop is None else stop
     restore = _install_signals(loop, stop_event) if own_stop else (lambda: None)
     store = EntityStore()
-    sink = _Sink(store)
+    sink = _Sink(store, digests)
     entities = EntitySession(store, sink)
     templates = TemplateSession()
     banned = asyncio.Event()
@@ -268,7 +292,7 @@ async def run_shadow(
         first = {runner, started, stopper} | ({ban_wait} if once else set())
         await asyncio.wait(first, return_when=asyncio.FIRST_COMPLETED)
         if started.done() and not runner.done():
-            _log_started(store, sequence)
+            _log_started(store, sequence, sink)
             if not once:
                 await asyncio.wait({runner, stopper}, return_when=asyncio.FIRST_COMPLETED)
         await supervisor.stop()
@@ -285,7 +309,7 @@ async def run_shadow(
     return _exit_code(supervisor.state, once)
 
 
-def _log_started(store: EntityStore, sequence: StartupSequence) -> None:
+def _log_started(store: EntityStore, sequence: StartupSequence, sink: _Sink) -> None:
     registries = sequence.registries
     if registries is not None:
         log.info(
@@ -294,8 +318,13 @@ def _log_started(store: EntityStore, sequence: StartupSequence) -> None:
             len(registries.floors), len(registries.labels),
         )
     log.info("startup complete; entities %d", len(store))
+    sink.log_digests(store)
 
 
-def cmd_shadow(config_path: Path, state_dir: Path, once: bool) -> int:
+def cmd_shadow(
+    config_path: Path, state_dir: Path, once: bool, digest_ids: Sequence[str] = ()
+) -> int:
     """Run the shadow to its exit code. Raises ShadowError when it cannot start."""
-    return asyncio.run(run_shadow(config_path, state_dir, once, os.environ))
+    return asyncio.run(
+        run_shadow(config_path, state_dir, once, os.environ, digest_ids=digest_ids)
+    )
