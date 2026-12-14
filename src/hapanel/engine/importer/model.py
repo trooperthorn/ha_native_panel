@@ -4,7 +4,11 @@
 dashboard config into a `Dashboard`. Nothing in the model is mutable and nothing in it holds a
 value of an unknown key: `CardNode.fields` holds the schema-validated known fields only, and the
 `side_table` holds key paths (never values) of keys the model did not read, so a new frontend
-option cannot change behaviour silently and no value reaches a report.
+option cannot change behaviour silently and no value reaches a report. Action maps and visibility
+conditions have schemas of known keys. The one exception is `data`, `service_data` and `target`,
+which are free-form (their keys are the service's own). A `perform_action` whose data holds a
+`code` is refused, and its data is dropped. A card left unexpanded keeps a fixed
+"decluttering expansion failed: <code>" reason, never the error text that names templates.
 
 Defaults (frontend 20261125.5, read through the cards review): a view's `max_columns` is 4
 (views/const.ts DEFAULT_MAX_COLUMNS) and a section's `column_span` and `row_span` are 1
@@ -88,6 +92,7 @@ from hapanel.engine.importer.decluttering import (
     _truthy,
     expand_card,
     find_template,
+    reason_code,
     thing_type,
 )
 from hapanel.engine.importer.entities import (
@@ -113,6 +118,7 @@ DEFAULT_FOR_EACH_COLUMNS = 2
 FOR_EACH_GRID_COLUMNS = 12
 REASON_NAVIGATE_UNKNOWN = "navigate target is not a view of this dashboard"
 REASON_DENIED = "denied by action policy"
+REASON_HARDCODED_CODE = "hardcoded code"
 REASON_BAD_ENTITY = "action names an invalid entity id"
 REASON_TOO_DEEP = "card is nested too deeply"
 REASON_BAD_BADGE = "unsupported badge type"
@@ -309,6 +315,20 @@ def _valid_id(raw: str) -> str | None:
     return entity_id
 
 
+def _without_codes(value: Any) -> Any:
+    """`value` with the `code` key removed from every `data` map (a hardcoded alarm PIN)."""
+    if isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        for key, item in value.items():
+            if key == "data" and isinstance(item, dict):
+                item = {k: v for k, v in item.items() if k != "code"}
+            out[key] = _without_codes(item)
+        return out
+    if isinstance(value, list):
+        return [_without_codes(item) for item in value]
+    return value
+
+
 def _refuse(spec: ActionSpec, reason: str) -> ActionSpec:
     return dataclasses.replace(spec, kind="refused", reason=reason, gate_classes=())
 
@@ -379,6 +399,9 @@ class _Builder:
             if entity_id is None:
                 return _refuse(spec, REASON_BAD_ENTITY)
             targets.append(entity_id)
+        if spec.kind == "perform_action" and spec.data is not None and "code" in spec.data:
+            # A hardcoded code (an alarm PIN) must not reach the model or any saved file.
+            return dataclasses.replace(_refuse(spec, REASON_HARDCODED_CODE), data=None)
         classes: list[tuple[str, Any]] = []
         for service in spec.services:
             domain, _, name = service.partition(".")
@@ -563,7 +586,9 @@ class _Builder:
     ) -> CardNode:
         result = expand_card(self.dashboard, item.config, path, chain)
         for error in result.errors:
-            self.expansion_reasons.setdefault(error.path, error.reason)
+            self.expansion_reasons.setdefault(
+                error.path, f"decluttering expansion failed: {reason_code(error.reason)}"
+            )
         return self.card(result.config, path, provenance, depth + 1, chain)
 
     # --- nodes -----------------------------------------------------------------------------
@@ -655,6 +680,8 @@ class _Builder:
             )
 
         actions, action_ids = self._actions(type_name, fields) if type_name else ((), ())
+        if any(e.spec.reason == REASON_HARDCODED_CODE for e in actions):
+            fields = _without_codes(fields)
         visibility = fields.get("visibility", ())
         return CardNode(
             path=path,

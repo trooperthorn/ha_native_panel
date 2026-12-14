@@ -10,10 +10,11 @@ the model is.
 
 `model_hash` is the SHA-256 of a canonical JSON encoding of the model (sorted keys, fixed
 separators, key paths for the side table). `save_model` writes `{"version": 1, ...}` holding only
-what the model holds: schema-validated fields, type names and key paths (fidelity P1). The write
-is atomic (a temp file in the same directory, fsync, `os.replace`). `load_model` never raises: a
-missing file is MISSING (first boot), a malformed file, an unknown version or a hash that does not
-match is UNREADABLE and the caller resolves to LOCKED (PLAN.md D33). `import_and_store` keeps the
+what the model holds: schema-validated fields (data and target free-form), type names, key paths
+and template names (provenance) (fidelity P1). The write is atomic (a temp file in the same
+directory, fsync, `os.replace`). `load_model` never raises: a missing file is MISSING (first
+boot), a malformed file, an unknown version or a hash that does not match is UNREADABLE and the
+caller resolves to LOCKED (PLAN.md D33). `import_and_store` keeps the
 last good model: a failed import returns its errors and leaves the file untouched.
 """
 
@@ -37,7 +38,7 @@ from typing import Any
 from hapanel.engine.actions.policy import GateClass
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, _freeze
-from hapanel.engine.importer.decluttering import expand_dashboard
+from hapanel.engine.importer.decluttering import expand_dashboard, reason_code
 from hapanel.engine.importer.model import Dashboard, PolicyInputs, build_model
 
 _LOG = logging.getLogger(__name__)
@@ -45,26 +46,10 @@ _LOG = logging.getLogger(__name__)
 MODEL_VERSION = 1
 DEFAULT_MODEL_PATH = Path("/var/lib/hapanel/model.json")
 
-# Expansion reasons are fixed texts, some with a template name inside; the code is the first
-# matching fragment's code, so no name or value from the config reaches an error.
-_CODES: tuple[tuple[str, str], ...] = (
-    ("nested too deeply", "too_deep"),
-    ("repeat is not supported", "repeat_unsupported"),
-    ("no template name", "template_name_missing"),
-    ("was not found", "template_not_found"),
-    ("references itself", "template_cycle"),
-    ("variables must be", "variables_invalid"),
-    ("each variable must be", "variables_invalid"),
-    ("no card, row or element content", "template_empty"),
-    ("not valid JSON", "expansion_invalid"),
-    ("is not JSON", "expansion_invalid"),
-    ("for_each", "for_each_invalid"),
-)
 CODE_NOT_A_MAP = "config_not_a_map"
 CODE_NO_VIEWS = "no_views"
 CODE_EXPANSION_RAISED = "expansion_raised"
 CODE_BUILD_RAISED = "build_raised"
-CODE_OTHER = "expansion_failed"
 
 
 @dataclass(frozen=True)
@@ -263,13 +248,6 @@ def load_model(path: Path = DEFAULT_MODEL_PATH) -> LoadResult:
 # --- the pipeline -------------------------------------------------------------------------
 
 
-def _code(reason: str) -> str:
-    for fragment, code in _CODES:
-        if fragment in reason:
-            return code
-    return CODE_OTHER
-
-
 def import_dashboard(
     raw_config: Any,
     registries: Registries,
@@ -287,7 +265,7 @@ def import_dashboard(
     except Exception as error:
         _LOG.warning("dashboard expansion raised %s", type(error).__name__)
         return ImportResult(None, (ImportIssue(CODE_EXPANSION_RAISED),))
-    issues = tuple(ImportIssue(_code(e.reason), e.path) for e in expansion.errors)
+    issues = tuple(ImportIssue(reason_code(e.reason), e.path) for e in expansion.errors)
     try:
         model = build_model(expansion.config, registries, states, policy_inputs)
     except Exception as error:

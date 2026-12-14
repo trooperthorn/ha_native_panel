@@ -55,6 +55,32 @@ _WS = r"[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufef
 _TOKEN = re.compile(rf"\[\[{_WS}*([a-zA-Z0-9_.]+){_WS}*(?:\|([^\[\]]*))?{_WS}*\]\]")
 
 
+# Expansion reasons are fixed texts, some with a template name inside; the code is the first
+# matching fragment's code, so no name or value from the config reaches an error.
+_CODES: tuple[tuple[str, str], ...] = (
+    ("nested too deeply", "too_deep"),
+    ("repeat is not supported", "repeat_unsupported"),
+    ("no template name", "template_name_missing"),
+    ("was not found", "template_not_found"),
+    ("references itself", "template_cycle"),
+    ("variables must be", "variables_invalid"),
+    ("each variable must be", "variables_invalid"),
+    ("no card, row or element content", "template_empty"),
+    ("not valid JSON", "expansion_invalid"),
+    ("is not JSON", "expansion_invalid"),
+    ("for_each", "for_each_invalid"),
+)
+CODE_OTHER = "expansion_failed"
+
+
+def reason_code(reason: str) -> str:
+    """The fixed code of an expansion reason; no name or value from the config reaches it."""
+    for fragment, code in _CODES:
+        if fragment in reason:
+            return code
+    return CODE_OTHER
+
+
 class ExpansionError(Exception):
     """A decluttering card could not be expanded; kept as a coverage record."""
 

@@ -256,3 +256,71 @@ def test_round_trip_rare_constructs(tmp_path: Path) -> None:
     assert loaded.status is LoadStatus.OK
     assert loaded.model == result.model
     assert model_hash(loaded.model) == result.model_hash  # type: ignore[arg-type]
+
+
+def _saved_text(config: dict[str, Any], tmp_path: Path) -> tuple[Any, str]:
+    result = run(config)
+    assert result.model is not None
+    path = tmp_path / "model.json"
+    save_model(result.model, path)
+    return result, path.read_text(encoding="ascii")
+
+
+def test_unknown_action_and_visibility_keys_not_saved(tmp_path: Path) -> None:
+    config = with_cards({
+        "type": "tile", "entity": "light.a",
+        "tap_action": {"action": "toggle", "x_new": SENTINEL},
+        "visibility": [{"condition": "state", "entity": "light.a", "state": "on",
+                        "x_new": SENTINEL}],
+    })
+    result, text = _saved_text(config, tmp_path)
+    assert SENTINEL not in text
+    paths = result.model.side_table
+    assert any(p.endswith(".tap_action.x_new") for p in paths)
+    assert any(p.endswith(".visibility[0].x_new") for p in paths)
+    assert all(SENTINEL not in p for p in paths)
+
+
+def test_expansion_reason_has_no_template_names(tmp_path: Path) -> None:
+    config = with_cards({
+        "type": "custom:decluttering-card", "template": "loop_a",
+        "for_each": {"domain": "light"},
+    })
+    config["decluttering_templates"] = {
+        "loop_a": {"card": {"type": "custom:decluttering-card", "template": "loop_b"}},
+        "loop_b": {"card": {"type": "custom:decluttering-card", "template": "loop_a"}},
+    }
+    _, text = _saved_text(config, tmp_path)
+    document = json.loads(text)
+    reasons: list[str] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if isinstance(node.get("reason"), str):
+                reasons.append(node["reason"])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(document)
+    assert any("template_cycle" in r for r in reasons)
+    assert all("->" not in r and "loop_" not in r for r in reasons)
+
+
+def test_hardcoded_code_refused(tmp_path: Path) -> None:
+    config = with_cards({
+        "type": "tile", "entity": "lock.front",
+        "tap_action": {"action": "perform-action", "perform_action": "lock.unlock",
+                       "target": {"entity_id": "lock.front"}, "data": {"code": SENTINEL}},
+    })
+    result, text = _saved_text(config, tmp_path)
+    assert SENTINEL not in text
+    specs = [
+        entry.spec
+        for node in result.model.live_nodes()
+        for entry in node.actions
+        if entry.spec.kind == "refused" and entry.spec.reason == "hardcoded code"
+    ]
+    assert len(specs) == 1

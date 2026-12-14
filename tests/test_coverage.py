@@ -289,7 +289,7 @@ def test_expansion_reasons_do_not_quote_names() -> None:
     model, _ = build(config)
     report = build_report(model)
     reasons = [r["reason"] for r in report["rows"]]
-    assert any("was not found" in r for r in reasons)
+    assert any("template_not_found" in r for r in reasons)
     assert SENTINEL_TEMPLATE not in json.dumps(report)
 
 
@@ -412,3 +412,27 @@ def test_recorded_fingerprint_file(tmp_path: Path) -> None:
     assert read_recorded_fingerprint(path) == "abc123"
     repo_file = Path(__file__).parent.parent / "tools" / "card_mod_fingerprint.txt"
     assert read_recorded_fingerprint(repo_file) == "UNSET"
+
+
+def test_cycle_reason_hides_template_names() -> None:
+    config = fixture()
+    config["decluttering_templates"]["tpl_a"] = {
+        "card": {"type": "custom:decluttering-card", "template": "tpl_b"}
+    }
+    config["decluttering_templates"]["tpl_b"] = {
+        "card": {"type": "custom:decluttering-card", "template": "tpl_a"}
+    }
+    config["views"][0]["sections"][0]["cards"].append({
+        "type": "custom:decluttering-card", "template": "tpl_a",
+    })
+    model, _ = build(config)
+    text = json.dumps(build_report(model))
+    assert "tpl_a" not in text and "tpl_b" not in text and "->" not in text
+    assert "template_cycle" in text or "references itself" not in text
+
+
+def test_clean_trims_template_reason_after_paren() -> None:
+    from hapanel.engine.importer.coverage import _clean
+
+    cleaned = _clean('template "x" references itself (x -> y -> x)')
+    assert cleaned == 'template "..." references itself'

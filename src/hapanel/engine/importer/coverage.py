@@ -107,6 +107,8 @@ class CoverageRow:
 
 
 def _clean(reason: str) -> str:
+    if reason.startswith("template "):
+        reason = reason.partition("(")[0].rstrip()  # backstop: no template chain in a report
     return _QUOTED.sub('"..."', reason)
 
 

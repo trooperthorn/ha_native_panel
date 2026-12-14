@@ -53,6 +53,7 @@ class FieldSpec:
     required: bool = False
     item: Mapping[str, FieldSpec] | None = None  # each list element is a map with this schema
     templated: bool = False  # the text is a Jinja template that Home Assistant renders
+    scalar_items: bool = False  # a non-map element of an `item` list is kept as it is
 
 
 STR = FieldSpec((str,))
@@ -70,7 +71,36 @@ CARDS = FieldSpec((list,), required=True)
 
 
 def _req(spec: FieldSpec) -> FieldSpec:
-    return FieldSpec(spec.types, spec.strings, spec.sub, True, spec.item, spec.templated)
+    return FieldSpec(
+        spec.types, spec.strings, spec.sub, True, spec.item, spec.templated, spec.scalar_items
+    )
+
+
+# An action map and a visibility condition have a schema of known keys, so the value of an unknown
+# key is a key path in the side table and never reaches model.json. `data`, `service_data` and
+# `target` stay free-form: the keys under them are the service's own.
+_ACTION_KEYS: Mapping[str, FieldSpec] = {
+    "action": STR, "entity": STR, "navigation_path": STR, "perform_action": STR, "service": STR,
+    "data": MAP, "service_data": MAP, "target": MAP, "confirmation": FieldSpec((bool, dict)),
+    "url_path": STR,
+}
+ACTION = FieldSpec((dict,), sub=_ACTION_KEYS)
+
+
+def _condition_schema(depth: int) -> Mapping[str, FieldSpec]:
+    """Condition keys; `conditions` nests `depth` more levels, below that it is an unknown key."""
+    keys: dict[str, FieldSpec] = {
+        "condition": STR, "entity": STR, "entity_id": STR, "state": ANY, "state_not": ANY,
+        "above": ANY, "below": ANY, "attribute": STR, "media_query": STR, "users": LIST,
+        "after": ANY, "before": ANY, "weekdays": LIST, "min": ANY, "max": ANY,
+    }
+    if depth:
+        nested = _condition_schema(depth - 1)
+        keys["conditions"] = FieldSpec((list, dict), sub=nested, item=nested)
+    return keys
+
+
+VISIBILITY = FieldSpec((list,), item=_condition_schema(3))
 
 
 GRID_OPTIONS = FieldSpec(
@@ -101,16 +131,23 @@ COMMON_SCHEMA: Mapping[str, FieldSpec] = {
     "type": _req(STR),
     "grid_options": GRID_OPTIONS,
     "layout_options": LAYOUT_OPTIONS,
-    "visibility": LIST,
+    "visibility": VISIBILITY,
     "disabled": BOOL,
 }
 DROPPED_KEYS = frozenset({"card_mod"})
 
 _ACTIONS: Mapping[str, FieldSpec] = {
-    "tap_action": MAP,
-    "hold_action": MAP,
-    "double_tap_action": MAP,
+    "tap_action": ACTION,
+    "hold_action": ACTION,
+    "double_tap_action": ACTION,
 }
+_HEADING_BADGE: Mapping[str, FieldSpec] = {
+    "type": STR, "entity": STR, "name": NAME, "icon": STR, "color": STR, "text": STR,
+    "show_state": BOOL, "show_icon": BOOL, "state_content": STR_OR_LIST,
+    "visibility": VISIBILITY, **_ACTIONS,
+}
+# A legacy heading `entities` row can be a bare entity id; the other elements are badge maps.
+_HEADING_BADGES = FieldSpec((list,), item=_HEADING_BADGE, scalar_items=True)
 _STACK: Mapping[str, FieldSpec] = {"cards": CARDS, "title": STR}
 
 
@@ -122,11 +159,12 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     "tile": _schema(
         entity=ENTITY, name=NAME, hide_state=BOOL, state_content=STR_OR_LIST, icon=STR, color=STR,
         show_entity_picture=BOOL, vertical=BOOL, features=LIST, features_position=STR,
-        time_format=STR, icon_tap_action=MAP, icon_hold_action=MAP, icon_double_tap_action=MAP,
-        **_ACTIONS,
+        time_format=STR, icon_tap_action=ACTION, icon_hold_action=ACTION,
+        icon_double_tap_action=ACTION, **_ACTIONS,
     ),
     "heading": _schema(
-        heading_style=STR, heading=STR, icon=STR, badges=LIST, entities=LIST, tap_action=MAP,
+        heading_style=STR, heading=STR, icon=STR, badges=_HEADING_BADGES,
+        entities=_HEADING_BADGES, tap_action=ACTION,
     ),
     "clock": _schema(
         title=STR, clock_style=STR, clock_size=STR, show_seconds=BOOL, seconds_motion=STR,
@@ -266,7 +304,7 @@ _SUB_BUTTON: Mapping[str, FieldSpec] = _schema(
     # show_name, show_icon, attribute), :287-289 (visibility), :238-240 (the three actions);
     # src/tools/state-content.js:49,88-90 (show_state, show_attribute, show_last_changed).
     entity=STR, name=STR, icon=STR, show_name=BOOL, show_icon=BOOL, show_state=BOOL,
-    show_attribute=BOOL, attribute=STR, show_last_changed=BOOL, visibility=LIST, **_ACTIONS,
+    show_attribute=BOOL, attribute=STR, show_last_changed=BOOL, visibility=VISIBILITY, **_ACTIONS,
 )
 _BUBBLE_BUTTON_ACTION = FieldSpec((dict,), sub=_ACTIONS)
 _SUB_BUTTONS = FieldSpec((list,), item=_SUB_BUTTON)
@@ -364,10 +402,14 @@ def _check_items(
     path: str,
     unknown: list[str],
     errors: list[str],
+    scalar: bool = False,
 ) -> list[Any]:
     out: list[Any] = []
     for index, element in enumerate(items):
         where = f"{path}[{index}]"
+        if scalar and not isinstance(element, dict):
+            out.append(element)
+            continue
         if not isinstance(element, dict):
             errors.append(f"{where}: expected map")
             continue
@@ -398,7 +440,9 @@ def _check_map(
             errors.append(f"{path}: expected {_type_names(spec)}")
             continue
         if spec.item is not None and isinstance(item, list):
-            fields[name] = _check_items(item, spec.item, path, unknown, errors)
+            fields[name] = _check_items(
+                item, spec.item, path, unknown, errors, spec.scalar_items
+            )
         elif spec.sub is not None and isinstance(item, dict):
             sub_fields: dict[str, Any] = {}
             _check_map(item, spec.sub, f"{path}.", sub_fields, unknown, errors, True)
