@@ -38,6 +38,10 @@ common/const.ts:102-111); a heading card's tap is none (hui-heading-card.ts:69-7
 entity badge's tap, hold and double tap are none (hui-entity-heading-badge.ts:30-35); any other
 card's tap is more-info (handle-action.ts:50-54). Hold and double tap are never implied.
 
+`control_actions(card_type, fields, entity)` is the second entry point: one `ActionSpec` per
+service that a card's own controls call, with no action key behind it (PLAN.md 7.1 last row;
+dashboard-inventory.md 3.2). See that function for the table and its sources.
+
 Reasons name keys and kinds, never values. This module never raises on card content.
 """
 
@@ -87,6 +91,10 @@ class ActionSpec:
     # (service, class) pairs; the class type is defined in action-policy, filled by model-core.
     gate_classes: tuple[tuple[str, Any], ...] = ()
     navigation_path: str | None = None
+    # Control-driven calls only: the data field the touch control supplies and its kind, so the
+    # gate can type and clamp it (PLAN.md 7.2). Both are None for a call with no variable.
+    variable: str | None = None
+    variable_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -289,4 +297,325 @@ def extract_actions(card_type: str, fields: Mapping[str, Any]) -> tuple[ActionEn
         for key in ("entities", "badges"):
             if key in fields:
                 _badges(out, fields[key], key)
+    return tuple(out)
+
+
+# --- control-driven service calls -----------------------------------------------------------
+#
+# Each row is read from the pinned frontend (ha-frontend-src, src/panels/lovelace/) or the local
+# ha_card_bubble source; the file is named beside it. A control whose service cannot be read from
+# such a source is refused, never guessed.
+
+VARIABLE_KINDS = frozenset({
+    "brightness", "percentage", "position", "temperature", "humidity", "volume_level", "value",
+    "code", "option",
+})
+_UNVERIFIED = "unverified control"
+_NO_ENTITY = "control without entity"
+_WRONG_DOMAIN = "control on the wrong domain"
+# (service name, variable, kind).
+_Control = tuple[str, str | None, str | None]
+# feature type -> (host domains, controls). A service written "*.name" uses the host's domain
+# (hui-numeric-input-card-feature.ts:100-102, hui-target-temperature-card-feature.ts:175-188,
+# hui-target-humidity-card-feature.ts:125-130).
+_FEATURES: dict[str, tuple[frozenset[str], tuple[_Control, ...]]] = {
+    # hui-light-brightness-card-feature.ts:124
+    "light-brightness": (
+        frozenset({"light"}), (("light.turn_on", "brightness_pct", "brightness"),)
+    ),
+    # hui-fan-speed-card-feature.ts:195,205
+    "fan-speed": (frozenset({"fan"}), (("fan.set_percentage", "percentage", "percentage"),)),
+    # hui-cover-open-close-card-feature.ts:92-106
+    "cover-open-close": (
+        frozenset({"cover"}),
+        (("cover.open_cover", None, None), ("cover.close_cover", None, None),
+         ("cover.stop_cover", None, None)),
+    ),
+    # hui-cover-position-card-feature.ts:158
+    "cover-position": (
+        frozenset({"cover"}), (("cover.set_cover_position", "position", "position"),)
+    ),
+    # hui-lock-commands-card-feature.ts:116,124 and data/lock.ts:80-110: lock and unlock, with
+    # a code only when the lock asks for one.
+    "lock-commands": (
+        frozenset({"lock"}), (("lock.lock", "code", "code"), ("lock.unlock", "code", "code"))
+    ),
+    # hui-lock-open-door-card-feature.ts:111 with data/lock.ts:23 (ProtectedLockService)
+    "lock-open-door": (frozenset({"lock"}), (("lock.open", "code", "code"),)),
+    # hui-numeric-input-card-feature.ts:30-31,100-105
+    "numeric-input": (
+        frozenset({"input_number", "number"}), (("*.set_value", "value", "value"),)
+    ),
+    # hui-target-temperature-card-feature.ts:175-188
+    "target-temperature": (
+        frozenset({"climate", "water_heater"}),
+        (("*.set_temperature", "temperature", "temperature"),),
+    ),
+    # hui-target-humidity-card-feature.ts:125-130
+    "target-humidity": (
+        frozenset({"humidifier", "climate"}), (("*.set_humidity", "humidity", "humidity"),)
+    ),
+    # hui-climate-hvac-modes-card-feature.ts:53-65, hui-climate-fan-modes-card-feature.ts:43-55,
+    # hui-humidifier-modes-card-feature.ts:43-55 (base: hui-mode-select-card-feature-base.ts:248)
+    "climate-hvac-modes": (
+        frozenset({"climate"}), (("climate.set_hvac_mode", "hvac_mode", "option"),)
+    ),
+    "climate-fan-modes": (
+        frozenset({"climate"}), (("climate.set_fan_mode", "fan_mode", "option"),)
+    ),
+    "humidifier-modes": (
+        frozenset({"humidifier"}), (("humidifier.set_mode", "mode", "option"),)
+    ),
+    # hui-humidifier-toggle-card-feature.ts:117-123
+    "humidifier-toggle": (
+        frozenset({"humidifier"}),
+        (("humidifier.turn_on", None, None), ("humidifier.turn_off", None, None)),
+    ),
+}
+# Features that only display (no callService in the pinned source).
+_DISPLAY_FEATURES = frozenset({
+    "bar-gauge", "trend-graph", "temperature-forecast", "precipitation-forecast",
+})
+# data/alarm_control_panel.ts:47-52,72-100 and hui-alarm-panel-card.ts:36-46,
+# ALARM_MODE_STATE_MAP: the `states` entries an alarm-panel card may hold.
+_ALARM_ARM = {
+    "arm_home": "alarm_control_panel.alarm_arm_home",
+    "arm_away": "alarm_control_panel.alarm_arm_away",
+    "arm_night": "alarm_control_panel.alarm_arm_night",
+    "arm_vacation": "alarm_control_panel.alarm_arm_vacation",
+    "arm_custom_bypass": "alarm_control_panel.alarm_arm_custom_bypass",
+}
+_ALARM_DISARM = "alarm_control_panel.alarm_disarm"
+# alarmo-card `states` keys (arm mode names as the card README lists them, UNVERIFIED) to the
+# same entity services; the Alarmo entity itself serves these (alarmo-reference
+# alarm_control_panel.py:636-699 and core alarm_control_panel).
+_ALARMO_MODES = {
+    "armed_home": "arm_home", "armed_away": "arm_away", "armed_night": "arm_night",
+    "armed_vacation": "arm_vacation", "armed_custom_bypass": "arm_custom_bypass",
+}
+# Media player controls offered by the degraded mini-media-player and bubble media-player
+# (PLAN.md 5.4): the services are the media_player domain's own (ha-core-reference
+# media_player/services.yaml) as ha_card_bubble sends them (cards/media-player/create.js:171-189,
+# helpers.js:9, components/dropdown/helpers.js:251). Which of them mini-media-player's own code
+# sends is UNVERIFIED (no local source); the specs allow no service beyond these four.
+_MEDIA_CONTROLS: tuple[_Control, ...] = (
+    ("media_player.media_play", None, None),
+    ("media_player.media_pause", None, None),
+    ("media_player.volume_set", "volume_level", "volume_level"),
+    ("media_player.select_source", "source", "option"),
+)
+
+
+def _control(
+    entity_id: str, service: str, variable: str | None = None, kind: str | None = None,
+    confirmation: bool = False,
+) -> ActionSpec:
+    domain = entity_id.split(".", 1)[0]
+    if service.startswith("*."):
+        service = f"{domain}{service[1:]}"
+    return ActionSpec(
+        "perform_action", entity_id, (service,), frozenset({entity_id}), {},
+        confirmation=confirmation, variable=variable, variable_kind=kind,
+    )
+
+
+def _controls(
+    entity_id: str, controls: tuple[_Control, ...], confirmation: bool = False
+) -> list[ActionSpec]:
+    return [_control(entity_id, svc, var, kind, confirmation) for svc, var, kind in controls]
+
+
+def _feature_specs(features: Any, entity_id: str | None) -> list[ActionSpec]:
+    if not isinstance(features, list):
+        return []
+    out: list[ActionSpec] = []
+    for feature in features:
+        kind = feature.get("type") if isinstance(feature, dict) else None
+        if isinstance(kind, str) and kind in _DISPLAY_FEATURES:
+            continue
+        entry = _FEATURES.get(kind) if isinstance(kind, str) else None
+        if entry is None:
+            out.append(_refused(_UNVERIFIED))
+        elif entity_id is None:
+            out.append(_refused(_NO_ENTITY))
+        elif entity_id.split(".", 1)[0] not in entry[0]:
+            out.append(_refused(_WRONG_DOMAIN))
+        else:
+            out.extend(_controls(entity_id, entry[1]))
+    return out
+
+
+def _row_specs(row: Any) -> list[ActionSpec]:
+    """Controls of one `entities` row (entity-rows/types.ts:56-65; special-rows)."""
+    if isinstance(row, str):
+        row = {"entity": row}
+    if not isinstance(row, dict):
+        return []
+    kind = row.get("type")
+    if kind == "conditional":
+        return _row_specs(row.get("row"))
+    confirmation = _truthy(row.get("confirmation"))
+    if kind in ("call-service", "perform-action"):
+        # hui-call-service-row.ts:22-32: a button row whose tap is perform-action. The service
+        # is `action`, else `service`; `data`, else `service_data`. The frontend does not read a
+        # row-level `confirmation` here; honouring it only adds a prompt.
+        service = row.get("action") or row.get("service")
+        data = row.get("data") or row.get("service_data")
+        action: dict[str, Any] = {"action": "perform-action", "perform_action": service}
+        if data is not None:
+            action["data"] = data
+        return [_perform(action, confirmation)]
+    if kind == "button":
+        # hui-button-row.ts:27-45: tap toggles for the toggle domains, otherwise more-info;
+        # only the toggle default and explicit actions call a service.
+        out = []
+        entity_id = _entity(row.get("entity"))
+        for slot in _BADGE_SLOTS:
+            if row.get(slot) is not None:
+                out.append(_spec(row[slot], row))
+            elif (
+                slot == "tap_action" and entity_id is not None
+                and entity_id.split(".", 1)[0] in _ROW_TOGGLE_DOMAINS
+            ):
+                out.append(ActionSpec("toggle", entity_id, _toggle_services(entity_id)))
+        return [s for s in out if s.kind in ("toggle", "perform_action", "refused")]
+    entity_id = _entity(row.get("entity"))
+    if entity_id is None:
+        return []
+    domain = entity_id.split(".", 1)[0]
+    if domain in ("button", "input_button"):
+        # hui-button-entity-row.ts:73-82 and hui-input-button-entity-row.ts:73-82, with the
+        # row's own `confirmation`.
+        return [_control(entity_id, f"{domain}.press", confirmation=confirmation)]
+    return []
+
+
+# common/const.ts:102-111 (DOMAINS_TOGGLE)
+_ROW_TOGGLE_DOMAINS = frozenset({
+    "fan", "input_boolean", "light", "switch", "group", "automation", "humidifier", "valve",
+})
+
+
+def _alarm_specs(entity_id: str, modes: list[str]) -> list[ActionSpec]:
+    out = [_control(entity_id, svc, "code", "code") for svc in modes]
+    out.append(_control(entity_id, _ALARM_DISARM, "code", "code"))
+    return out
+
+
+def _alarm_panel(fields: Mapping[str, Any], entity_id: str) -> list[ActionSpec]:
+    states = fields.get("states")
+    if states is None:
+        states = ["arm_home", "arm_away"]  # hui-alarm-panel-card.ts:42-45 DEFAULT_STATES
+    if not isinstance(states, list):
+        return [_refused(_UNVERIFIED)]
+    out: list[ActionSpec] = []
+    services: list[str] = []
+    for state in states:
+        if isinstance(state, str) and state in _ALARM_ARM:
+            services.append(_ALARM_ARM[state])
+        else:
+            out.append(_refused(_UNVERIFIED))
+    return _alarm_specs(entity_id, services) + out
+
+
+def _alarmo(fields: Mapping[str, Any], entity_id: str) -> list[ActionSpec]:
+    states = fields.get("states")
+    hidden = {
+        key for key, value in (states.items() if isinstance(states, dict) else ())
+        if isinstance(value, dict) and _truthy(value.get("hide"))
+    }
+    services = [
+        _ALARM_ARM[mode] for key, mode in _ALARMO_MODES.items() if key not in hidden
+    ]
+    return _alarm_specs(entity_id, services)
+
+
+def _bubble_slider(fields: Mapping[str, Any], entity_id: str) -> list[ActionSpec]:
+    """Slider services by entity domain: ha_card_bubble src/components/slider/changes.js:385-560."""
+    domain = entity_id.split(".", 1)[0]
+    if domain == "light":
+        if fields.get("light_slider_type") in (None, "brightness"):
+            return [_control(entity_id, "light.turn_on", "brightness", "brightness")]
+        return [_refused("unsupported slider type")]  # hs_color and color_temp_kelvin sliders
+    if domain == "media_player":
+        return [_control(entity_id, "media_player.volume_set", "volume_level", "volume_level")]
+    if domain == "cover":
+        if fields.get("cover_slider_type") == "tilt_position":
+            return [_control(
+                entity_id, "cover.set_cover_tilt_position", "tilt_position", "position"
+            )]
+        return [_control(entity_id, "cover.set_cover_position", "position", "position")]
+    if domain in ("input_number", "number"):
+        return [_control(entity_id, f"{domain}.set_value", "value", "value")]
+    if domain == "fan":
+        return [_control(entity_id, "fan.set_percentage", "percentage", "percentage")]
+    if domain == "climate":
+        return [
+            _control(entity_id, "climate.turn_on"),
+            _control(entity_id, "climate.set_temperature", "temperature", "temperature"),
+        ]
+    return [_refused(_UNVERIFIED)]
+
+
+def _bubble(fields: Mapping[str, Any], entity_id: str | None) -> list[ActionSpec]:
+    card = fields.get("card_type")
+    button_type = fields.get("button_type")
+    if card == "slider" or (card == "button" and button_type == "slider"):
+        if entity_id is None:
+            return [_refused(_NO_ENTITY)]
+        return _bubble_slider(fields, entity_id)
+    if card == "media-player":
+        if entity_id is None:
+            return [_refused(_NO_ENTITY)]
+        return _controls(entity_id, _MEDIA_CONTROLS)
+    if card == "pop-up" and button_type == "switch" and entity_id is not None:
+        # The header reuses the button module; its switch default taps toggle
+        # (cards/button/create.js:21-28). An explicit tap_action replaces it and is read by
+        # extract_actions.
+        if fields.get("tap_action") is None:
+            return [ActionSpec("toggle", entity_id, _toggle_services(entity_id))]
+    return []
+
+
+def control_actions(
+    card_type: str, fields: Mapping[str, Any], entity: str | None
+) -> tuple[ActionSpec, ...]:
+    """One ActionSpec per service a card's controls call, aimed at the host entity.
+
+    `entity` is the card's host entity (None when it has none); `entities` rows carry their
+    own. Each spec has `variable` and `variable_kind` when the control supplies a value (kinds
+    in `VARIABLE_KINDS`). A control whose service is not read from local or pinned source is
+    refused as "unverified control". Not yet covered: entity rows other than button,
+    input_button, button-type and call-service rows (toggle, valve, lock, number, script rows).
+    """
+    entity_id = _entity(entity)
+    out: list[ActionSpec] = []
+    if card_type in ("tile", "thermostat", "humidifier"):
+        out.extend(_feature_specs(fields.get("features"), entity_id))
+        if card_type == "thermostat" and entity_id is not None:
+            # hui-thermostat-card.ts:155 -> ha-state-control-climate-temperature.ts:141-153
+            domain = entity_id.split(".", 1)[0]
+            if domain == "climate":
+                out.append(_control(
+                    entity_id, "climate.set_temperature", "temperature", "temperature"
+                ))
+            else:
+                out.append(_refused(_WRONG_DOMAIN))
+        elif card_type == "humidifier" and entity_id is not None:
+            # hui-humidifier-card.ts:146 -> ha-state-control-humidifier-humidity.ts:89-93
+            out.append(_control(
+                entity_id, "humidifier.set_humidity", "humidity", "humidity"
+            ))
+    elif card_type == "entities":
+        rows = fields.get("entities")
+        for row in rows if isinstance(rows, list) else []:
+            out.extend(_row_specs(row))
+    elif card_type == "alarm-panel":
+        out.extend(_alarm_panel(fields, entity_id) if entity_id else [_refused(_NO_ENTITY)])
+    elif card_type == "custom:alarmo-card":
+        out.extend(_alarmo(fields, entity_id) if entity_id else [_refused(_NO_ENTITY)])
+    elif card_type == "custom:mini-media-player":
+        out.extend(_controls(entity_id, _MEDIA_CONTROLS) if entity_id else [_refused(_NO_ENTITY)])
+    elif card_type == "custom:bubble-card":
+        out.extend(_bubble(fields, entity_id))
     return tuple(out)
