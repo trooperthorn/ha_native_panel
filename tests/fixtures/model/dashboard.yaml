@@ -1,0 +1,116 @@
+# Synthetic dashboard for tests/test_model.py. Nothing here comes from a real installation.
+views:
+  - path: home
+    type: sections
+    max_columns: 3
+    dense_section_placement: true
+    theme: night
+    badges:
+      - entity: sensor.badge_one
+      - type: entity
+        entity: sensor.badge_two
+        tap_action:
+          action: more-info
+      - type: custom:other-badge
+        entity: sensor.badge_three
+    header:
+      layout: responsive
+      badges_position: top
+      card:
+        type: markdown
+        content: Welcome
+    sections:
+      - column_span: 2
+        row_span: 3
+        visibility:
+          - condition: state
+            entity: input_boolean.guest
+            state: "on"
+        cards:
+          - type: tile
+            entity: light.kitchen
+            grid_options:
+              columns: 6
+              rows: 2
+              min_columns: 3
+          - type: tile
+            entity: switch.legacy
+            layout_options:
+              grid_columns: full
+              grid_rows: auto
+              grid_max_rows: 4
+          - type: horizontal-stack
+            cards:
+              - type: tile
+                entity: light.stack_a
+              - type: vertical-stack
+                cards:
+                  - type: tile
+                    entity: light.stack_b
+                  - type: tile
+                    entity: light.stack_c
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: input_boolean.show
+                state: "on"
+            card:
+              type: tile
+              entity: light.cond
+          - type: custom:auto-entities
+            card:
+              type: grid
+              columns: 2
+            card_param: cards
+            filter:
+              include:
+                - domain: light
+                  options:
+                    type: tile
+          - type: tile
+            entity: light.unknown_key
+            x_sentinel_key: SENTINEL-VALUE-1234
+          - type: tile
+            entity: sensor.denied_host
+            tap_action:
+              action: perform-action
+              perform_action: homeassistant.turn_off
+              target:
+                entity_id: automation.x
+          - type: tile
+            entity: lock.front
+            tap_action:
+              action: toggle
+          - type: tile
+            entity: sensor.host
+            tap_action:
+              action: perform-action
+              perform_action: light.turn_on
+              target:
+                entity_id: light.only_here
+          - type: tile
+            entity: sensor.host2
+            tap_action:
+              action: more-info
+              entity: sensor.only_here
+          - type: tile
+            entity: sensor.nav_unknown
+            tap_action:
+              action: navigate
+              navigation_path: /nowhere
+          - type: tile
+            entity: sensor.nav_popup
+            tap_action:
+              action: navigate
+              navigation_path: "#ev"
+          - type: tile
+            entity: sensor.nav_known
+            tap_action:
+              action: navigate
+              navigation_path: media
+  - path: media
+    type: sections
+    sections:
+      - cards:
+          - type: tile
+            entity: media_player.den

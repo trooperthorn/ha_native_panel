@@ -1,0 +1,253 @@
+"""The intermediate model built from a synthetic dashboard (PLAN.md 5.3)."""
+
+import dataclasses
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.store import EntityState
+from hapanel.engine.importer.cards import CardClass
+from hapanel.engine.importer.model import (
+    CardNode,
+    Dashboard,
+    PolicyInputs,
+    build_model,
+    iter_nodes,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "model" / "dashboard.yaml"
+SENTINEL = "SENTINEL-VALUE-1234"
+
+
+@dataclass(frozen=True)
+class _Actions:
+    confirm_entities: tuple[str, ...] = ()
+    pin_entities: tuple[str, ...] = ()
+
+
+def _states(*ids: str) -> dict[str, EntityState]:
+    return {i: EntityState(i, "off", {}) for i in ids}
+
+
+STATES = _states(
+    "light.a", "light.b", "light.kitchen", "lock.front", "automation.x", "sensor.host",
+)
+REGS = Registries.from_payloads(entities=[{"entity_id": "light.a", "platform": "hue"}])
+INPUTS = PolicyInputs(_Actions(), pin_enabled=True)
+
+
+def load() -> dict[str, Any]:
+    with FIXTURE.open(encoding="utf-8") as handle:
+        data = yaml.safe_load(handle)
+    assert isinstance(data, dict)
+    return data
+
+
+@pytest.fixture(scope="module")
+def model() -> Dashboard:
+    return build_model(load(), REGS, STATES, INPUTS)
+
+
+def by_path(model: Dashboard) -> dict[str, CardNode]:
+    return {n.path: n for n in model.live_nodes()}
+
+
+def cards(model: Dashboard) -> list[CardNode]:
+    return list(model.views[0].sections[0].cards)
+
+
+def find(model: Dashboard, **fields: str) -> CardNode:
+    for node in model.live_nodes():
+        if all(node.fields.get(k) == v for k, v in fields.items()):
+            return node
+    raise AssertionError(f"no node with {fields}")
+
+
+def test_view_header_badges_and_theme(model: Dashboard) -> None:
+    view = model.views[0]
+    assert view.path == "home" and view.type == "sections"
+    assert view.max_columns == 3 and view.dense_section_placement is True
+    assert view.theme == "night"
+    assert view.header is not None
+    assert view.header.badges_position == "top" and view.header.layout == "responsive"
+    assert view.header.card is not None and view.header.card.type == "markdown"
+    assert [b.path for b in view.badges] == [
+        "views[0].badges[0]", "views[0].badges[1]", "views[0].badges[2]",
+    ]
+    assert view.badges[0].entity_refs == ("sensor.badge_one",)
+    assert view.badges[1].card_class is CardClass.NATIVE
+    assert view.badges[2].card_class is CardClass.PLACEHOLDER
+
+
+def test_defaults_when_absent(model: Dashboard) -> None:
+    media = model.views[1]
+    assert media.max_columns == 4
+    section = media.sections[0]
+    assert section.column_span == 1 and section.row_span == 1 and section.type == "grid"
+    assert section.disabled is False
+
+
+def test_section_fields(model: Dashboard) -> None:
+    section = model.views[0].sections[0]
+    assert section.column_span == 2 and section.row_span == 3
+    assert section.entity_refs == ("input_boolean.guest",)
+    assert len(section.visibility) == 1
+
+
+def test_grid_options_and_legacy_layout_options(model: Dashboard) -> None:
+    grid = find(model, entity="light.kitchen").grid_options
+    assert (grid.columns, grid.rows, grid.min_columns) == (6, 2, 3)
+    legacy = find(model, entity="switch.legacy").grid_options
+    assert (legacy.columns, legacy.rows, legacy.max_rows) == ("full", "auto", 4)
+    assert find(model, entity="light.stack_a").grid_options.columns is None
+
+
+def test_grid_options_win_over_layout_options() -> None:
+    config = {"views": [{"sections": [{"cards": [{
+        "type": "tile", "entity": "light.a",
+        "grid_options": {"columns": 3},
+        "layout_options": {"grid_columns": 12, "grid_rows": 2},
+    }]}]}]}
+    node = build_model(config, REGS, STATES, INPUTS).views[0].sections[0].cards[0]
+    assert node.grid_options.columns == 3 and node.grid_options.rows == 2
+
+
+def test_nested_stack_paths_are_stable(model: Dashboard) -> None:
+    paths = [n.path for n in iter_nodes(cards(model)[2])]
+    base = "views[0].sections[0].cards[2]"
+    assert paths == [
+        base, f"{base}.cards[0]", f"{base}.cards[1]",
+        f"{base}.cards[1].cards[0]", f"{base}.cards[1].cards[1]",
+    ]
+    again = build_model(load(), REGS, STATES, INPUTS)
+    assert [n.path for n in again.live_nodes()] == [n.path for n in model.live_nodes()]
+    assert "cards" not in cards(model)[2].fields
+
+
+def test_conditional_child_and_refs(model: Dashboard) -> None:
+    node = cards(model)[3]
+    assert node.type == "conditional"
+    assert [c.path for c in node.children] == [f"{node.path}.card"]
+    assert node.entity_refs == ("input_boolean.show",)
+    assert node.children[0].entity_refs == ("light.cond",)
+
+
+def test_auto_entities_expands_to_tiles(model: Dashboard) -> None:
+    node = cards(model)[4]
+    assert node.type == "custom:auto-entities"
+    assert node.card_class is CardClass.NATIVE
+    assert [c.source for c in node.candidate_sets] == ["auto-entities"]
+    (grid,) = node.children
+    assert grid.type == "grid" and grid.path == f"{node.path}.card"
+    assert grid.provenance is not None and grid.provenance.auto_entities is True
+    assert grid.provenance.wrapper_path == node.path
+    tiles = list(grid.children)
+    assert [t.type for t in tiles] == ["tile", "tile", "tile"]
+    assert [t.entity_refs[0] for t in tiles] == ["light.a", "light.b", "light.kitchen"]
+    assert [t.path for t in tiles][0] == f"{node.path}.card.cards[0]"
+    assert all(t.card_class is CardClass.NATIVE for t in tiles)
+
+
+def test_live_nodes_covers_every_node(model: Dashboard) -> None:
+    paths = {n.path for n in model.live_nodes()}
+    assert "views[0].header.card" in paths
+    assert "views[0].badges[2]" in paths
+    assert "views[1].sections[0].cards[0]" in paths
+    assert f"{cards(model)[4].path}.card.cards[2]" in paths
+
+
+def test_denied_action_is_refused(model: Dashboard) -> None:
+    node = find(model, entity="sensor.denied_host")
+    spec = next(e.spec for e in node.actions if e.path == "tap_action")
+    assert spec.kind == "refused"
+    assert spec.reason == "denied by action policy"
+    assert spec.gate_classes == ()
+
+
+def test_toggle_on_lock_has_two_gate_classes(model: Dashboard) -> None:
+    node = find(model, entity="lock.front")
+    spec = next(e.spec for e in node.actions if e.path == "tap_action")
+    assert spec.kind == "toggle"
+    assert [s for s, _ in spec.gate_classes] == ["lock.unlock", "lock.lock"]
+    assert all(gate.pin_required for _, gate in spec.gate_classes)
+
+
+def test_gate_class_follows_policy_inputs() -> None:
+    config = {"views": [{"sections": [{"cards": [
+        {"type": "tile", "entity": "light.a"},
+    ]}]}]}
+    inputs = PolicyInputs(_Actions(confirm_entities=("light.a",)))
+    node = build_model(config, REGS, STATES, inputs).views[0].sections[0].cards[0]
+    toggle = next(e.spec for e in node.actions if e.path == "icon_tap_action")
+    assert [s for s, _ in toggle.gate_classes] == ["light.turn_on", "light.turn_off"]
+    assert all(gate.confirm for _, gate in toggle.gate_classes)
+
+
+def test_target_and_action_entity_are_entity_refs(model: Dashboard) -> None:
+    perform = find(model, entity="sensor.host")
+    assert "light.only_here" in perform.entity_refs
+    info = find(model, entity="sensor.host2")
+    assert "sensor.only_here" in info.entity_refs
+    for node in model.live_nodes():
+        if node.path not in (perform.path, info.path):
+            assert "light.only_here" not in node.entity_refs
+            assert "sensor.only_here" not in node.entity_refs
+
+
+def test_navigate_rules(model: Dashboard) -> None:
+    def action(entity: str) -> Any:
+        node = find(model, entity=entity)
+        return next(e.spec for e in node.actions if e.path == "tap_action")
+
+    unknown = action("sensor.nav_unknown")
+    assert unknown.kind == "refused" and unknown.reason
+    popup = action("sensor.nav_popup")
+    assert popup.kind == "refused" and popup.reason == "pop-up navigate unresolved"
+    known = action("sensor.nav_known")
+    assert known.kind == "navigate" and known.navigation_path == "media"
+
+
+def test_popups_empty(model: Dashboard) -> None:
+    assert model.popups == ()
+
+
+def test_model_is_immutable(model: Dashboard) -> None:
+    node = cards(model)[0]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        node.path = "x"  # type: ignore[misc]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        model.views = ()  # type: ignore[misc]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        model.views[0].sections[0].column_span = 9  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        node.fields["entity"] = "x"  # type: ignore[index]
+
+
+def test_unknown_key_value_appears_nowhere(model: Dashboard) -> None:
+    assert SENTINEL not in repr(model)
+    for node in model.live_nodes():
+        assert SENTINEL not in repr(node)
+        assert SENTINEL not in repr(dict(node.fields))
+    node = find(model, entity="light.unknown_key")
+    assert "x_sentinel_key" not in node.fields
+    assert f"{node.path}.x_sentinel_key" in model.side_table
+    assert all(SENTINEL not in path for path in model.side_table)
+
+
+def test_missing_entities_are_tolerated(model: Dashboard) -> None:
+    node = find(model, entity="light.stack_a")
+    assert node.entity_refs == ("light.stack_a",)
+    assert node.card_class is CardClass.NATIVE
+
+
+def test_bad_shapes_do_not_raise() -> None:
+    config = {"views": ["x", {"sections": [None, {"cards": [None, 5, {"type": 3}]}]}]}
+    model = build_model(config, REGS, STATES, INPUTS)
+    (view,) = model.views
+    (section,) = view.sections
+    assert [c.card_class for c in section.cards] == [CardClass.PLACEHOLDER] * 3
+    assert "views[0]" in model.side_table
