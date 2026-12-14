@@ -307,7 +307,7 @@ _BUBBLE_HIDE = FieldSpec(
 _BUBBLE_BUTTON: Mapping[str, FieldSpec] = _schema(
     card_type=STR, entity=STR, name=STR, icon=STR, button_type=STR, show_name=BOOL, show_icon=BOOL,
     button_action=_BUBBLE_BUTTON_ACTION, tap_to_slide=BOOL, use_accent_color=BOOL, icon_color=STR,
-    sub_button=_SUB_BUTTONS_ANY, **_ACTIONS, **_BUBBLE_STATE,
+    sub_button=_SUB_BUTTONS_ANY, columns=NUM, rows=NUM, **_ACTIONS, **_BUBBLE_STATE,
 )
 BUBBLE_SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     "button": _BUBBLE_BUTTON,
@@ -319,7 +319,7 @@ BUBBLE_SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     ),
     "media-player": _schema(
         card_type=STR, entity=STR, name=STR, icon=STR, show_icon=BOOL, card_layout=STR,
-        hide=_BUBBLE_HIDE, sub_button=_SUB_BUTTONS_ANY,
+        hide=_BUBBLE_HIDE, sub_button=_SUB_BUTTONS_ANY, columns=NUM, rows=NUM,
     ),
 }
 
