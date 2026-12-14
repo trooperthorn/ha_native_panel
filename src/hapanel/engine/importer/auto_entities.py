@@ -1,10 +1,12 @@
 """auto-entities filter evaluation, a port of the semantics of lovelace-auto-entities.
 
-Source of the semantics: github.com/thomasloven/lovelace-auto-entities, tag v1.16.1, files
-src/filter.ts, src/match.ts, src/main.ts (card merge order, `unique`) and src/sort.ts (`compare`),
-with LICENSE.txt (MIT). Only the semantics are ported; no code is copied, so the licence does not
-constrain this module. UNVERIFIED: the include/exclude combination order and the placement of
-`sort` before `unique` follow the card's README and dashboard-inventory.md 1.3.
+Semantics of github.com/thomasloven/lovelace-auto-entities, tag v1.16.1 (MIT). No upstream source
+file was read for this module: the upstream repository is not available locally. UNVERIFIED
+against upstream: src/main.ts (card merge order, `unique`), src/sort.ts (`compare`), LICENSE.txt,
+the include/exclude combination order and the placement of `sort` before `unique`. They follow the
+card's README, dashboard-inventory.md 1.3 and the slice specification, and the sort details below
+(collation versus code-unit order, NaN placement, reverse with numeric) are unconfirmed. Only the
+semantics are ported; no code is copied, so the licence does not constrain this module.
 
 `evaluate(fields, registries, states)` takes `CardValidation.fields` of a `custom:auto-entities`
 card. Supported filter rules: `domain`, `integration` (the registry `platform`; an entity with no
@@ -25,8 +27,9 @@ Items are `{"entity": id, **options}` (options deep-copied per item). The result
 `{"type": "entities", card_param: items, **card}` as in main.ts, so every key of the configured
 `card` wins, including an `entities` list it already holds; `card_param` is `entities` by default,
 or `cards` or `badges`. `sort` by `name` (friendly name, else the object id after the dot) or by
-`state` follows sort.ts `compare`: strings are compared (en-US collation, as `localeCompare`)
-unless `sort.numeric` is set, which compares `parseFloat` values with non-numbers last;
+`state` is modelled on sort.ts `compare` (UNVERIFIED): strings are compared (en-US collation,
+as `localeCompare`) unless `sort.numeric` is set, which compares `parseFloat` values with
+non-numbers last;
 `ignore_case` lower-cases first; `reverse`. `unique: true` drops an item only when its entity id
 and options both equal an earlier item; `unique: "entity"` keeps the first item per entity id.
 `show_empty: false` with no member gives no card. The result card is plain config the
@@ -245,11 +248,17 @@ def evaluate(
     unique = fields.get("unique")
     if unique == "entity" or unique is True:
         kept: list[tuple[str, Mapping[str, Any]]] = []
+        seen: set[str] = set()
+        by_id: dict[str, list[Mapping[str, Any]]] = {}
         for item in items:
             if unique is True:
-                duplicate = any(item == earlier for earlier in kept)
+                same_id = by_id.setdefault(item[0], [])
+                duplicate = any(item[1] == earlier for earlier in same_id)
+                if not duplicate:
+                    same_id.append(item[1])
             else:
-                duplicate = any(item[0] == earlier[0] for earlier in kept)
+                duplicate = item[0] in seen
+                seen.add(item[0])
             if not duplicate:
                 kept.append(item)
         items = kept
