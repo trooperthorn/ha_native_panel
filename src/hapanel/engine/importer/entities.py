@@ -61,6 +61,7 @@ class CandidateSet:
     source: str  # "auto-entities" or "for_each"
     selector: Mapping[str, Any]
     path: str
+    matched: tuple[str, ...] = ()  # entity ids the selector matched, once resolved
 
 
 @dataclass(frozen=True)

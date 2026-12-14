@@ -30,13 +30,17 @@ Anything nested too deeply for the recursion limit (a variable, an expansion, a 
 `decluttering_templates`, or plain view content) is an ExpansionError record at the nearest map
 that holds it, not an abort. Such a node cannot be copied, so the output holds the input object
 itself there, not a copy; a caller that mutates the output must not mutate those nodes.
+
+`expand_card(dashboard, card, path, chain)` expands the decluttering cards inside one card against
+the whole dashboard (nested templates are found there), with `chain` naming the templates the card
+is already in; the model uses it for each card a `for_each` produces.
 """
 
 import copy
 import datetime
 import json
 import re
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -468,6 +472,23 @@ def expand_dashboard(config: Mapping[str, Any]) -> ExpansionResult:
                 out[key] = expander.walk(value, str(key), [])
             except RecursionError:
                 out[key] = expander.too_deep(value, str(key), None)
+    return ExpansionResult(out, expander.errors)
+
+
+def expand_card(
+    dashboard: Mapping[str, Any], card: Any, path: str, chain: Sequence[str] = ()
+) -> ExpansionResult:
+    """Expand the decluttering cards inside one card against the full `dashboard`.
+
+    `chain` holds the names of the templates this card already sits in, so a nested template
+    that names one of them is a cycle. Templates are looked up in `dashboard`, never in `card`.
+    Failed cards stay in place and are recorded with their path under `path`.
+    """
+    expander = _Expander(dashboard)
+    try:
+        out = expander.walk(card, path, list(chain))
+    except RecursionError:
+        out = expander.too_deep(card, path, None)
     return ExpansionResult(out, expander.errors)
 
 

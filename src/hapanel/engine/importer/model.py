@@ -26,10 +26,31 @@ specs, the latter kept in `actions` under the path `controls[n]`), each checked 
 service, from `policy.classify`. A spec that cannot be normalised, or that `policy.is_denied`
 matches, becomes `refused` with a fixed reason.
 
-Navigate (this slice): a `navigation_path` equal to a view path of this dashboard, with at most one
-leading "/", is kept; a path starting with "#" is refused as "pop-up navigate unresolved"
-(model-foreach-popups replaces that rule); any other navigate is refused. A bubble-card pop-up
-card is a plain CardNode here and `Dashboard.popups` is empty.
+Navigate: a `navigation_path` equal to a view path of this dashboard, with at most one leading
+"/", is kept; a "#hash" naming a collected pop-up is kept, any other "#hash" is refused as
+"unknown pop-up"; any other navigate is refused. The walk runs twice when it finds pop-ups, so a
+navigate that comes before its pop-up in the config still resolves.
+
+Pop-ups: a valid `custom:bubble-card` pop-up in a section, a stack or another pop-up is collected
+into `Dashboard.popups` as `PopupDef(hash, name, header, cards, card_class)` and is not a card of
+its parent (the other cards keep the paths of their config position). `header` is the pop-up card
+without its `cards`, at `<path>.header`; its children are `<path>.cards[n]`. A hash that is not
+"#" plus text, or that repeats, leaves a placeholder card in place. A pop-up is reachable when a
+kept navigate in a view, or in a reachable pop-up, names its hash (a fixed point); otherwise it is
+DROPPED with reason "unreachable". It keeps its nodes (refs and actions) for the coverage report,
+but `live_nodes()` skips them. A pop-up inside a `for_each` card is not collected.
+
+A `custom:decluttering-card` with `for_each` and no `repeat` is expanded with
+`for_each.expand_for_each`. Each card is expanded with `decluttering.expand_card` (nested
+templates resolve against the whole dashboard; the chain of for_each templates guards cycles) and
+built like any card, so it is validated against its schema and fails alone as a placeholder. The
+node keeps its decluttering provenance, has grid options columns 12 and min_columns 1, holds the
+cards as `children` (flat, sorted) and the same nodes by group in `ForEachNode`
+(`layout` stack or grid, `columns` default 2, `grouped` is `group_by == "area"`, `empty_message`).
+`debug: true`, a selector error and a template error make it a placeholder; notes (an unknown
+`sort_by` or `group_by`) are its reason on a native node. Its CandidateSet records the matched ids.
+Deviation: the fork treats any `group_by` as grouped; here only `area` groups, as the expansion
+does.
 
 `custom:auto-entities` cards are evaluated with `auto_entities.evaluate`; the generated card is
 validated like any other card and becomes the node's single child. The node keeps its CandidateSet.
@@ -56,6 +77,16 @@ from hapanel.engine.importer.actions import (
     extract_actions,
 )
 from hapanel.engine.importer.cards import CardClass, classify_card
+from hapanel.engine.importer.decluttering import (
+    CARD_TYPE as DECLUTTERING_TYPE,
+)
+from hapanel.engine.importer.decluttering import (
+    ExpansionError,
+    _truthy,
+    expand_card,
+    find_template,
+    thing_type,
+)
 from hapanel.engine.importer.entities import (
     CandidateSet,
     EntityRefs,
@@ -63,12 +94,19 @@ from hapanel.engine.importer.entities import (
     extract_view_badges,
     extract_visibility,
 )
+from hapanel.engine.importer.for_each import ForEachCard, expand_for_each
 
 DEFAULT_MAX_COLUMNS = 4
 DEFAULT_COLUMN_SPAN = 1
 DEFAULT_ROW_SPAN = 1
 DEFAULT_BADGES_POSITION = "bottom"
-REASON_POPUP_NAVIGATE = "pop-up navigate unresolved"
+REASON_UNKNOWN_POPUP = "unknown pop-up"
+REASON_UNREACHABLE = "unreachable"
+REASON_BAD_POPUP_HASH = "invalid pop-up hash"
+REASON_DUPLICATE_POPUP = "duplicate pop-up hash"
+REASON_FOR_EACH_DEBUG = "for_each debug mode"
+DEFAULT_FOR_EACH_COLUMNS = 2
+FOR_EACH_GRID_COLUMNS = 12
 REASON_NAVIGATE_UNKNOWN = "navigate target is not a view of this dashboard"
 REASON_DENIED = "denied by action policy"
 REASON_BAD_ENTITY = "action names an invalid entity id"
@@ -143,6 +181,38 @@ class CardNode:
     card_class: CardClass
     reason: str
     provenance: Provenance | None = None
+    for_each: ForEachNode | None = None
+
+
+@dataclass(frozen=True)
+class ForEachGroupNode:
+    label: str  # the area name or "Ungrouped"; "" when the card is not grouped
+    cards: tuple[CardNode, ...]
+
+
+@dataclass(frozen=True)
+class ForEachNode:
+    """The layout facts of an expanded `for_each` card (fork types.ts:36-54). The cards are also
+    the node's `children`, flat and in sorted order; `groups` holds the same nodes by group."""
+
+    groups: tuple[ForEachGroupNode, ...]
+    layout: str = "stack"  # "stack" or "grid"
+    columns: int = DEFAULT_FOR_EACH_COLUMNS  # used only for grid
+    grouped: bool = False
+    empty_message: str | None = None  # shown only when nothing matched
+
+
+@dataclass(frozen=True)
+class PopupDef:
+    """A bubble-card pop-up (cards review M5): `header` is the card for its entity and actions."""
+
+    hash: str
+    name: str | None
+    header: CardNode
+    cards: tuple[CardNode, ...]
+    card_class: CardClass  # NATIVE, or DROPPED when no kept navigate reaches it
+    path: str = ""
+    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -180,19 +250,31 @@ class View:
 @dataclass(frozen=True)
 class Dashboard:
     views: tuple[View, ...]
-    popups: tuple[Any, ...] = ()  # filled by model-foreach-popups
+    popups: tuple[PopupDef, ...] = ()
     side_table: tuple[str, ...] = field(default=())  # key paths only, never values
 
     def live_nodes(self) -> Iterator[CardNode]:
-        """Every card node that may be subscribed, templated or allowlisted."""
-        for view in self.views:
-            for badge in view.badges:
-                yield from iter_nodes(badge)
-            if view.header is not None and view.header.card is not None:
-                yield from iter_nodes(view.header.card)
-            for section in view.sections:
-                for card in section.cards:
-                    yield from iter_nodes(card)
+        """Every card node that may be subscribed, templated or allowlisted.
+
+        The nodes of a DROPPED pop-up (its header included) are not live."""
+        yield from _view_nodes(self.views)
+        for popup in self.popups:
+            if popup.card_class is CardClass.DROPPED:
+                continue
+            yield from iter_nodes(popup.header)
+            for card in popup.cards:
+                yield from iter_nodes(card)
+
+
+def _view_nodes(views: Sequence[View]) -> Iterator[CardNode]:
+    for view in views:
+        for badge in view.badges:
+            yield from iter_nodes(badge)
+        if view.header is not None and view.header.card is not None:
+            yield from iter_nodes(view.header.card)
+        for section in view.sections:
+            for card in section.cards:
+                yield from iter_nodes(card)
 
 
 def iter_nodes(node: CardNode) -> Iterator[CardNode]:
@@ -227,6 +309,31 @@ def _refuse(spec: ActionSpec, reason: str) -> ActionSpec:
     return dataclasses.replace(spec, kind="refused", reason=reason, gate_classes=())
 
 
+@dataclass(frozen=True)
+class _ForEachOutcome:
+    card_class: CardClass
+    reason: str
+    children: tuple[CardNode, ...] | None = None
+    node: ForEachNode | None = None
+    matched: tuple[str, ...] | None = None
+
+
+def _for_each_option_ok(key: str, value: Any) -> bool:
+    if key == "layout":
+        return value in ("stack", "grid")
+    if key == "columns":
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+    return isinstance(value, str)
+
+
+def _is_popup(config: Any) -> bool:
+    return (
+        isinstance(config, Mapping)
+        and config.get("type") == "custom:bubble-card"
+        and config.get("card_type") == "pop-up"
+    )
+
+
 class _Builder:
     def __init__(
         self,
@@ -234,12 +341,19 @@ class _Builder:
         states: Mapping[str, EntityState],
         inputs: PolicyInputs,
         view_paths: frozenset[str],
+        dashboard: Mapping[str, Any],
+        popup_hashes: frozenset[str],
     ) -> None:
         self.registries = registries
         self.states = states
         self.inputs = inputs
         self.view_paths = view_paths
+        self.dashboard = dashboard
+        self.popup_hashes = popup_hashes  # the hashes a navigate may name (known after pass one)
         self.side: list[str] = []
+        self.expansion_reasons: dict[str, str] = {}  # path of a card left unexpanded -> reason
+        self.popup_slots: list[PopupDef | None] = []
+        self.seen_hashes: list[str] = []
 
     # --- actions ---------------------------------------------------------------------------
 
@@ -247,7 +361,7 @@ class _Builder:
         if spec.kind == "navigate":
             path = spec.navigation_path or ""
             if path.startswith("#"):
-                return _refuse(spec, REASON_POPUP_NAVIGATE)
+                return spec if path in self.popup_hashes else _refuse(spec, REASON_UNKNOWN_POPUP)
             if path.removeprefix("/") not in self.view_paths:
                 return _refuse(spec, REASON_NAVIGATE_UNKNOWN)
             return spec
@@ -298,14 +412,162 @@ class _Builder:
         gated = tuple(ActionEntry(e.path, self._gate(e.spec)) for e in entries)
         return gated, tuple(ids)
 
+    # --- card lists, pop-ups and for_each -------------------------------------------------
+
+    def cards(
+        self,
+        items: Sequence[tuple[Any, str, Provenance | None]],
+        depth: int,
+        chain: tuple[str, ...],
+    ) -> tuple[CardNode, ...]:
+        """Build a list of cards. A valid pop-up card is collected into the pop-up list and is
+        not a card of the list; paths keep the position the config gave."""
+        out: list[CardNode] = []
+        for config, path, provenance in items:
+            if _is_popup(config) and depth < _MAX_DEPTH:
+                node = self._popup(config, path, depth, chain)
+                if node is None:
+                    continue
+                out.append(node)
+            else:
+                out.append(self.card(config, path, provenance, depth, chain))
+        return tuple(out)
+
+    def _popup(
+        self, cfg: Mapping[str, Any], path: str, depth: int, chain: tuple[str, ...]
+    ) -> CardNode | None:
+        """Collect a pop-up; returns a placeholder node instead when it cannot be one."""
+        probe = classify_card(cfg)
+        if probe.card_class is CardClass.PLACEHOLDER:
+            return self.card(cfg, path, None, depth, chain)
+        raw = cfg.get("hash")
+        popup_hash = raw if isinstance(raw, str) else ""
+        if len(popup_hash) < 2 or not popup_hash.startswith("#"):
+            reason = REASON_BAD_POPUP_HASH
+        elif popup_hash in self.seen_hashes:
+            reason = REASON_DUPLICATE_POPUP
+        else:
+            reason = ""
+        if reason:
+            node = self.card(cfg, path, None, depth, chain)
+            return dataclasses.replace(node, card_class=CardClass.PLACEHOLDER, reason=reason)
+        self.seen_hashes.append(popup_hash)
+        slot = len(self.popup_slots)
+        self.popup_slots.append(None)
+        header_cfg = {k: v for k, v in cfg.items() if k != "cards"}
+        header = self.card(header_cfg, f"{path}.header", None, depth + 1, chain)
+        raw_cards = cfg.get("cards")
+        items = (
+            [(c, f"{path}.cards[{i}]", None) for i, c in enumerate(raw_cards)]
+            if isinstance(raw_cards, list) else []
+        )
+        name = header.fields.get("name")
+        self.popup_slots[slot] = PopupDef(
+            hash=popup_hash,
+            name=name if isinstance(name, str) else None,
+            header=header,
+            cards=self.cards(items, depth + 1, chain),
+            card_class=CardClass.NATIVE,
+            path=path,
+        )
+        return None
+
+    def _for_each(
+        self,
+        cfg: Mapping[str, Any],
+        path: str,
+        provenance: Provenance,
+        depth: int,
+        chain: tuple[str, ...],
+    ) -> _ForEachOutcome:
+        """Expand a `for_each` decluttering card; every card is expanded for nested templates,
+        built (so validated against its schema) and fails alone."""
+        spec = cfg.get("for_each")
+        template_name = cfg.get("template")
+        try:
+            if not isinstance(spec, Mapping):
+                raise ExpansionError("for_each must be a map")
+            if not isinstance(template_name, str) or not template_name:
+                raise ExpansionError("decluttering card has no template name")
+            if template_name in chain:
+                raise ExpansionError(f'template "{template_name}" references itself')
+            template = find_template(template_name, self.dashboard)
+            if template is None:
+                raise ExpansionError(f'template "{template_name}" was not found')
+            if thing_type(template) is None:
+                raise ExpansionError(
+                    f'template "{template_name}" must define exactly one of card, row, element'
+                )
+            variables = cfg.get("variables")
+            if _truthy(variables) and not isinstance(variables, list):
+                raise ExpansionError("variables must be a list of single-key maps")
+            if spec.get("debug") is True:
+                return _ForEachOutcome(CardClass.PLACEHOLDER, REASON_FOR_EACH_DEBUG)
+            expansion = expand_for_each(
+                spec, template, self.registries, self.states,
+                variables if _truthy(variables) else None,
+            )
+        except ExpansionError as exc:
+            return _ForEachOutcome(CardClass.PLACEHOLDER, exc.reason)
+        except RecursionError:
+            return _ForEachOutcome(CardClass.PLACEHOLDER, REASON_TOO_DEEP)
+
+        inner = (*chain, template_name)
+        built: dict[int, CardNode] = {}
+        for index, item in enumerate(expansion.cards):
+            built[id(item)] = self._for_each_card(item, f"{path}.cards[{index}]", provenance,
+                                                  depth, inner)
+        layout = spec.get("layout")
+        columns = spec.get("columns")
+        message = spec.get("empty_message")
+        for key, value in (("layout", layout), ("columns", columns), ("empty_message", message)):
+            if value is not None and not _for_each_option_ok(key, value):
+                self.side.append(f"{path}.for_each.{key}")
+        option_columns = columns if _for_each_option_ok("columns", columns) else None
+        node = ForEachNode(
+            groups=tuple(
+                ForEachGroupNode(g.label, tuple(built[id(c)] for c in g.cards))
+                for g in expansion.groups
+            ),
+            layout="grid" if layout == "grid" else "stack",
+            columns=option_columns or DEFAULT_FOR_EACH_COLUMNS,
+            grouped=spec.get("group_by") == "area",
+            empty_message=message if isinstance(message, str) and message else None,
+        )
+        return _ForEachOutcome(
+            CardClass.NATIVE,
+            "; ".join(expansion.notes),
+            tuple(built[id(c)] for c in expansion.cards),
+            node,
+            tuple(c.entity_id for c in expansion.cards),
+        )
+
+    def _for_each_card(
+        self,
+        item: ForEachCard,
+        path: str,
+        provenance: Provenance,
+        depth: int,
+        chain: tuple[str, ...],
+    ) -> CardNode:
+        result = expand_card(self.dashboard, item.config, path, chain)
+        for error in result.errors:
+            self.expansion_reasons.setdefault(error.path, error.reason)
+        return self.card(result.config, path, provenance, depth + 1, chain)
+
     # --- nodes -----------------------------------------------------------------------------
 
     def card(
-        self, config: Any, path: str, provenance: Provenance | None, depth: int = 0
+        self,
+        config: Any,
+        path: str,
+        provenance: Provenance | None,
+        depth: int = 0,
+        chain: tuple[str, ...] = (),
     ) -> CardNode:
         cfg: Mapping[str, Any] = config if isinstance(config, Mapping) else {}
         card_type = cfg.get("type")
-        classification = classify_card(cfg)
+        classification = classify_card(cfg, self.expansion_reasons.get(path))
         validation = classification.validation
         self.side.extend(f"{path}.{p}" for p in validation.unknown_key_paths)
         fields = dict(validation.fields)
@@ -313,18 +575,36 @@ class _Builder:
         card_class, reason = classification.card_class, classification.reason
 
         refs: EntityRefs = extract_entities(
-            type_name, cfg if type_name == "custom:decluttering-card" else fields
+            type_name, cfg if type_name == DECLUTTERING_TYPE else fields
         )
         self.side.extend(f"{path}.{p}" for p in refs.unsupported)
         if refs.placeholder_reason and card_class is not CardClass.PLACEHOLDER:
             card_class, reason = CardClass.PLACEHOLDER, refs.placeholder_reason
 
-        if type_name == "custom:decluttering-card":
+        grid_override: GridOptions | None = None
+        for_each_node: ForEachNode | None = None
+        prebuilt: tuple[CardNode, ...] | None = None
+        candidate_sets = refs.candidate_sets
+        if type_name == DECLUTTERING_TYPE:
             template = cfg.get("template")
             provenance = Provenance(
                 template if isinstance(template, str) else None, path,
                 for_each=bool(cfg.get("for_each")),
             )
+            if _truthy(cfg.get("for_each")) and not _truthy(cfg.get("repeat")):
+                grid_override = GridOptions(columns=FOR_EACH_GRID_COLUMNS, min_columns=1)
+                if depth >= _MAX_DEPTH:
+                    card_class, reason = CardClass.PLACEHOLDER, REASON_TOO_DEEP
+                else:
+                    outcome = self._for_each(cfg, path, provenance, depth, chain)
+                    card_class, reason = outcome.card_class, outcome.reason
+                    prebuilt, for_each_node = outcome.children, outcome.node
+                    if outcome.matched is not None:
+                        candidate_sets = tuple(
+                            dataclasses.replace(c, matched=outcome.matched)
+                            if c.source == "for_each" else c
+                            for c in candidate_sets
+                        )
 
         child_configs: list[tuple[Any, str, Provenance | None]] = []
         if type_name in _STACKS or type_name == "conditional":
@@ -351,24 +631,28 @@ class _Builder:
         if child_configs and depth >= _MAX_DEPTH:
             child_configs = []
             card_class, reason = CardClass.PLACEHOLDER, REASON_TOO_DEEP
-        children = tuple(self.card(c, p, prov, depth + 1) for c, p, prov in child_configs)
+        if prebuilt is not None:
+            children = prebuilt
+        else:
+            children = self.cards(child_configs, depth + 1, chain)
 
         actions, action_ids = self._actions(type_name, fields) if type_name else ((), ())
         visibility = fields.get("visibility", ())
         return CardNode(
             path=path,
             type=type_name,
-            grid_options=_grid_options(fields),
+            grid_options=grid_override if grid_override is not None else _grid_options(fields),
             fields=_freeze(fields),
             children=children,
             entity_refs=tuple(dict.fromkeys((*refs.ids, *action_ids))),
-            candidate_sets=refs.candidate_sets,
+            candidate_sets=candidate_sets,
             actions=actions,
             visibility=_freeze(visibility) if isinstance(visibility, list) else (),
             disabled=fields.get("disabled") is True,
             card_class=card_class,
             reason=reason,
             provenance=provenance,
+            for_each=for_each_node,
         )
 
     def badge(self, badge: Any, path: str) -> CardNode:
@@ -445,7 +729,7 @@ class _Builder:
             row_span=self._number(raw, "row_span", DEFAULT_ROW_SPAN, path),
             visibility=visibility,
             disabled=disabled is True,
-            cards=tuple(self.card(c, f"{path}.cards[{i}]", None) for i, c in enumerate(cards)),
+            cards=self.cards([(c, f"{path}.cards[{i}]", None) for i, c in enumerate(cards)], 0, ()),
             entity_refs=refs.ids,
         )
 
@@ -501,16 +785,49 @@ def _view_paths(views: Sequence[Any]) -> frozenset[str]:
     return frozenset(out)
 
 
-def build_model(
+def _popup_targets(nodes: Iterator[CardNode]) -> set[str]:
+    """The hashes that kept navigate actions of `nodes` name."""
+    found: set[str] = set()
+    for node in nodes:
+        for entry in node.actions:
+            target = entry.spec.navigation_path
+            if entry.spec.kind == "navigate" and target is not None and target.startswith("#"):
+                found.add(target)
+    return found
+
+
+def _drop_unreachable(views: Sequence[View], popups: Sequence[PopupDef]) -> tuple[PopupDef, ...]:
+    """Mark a pop-up DROPPED unless a kept navigate in a view or in a reachable pop-up names its
+    hash (a fixed point). Dropped pop-ups keep their nodes for the coverage report."""
+    reachable = _popup_targets(_view_nodes(views))
+    while True:
+        grown = set(reachable)
+        for popup in popups:
+            if popup.hash in reachable:
+                nodes = (n for c in (popup.header, *popup.cards) for n in iter_nodes(c))
+                grown |= _popup_targets(nodes)
+        if grown == reachable:
+            break
+        reachable = grown
+    return tuple(
+        p if p.hash in reachable
+        else dataclasses.replace(p, card_class=CardClass.DROPPED, reason=REASON_UNREACHABLE)
+        for p in popups
+    )
+
+
+def _build(
     expanded_config: Mapping[str, Any],
     registries: Registries,
     states: Mapping[str, EntityState],
     policy_inputs: PolicyInputs,
-) -> Dashboard:
-    """Build the immutable model from an expanded dashboard config. Never raises on content."""
+    popup_hashes: frozenset[str],
+) -> tuple[_Builder, list[View]]:
     raw_views = expanded_config.get("views")
     views = raw_views if isinstance(raw_views, list) else []
-    builder = _Builder(registries, states, policy_inputs, _view_paths(views))
+    builder = _Builder(
+        registries, states, policy_inputs, _view_paths(views), expanded_config, popup_hashes
+    )
     if raw_views is not None and not isinstance(raw_views, list):
         builder.side.append("views")
     built: list[View] = []
@@ -519,4 +836,25 @@ def build_model(
             built.append(builder.view(raw, index))
         else:
             builder.side.append(f"views[{index}]")
-    return Dashboard(tuple(built), (), tuple(dict.fromkeys(builder.side)))
+    return builder, built
+
+
+def build_model(
+    expanded_config: Mapping[str, Any],
+    registries: Registries,
+    states: Mapping[str, EntityState],
+    policy_inputs: PolicyInputs,
+) -> Dashboard:
+    """Build the immutable model from an expanded dashboard config. Never raises on content.
+
+    A navigate to a pop-up needs the pop-up hashes, which the walk finds, so the walk runs a
+    second time when it found any."""
+    builder, built = _build(expanded_config, registries, states, policy_inputs, frozenset())
+    if builder.seen_hashes:
+        builder, built = _build(
+            expanded_config, registries, states, policy_inputs, frozenset(builder.seen_hashes)
+        )
+    popups = tuple(p for p in builder.popup_slots if p is not None)
+    return Dashboard(
+        tuple(built), _drop_unreachable(built, popups), tuple(dict.fromkeys(builder.side))
+    )

@@ -206,7 +206,7 @@ def test_navigate_rules(model: Dashboard) -> None:
     unknown = action("sensor.nav_unknown")
     assert unknown.kind == "refused" and unknown.reason
     popup = action("sensor.nav_popup")
-    assert popup.kind == "refused" and popup.reason == "pop-up navigate unresolved"
+    assert popup.kind == "refused" and popup.reason == "unknown pop-up"
     known = action("sensor.nav_known")
     assert known.kind == "navigate" and known.navigation_path == "media"
 
