@@ -11,12 +11,15 @@ source that is not a literal or a fixed lookup), ``dynamic-source`` (a source
 assigned from script), ``network-helper`` (XMLHttpRequest, Qt.openUrlExternally),
 ``path-svg``, ``vector-image``, ``import`` (not on the allowlist) and ``non-ascii``.
 
-A Loader source is a relative or ``qrc:/`` literal, ``Qt.resolvedUrl`` of such a
-literal, or a lookup in the ``CardRegistry`` singleton (``sourceComponent`` may
-also be an inline ``Component``). An image source is such a literal, or an
+A Loader source is a relative or ``qrc:/`` literal or ``Qt.resolvedUrl`` of such a
+literal. A Loader ``sourceComponent`` may also be an inline ``Component`` or a lookup
+in the ``CardRegistry`` singleton, whose key is only an identifier chain or a literal
+(the registry maps card types to fixed components; it never yields a URL).
+An image source is such a literal, or an
 ``image://stills/`` literal, optionally followed by ``+`` and an identifier or member
 chain (or ``encodeURIComponent`` of one). Script assignment of ``textFormat`` or a
-source, and ``Binding``/``PropertyChanges`` of those properties, are flagged too.
+source (qualified or not), ``Binding`` (``property:`` or ``Binding on``), an alias to
+them, and ``PropertyChanges`` of them (also id-qualified) are flagged too.
 """
 
 from __future__ import annotations
@@ -37,18 +40,26 @@ _TEXT_TYPES = frozenset({"Text", "Label", "TextEdit", "TextInput", "TextField", 
 _IMAGE_TYPES = frozenset({"Image", "AnimatedImage", "BorderImage"})
 _KEYWORDS = frozenset({"else", "try", "finally", "do"})
 
+# A script assignment to the property, qualified (x.source = ) or not (source = ).
+_ASSIGN = r"(?<!\w)(?<!var )(?<!let )(?<!const )(?:{})\s*[-+*/]?=(?!=)"
 _WORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:RichText|StyledText|MarkdownText)\b"), "rich-text"),
     (re.compile(r"\bcreateQmlObject\b"), "create-qml-object"),
     (re.compile(r"\bXMLHttpRequest\b|\bQt\s*\.\s*openUrlExternally\b"), "network-helper"),
     (re.compile(r"\bPathSvg\b"), "path-svg"),
-    (re.compile(r"\.\s*source(?:Component)?\s*=(?!=)|\bsetSource\s*\("), "dynamic-source"),
+    (re.compile(_ASSIGN.format("source(?:Component)?")), "dynamic-source"),
+    (re.compile(r"\bsetSource\s*\("), "dynamic-source"),
+    (re.compile(r"\bBinding\s+on\s+source(?:Component)?\b"), "dynamic-source"),
+    (re.compile(r"\balias\s+\w+\s*:\s*[\w.]*\.\s*source(?:Component)?\b"), "dynamic-source"),
     (re.compile(r"""\bproperty\s*:\s*["']source(?:Component)?["']"""), "dynamic-source"),
-    (re.compile(r"\.\s*textFormat\s*=(?!=)"), "text-format"),
+    (re.compile(_ASSIGN.format("textFormat")), "text-format"),
+    (re.compile(r"\bBinding\s+on\s+textFormat\b"), "text-format"),
+    (re.compile(r"\balias\s+\w+\s*:\s*[\w.]*\.\s*textFormat\b"), "text-format"),
     (re.compile(r"""\bproperty\s*:\s*["']textFormat["']"""), "text-format"),
 )
 _PROPERTY = re.compile(r"(?<![\w.])(textFormat|sourceComponent|source)[ \t]*:[ \t]*")
-_IMPORT = re.compile(r"(?:^|;)[ \t]*import[ \t]+([^\s;]+)", re.MULTILINE)
+_PROP_ANY = re.compile(r"\b(textFormat|sourceComponent|source)[ \t]*:")
+_IMPORT = re.compile(r"(?:^|;)\s*import\s+([^\s;]+)", re.MULTILINE)
 _PLAIN = re.compile(r"(?:Text|TextEdit)\.PlainText")
 _RELATIVE = r"(?!/|\\)(?![A-Za-z][A-Za-z0-9+.-]*:)"
 _LITERAL = re.compile(
@@ -60,7 +71,10 @@ _STILLS = re.compile(
     r"""^(?:"image://stills/[^"\\]*"|'image://stills/[^'\\]*')""" + rf"(?:\s*\+\s*{_TERM})*$"
 )
 _RESOLVED = re.compile(r"^Qt\s*\.\s*resolvedUrl\s*\(\s*(.+?)\s*\)$")
-_REGISTRY = re.compile(r"^CardRegistry\.\w+(?:\[[^\]]*\]|\([^)]*\))?$")
+_KEY = rf"(?:{_CHAIN}|\"[^\"\\]*\"|'[^'\\]*')"
+_REGISTRY = re.compile(
+    rf"^CardRegistry\.\w+(?:\[\s*{_KEY}\s*\]|\(\s*(?:{_KEY})?\s*\))?$"
+)
 _CONTINUES = "+-*/?:&|,"
 
 
@@ -193,7 +207,7 @@ def _valid_source(value: str, image: bool, component: bool) -> bool:
     resolved = _RESOLVED.match(value)
     if resolved and _LITERAL.match(resolved.group(1)):
         return True
-    return bool(_REGISTRY.match(value))
+    return component and bool(_REGISTRY.match(value))
 
 
 def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> None:
@@ -218,7 +232,7 @@ def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> N
             out.append((block.header, "text-format"))
     if kind == "PropertyChanges":
         clean_d, skel_d, base = _direct(block, clean, skel)
-        for m in _PROPERTY.finditer(skel_d):
+        for m in _PROP_ANY.finditer(skel_d):
             rule = "text-format" if m.group(1) == "textFormat" else "dynamic-source"
             out.append((base + m.start(), rule))
     for child in block.children:

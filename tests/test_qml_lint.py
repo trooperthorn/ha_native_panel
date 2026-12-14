@@ -73,6 +73,8 @@ def test_create_qml_object(tmp_path: Path) -> None:
         "source: '/abs/x.qml'",
         "sourceComponent: cardFor(type)",
         "source: 'file:///x.qml'",
+        "source: CardRegistry.url",
+        "sourceComponent: CardRegistry.component(model.url + 'x')",
     ],
 )
 def test_loader_source_must_be_fixed(tmp_path: Path, line: str) -> None:
@@ -142,11 +144,29 @@ def test_text_format_value_on_next_line(tmp_path: Path) -> None:
         ("Item { Binding { target: ld; property: 'source'; value: model.url } }", "dynamic-source"),
         ("Item { PropertyChanges { target: t; textFormat: Text.AutoText } }", "text-format"),
         ("Item { PropertyChanges { target: ld; source: model.url } }", "dynamic-source"),
+        ("Item { states: State { PropertyChanges { img.source: model.url } } }", "dynamic-source"),
+        (
+            "Item { states: State { PropertyChanges { t.textFormat: Text.AutoText } } }",
+            "text-format",
+        ),
+        ("Image { source: 'x.png'; Binding on source { value: model.url } }", "dynamic-source"),
+        ("Text { PLAIN; Binding on textFormat { value: Text.AutoText } }", "text-format"),
+        ("Image { source: 'x.png'; Component.onCompleted: source = model.url }", "dynamic-source"),
+        ("Loader { Component.onCompleted: source = model.url }", "dynamic-source"),
+        ("Loader { Component.onCompleted: sourceComponent = model.c }", "dynamic-source"),
+        ("Text { PLAIN; Component.onCompleted: textFormat = 1 }", "text-format"),
+        ("Image { source: 'x.png'; onStatusChanged: source += 'a' }", "dynamic-source"),
+        (
+            "Item { property alias fmt: t.textFormat; Text { id: t; PLAIN } }",
+            "text-format",
+        ),
+        ("Item { property alias src: img.source; Image { id: img } }", "dynamic-source"),
     ],
 )
 def test_script_and_state_assignment_is_flagged(tmp_path: Path, snippet: str, rule: str) -> None:
     assert rule in _rules(_lint(tmp_path, snippet.replace("PLAIN", PLAIN) + "\n"))
     assert _lint(tmp_path, "Item { PropertyChanges { target: t; x: 1 } }\n") == []
+    assert _lint(tmp_path, "Item { function f() { var source = 1; return source == 2 } }\n") == []
 
 
 @pytest.mark.parametrize(
@@ -202,6 +222,8 @@ def test_vector_image_import(tmp_path: Path) -> None:
         "import Qt.labs.settings 1.0",
         'import "../shared"',
         "import QtQuick 2.15; import QtWebEngine",
+        "import\nQtWebEngine",
+        "import /* c */ QtWebEngine",
         "import HaPanelX",
     ],
 )
