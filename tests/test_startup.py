@@ -410,3 +410,38 @@ async def test_model_unreadable_exposed(fake: FakeHA, make_rig: Callable[..., Ri
     await until(lambda: bool(rig.sink.models))
     assert rig.seq.model_unreadable is False
     assert load_model(rig.model_path).status is LoadStatus.OK
+
+
+async def test_get_states_not_list_aborts(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    fake.results["get_states"] = lambda _d: {}
+    rig = make_rig()
+    _, task = await rig.start()
+    async with asyncio.timeout(TIMEOUT):
+        with pytest.raises(startup.StartupError, match="get_states result is not a list"):
+            await task
+    assert not rig.model_path.exists()
+    assert rig.sink.models == []
+    assert "lovelace/config" not in types(fake)
+
+
+async def test_logged_config_text_escaped(
+    fake: FakeHA, make_rig: Callable[..., Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    states = ["NOT_RUNNING\r\x1b[2J", "RUNNING"]
+    fake.results["get_config"] = lambda _d: {
+        **CONFIG_RESULT, "time_zone": "UTC\nERROR forged", "state": states.pop(0)
+    }
+    rig = make_rig()
+    conn, _ = await rig.start()
+    await fake.wait_command(lambda: len(fake.of_type("get_config")) == 1)
+    await conn.ping()
+    messages = [r.getMessage() for r in caplog.records if "get_config" in r.getMessage()
+                or "not running" in r.getMessage()]
+    assert messages
+    for message in messages:
+        for bad in ("\n", "\r", "\x1b"):
+            assert bad not in message
+    assert any("UTC\\nERROR forged" in m for m in messages)

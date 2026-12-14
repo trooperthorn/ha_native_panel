@@ -30,11 +30,15 @@ state callback. After the handshake (`supported_features` is id 1, `auth/current
    imports, saves, publishes when the hash changed, and calls `EntitySession.set_entity_ids` and
    `TemplateSession.set_specs` when their sets changed. While `lovelace/config` fails, the watcher
    also re-fetches it every `retry_interval` (60 s) on the injected sleep, because a first good
-   load after HA started with broken YAML fires no `lovelace_updated` (dashboard.py:252).
+   load after HA started with broken YAML fires no `lovelace_updated` (dashboard.py:252); while
+   the dashboard is failing every re-import also re-fetches `lovelace/config`, so registry events
+   cannot starve that retry. A re-import sends `get_states` again before importing, so `for_each`
+   and auto-entities see new entities.
 
-A CommandError from `get_config`, a registry list or `get_states` ends the session and the
-supervisor reconnects. `frontend/get_translations`, `frontend/get_themes` and `themes_updated` are
-deferred to M3: nothing in M1 consumes them.
+A CommandError from `get_config`, a registry list or `get_states`, or a `get_states` result that
+is not a list, ends the session and the supervisor reconnects. Home Assistant text that is logged
+(`time_zone`, `unit_system`, `version`, `state`) is escaped by `logtext.escape_log_text`. `frontend/get_translations`,
+`frontend/get_themes` and `themes_updated` are deferred to M3: nothing in M1 consumes them.
 
 `on_state` fans out to `EntitySession.on_state` and an injected state logger; without it
 `EntitySession.is_stale` never turns false. `startup_complete` is set once the first import has
@@ -50,6 +54,7 @@ from typing import Any, Protocol
 
 from hapanel.engine.config import Config
 from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection
+from hapanel.engine.ha.logtext import escape_log_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import EntitySession
 from hapanel.engine.ha.store import states_from_get_states
@@ -102,7 +107,7 @@ class ModelSink(Protocol):
 
 
 def _safe_text(value: Any) -> str:
-    return str(value)[:64] if isinstance(value, str | int | float) else "?"
+    return escape_log_text(str(value), 64) if isinstance(value, str | int | float) else "?"
 
 
 def _unit_system(value: Any) -> str:
@@ -266,8 +271,15 @@ class StartupSequence:
     async def _fetch(self, conn: HAConnection) -> tuple[Registries, Mapping[str, Any]]:
         for name, command in _REGISTRY_COMMANDS:
             self._payloads[name] = await conn.send_command(command)
+        states = await self._fetch_states(conn)
+        return Registries.from_payloads(**self._payloads), states
+
+    @staticmethod
+    async def _fetch_states(conn: HAConnection) -> Mapping[str, Any]:
         raw_states = await conn.send_command("get_states")
-        return Registries.from_payloads(**self._payloads), states_from_get_states(raw_states)
+        if not isinstance(raw_states, list):
+            raise StartupError("get_states result is not a list")
+        return states_from_get_states(raw_states)
 
     @staticmethod
     async def _fetch_dashboard(conn: HAConnection) -> Any:
@@ -351,6 +363,8 @@ class StartupSequence:
                 if self._pending or await self._idle():
                     await self._sleep(self._debounce)
                 taken, self._pending = self._pending, set()
+                if self._dashboard_failed:
+                    taken.add(_LOVELACE)
                 await self._reimport(conn, changed, taken)
         except ConnectionClosed:
             return
@@ -396,6 +410,7 @@ class StartupSequence:
                 dirty = True
         if not dirty or self._raw is None or self._registries is None:
             return
+        self._states = await self._fetch_states(conn)
         self._import(self._raw, self._registries, self._states)
         model = self._last_good
         if model is None:

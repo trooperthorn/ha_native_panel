@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from hapanel.engine.ha.logtext import escape_log_text
+
 log = logging.getLogger(__name__)
 
 _MAX_ID_LEN = 255
@@ -68,18 +70,12 @@ class LabelEntry:
     name: str | None = None
 
 
-def _escape(value: str) -> str:
-    """An untrusted id made safe for one log line: ASCII only, control characters escaped."""
-    text = value[:_MAX_ID_LEN].encode("ascii", "backslashreplace").decode("ascii")
-    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in text)
-
-
 def _key(raw: Any, id_key: str) -> str:
     """The id of an entry for a log line; never a value of any other field."""
     if isinstance(raw, Mapping):
         value = raw.get(id_key)
         if isinstance(value, str) and value:
-            return _escape(value)
+            return escape_log_text(value)
     return "<no id>"
 
 
@@ -215,7 +211,9 @@ def _index(entries: Iterable[Any], id_attr: str, what: str) -> Mapping[str, Any]
         entry_id = getattr(entry, id_attr)
         if entry_id in out:
             log.warning(
-                "%s registry entry %s duplicated; the later one is kept", what, _escape(entry_id)
+                "%s registry entry %s duplicated; the later one is kept",
+                what,
+                escape_log_text(entry_id),
             )
         out[entry_id] = entry
     return MappingProxyType(out)

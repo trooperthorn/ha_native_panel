@@ -111,7 +111,7 @@ async def test_an_event_during_the_initial_fetch_gives_one_re_import_after_it(
     await fake.wait_command(lambda: len(fake.of_type("lovelace/config")) == 2)
     await conn.ping()
     assert len(fake.of_type("lovelace/config")) == 2
-    assert len(fake.of_type("get_states")) == 1
+    assert len(fake.of_type("get_states")) == 2  # a re-import refreshes the states
     assert sleeper.count(DEBOUNCE_SECONDS) == 1
     assert len(rig.sink.models) == 1  # the hash did not change, so nothing is published again
 
@@ -128,7 +128,7 @@ async def test_a_registry_event_re_fetches_only_its_own_list(
     await fake.wait_command(lambda: len(fake.of_type(command)) == 2)
     await conn.ping()
     for other in LIST_COMMANDS:
-        assert len(fake.of_type(other)) == (2 if other == command else 1)
+        assert len(fake.of_type(other)) == (2 if other in (command, "get_states") else 1)
     assert len(fake.of_type("lovelace/config")) == 1
 
 
@@ -221,3 +221,57 @@ async def test_changed_references_resubscribe_and_unsubscribe_the_old_id(
     )
     assert len(rig.sink.models) == 2
     assert DASHBOARD != changed
+
+
+AUTO_DASHBOARD = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": [
+    {"type": "custom:auto-entities", "card": {"type": "entities"},
+     "filter": {"include": [{"domain": "sensor"}]}},
+]}]}]}
+
+
+def state_of(entity_id: str) -> dict[str, Any]:
+    return {"entity_id": entity_id, "state": "1", "attributes": {},
+            "last_changed": "2026-12-14T12:00:00+00:00",
+            "last_updated": "2026-12-14T12:00:00+00:00", "context": {"id": "c"}}
+
+
+async def test_reimport_refetches_states(fake: FakeHA, make_rig: Callable[..., Rig]) -> None:
+    current = [state_of("sensor.old")]
+    fake.results["lovelace/config"] = lambda _d: AUTO_DASHBOARD
+    fake.results["get_states"] = lambda _d: list(current)
+    sleeper = Sleeper()
+    rig, conn = await started(fake, make_rig, sleeper, "subscribe_entities")
+    assert "sensor.new" not in fake.of_type("subscribe_entities")[0]["entity_ids"]
+    first_save = rig.model_path.read_bytes()
+    current.append(state_of("sensor.new"))
+    await event(fake, conn, "entity_registry_updated")
+    await sleeper.release(DEBOUNCE_SECONDS)
+    await fake.wait_command(lambda: len(fake.of_type("subscribe_entities")) == 2)
+    assert len(fake.of_type("get_states")) == 2
+    assert "sensor.new" in fake.of_type("subscribe_entities")[1]["entity_ids"]
+    assert rig.model_path.read_bytes() != first_save
+    assert len(rig.sink.models) == 2
+
+
+async def test_registry_events_do_not_starve_dashboard_retry(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    failing = True
+    fake.reject = lambda d: (
+        ("unknown_error", "broken") if d["type"] == "lovelace/config" and failing else None
+    )
+    sleeper = Sleeper()
+    rig, conn = await started(fake, make_rig, sleeper, "subscribe_entities")
+    assert rig.sink.models == []
+    for cycle in range(3):  # a registry event every 30 s, inside the 60 s retry window
+        await event(fake, conn, "entity_registry_updated")
+        await sleeper.release(DEBOUNCE_SECONDS)
+        wanted = cycle + 2
+        await fake.wait_command(lambda n=wanted: len(fake.of_type("lovelace/config")) == n)
+        await until(lambda: len(sleeper.waiting(RETRY_SECONDS)) == 1)
+        assert rig.sink.models == []
+    failing = False
+    await event(fake, conn, "entity_registry_updated")
+    await sleeper.release(DEBOUNCE_SECONDS)
+    await until(lambda: len(rig.sink.models) == 1)
+    assert len(fake.of_type("lovelace/config")) == 5
