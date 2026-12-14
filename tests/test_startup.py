@@ -17,6 +17,7 @@ import pytest
 
 from fakeha import TIMEOUT, TOKEN, FakeHA
 from hapanel.engine.config import Config
+from hapanel.engine.ha import startup
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.conn import CommandError, HAConnection
 from hapanel.engine.ha.session import EntitySession
@@ -26,7 +27,7 @@ from hapanel.engine.ha.subscriptions import CONTROL_IDS
 from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.ha.templates import TemplateSession
 from hapanel.engine.importer.model import Dashboard
-from hapanel.engine.importer.pipeline import LoadStatus, load_model
+from hapanel.engine.importer.pipeline import LoadStatus, load_model, model_hash
 
 NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 CAMERA = "camera.foyer_overhead_sd"
@@ -333,3 +334,79 @@ async def test_is_stale_turns_false_after_the_snapshot_through_the_fan_out(
     rig.seq.on_state(ConnState.RECONNECTING)
     assert rig.entities.is_stale
     assert rig.states[-1] is ConnState.RECONNECTING
+
+
+async def test_save_failure_retried_on_reimport(
+    fake: FakeHA, make_rig: Callable[..., Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_save = startup.save_model
+    calls: list[int] = []
+
+    def flaky(model: Dashboard, path: Path) -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return real_save(model, path)
+
+    async def no_wait(_delay: float) -> None:
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(startup, "save_model", flaky)
+    rig = make_rig()
+    rig.seq = StartupSequence(
+        Config(camera_allowlist=(CAMERA,)), rig.entities, rig.templates, rig.sink,
+        model_path=rig.model_path, state_logger=rig.states.append, sleep=no_wait,
+    )
+    conn, _task = await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert len(calls) == 1
+    assert not rig.model_path.exists()
+    assert len(rig.sink.models) == 1
+    (sub,) = [c for c in fake.of_type("subscribe_events") if c["event_type"] == "lovelace_updated"]
+    await fake.push(sub["id"], {"event_type": "lovelace_updated", "data": {"url_path": None}})
+    await conn.ping()
+    await until(lambda: len(calls) == 2)
+    loaded = load_model(rig.model_path)
+    assert loaded.status is LoadStatus.OK
+    assert loaded.model is not None
+    assert model_hash(loaded.model) == rig.sink.models[0][1]
+    assert len(rig.sink.models) == 1  # the hash did not change, so nothing is published again
+
+
+async def test_sink_error_logged_without_text(
+    fake: FakeHA, make_rig: Callable[..., Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    rig = make_rig()
+
+    def boom(_model: Dashboard, _hash: str) -> None:
+        raise ValueError("SECRET-MODEL-TEXT")
+
+    rig.sink.on_model = boom  # type: ignore[method-assign]
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert "ValueError" in caplog.text
+    assert "SECRET-MODEL-TEXT" not in caplog.text
+    assert "Traceback" not in caplog.text
+    assert all(r.exc_info is None for r in caplog.records)
+
+
+async def test_model_unreadable_exposed(fake: FakeHA, make_rig: Callable[..., Rig]) -> None:
+    rig = make_rig()
+    rig.model_path.write_bytes(b"{not json")
+    assert rig.seq.model_unreadable is False  # nothing is loaded before the first connection
+
+    def reject(data: dict[str, Any]) -> tuple[str, str] | None:
+        return ("error", "x") if data["type"] == "lovelace/config" else None
+
+    fake.reject = reject
+    await rig.start()
+    await fake.wait_command(lambda: "subscribe_entities" in types(fake))
+    assert rig.seq.model_unreadable is True
+    await fake.drop()
+    await rig.tasks[0]
+    fake.reject = None
+    await rig.start()
+    await until(lambda: bool(rig.sink.models))
+    assert rig.seq.model_unreadable is False
+    assert load_model(rig.model_path).status is LoadStatus.OK

@@ -140,6 +140,8 @@ class StartupSequence:
         self._policy = PolicyInputs(config)
         self._last_good: Dashboard | None = None
         self._last_hash: str | None = None
+        self._saved_hash: str | None = None
+        self._model_unreadable = False
         self._published_hash: str | None = None
         self._loaded = False
         self._sleep = sleep
@@ -160,6 +162,14 @@ class StartupSequence:
     def registries(self) -> Registries | None:
         """The registries of the latest fetch; None before the first one."""
         return self._registries
+
+    @property
+    def model_unreadable(self) -> bool:
+        """True while `model.json` was unreadable at load and no save has replaced it.
+
+        The layer resolver takes it as `persisted_unreadable` (D33).
+        """
+        return self._model_unreadable
 
     def on_state(self, state: ConnState) -> None:
         """Supervisor state callback: feed the entity session, then the injected logger."""
@@ -220,9 +230,11 @@ class StartupSequence:
             return
         self._loaded = True
         loaded = load_model(self._model_path)
+        self._model_unreadable = loaded.status is LoadStatus.UNREADABLE
         if loaded.status is LoadStatus.OK and loaded.model is not None:
             self._last_good = loaded.model
             self._last_hash = model_hash(loaded.model)
+            self._saved_hash = self._last_hash
 
     async def _wait_running(self, conn: HAConnection, changed: asyncio.Event) -> bool:
         """Read get_config until it says RUNNING; False if the socket closed first."""
@@ -274,20 +286,25 @@ class StartupSequence:
         if model is None:
             log.warning("import failed; keeping the last good model")
             return
-        if result.model_hash != self._last_hash:
+        if result.model_hash != self._saved_hash:
+            if self._model_unreadable:
+                log.warning("replacing the unreadable model.json with the imported model")
             try:
                 save_model(model, self._model_path)
             except OSError as exc:
                 log.error("model.json not saved: %s", type(exc).__name__)
-            self._last_hash = result.model_hash
+            else:
+                self._saved_hash = result.model_hash
+                self._model_unreadable = False
+        self._last_hash = result.model_hash
         self._last_good = model
 
     def _publish(self, model: Dashboard) -> None:
         self._published_hash = self._last_hash
         try:
             self._sink.on_model(model, self._last_hash or "")
-        except Exception:
-            log.exception("model sink raised")
+        except Exception as exc:
+            log.error("model sink raised %s", type(exc).__name__)
 
     async def _hand_off(
         self, conn: HAConnection, model: Dashboard | None, changed: asyncio.Event
