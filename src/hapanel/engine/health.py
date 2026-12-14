@@ -11,6 +11,9 @@ per datagram, so nothing touches the network stack at import time. `watchdog_int
 import logging
 import socket
 from collections.abc import Mapping
+from typing import Any
+
+from hapanel.engine.ha.supervisor import ConnState
 
 log = logging.getLogger(__name__)
 
@@ -128,3 +131,62 @@ def watchdog_interval(env: Mapping[str, str], pid: int) -> float | None:
         if target != pid:
             return None
     return usec / 2_000_000
+
+
+_MAX_REASONS = 64
+_OTHER_REASON = "other"
+
+
+class HealthCounters:
+    """Event counts for the health report (PLAN.md 12.7), fed by the supervisor callbacks.
+
+    `on_closed` takes the reason codes of `ConnectionSupervisor`; `on_state` takes its state
+    changes. Every disconnect is counted by reason code (at most 64 distinct codes, then `other`).
+    `auth_failures` counts the codes `AuthInvalid` and `http_401`, once per event. The LATCHED
+    state that follows a 401 is counted only as a latched event, and so is a latch found at
+    startup, which is not a failure. `bans` counts every `http_403`, `admin_refused` every
+    `AdminTokenRefused`. States feed `connects` and `reconnects` only; the supervisor reports a
+    state when it changes, so a run of failed retries is one reconnect.
+    """
+
+    def __init__(self) -> None:
+        self.connects = 0
+        self.reconnects = 0
+        self.latched_events = 0
+        self.auth_failures = 0
+        self.bans = 0
+        self.admin_refused = 0
+        self.disconnects: dict[str, int] = {}
+
+    def on_closed(self, reason: str) -> None:
+        if reason in self.disconnects or len(self.disconnects) < _MAX_REASONS:
+            key = reason
+        else:
+            key = _OTHER_REASON
+        self.disconnects[key] = self.disconnects.get(key, 0) + 1
+        if reason in ("AuthInvalid", "http_401"):
+            self.auth_failures += 1
+        elif reason == "http_403":
+            self.bans += 1
+        elif reason == "AdminTokenRefused":
+            self.admin_refused += 1
+
+    def on_state(self, state: ConnState) -> None:
+        if state is ConnState.CONNECTED:
+            self.connects += 1
+        elif state is ConnState.RECONNECTING:
+            self.reconnects += 1
+        elif state is ConnState.LATCHED:
+            self.latched_events += 1
+
+    def snapshot(self) -> dict[str, Any]:
+        """A copy of every counter, safe to serialise."""
+        return {
+            "connects": self.connects,
+            "reconnects": self.reconnects,
+            "latched_events": self.latched_events,
+            "auth_failures": self.auth_failures,
+            "bans": self.bans,
+            "admin_refused": self.admin_refused,
+            "disconnects": dict(self.disconnects),
+        }
