@@ -468,9 +468,9 @@ The unit's sandbox lines and the session design are UNVERIFIED until M0.9 and pi
 - `hapanel-set-token` restarts whichever of the two units is enabled (E25); if both are enabled it refuses with a fixed message naming both, because that configuration is a mistake.
 - The dpkg trigger in `debian/hapanel.triggers` gains the Qt library paths, so a Qt upgrade restarts `hapanel.service` in the same way (PLAN.md 12.5); the exact paths are fixed in M3.12.
 
-## 10. Open questions for Sean
+## 10. Questions for Sean (answered)
 
-Each has a recommended default; the build proceeds on the default unless Sean says otherwise.
+Answered 2026-12-14: Sean accepted every recommended default below (PLAN.md D39).
 
 | # | Question | Recommended default | Why |
 |---|---|---|---|
