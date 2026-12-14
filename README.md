@@ -23,3 +23,5 @@ mypy reads its settings and its `files = src` from `pyproject.toml`. Runtime dep
 ## Architecture
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the stack, the process and module layout, the Home Assistant connection rules, the action gate, the security model and the isolation switches.
+
+The engine reads `/etc/hapanel/config.toml` (`hapanel.engine.config`); `HAPANEL_HA_URL` overrides its `[ha] url`, and the token comes only from `$CREDENTIALS_DIRECTORY/hapanel-ha-token`.
