@@ -18,6 +18,7 @@ from hapanel.engine.present.frame import (
     conn_view,
     layer_view,
 )
+from hapanel.engine.present.views import CardDelta, CardTree
 
 
 def make_store(console: str | None = None, threat: str | None = None) -> EntityStore:
@@ -169,3 +170,45 @@ def test_throttle_model_hash_change_is_a_frame() -> None:
     clock.now += 0.0161
     assert throttle.offer(lv(), conn, "b") is True
     assert [f.model_hash for f in sink.frames] == ["a", "b"]
+
+
+def test_throttle_merges_held_deltas_by_path() -> None:
+    sink, clock = Recorder(), Clock()
+    throttle = FrameThrottle(sink, clock)
+    conn = ConnView("connected", False, 1.0)
+    assert throttle.offer(lv(), conn, "a") is True
+    clock.now += 0.001
+    assert throttle.offer(lv(), conn, "a", cards=(CardDelta("p", (("x", 1), ("y", 1))),)) is False
+    clock.now += 0.001
+    other = (CardDelta("q", (("x", 2),)), CardDelta("p", (("x", 3),)))
+    assert throttle.offer(lv(), conn, "a", cards=other) is False
+    assert throttle.has_pending
+    clock.now += 0.02
+    assert throttle.poll() is True
+    assert sink.frames[1].cards == (
+        CardDelta("p", (("x", 3), ("y", 1))),
+        CardDelta("q", (("x", 2),)),
+    )
+    assert sink.frames[1].tree is None
+
+
+def test_throttle_keeps_a_held_tree_through_a_layer_only_offer_and_a_newer_tree_wins() -> None:
+    sink, clock = Recorder(), Clock()
+    throttle = FrameThrottle(sink, clock)
+    conn = ConnView("connected", False, 1.0)
+    throttle.offer(lv(), conn, "a")
+    clock.now += 0.001
+    first = CardTree(("p",), ("tile",), ("s",))
+    throttle.offer(lv(), conn, "a", first, (), ())
+    throttle.offer(lv(), conn, "a")  # the same layer again must not drop the held tree
+    assert throttle.has_pending
+    second = CardTree(("p", "q"), ("tile", "tile"), ("s", "s"))
+    throttle.offer(lv(), conn, "a", second, (), (CardDelta("p", (("x", 1),)),))
+    clock.now += 0.02
+    assert throttle.poll() is True
+    frame = sink.frames[1]
+    assert frame.tree == second
+    assert frame.cards == (CardDelta("p", (("x", 1),)),)
+    clock.now += 0.02
+    assert throttle.offer(lv(), conn, "a") is False  # nothing is carried into the next frame
+    assert len(sink.frames) == 2

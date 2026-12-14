@@ -21,7 +21,7 @@ _NO_BLANK_UNITS = frozenset({"%"})
 _WORDS = {"on": "On", "off": "Off", "unavailable": "Unavailable", "unknown": "Unknown"}
 
 
-def _clean(text: str, limit: int) -> str:
+def clean_text(text: str, limit: int) -> str:
     text = "".join(ch if ch.isprintable() else " " for ch in text)
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
@@ -50,9 +50,9 @@ def state_text(state: EntityState, registry_entry: EntityEntry | None = None) ->
     precision = registry_entry.display_precision if registry_entry is not None else None
     number = _number(raw.strip(), precision)
     if number is None:
-        return _clean(raw, MAX_TEXT)
+        return clean_text(raw, MAX_TEXT)
     unit = state.attributes.get("unit_of_measurement")
     if not isinstance(unit, str) or not unit.strip():
         return number
-    unit = _clean(unit.strip(), MAX_UNIT)
+    unit = clean_text(unit.strip(), MAX_UNIT)
     return number + ("" if unit in _NO_BLANK_UNITS else " ") + unit

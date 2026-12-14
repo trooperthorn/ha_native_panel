@@ -6,7 +6,7 @@ import json
 import logging
 import shutil
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -61,6 +61,10 @@ class Recorder:
             return self._changed.wait_for(
                 lambda: any(f.layer.content is content for f in self.frames), WAIT
             )
+
+    def wait_frame(self, predicate: Callable[[UiFrame], bool]) -> bool:
+        with self._changed:
+            return self._changed.wait_for(lambda: any(predicate(f) for f in self.frames), WAIT)
 
     def contents(self) -> list[Content]:
         with self._lock:
@@ -177,6 +181,35 @@ def test_a_console_event_changes_the_frame(
     runtime.stop()
     assert sink.contents() == [Content.LIMITED, Content.FULL, Content.LOCKED]
     assert sink.frames[-1].layer.locked_kind == "away"
+
+
+def test_the_first_full_frame_carries_the_tree_and_a_change_carries_one_delta(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    event = {"c": {"light.fx_beta": {"+": {"s": "off", "lu": 1796205601.0}}}}
+    scenario = _scenario(tmp_path, [{"at": 1.0, "event": event}])
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: bool(f.cards))
+    runtime.stop()
+    with_tree = [f for f in sink.frames if f.tree is not None]
+    assert len(with_tree) == 1
+    full = with_tree[0]
+    assert full.layer.content is Content.FULL
+    assert full.model_hash is not None
+    assert full.tree is not None
+    assert len(full.views) == len(full.tree.paths) == 50
+    assert full.cards == ()
+    delta_frames = [f for f in sink.frames if f.cards]
+    assert len(delta_frames) == 1
+    (delta,) = delta_frames[0].cards
+    assert delta.path == "views[0].sections[1].cards[2]"
+    assert dict(delta.changes) == {
+        "state_text": "Off", "background": "#121212", "icon_color": "#666666",
+    }
+    assert delta_frames[0].tree is None
+    assert sink.frames.index(delta_frames[0]) > sink.frames.index(full)
 
 
 # --- the state directory --------------------------------------------------------------------

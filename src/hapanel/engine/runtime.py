@@ -17,6 +17,14 @@ $STATE_DIRECTORY and /var/lib/hapanel are never used. `ui_input` and `gui_heartb
 from any thread; they enter the loop through `call_soon_threadsafe`. The sink's `on_frame` is
 called on the loop thread.
 
+The presenter (`present.presenter.Presenter`, ARCHITECTURE.md 5) is built from the scenario's
+model, registries and theme tokens (`themes/optimized.yaml` of the scenario, else the defaults).
+Its viewport is `FAKE_VIEWPORT_WIDTH` physical pixels divided by `[display] scale`; the GUI's own
+size arrives with the viewport message (a later slice). Each CONNECTED report presents the model
+against the store: the first gives the frame that carries the tree and every CardView, a
+reconnect gives only what differs. Each change batch goes to `Presenter.on_changes`, and the
+deltas ride the next frame the throttle emits (deltas held by the throttle merge by path).
+
 The layer inputs follow layer.py: the first frame is LIMITED (boot, no data, no layer.json) or
 LOCKED from the persisted state; the scenario snapshot is the first fresh data. The offline
 limit timer and the layer.json writes belong to the live path (M3.3).
@@ -34,7 +42,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from hapanel.engine.config import Config
+from hapanel.engine.config import Config, logical_width
 from hapanel.engine.fake import FakeSource, Scenario, read_scenario
 from hapanel.engine.ha.session import ChangeBatcher
 from hapanel.engine.ha.store import Change, EntityStore
@@ -50,7 +58,10 @@ from hapanel.engine.present.frame import (
     conn_view,
     layer_view,
 )
+from hapanel.engine.present.presenter import Presenter, PresenterUpdate
+from hapanel.engine.present.views import merge_deltas
 from hapanel.engine.switches import HA_URL_VAR, Switches, check_fake_switches
+from hapanel.engine.theme import load_fake_tokens
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +70,7 @@ FAKE_DIR_PREFIX = "hapanel-fake-"
 START_TIMEOUT = 10.0
 STOP_TIMEOUT = 5.0
 THREAD_NAME = "hapanel-runtime"
+FAKE_VIEWPORT_WIDTH = 1920.0  # physical pixels; the panel size is not known yet (Q2)
 
 Sleep = Callable[[float], Awaitable[None]]
 
@@ -120,6 +132,7 @@ class PanelRuntime:
         )
         if result.model is None:
             raise PanelRuntimeError("the scenario dashboard failed to import")
+        self._model = result.model
         self._model_hash = result.model_hash
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -132,6 +145,14 @@ class PanelRuntime:
         # Loop-thread state.
         self._store = EntityStore()
         self._throttle = FrameThrottle(sink, clock)
+        self._presenter = Presenter(
+            self._store,
+            self._scenario.registries,
+            load_fake_tokens(self._scenario.root),
+            logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale),
+            self._on_present,
+        )
+        self._outbox: PresenterUpdate | None = None
         self._layer_store: LayerStore | None = None
         self._last_known = LayerLoad.MISSING
         self._conn = ConnState.CONNECTING
@@ -299,12 +320,33 @@ class PanelRuntime:
             # FakeSource applies the snapshot before it reports CONNECTED.
             self._snapshot_applied = True
             self._last_fresh = self._clock()
+            self._present_model()
         self._evaluate()
 
     def _on_changes(self, changes: list[Change]) -> None:
         if not self._stale():
             self._last_fresh = self._clock()
+        try:
+            self._presenter.on_changes(changes)
+        except Exception as error:
+            log.error("the presenter raised %s", type(error).__name__)
         self._evaluate()
+
+    def _present_model(self) -> None:
+        try:
+            self._presenter.on_model(self._model, self._model_hash)
+        except Exception as error:
+            log.error("the presenter raised %s", type(error).__name__)
+
+    def _on_present(self, update: PresenterUpdate) -> None:
+        """Collect what the presenter emitted until the next `_evaluate` offers it."""
+        held = self._outbox
+        if update.tree is not None or held is None:
+            self._outbox = update
+        else:
+            self._outbox = PresenterUpdate(
+                update.model_hash, held.tree, held.views, merge_deltas(held.deltas, update.deltas)
+            )
 
     def _stale(self) -> bool:
         return not (self._conn is ConnState.CONNECTED and self._snapshot_applied)
@@ -333,11 +375,15 @@ class PanelRuntime:
         )
         if result.journal is not None:
             log.warning("journal %s", result.journal)
+        update, self._outbox = self._outbox, None
         try:
             self._throttle.offer(
                 layer_view(result, self._conn, self._store, self._last_fresh),
                 conn_view(self._conn, stale, self._last_fresh),
                 self._model_hash,
+                update.tree if update is not None else None,
+                update.views if update is not None else (),
+                update.deltas if update is not None else (),
             )
         except Exception as error:
             log.error("the UI sink raised %s", type(error).__name__)

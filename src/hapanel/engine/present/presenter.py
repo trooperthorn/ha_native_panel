@@ -1,0 +1,235 @@
+"""The presenter: dependency index, card views and per-card diffs (GUI-DESIGN.md 3.2, E2).
+
+`DependencyIndex.build(model)` maps an entity id to the card paths that read it: each live
+node's `entity_refs`, the entities its visibility conditions name, and the entities the visibility
+of the section it sits in names. `Presenter.on_model(model, hash)` builds a `CardView` for every
+card of the first view's sections and emits a full update when the hash is new (the tree and
+every view); the same hash again rebuilds all views and emits only the differences, which is how
+a reconnect refreshes the cards. `Presenter.on_changes(changes)` is the `ChangeSink`: it looks
+the changed entity ids up in the index, rebuilds only those cards, compares each with the view
+last sent field by field and emits a `CardDelta` of the changed fields only. A change that alters
+no field emits nothing.
+
+M3.2 draws tiles; every other card is a `PlaceholderView`. Cards nested inside a card (stack
+children, a conditional's card) get no view yet; their rectangles come with the containers
+(M3.5). Visibility is the model's `disabled` flag until the evaluator arrives (M3.4); the index
+already covers the visibility entities. The first view only is presented (the main view).
+Geometry uses `place_sections` and `place_cards` at `viewport_width`; the height of an auto-row
+card is `content_height(node, width)`, one 56 px row until E21 gives per-type heights.
+
+The presenter runs on the engine thread only and calls `emit` on that thread.
+"""
+
+import logging
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.session import validate_entity_ids
+from hapanel.engine.ha.store import Change, EntityStore
+from hapanel.engine.importer.cards import CardClass
+from hapanel.engine.importer.entities import extract_visibility
+from hapanel.engine.importer.model import CardNode, Dashboard, Section
+from hapanel.engine.layout import ROW_HEIGHT, Placement, place_cards, place_sections
+from hapanel.engine.present.views import (
+    NO_RECT,
+    CardDelta,
+    CardTree,
+    CardView,
+    Rect,
+    diff_fields,
+    placeholder_view,
+    safe_type,
+    tile_view,
+)
+from hapanel.engine.theme import ThemeTokens
+
+log = logging.getLogger(__name__)
+
+ContentHeight = Callable[[CardNode, float], float]
+
+
+def default_content_height(node: CardNode, width: float) -> float:
+    """One row until per-type heights arrive (E21)."""
+    return ROW_HEIGHT
+
+
+@dataclass(frozen=True, slots=True)
+class PresenterUpdate:
+    """What the presenter hands on: a full update carries `tree` and every view, else deltas."""
+
+    model_hash: str
+    tree: CardTree | None
+    views: tuple[CardView, ...]
+    deltas: tuple[CardDelta, ...]
+
+
+class DependencyIndex:
+    """Entity id to the card paths that depend on it. Frozen after `build`."""
+
+    def __init__(self, paths_by_entity: dict[str, frozenset[str]]) -> None:
+        self._paths = MappingProxyType(paths_by_entity)
+
+    @classmethod
+    def build(cls, model: Dashboard) -> "DependencyIndex":
+        index: dict[str, set[str]] = {}
+
+        def add(entity_ids: Iterable[str], path: str) -> None:
+            for entity_id in entity_ids:
+                index.setdefault(entity_id, set()).add(path)
+
+        for node in model.live_nodes():
+            host = node.fields.get("entity")
+            add(node.entity_refs, node.path)
+            add(extract_visibility(node.visibility, host if isinstance(host, str) else None).ids,
+                node.path)
+        for view in model.views:
+            for section in view.sections:
+                ids = _valid_ids(section.entity_refs)
+                for card in section.cards:
+                    add(ids, card.path)
+        return cls({entity_id: frozenset(paths) for entity_id, paths in index.items()})
+
+    def paths_for(self, entity_id: str) -> frozenset[str]:
+        return self._paths.get(entity_id, frozenset())
+
+    def entity_ids(self) -> frozenset[str]:
+        return frozenset(self._paths)
+
+
+def _valid_ids(raw: Iterable[str]) -> tuple[str, ...]:
+    try:
+        return tuple(validate_entity_ids(raw))
+    except ValueError:
+        return ()
+
+
+def _section_height(section: Section, width: float, content_height: ContentHeight) -> float:
+    placed = place_cards(section, width, content_height, lambda _n: True)
+    return max((p.y + p.height for p in placed), default=0.0)
+
+
+class Presenter:
+    def __init__(
+        self,
+        store: EntityStore,
+        registries: Registries,
+        tokens: ThemeTokens,
+        viewport_width: float,
+        emit: Callable[[PresenterUpdate], None],
+        content_height: ContentHeight = default_content_height,
+    ) -> None:
+        self._store = store
+        self._registries = registries
+        self._tokens = tokens
+        self._viewport_width = viewport_width
+        self._emit = emit
+        self._content_height = content_height
+        self._hash: str | None = None
+        self._index = DependencyIndex({})
+        self._nodes: dict[str, CardNode] = {}
+        self._rects: dict[str, Rect] = {}
+        self._sent: dict[str, CardView] = {}
+        self._tree = CardTree((), (), ())
+
+    @property
+    def index(self) -> DependencyIndex:
+        return self._index
+
+    @property
+    def tree(self) -> CardTree:
+        return self._tree
+
+    def on_model(self, model: Dashboard, model_hash: str) -> None:
+        """Present the model: a full update for a new hash, else only what differs."""
+        if model_hash == self._hash and self._nodes:
+            self._refresh(tuple(self._nodes), model_hash)
+            return
+        self._load(model)
+        self._hash = model_hash
+        views = tuple(self._view(path) for path in self._nodes)
+        self._sent = {view.path: view for view in views}
+        self._emit(PresenterUpdate(model_hash, self._tree, views, ()))
+
+    def on_changes(self, changes: list[Change]) -> None:
+        """ChangeSink: rebuild the cards that read a changed entity and emit changed fields."""
+        if self._hash is None:
+            return
+        affected: set[str] = set()
+        for change in changes:
+            affected |= self._index.paths_for(change.entity_id)
+        paths = tuple(path for path in self._nodes if path in affected)
+        if paths:
+            self._refresh(paths, self._hash)
+
+    def _refresh(self, paths: tuple[str, ...], model_hash: str) -> None:
+        deltas: list[CardDelta] = []
+        for path in paths:
+            new = self._view(path)
+            old = self._sent[path]
+            changed = diff_fields(old, new)
+            if changed:
+                self._sent[path] = new
+                deltas.append(CardDelta(path, changed))
+        if deltas:
+            self._emit(PresenterUpdate(model_hash, None, (), tuple(deltas)))
+
+    def _load(self, model: Dashboard) -> None:
+        self._index = DependencyIndex.build(model)
+        self._nodes = {}
+        self._rects = {}
+        paths: list[str] = []
+        types: list[str] = []
+        parents: list[str] = []
+        if model.views:
+            view = model.views[0]
+            grid = place_sections(
+                self._viewport_width,
+                view,
+                lambda s, w: _section_height(s, w, self._content_height),
+                lambda _s: True,
+            )
+            origins = {p.path: p for p in grid.sections}
+            for section in view.sections:
+                origin = origins.get(section.path)
+                placed: dict[str, Placement] = {}
+                if origin is not None:
+                    placed = {
+                        p.path: p
+                        for p in place_cards(
+                            section, origin.width, self._content_height, lambda _n: True
+                        )
+                    }
+                for node in section.cards:
+                    self._nodes[node.path] = node
+                    spot = placed.get(node.path)
+                    if origin is not None and spot is not None:
+                        self._rects[node.path] = Rect(
+                            round(origin.x + spot.x, 2),
+                            round(origin.y + spot.y, 2),
+                            spot.width,
+                            spot.height,
+                        )
+                    paths.append(node.path)
+                    types.append(self._view_type(node))
+                    parents.append(section.path)
+        self._tree = CardTree(tuple(paths), tuple(types), tuple(parents))
+
+    @staticmethod
+    def _view_type(node: CardNode) -> str:
+        return "tile" if _is_tile(node) else safe_type(node.type)
+
+    def _view(self, path: str) -> CardView:
+        node = self._nodes[path]
+        rect = self._rects.get(path, NO_RECT)
+        visible = not node.disabled and path in self._rects
+        if _is_tile(node):
+            entity = node.fields.get("entity")
+            state = self._store.get(entity) if isinstance(entity, str) else None
+            return tile_view(node, rect, visible, state, self._registries, self._tokens)
+        return placeholder_view(node, rect, visible, self._tokens)
+
+
+def _is_tile(node: CardNode) -> bool:
+    return node.type == "tile" and node.card_class is not CardClass.PLACEHOLDER

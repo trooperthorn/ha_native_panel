@@ -2,11 +2,13 @@
 
 The engine's only call into the GUI is `UiSink.on_frame(frame)` with a frozen frame (GUI-DESIGN.md
 1.3, 1.4). `LayerView` carries fixed words only: the console text is normalised to a known value
-or "unknown", so no free Home Assistant text reaches the GUI through it. `tree`, `cards` and
-`stills` are typed for M3.2 and are empty in M3.1.
+or "unknown", so no free Home Assistant text reaches the GUI through it. A frame with a `tree`
+also carries every `CardView` in `views`; every other frame carries `cards`, the `CardDelta`s of
+the changed fields only. `stills` is typed for M3.7 and is empty before.
 
 `FrameThrottle` emits at most one frame per 16 ms on an injected clock and drops a frame that
-would change nothing.
+would change nothing. A tree or deltas offered while a frame is held are kept: deltas merge by
+path (a later value of a field wins) and a newer tree replaces the older tree and deltas.
 """
 
 from collections.abc import Callable
@@ -16,6 +18,7 @@ from typing import Protocol
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.layer import Content, LayerResult
+from hapanel.engine.present.views import CardDelta, CardTree, CardView, merge_deltas
 
 CONSOLE_STATE_ENTITY = "input_select.console_state"
 THREAT_TEST_ENTITY = "input_boolean.console_threat_test"
@@ -55,9 +58,10 @@ class UiFrame:
     layer: LayerView
     conn: ConnView
     model_hash: str | None = None
-    tree: None = None  # CardTree in M3.2
-    cards: tuple[()] = ()  # CardDelta tuple in M3.2
-    stills: tuple[()] = ()  # StillRef tuple in M3.2
+    tree: CardTree | None = None  # only when model_hash changed
+    cards: tuple[CardDelta, ...] = ()
+    stills: tuple[()] = ()  # StillRef tuple in M3.7
+    views: tuple[CardView, ...] = ()  # every CardView in full, with `tree`
 
 
 class UiSink(Protocol):
@@ -114,16 +118,31 @@ class FrameThrottle:
         self._last: tuple[LayerView, ConnView, str | None] | None = None
         self._pending: tuple[LayerView, ConnView, str | None] | None = None
         self._pending_since = 0.0
+        self._tree: CardTree | None = None
+        self._views: tuple[CardView, ...] = ()
+        self._cards: tuple[CardDelta, ...] = ()
 
     @property
     def has_pending(self) -> bool:
         """True while a frame is held until the interval has passed."""
         return self._pending is not None
 
-    def offer(self, layer: LayerView, conn: ConnView, model_hash: str | None = None) -> bool:
+    def offer(
+        self,
+        layer: LayerView,
+        conn: ConnView,
+        model_hash: str | None = None,
+        tree: CardTree | None = None,
+        views: tuple[CardView, ...] = (),
+        cards: tuple[CardDelta, ...] = (),
+    ) -> bool:
         """Record the newest content; return True if a frame was emitted."""
         content = (layer, conn, model_hash)
-        if content == self._last:
+        if tree is not None:
+            self._tree, self._views, self._cards = tree, views, cards
+        elif cards:
+            self._cards = merge_deltas(self._cards, cards)
+        if content == self._last and self._tree is None and not self._cards:
             self._pending = None
             return False
         if self._pending is None:
@@ -140,9 +159,13 @@ class FrameThrottle:
             return False
         layer, conn, model_hash = self._pending
         self._seq += 1
-        frame = UiFrame(self._seq, self._pending_since, layer, conn, model_hash)
+        frame = UiFrame(
+            self._seq, self._pending_since, layer, conn, model_hash,
+            self._tree, self._cards, (), self._views,
+        )
         self._last = self._pending
         self._pending = None
+        self._tree, self._views, self._cards = None, (), ()
         self._last_emit = now
         self._sink.on_frame(frame)
         return True
