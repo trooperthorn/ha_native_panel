@@ -198,3 +198,42 @@ def test_coverage_usage_errors(tree: Path, tmp_path: Path) -> None:
     assert main(["coverage", "--report", str(tmp_path / "none.json")]) == EXIT_FAILED
     assert main(["coverage", "--report", str(report), "--theme-name", "x"]) == EXIT_FAILED
     assert main(["coverage", "--report", str(report), "--write-baseline"]) == EXIT_FAILED
+
+
+def test_states_not_list_exit_1(
+    tree: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    states = tmp_path / "states.json"
+    states.write_text(json.dumps({"id": 1, "result": []}), encoding="utf-8")
+    code = run_import(tree, tmp_path, "--states", str(states))
+    err = capsys.readouterr().err
+    assert code == EXIT_FAILED
+    assert "states.json" in err and "not a JSON list" in err
+    assert "result" not in err
+    assert not (tmp_path / "coverage.json").exists()
+
+
+def test_write_baseline_theme_failure_keeps_baseline(tree: Path, tmp_path: Path) -> None:
+    report = make_report(tree, tmp_path)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text("old baseline\n", encoding="ascii")
+    before = baseline.read_bytes()
+    (tree / "themes" / "optimized.yaml").unlink()
+    code = main(["coverage", "--report", str(report), "--baseline", str(baseline),
+                 "--write-baseline", *theme_args(tree, tmp_path / "fingerprint.txt")])
+    assert code == EXIT_FAILED
+    assert baseline.read_bytes() == before
+    assert not list(tmp_path.glob(".baseline.json.*"))
+
+
+def test_report_write_oserror_no_traceback(
+    tree: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file", encoding="ascii")
+    code = main(["import", "--root", str(tree), "--dashboard", "main.yaml",
+                 "--report", str(blocker / "coverage.json")])
+    err = capsys.readouterr().err
+    assert code == EXIT_FAILED
+    assert "cannot write coverage.json" in err
+    assert "Traceback" not in err

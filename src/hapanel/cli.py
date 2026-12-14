@@ -18,7 +18,9 @@ admin refused.
 import argparse
 import json
 import logging
+import os
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
@@ -85,7 +87,10 @@ def _load_registries(path: Path | None) -> Registries:
 def _load_states(path: Path | None) -> Mapping[str, EntityState]:
     if path is None:
         return {}
-    return states_from_get_states(_read_json(path, "states"))
+    payload = _read_json(path, "states")
+    if not isinstance(payload, list):
+        raise _CliError(f"states file {path.name} is not a JSON list")
+    return states_from_get_states(payload)
 
 
 def _cmd_import(args: argparse.Namespace, out: TextIO) -> int:
@@ -102,9 +107,15 @@ def _cmd_import(args: argparse.Namespace, out: TextIO) -> int:
         print(f"import issue: {issue.code} {issue.path}".rstrip(), file=out)
     if result.model is None:
         raise _CliError("import failed")
-    report = write_report(args.report, result.model, result.wrappers_expanded)
+    try:
+        report = write_report(args.report, result.model, result.wrappers_expanded)
+    except OSError as error:
+        raise _CliError(_write_failure(args.report, error)) from None
     if args.model is not None:
-        save_model(result.model, args.model)
+        try:
+            save_model(result.model, args.model)
+        except OSError as error:
+            raise _CliError(_write_failure(args.model, error)) from None
     totals = report["totals"]
     print(f"imported: {totals['live']} live rows, {totals['placeholders']} placeholders", file=out)
     print(f"model hash: {result.model_hash}", file=out)
@@ -157,9 +168,28 @@ def _current_fingerprint(args: argparse.Namespace) -> str:
         raise _CliError(f"theme file cannot be read ({type(error).__name__})") from None
 
 
+def _write_failure(path: Path, error: OSError) -> str:
+    return f"cannot write {path.name} ({type(error).__name__})"
+
+
 def _write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="ascii", newline="\n")
+    """Write atomically (temp file, fsync, replace); an OSError becomes a _CliError."""
+    temp_name: str | None = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="ascii", newline="\n") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+    except OSError as error:
+        if temp_name is not None:
+            try:
+                os.unlink(temp_name)
+            except OSError:
+                pass
+        raise _CliError(_write_failure(path, error)) from None
 
 
 def _cmd_coverage(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
@@ -176,10 +206,10 @@ def _cmd_coverage(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
         raise _CliError("--write-baseline needs --baseline")
     if args.write_fingerprint and args.fingerprint is None:
         raise _CliError("--write-fingerprint needs the theme options")
+    current = _current_fingerprint(args) if args.fingerprint is not None else None
     if args.write_baseline:
         _write_text(args.baseline, report_text(report))
         print(f"baseline written: {args.baseline.name}", file=out)
-    current = _current_fingerprint(args) if args.fingerprint is not None else None
     if args.write_fingerprint and current is not None:
         _write_text(
             args.fingerprint, "# sha256 of the card-mod keys of the theme; review before changing\n"
