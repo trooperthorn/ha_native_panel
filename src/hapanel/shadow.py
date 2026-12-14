@@ -292,8 +292,10 @@ async def run_shadow(
     notify.ready()
     reporter = HealthReporter(counters, sleep=report_sleep, monotonic=clock)
     helpers.append(asyncio.ensure_future(reporter.run()))
-    await asyncio.sleep(0)  # let it start, so a cancel always reaches its stop line
+    for helper in helpers:
+        helper.add_done_callback(_log_helper_failure)
     try:
+        await asyncio.sleep(0)  # let them start; inside the try so a cancel here still stops
         first = {runner, started, stopper} | ({ban_wait} if once else set())
         await asyncio.wait(first, return_when=asyncio.FIRST_COMPLETED)
         if started.done() and not runner.done():
@@ -312,6 +314,15 @@ async def run_shadow(
         await entities.close()
         log.info("entities %d at exit", len(store))
     return _exit_code(supervisor.state, once)
+
+
+def _log_helper_failure(task: asyncio.Future[None]) -> None:
+    """Log a helper task that died on its own; the class name only, never the message."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        log.error("helper task failed: %s", type(exc).__name__)
 
 
 def _log_started(store: EntityStore, sequence: StartupSequence, sink: _Sink) -> None:

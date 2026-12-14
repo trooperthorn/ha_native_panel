@@ -138,3 +138,104 @@ def test_cli_refuses_a_bad_state_directory(
     err = capsys.readouterr().err
     assert "STATE_DIRECTORY" in err
     assert value not in err
+
+
+def test_main_passes_state_directory_env_to_cmd_shadow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Path] = []
+
+    def recorder(_config: Path, state_dir: Path, *_rest: object) -> int:
+        seen.append(state_dir)
+        return 0
+
+    monkeypatch.setattr("hapanel.cli.cmd_shadow", recorder)
+    monkeypatch.setenv("STATE_DIRECTORY", "/var/lib/hapanel-test")
+    assert main(["shadow", "--config", str(tmp_path / "config.toml")]) == 0
+    assert seen == [Path("/var/lib/hapanel-test")]
+
+
+def test_main_state_dir_option_beats_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[Path] = []
+
+    def recorder(_config: Path, state_dir: Path, *_rest: object) -> int:
+        seen.append(state_dir)
+        return 0
+
+    monkeypatch.setattr("hapanel.cli.cmd_shadow", recorder)
+    monkeypatch.setenv("STATE_DIRECTORY", "/var/lib/hapanel-test")
+    argv = ["shadow", "--config", str(tmp_path / "c.toml"), "--state-dir", "/opt/opt-state"]
+    assert main(argv) == 0
+    assert seen == [Path("/opt/opt-state")]
+
+
+class _CancellingNotifier:
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    def ready(self) -> bool:
+        self.events.append("READY=1")
+        task = asyncio.current_task()
+        assert task is not None
+        task.cancel()
+        return True
+
+    def status(self, text: str) -> bool:
+        self.events.append(f"STATUS={text}")
+        return True
+
+    def watchdog(self) -> bool:
+        self.events.append("WATCHDOG=1")
+        return True
+
+    def stopping(self) -> bool:
+        self.events.append("STOPPING=1")
+        return True
+
+
+async def test_cancel_right_after_ready_still_sends_stopping(
+    fake: FakeHA, tmp_path: Path, env: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text("", encoding="ascii")
+    notifier = _CancellingNotifier()
+    full_env = {**env, "HAPANEL_HA_URL": fake.url}
+
+    async def report_sleep(_seconds: float) -> None:
+        await asyncio.Event().wait()
+
+    with pytest.raises(asyncio.CancelledError):
+        async with asyncio.timeout(TIMEOUT):
+            await run_shadow(
+                config, tmp_path / "state", False, full_env, asyncio.Event(),
+                notifier=notifier, report_sleep=report_sleep,
+            )
+    assert notifier.events[-1] == "STOPPING=1"
+    assert "health event=stop" in caplog.text
+
+
+async def test_helper_task_failure_is_logged_without_message(
+    fake: FakeHA, tmp_path: Path, env: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
+    config = tmp_path / "config.toml"
+    config.write_text("", encoding="ascii")
+    full_env = {**env, "HAPANEL_HA_URL": fake.url}
+    stop = asyncio.Event()
+
+    async def report_sleep(_seconds: float) -> None:
+        raise RuntimeError("secret-text")
+
+    task = asyncio.ensure_future(
+        run_shadow(config, tmp_path / "state", False, full_env, stop, report_sleep=report_sleep)
+    )
+    async with asyncio.timeout(TIMEOUT):
+        while "startup complete" not in caplog.text:
+            await asyncio.sleep(0)
+    stop.set()
+    async with asyncio.timeout(TIMEOUT):
+        assert await task == EXIT_OK
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("RuntimeError" in m for m in errors)
+    assert "secret-text" not in caplog.text
