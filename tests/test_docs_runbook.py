@@ -117,3 +117,28 @@ def test_ascii_without_em_dash() -> None:
     raw = BENCH.read_bytes()
     raw.decode("ascii")
     assert b"\xe2\x80\x94" not in raw
+
+
+def _soak_section() -> str:
+    text = _text()
+    start = text.index("## 2.")
+    return text[start : text.index("\n## 3.", start)]
+
+
+def test_digest_dropin_clears_execstart() -> None:
+    section = _soak_section()
+    assert "digest.conf" in section
+    lines = section.splitlines()
+    clear = lines.index("ExecStart=")
+    assert any(
+        line.startswith("ExecStart=") and "--digest" in line for line in lines[clear + 1 :]
+    )
+
+
+def test_digest_restart_warns_about_soak_evidence() -> None:
+    flat = " ".join(_soak_section().split())
+    start = flat.index("Store equals Home Assistant")
+    paragraph = flat[start : start + 600]
+    assert ("memory_peak" in paragraph and "restart" in paragraph) or (
+        "after the seven-day" in paragraph
+    )

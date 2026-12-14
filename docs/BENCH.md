@@ -76,14 +76,31 @@ fixed reason codes only; `none` means unreadable or no disconnects.
 - Disconnects: every entry in `disconnects=` needs an explanation, for example
   a Home Assistant restart that Sean performed.
 
-Store equals Home Assistant, 20 spot checks. Start the shadow with the opt-in
-`--digest` option on the bench only, listing up to 20 entity ids (add it to
-`ExecStart` with a temporary drop-in, then `systemctl daemon-reload` and
-restart). It logs `digest <entity_id> <prefix>` for each listed entity. For
-each of the 20, compute the prefix from what Home Assistant shows (state and
+Store equals Home Assistant, 20 spot checks. Run these after the seven-day
+memory and disconnect evidence above has been recorded: the last health report
+before the restart is the soak's `memory_peak`. Each digest restart resets
+`memory_peak`, uptime and the counters, and its disconnect and reconnect are
+expected, so note them in the soak notes.
+
+Start the shadow with the opt-in `--digest` option on the bench only, listing
+up to 20 entity ids. Create the drop-in
+`/etc/systemd/system/hapanel-shadow.service.d/digest.conf`. The empty
+`ExecStart=` line clears the packaged command first; systemd rejects a second
+`ExecStart` on a `Type=notify` unit:
+
+```
+[Service]
+ExecStart=
+ExecStart=/usr/bin/hapanel shadow --config /etc/hapanel/config.toml --digest ENTITY_ID ...
+```
+
+Then `sudo systemctl daemon-reload && sudo systemctl restart hapanel-shadow`.
+It logs `digest <entity_id> <prefix>` for each listed entity. For each of the
+20, compute the prefix from what Home Assistant shows (state and
 `last_changed`) with `hapanel digest ENTITY_ID STATE LAST_CHANGED` and compare
 it with the latest logged prefix. All 20 must match. Remove the temporary
-drop-in afterwards and reload.
+drop-in afterwards: `sudo rm /etc/systemd/system/hapanel-shadow.service.d/digest.conf`,
+then `sudo systemctl daemon-reload && sudo systemctl restart hapanel-shadow`.
 
 Also check, in the Home Assistant logbook and logs, that no warning is
 attributable to the panel user.
