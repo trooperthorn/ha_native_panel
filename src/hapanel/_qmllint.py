@@ -14,7 +14,9 @@ assigned from script), ``network-helper`` (XMLHttpRequest, Qt.openUrlExternally)
 A Loader source is a relative or ``qrc:/`` literal, ``Qt.resolvedUrl`` of such a
 literal, or a lookup in the ``CardRegistry`` singleton (``sourceComponent`` may
 also be an inline ``Component``). An image source is such a literal, or an
-``image://stills/`` literal, optionally followed by ``+ expression``.
+``image://stills/`` literal, optionally followed by ``+`` and an identifier or member
+chain (or ``encodeURIComponent`` of one). Script assignment of ``textFormat`` or a
+source, and ``Binding``/``PropertyChanges`` of those properties, are flagged too.
 """
 
 from __future__ import annotations
@@ -41,6 +43,9 @@ _WORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bXMLHttpRequest\b|\bQt\s*\.\s*openUrlExternally\b"), "network-helper"),
     (re.compile(r"\bPathSvg\b"), "path-svg"),
     (re.compile(r"\.\s*source(?:Component)?\s*=(?!=)|\bsetSource\s*\("), "dynamic-source"),
+    (re.compile(r"""\bproperty\s*:\s*["']source(?:Component)?["']"""), "dynamic-source"),
+    (re.compile(r"\.\s*textFormat\s*=(?!=)"), "text-format"),
+    (re.compile(r"""\bproperty\s*:\s*["']textFormat["']"""), "text-format"),
 )
 _PROPERTY = re.compile(r"(?<![\w.])(textFormat|sourceComponent|source)[ \t]*:[ \t]*")
 _IMPORT = re.compile(r"(?:^|;)[ \t]*import[ \t]+([^\s;]+)", re.MULTILINE)
@@ -49,7 +54,11 @@ _RELATIVE = r"(?!/|\\)(?![A-Za-z][A-Za-z0-9+.-]*:)"
 _LITERAL = re.compile(
     rf"^(?:\"{_RELATIVE}[^\"\\]*\"|'{_RELATIVE}[^'\\]*'|\"qrc:/[^\"\\]*\"|'qrc:/[^'\\]*')$"
 )
-_STILLS = re.compile(r"""^(?:"image://stills/[^"\\]*"|'image://stills/[^'\\]*')(?:\s*\+.+)?$""")
+_CHAIN = r"[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*"
+_TERM = rf"(?:{_CHAIN}|encodeURIComponent\s*\(\s*{_CHAIN}\s*\))"
+_STILLS = re.compile(
+    r"""^(?:"image://stills/[^"\\]*"|'image://stills/[^'\\]*')""" + rf"(?:\s*\+\s*{_TERM})*$"
+)
 _RESOLVED = re.compile(r"^Qt\s*\.\s*resolvedUrl\s*\(\s*(.+?)\s*\)$")
 _REGISTRY = re.compile(r"^CardRegistry\.\w+(?:\[[^\]]*\]|\([^)]*\))?$")
 _CONTINUES = "+-*/?:&|,"
@@ -154,6 +163,9 @@ def _value(clean_d: str, skel_d: str, start: int) -> str:
     """The property value starting at start: to ``;`` or a newline outside brackets."""
     depth = 0
     i, n = start, len(skel_d)
+    while i < n and skel_d[i].isspace():
+        i += 1
+    start = i
     while i < n:
         c = skel_d[i]
         if c in "([{":
@@ -204,6 +216,11 @@ def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> N
                 out.append((at, "loader-source"))
         if kind in _TEXT_TYPES and not found_plain:
             out.append((block.header, "text-format"))
+    if kind == "PropertyChanges":
+        clean_d, skel_d, base = _direct(block, clean, skel)
+        for m in _PROPERTY.finditer(skel_d):
+            rule = "text-format" if m.group(1) == "textFormat" else "dynamic-source"
+            out.append((base + m.start(), rule))
     for child in block.children:
         _walk(child, clean, skel, out)
 

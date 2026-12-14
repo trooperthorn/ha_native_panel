@@ -22,7 +22,10 @@ def _rules(findings: list[Finding]) -> list[str]:
     return [f.rule for f in findings]
 
 
-@pytest.mark.parametrize("kind", ["Text", "Label", "TextEdit", "TextInput"])
+_TEXT_KINDS = ["Text", "Label", "TextEdit", "TextInput", "TextField", "TextArea"]
+
+
+@pytest.mark.parametrize("kind", _TEXT_KINDS)
 def test_text_needs_plain_text(tmp_path: Path, kind: str) -> None:
     assert _rules(_lint(tmp_path, f"Item {{ {kind} {{ text: 'a' }} }}\n")) == ["text-format"]
     assert _lint(tmp_path, f"Item {{ {kind} {{ text: 'a'; {PLAIN} }} }}\n") == []
@@ -108,10 +111,42 @@ def test_loader_source_assigned_from_script(tmp_path: Path) -> None:
         "source: 'file:///x.png'",
         "source: '/abs/x.png'",
         "source: 'image://stills' + id",
+        "source: 'image://stills/' + a ? 'https://evil/x.png' : ''",
+        "source: 'image://stills/' + a || model.url",
+        "source: 'image://stills/' + f(a)",
     ],
 )
 def test_image_source_must_be_literal(tmp_path: Path, line: str) -> None:
     assert _rules(_lint(tmp_path, f"Image {{ {line} }}\n")) == ["image-source"]
+
+
+@pytest.mark.parametrize("kind", ["AnimatedImage", "BorderImage"])
+def test_other_image_types_are_checked(tmp_path: Path, kind: str) -> None:
+    assert _rules(_lint(tmp_path, f"{kind} {{ source: model.url }}\n")) == ["image-source"]
+    assert _lint(tmp_path, f"{kind} {{ source: 'x.png' }}\n") == []
+
+
+def test_image_source_multiline_concat(tmp_path: Path) -> None:
+    assert _lint(tmp_path, "Image {\n  source: 'image://stills/' +\n    cam.id\n}\n") == []
+
+
+def test_text_format_value_on_next_line(tmp_path: Path) -> None:
+    assert _lint(tmp_path, "Text {\n  textFormat:\n    Text.PlainText\n}\n") == []
+
+
+@pytest.mark.parametrize(
+    ("snippet", "rule"),
+    [
+        ("Text { id: t; PLAIN; Component.onCompleted: t.textFormat = 1 }", "text-format"),
+        ("Item { Binding { target: t; property: 'textFormat'; value: 1 } }", "text-format"),
+        ("Item { Binding { target: ld; property: 'source'; value: model.url } }", "dynamic-source"),
+        ("Item { PropertyChanges { target: t; textFormat: Text.AutoText } }", "text-format"),
+        ("Item { PropertyChanges { target: ld; source: model.url } }", "dynamic-source"),
+    ],
+)
+def test_script_and_state_assignment_is_flagged(tmp_path: Path, snippet: str, rule: str) -> None:
+    assert rule in _rules(_lint(tmp_path, snippet.replace("PLAIN", PLAIN) + "\n"))
+    assert _lint(tmp_path, "Item { PropertyChanges { target: t; x: 1 } }\n") == []
 
 
 @pytest.mark.parametrize(
@@ -138,13 +173,24 @@ def test_image_source_literal_is_fine(tmp_path: Path, line: str) -> None:
 )
 def test_forbidden_names(tmp_path: Path, snippet: str, rule: str) -> None:
     assert rule in _rules(_lint(tmp_path, snippet + "\n"))
-    assert _lint(tmp_path, "Item { Component.onCompleted: x = 1 }\n") == []
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "Item { Component.onCompleted: console.log(1) }",
+        "Shape { ShapePath { PathLine { x: 1; y: 2 } } }",
+    ],
+)
+def test_forbidden_names_good(tmp_path: Path, snippet: str) -> None:
+    assert _lint(tmp_path, snippet + "\n") == []
 
 
 def test_vector_image_import(tmp_path: Path) -> None:
     findings = _lint(tmp_path, "Item {}\n", HEAD + "import QtQuick.VectorImage 6.8\n")
     assert _rules(findings) == ["vector-image"]
     assert findings[0].line == 3
+    assert _lint(tmp_path, "Item {}\n", HEAD + "import QtQuick.Shapes 1.15\n") == []
 
 
 @pytest.mark.parametrize(
@@ -183,6 +229,13 @@ def test_non_ascii_fails(tmp_path: Path) -> None:
     root.mkdir()
     (root / "Case.qml").write_bytes(HEAD.encode() + b"Item {\n  // caf\xc3\xa9\n}\n")
     assert lint_tree(root) == [Finding(root / "Case.qml", 4, "non-ascii")]
+
+
+def test_ascii_file_passes(tmp_path: Path) -> None:
+    root = tmp_path / "qml"
+    root.mkdir()
+    (root / "Case.qml").write_bytes(HEAD.encode() + b"Item {\n  // cafe\n}\n")
+    assert lint_tree(root) == []
 
 
 def test_findings_name_file_line_and_rule_only(tmp_path: Path) -> None:
