@@ -9,3 +9,6 @@ dist/
 .ruff_cache/
 .coverage
 .hypothesis/
+tools/ha-config-check/check.toml
+tools/ha-config-check/baseline-*.json
+tools/ha-config-check/first-*.json

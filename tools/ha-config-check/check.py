@@ -12,12 +12,14 @@ check.toml (next to this file; fill it in, no real path is committed):
     root = "/path/to/ha-config"          # optional; default is the current directory
     theme = "themes/optimized.yaml"      # themes file, under themes/
     theme_name = "optimized"             # theme name inside that file
-    fingerprint = "card_mod_fingerprint.txt"   # recorded fingerprint, relative to check.toml
 
     [[dashboard]]
     name = "Overview"
     path = "dashboards/overview.yaml"    # under dashboards/
-    baseline = "baseline-overview.json"  # recorded report, relative to check.toml
+    baseline = "baseline-overview.json"  # recorded report, inside the check.toml folder
+
+Baselines are read from the check.toml folder; a baseline that resolves outside it is refused.
+The recorded card-mod fingerprint is always the committed tools/card_mod_fingerprint.txt.
 
 Exit code 0 when every check passes, 1 otherwise.
 """
@@ -34,6 +36,7 @@ from typing import Any
 
 from hapanel import cli
 
+FINGERPRINT = Path(__file__).resolve().parent.parent / "card_mod_fingerprint.txt"
 ALLOWED_DIRS = ("dashboards", "themes")
 _SAFE_PREFIXES = ("import issue:", "ratchet failure:", "fingerprint failure:")
 _SAFE_LINES = ("ratchet: ok", "fingerprint: ok")
@@ -57,7 +60,10 @@ def _inside(root: Path, rel: object, directory: str, key: str) -> Path:
 def _config_file(config_dir: Path, rel: object, key: str) -> Path:
     if not isinstance(rel, str) or not rel:
         raise CheckError(f"{key} must be a non-empty string")
-    return (config_dir / rel).resolve()
+    path = (config_dir / rel).resolve()
+    if config_dir not in path.parents:
+        raise CheckError(f"{key} is outside the check.toml folder")
+    return path
 
 
 def _load_config(path: Path) -> Mapping[str, Any]:
@@ -100,7 +106,6 @@ def run(config_path: Path, out: Any = None) -> int:
         theme_name = config.get("theme_name")
         if not isinstance(theme_name, str) or not theme_name:
             raise CheckError("theme_name must be a non-empty string")
-        fingerprint = _config_file(config_dir, config.get("fingerprint"), "fingerprint")
         entries = []
         for index, entry in enumerate(dashboards):
             if not isinstance(entry, Mapping):
@@ -139,7 +144,7 @@ def run(config_path: Path, out: Any = None) -> int:
                     "--theme-root", str((root / "themes").resolve()),
                     "--theme", theme.relative_to((root / "themes").resolve()).as_posix(),
                     "--theme-name", theme_name,
-                    "--fingerprint", str(fingerprint),
+                    "--fingerprint", str(FINGERPRINT),
                 ]
             code, lines = _call(argv)
             for line in lines:

@@ -3,6 +3,8 @@
 import builtins
 import importlib.util
 import io
+import shutil
+import subprocess
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -60,16 +62,17 @@ class Site:
         self.config = self.cfg / "check.toml"
         self.write_config()
 
-    def write_config(self, dashboard_path: str = "dashboards/overview.yaml") -> None:
+    def write_config(
+        self, dashboard_path: str = "dashboards/overview.yaml", baseline: str = "baseline.json"
+    ) -> None:
         self.config.write_text(
             f'root = "{self.root.as_posix()}"\n'
             'theme = "themes/optimized.yaml"\n'
             'theme_name = "optimized"\n'
-            'fingerprint = "fingerprint.txt"\n'
             "[[dashboard]]\n"
             'name = "Overview"\n'
             f'path = "{dashboard_path}"\n'
-            'baseline = "baseline.json"\n',
+            f'baseline = "{baseline}"\n',
             encoding="utf-8",
         )
 
@@ -89,8 +92,9 @@ class Site:
 
 
 @pytest.fixture
-def site(tmp_path: Path) -> Site:
+def site(tmp_path: Path, check: ModuleType, monkeypatch: pytest.MonkeyPatch) -> Site:
     made = Site(tmp_path)
+    monkeypatch.setattr(check, "FINGERPRINT", made.cfg / "fingerprint.txt")
     made.record(tmp_path)
     return made
 
@@ -199,3 +203,47 @@ def test_bad_config_is_reported(check: ModuleType, site: Site) -> None:
     code, text = run_check(check, site)
     assert code == 1
     assert "configuration error" in text
+
+
+def test_baseline_outside_refused(check: ModuleType, tmp_path: Path) -> None:
+    site = Site(tmp_path)
+    site.write_config(baseline="../x.json")
+    code, text = run_check(check, site)
+    assert code == 1
+    assert "configuration error: dashboard Overview baseline is outside" in text
+
+
+def test_fingerprint_is_repo_file(
+    check: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_file = CHECK_PY.parent.parent / "card_mod_fingerprint.txt"
+    assert check.FINGERPRINT == repo_file.resolve()
+    site = Site(tmp_path)
+    assert "fingerprint =" not in site.config.read_text(encoding="utf-8")
+    seen: list[list[str]] = []
+    real_call = check._call
+
+    def spy(argv: list[str]) -> tuple[int, list[str]]:
+        seen.append(list(argv))
+        return real_call(argv)
+
+    monkeypatch.setattr(check, "_call", spy)
+    # The repo file still holds UNSET, so the fingerprint check fails.
+    site.record(tmp_path)
+    code, text = run_check(check, site)
+    assert code == 1, text
+    given = [argv[argv.index("--fingerprint") + 1] for argv in seen if "--fingerprint" in argv]
+    assert given == [str(repo_file.resolve())]
+
+
+def test_local_files_ignored() -> None:
+    repo = CHECK_PY.parent.parent.parent
+    git = shutil.which("git")
+    assert git is not None
+    names = ["check.toml", "baseline-overview.json", "first-overview.json"]
+    for name in names:
+        result = subprocess.run(  # noqa: S603 - fixed argv, repo-relative names
+            [git, "check-ignore", "-q", f"tools/ha-config-check/{name}"],
+            cwd=repo, check=False,
+        )
+        assert result.returncode == 0, name

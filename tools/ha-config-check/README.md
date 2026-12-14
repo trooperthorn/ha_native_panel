@@ -5,8 +5,10 @@ Overview, Tablet and Mobile dashboards, the coverage ratchet against each dashbo
 and the card-mod fingerprint check (PLAN.md 5.5). It needs Sean's own run: agents never run it
 on ha-config.
 
-What it reads: only `dashboards/` and `themes/` of the checkout. Any configured dashboard or
-theme path outside those two directories is refused, and `hapanel` is given `dashboards/` as the
+What it reads: only `dashboards/` and `themes/` of the checkout, the baselines in the
+`check.toml` folder, and the committed `tools/card_mod_fingerprint.txt`. Any configured dashboard
+or theme path outside those two directories, and any baseline that resolves outside the
+`check.toml` folder, is refused, and `hapanel` is given `dashboards/` as the
 import root, so includes cannot reach `secrets.yaml`. It prints counts, types, paths and reasons
 only, never file content and never a value from a failed load. It calls `hapanel.cli.main`
 in-process and starts no subprocess.
@@ -16,7 +18,7 @@ Files:
 - `pre-push`: the POSIX sh hook. It finds `check.py` and `check.toml` next to its real location.
 - `check.py`: the check. Needs Python 3.13 with `hapanel` installed (for example
   `pip install -e .` in this repository's venv); set `HAPANEL_PYTHON` to that interpreter.
-- `check.toml`: not committed. Copy the template below next to `check.py` and fill it in.
+- `check.toml`: not committed (it, `baseline-*.json` and `first-*.json` are gitignored). Copy the template below next to `check.py` and fill it in.
 
 ## Install (Sean does these steps)
 
@@ -26,8 +28,7 @@ Files:
    root = "C:/path/to/ha-config"            # optional; default is the directory git runs in
    theme = "themes/optimized.yaml"
    theme_name = "optimized"
-   fingerprint = "card_mod_fingerprint.txt"  # relative to check.toml
-
+   
    [[dashboard]]
    name = "Overview"
    path = "dashboards/<overview file>.yaml"
@@ -50,10 +51,12 @@ Files:
 3. Run the first import by hand for each dashboard and record what it gives:
 
    ```
-   hapanel import --root <ha-config>/dashboards --dashboard <file> --report first-overview.json
-   hapanel coverage --report first-overview.json --baseline baseline-overview.json --write-baseline \
+   hapanel import --root <ha-config>/dashboards --dashboard <file> \
+     --report <hapanel>/tools/ha-config-check/first-overview.json
+   hapanel coverage --report <hapanel>/tools/ha-config-check/first-overview.json \
+     --baseline <hapanel>/tools/ha-config-check/baseline-overview.json --write-baseline \
      --theme-root <ha-config>/themes --theme optimized.yaml --theme-name optimized \
-     --fingerprint card_mod_fingerprint.txt --write-fingerprint
+     --fingerprint <hapanel>/tools/card_mod_fingerprint.txt --write-fingerprint
    ```
 
    Repeat the first command and `--write-baseline` for Tablet and Mobile (without the theme
