@@ -2,6 +2,7 @@
 
 import copy
 import json
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -140,6 +141,31 @@ def test_import_config_sets_confirm_class(tree: Path, tmp_path: Path) -> None:
     gates = _gates(report)
     assert gates
     assert all(g["confirm"] for g in gates)
+
+
+def test_import_config_pin_list_shows_pin_class(tree: Path, tmp_path: Path) -> None:
+    (tree / "main.yaml").write_text(
+        "views:\n  - path: a\n    type: sections\n    sections:\n      - cards:\n"
+        "          - type: tile\n            entity: lock.front\n"
+        "            tap_action:\n              action: perform-action\n"
+        "              perform_action: lock.unlock\n"
+        "              target:\n                entity_id: lock.front\n",
+        encoding="utf-8",
+    )
+    states = tmp_path / "states.json"
+    payload = states_payload()
+    payload[0].update(entity_id="lock.front", state="locked")
+    states.write_text(json.dumps(payload), encoding="utf-8")
+    config = tmp_path / "config.toml"
+    config.write_text('[actions]\npin = ["lock.front"]\n', encoding="utf-8")
+    assert run_import(tree, tmp_path, "--states", str(states), "--config", str(config)) == 0
+    report = json.loads((tmp_path / "coverage.json").read_text(encoding="ascii"))
+    gates = _gates(report)
+    assert gates
+    assert all(g["pin_required"] for g in gates)
+    assert run_import(tree, tmp_path, "--states", str(states)) == 0
+    report = json.loads((tmp_path / "coverage.json").read_text(encoding="ascii"))
+    assert not any(g["pin_required"] for g in _gates(report))
 
 
 def test_import_without_config_records_none(tree: Path, tmp_path: Path) -> None:
@@ -287,3 +313,32 @@ def test_report_write_oserror_no_traceback(
     assert code == EXIT_FAILED
     assert "cannot write coverage.json" in err
     assert "Traceback" not in err
+
+
+def test_multi_file_write_failing_second_temp_leaves_both_unchanged(
+    tree: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    report = make_report(tree, tmp_path)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text("old baseline\n", encoding="ascii")
+    fingerprint = tmp_path / "fingerprint.txt"
+    fingerprint.write_text("old fingerprint\n", encoding="ascii")
+    before = (baseline.read_bytes(), fingerprint.read_bytes())
+    real_mkstemp = tempfile.mkstemp
+    calls: list[str] = []
+
+    def failing_mkstemp(*args: Any, **kwargs: Any) -> Any:
+        calls.append(kwargs.get("prefix", ""))
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "mkstemp", failing_mkstemp)
+    code = main(["coverage", "--report", str(report), "--baseline", str(baseline),
+                 "--write-baseline", "--write-fingerprint", *theme_args(tree, fingerprint)])
+    assert code == EXIT_FAILED
+    assert len(calls) == 2
+    assert (baseline.read_bytes(), fingerprint.read_bytes()) == before
+    assert not list(tmp_path.glob(".*.tmp"))
+    assert "cannot write fingerprint.txt" in capsys.readouterr().err

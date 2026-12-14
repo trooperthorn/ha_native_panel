@@ -1,6 +1,6 @@
 #!/bin/sh
 # Git pre-push hook for the ha-config repository: runs the hapanel coverage check.
-# Install it by symlinking or copying this file to .git/hooks/pre-push (see README.md).
+# Run it from the hapanel repository (see README.md); it is not installed in ha-config.
 # check.py and check.toml are read from the folder this file really lives in.
 set -eu
 self=$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")

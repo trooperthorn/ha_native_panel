@@ -187,11 +187,17 @@ def _pairs(raw: Any) -> list[Any]:
 # --- the file -----------------------------------------------------------------------------
 
 
-def save_model(model: Dashboard, path: Path = DEFAULT_MODEL_PATH) -> str:
-    """Write the model atomically and return its hash."""
+def model_file_text(model: Dashboard) -> tuple[str, str]:
+    """The text of `model.json` for a model, and the model hash."""
     encoded = _encode(model)
     digest = hashlib.sha256(_canonical(encoded).encode("ascii")).hexdigest()
     text = _canonical({"version": MODEL_VERSION, "model_hash": digest, "dashboard": encoded})
+    return text, digest
+
+
+def save_model(model: Dashboard, path: Path = DEFAULT_MODEL_PATH) -> str:
+    """Write the model atomically and return its hash."""
+    text, digest = model_file_text(model)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:

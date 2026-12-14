@@ -30,6 +30,7 @@ from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, states_from_get_states
 from hapanel.engine.importer.coverage import (
     FingerprintError,
+    build_report,
     card_mod_fingerprint,
     compare_fingerprint,
     load_theme,
@@ -37,10 +38,9 @@ from hapanel.engine.importer.coverage import (
     read_recorded_fingerprint,
     read_report,
     report_text,
-    write_report,
 )
 from hapanel.engine.importer.model import PolicyInputs
-from hapanel.engine.importer.pipeline import import_dashboard, save_model
+from hapanel.engine.importer.pipeline import import_dashboard, model_file_text
 from hapanel.engine.importer.yaml_loader import YamlLoadError, load_dashboard
 from hapanel.shadow import DEFAULT_STATE_DIR, ShadowError, cmd_shadow
 
@@ -107,7 +107,8 @@ def _cmd_import(args: argparse.Namespace, out: TextIO) -> int:
         policy = PolicyInputs(_NoActions())
     else:
         try:
-            policy = PolicyInputs(load_config(args.config))
+            config = load_config(args.config)
+            policy = PolicyInputs(config, pin_enabled=bool(config.pin_entities))
         except ConfigError as error:
             raise _CliError(str(error)) from None
     result = import_dashboard(raw, registries, states, policy)
@@ -115,18 +116,14 @@ def _cmd_import(args: argparse.Namespace, out: TextIO) -> int:
         print(f"import issue: {issue.code} {issue.path}".rstrip(), file=out)
     if result.model is None:
         raise _CliError("import failed")
-    try:
-        report = write_report(
-            args.report, result.model, result.wrappers_expanded, result.expanded_paths,
-            "none" if args.config is None else "config",
-        )
-    except OSError as error:
-        raise _CliError(_write_failure(args.report, error)) from None
+    report = build_report(
+        result.model, result.wrappers_expanded, result.expanded_paths,
+        "none" if args.config is None else "config",
+    )
+    files = [(args.report, report_text(report))]
     if args.model is not None:
-        try:
-            save_model(result.model, args.model)
-        except OSError as error:
-            raise _CliError(_write_failure(args.model, error)) from None
+        files.append((args.model, model_file_text(result.model)[0]))
+    _write_all(files)
     totals = report["totals"]
     print(f"imported: {totals['live']} live rows, {totals['placeholders']} placeholders", file=out)
     print(f"model hash: {result.model_hash}", file=out)
@@ -183,24 +180,44 @@ def _write_failure(path: Path, error: OSError) -> str:
     return f"cannot write {path.name} ({type(error).__name__})"
 
 
-def _write_text(path: Path, text: str) -> None:
-    """Write atomically (temp file, fsync, replace); an OSError becomes a _CliError."""
-    temp_name: str | None = None
+def _write_all(files: Sequence[tuple[Path, str]]) -> None:
+    """Write every file to its own temp file first, then replace them all.
+
+    If any temp write fails no target is replaced, the temp files are removed and a _CliError is
+    raised. A replace failure after the first leaves the earlier targets replaced; that is the
+    best a directory-level rename allows.
+    """
+    temps: list[tuple[str, Path]] = []
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-        with os.fdopen(fd, "w", encoding="ascii", newline="\n") as handle:
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_name, path)
-    except OSError as error:
-        if temp_name is not None:
+        for path, text in files:
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fd, temp_name = tempfile.mkstemp(
+                    dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
+                )
+            except OSError as error:
+                raise _CliError(_write_failure(path, error)) from None
+            temps.append((temp_name, path))
+            try:
+                with os.fdopen(fd, "w", encoding="ascii", newline="\n") as handle:
+                    handle.write(text)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            except OSError as error:
+                raise _CliError(_write_failure(path, error)) from None
+        while temps:
+            temp_name, path = temps[0]
+            try:
+                os.replace(temp_name, path)
+            except OSError as error:
+                raise _CliError(_write_failure(path, error)) from None
+            temps.pop(0)
+    finally:
+        for temp_name, _ in temps:
             try:
                 os.unlink(temp_name)
             except OSError:
                 pass
-        raise _CliError(_write_failure(path, error)) from None
 
 
 def _cmd_coverage(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
@@ -218,14 +235,18 @@ def _cmd_coverage(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
     if args.write_fingerprint and args.fingerprint is None:
         raise _CliError("--write-fingerprint needs the theme options")
     current = _current_fingerprint(args) if args.fingerprint is not None else None
+    writes: list[tuple[Path, str]] = []
     if args.write_baseline:
-        _write_text(args.baseline, report_text(report))
+        writes.append((args.baseline, report_text(report)))
+    if args.write_fingerprint and current is not None:
+        writes.append((
+            args.fingerprint,
+            f"# sha256 of the card-mod keys of the theme; review before changing\n{current}\n",
+        ))
+    _write_all(writes)
+    if args.write_baseline:
         print(f"baseline written: {args.baseline.name}", file=out)
     if args.write_fingerprint and current is not None:
-        _write_text(
-            args.fingerprint, "# sha256 of the card-mod keys of the theme; review before changing\n"
-            f"{current}\n",
-        )
         print(f"fingerprint written: {args.fingerprint.name}", file=out)
     code = EXIT_OK
     if args.baseline is not None:

@@ -1,6 +1,6 @@
 # ha-config coverage check
 
-A pre-push hook for the ha-config repository. It runs the offline `hapanel import` for the
+A check for the ha-config repository, run from this repository (no hook is installed in ha-config). It runs the offline `hapanel import` for the
 Overview, Tablet and Mobile dashboards, the coverage ratchet against each dashboard's baseline,
 and the card-mod fingerprint check (PLAN.md 5.5). It needs Sean's own run: agents never run it
 on ha-config.
@@ -15,7 +15,7 @@ in-process and starts no subprocess.
 
 Files:
 
-- `pre-push`: the POSIX sh hook (committed executable, LF line endings). It finds `check.py` and `check.toml` next to its real location.
+- `pre-push`: a POSIX sh wrapper (committed executable, LF line endings) that runs `check.py` with the `check.toml` next to it. Run it from this repository.
 - `check.py`: the check. Needs Python 3.13 with `hapanel` installed (for example
   `pip install -e .` in this repository's venv); set `HAPANEL_PYTHON` to that interpreter.
 - `check.toml`: not committed (it, `baseline-*.json` and `first-*.json` are gitignored). Copy the template below next to `check.py` and fill it in.
@@ -28,7 +28,7 @@ Files:
    root = "C:/path/to/ha-config"            # optional; default is the directory git runs in
    theme = "themes/optimized.yaml"
    theme_name = "optimized"
-   
+
    [[dashboard]]
    name = "Overview"
    path = "dashboards/<overview file>.yaml"
@@ -45,9 +45,10 @@ Files:
    baseline = "baseline-mobile.json"
    ```
 
-2. Install the hook in ha-config yourself: symlink or copy `pre-push` to
-   `ha-config/.git/hooks/pre-push` (a copy cannot find `check.py`; use a symlink, or copy all
-   three files together and set `HAPANEL_CHECK_CONFIG`).
+2. Run the check from this repository only: `python tools/ha-config-check/check.py --config tools/ha-config-check/check.toml`
+   (or `tools/ha-config-check/pre-push`). Do not copy these files into `ha-config/.git/hooks`: the
+   recorded fingerprint path is fixed to `tools/card_mod_fingerprint.txt` in this repository, so a
+   copy would not see it.
 3. Run the first import by hand for each dashboard and record what it gives:
 
    ```
