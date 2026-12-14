@@ -80,16 +80,22 @@ def _load_config(path: Path) -> Mapping[str, Any]:
 def _call(argv: Sequence[str]) -> tuple[int, list[str]]:
     """Run hapanel in-process; return the exit code and the safe lines of its output."""
     buffer = io.StringIO()
+    internal = ""
     with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
         try:
             code = cli.main(list(argv))
         except SystemExit as error:
             code = error.code if isinstance(error.code, int) else cli.EXIT_FAILED
+        except Exception as error:
+            code = cli.EXIT_FAILED
+            internal = f"internal error: {type(error).__name__}"
     lines = [
         line
         for line in buffer.getvalue().splitlines()
         if line.startswith(_SAFE_PREFIXES) or line in _SAFE_LINES
     ]
+    if internal:
+        lines.append(internal)
     return code, lines
 
 

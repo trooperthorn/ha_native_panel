@@ -15,7 +15,7 @@ in-process and starts no subprocess.
 
 Files:
 
-- `pre-push`: the POSIX sh hook. It finds `check.py` and `check.toml` next to its real location.
+- `pre-push`: the POSIX sh hook (committed executable, LF line endings). It finds `check.py` and `check.toml` next to its real location.
 - `check.py`: the check. Needs Python 3.13 with `hapanel` installed (for example
   `pip install -e .` in this repository's venv); set `HAPANEL_PYTHON` to that interpreter.
 - `check.toml`: not committed (it, `baseline-*.json` and `first-*.json` are gitignored). Copy the template below next to `check.py` and fill it in.

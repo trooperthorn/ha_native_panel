@@ -247,3 +247,46 @@ def test_local_files_ignored() -> None:
             cwd=repo, check=False,
         )
         assert result.returncode == 0, name
+
+
+HOOK = CHECK_PY.parent / "pre-push"
+
+
+def _git(*args: str) -> str:
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("git not available")
+    result = subprocess.run(  # noqa: S603 - fixed argv
+        [git, *args], cwd=CHECK_PY.parent.parent.parent,
+        check=False, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        pytest.skip("not a git checkout")
+    return result.stdout
+
+
+def test_pre_push_is_executable() -> None:
+    listing = _git("ls-files", "-s", "tools/ha-config-check/pre-push")
+    if not listing.strip():
+        pytest.skip("not a git checkout")
+    assert listing.startswith("100755"), listing
+
+
+def test_pre_push_eol_lf() -> None:
+    attr = _git("check-attr", "eol", "--", "tools/ha-config-check/pre-push")
+    assert attr.strip().endswith("eol: lf"), attr
+    assert b"\r" not in HOOK.read_bytes()
+
+
+def test_call_hides_unexpected_exception(
+    check: ModuleType, site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(argv: list[str]) -> int:
+        raise RuntimeError(SENTINEL)
+
+    monkeypatch.setattr(check.cli, "main", boom)
+    code, text = run_check(check, site)
+    assert code == 1
+    assert SENTINEL not in text
+    assert "FAIL import" in text
+    assert "internal error: RuntimeError" in text
