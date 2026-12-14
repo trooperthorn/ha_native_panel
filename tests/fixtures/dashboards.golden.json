@@ -1,0 +1,147 @@
+{
+  "chain/one.yaml": {
+    "two": {
+      "depth": 2,
+      "up": {
+        "leaf": true,
+        "items": [
+          1,
+          2,
+          3
+        ]
+      }
+    }
+  },
+  "chain/two.yaml": {
+    "depth": 2,
+    "up": {
+      "leaf": true,
+      "items": [
+        1,
+        2,
+        3
+      ]
+    }
+  },
+  "comment_only.yaml": {
+    "only": "comment"
+  },
+  "comments_only_empty.yaml": {},
+  "deep_include.yaml": {
+    "x": {
+      "n": 2
+    }
+  },
+  "dirs_only.yaml": {
+    "views": [
+      {
+        "n": 1
+      },
+      [
+        1,
+        2
+      ],
+      {
+        "n": 2
+      }
+    ]
+  },
+  "empty.yaml": {},
+  "empty_top.yaml": {},
+  "leaf.yaml": {
+    "leaf": true,
+    "items": [
+      1,
+      2,
+      3
+    ]
+  },
+  "main.yaml": {
+    "title": "Equivalence",
+    "scalars": {
+      "int": 42,
+      "float": 1.5,
+      "yes_word": true,
+      "off_word": false,
+      "null_word": null,
+      "quoted": "caf\u00e9 = [[x]]",
+      "folded": "one two\n",
+      "list_of_maps": [
+        {
+          "a": 1,
+          "b": [
+            "x",
+            "y"
+          ]
+        },
+        [
+          "nested",
+          "list"
+        ]
+      ]
+    },
+    "base": {
+      "k1": "v1",
+      "k2": "v2"
+    },
+    "derived": {
+      "k1": "v1",
+      "k2": "v2",
+      "k3": "added"
+    },
+    "single": {
+      "leaf": true,
+      "items": [
+        1,
+        2,
+        3
+      ]
+    },
+    "empty_include": {},
+    "nested": {
+      "two": {
+        "depth": 2,
+        "up": {
+          "leaf": true,
+          "items": [
+            1,
+            2,
+            3
+          ]
+        }
+      }
+    },
+    "as_list": [
+      {
+        "n": 1
+      },
+      [
+        1,
+        2
+      ],
+      {
+        "n": 2
+      }
+    ],
+    "as_named": {
+      "alpha": {
+        "name": "alpha"
+      },
+      "beta": {},
+      "gamma": [
+        "x"
+      ]
+    },
+    "merged_list": [
+      "a",
+      "b",
+      "c"
+    ],
+    "merged_named": {
+      "a": 1,
+      "b": 2,
+      "c": 3,
+      "d": 4
+    }
+  }
+}
