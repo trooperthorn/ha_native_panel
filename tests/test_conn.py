@@ -1,0 +1,278 @@
+"""HAConnection against a fake Home Assistant WebSocket server on 127.0.0.1."""
+
+import asyncio
+import json
+import logging
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import aiohttp
+import pytest
+from aiohttp import web
+
+from hapanel.engine.ha.auth import AuthLatch
+from hapanel.engine.ha.conn import (
+    AdminTokenRefused,
+    AuthInvalid,
+    CommandError,
+    ConnectionClosed,
+    HAConnection,
+)
+
+TOKEN = "made-up-token-CCCC"
+NOW = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
+
+
+class FakeHA:
+    """Scriptable fake. Records every client message in `received`."""
+
+    def __init__(self) -> None:
+        self.accept_token = TOKEN
+        self.is_admin = False
+        self.is_owner = False
+        self.answer_ping = True
+        self.received: list[dict[str, Any]] = []
+        self.held: list[int] = []
+        self.ws: web.WebSocketResponse | None = None
+        self.url = ""
+        self.close_seen = asyncio.Event()
+
+    async def handler(self, request: web.Request) -> web.WebSocketResponse:
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        self.ws = ws
+        await ws.send_json({"type": "auth_required", "ha_version": "2026.12.0"})
+        auth = await ws.receive_json()
+        if auth.get("access_token") != self.accept_token:
+            await ws.send_json({"type": "auth_invalid", "message": "Invalid password"})
+            await ws.close()
+            return ws
+        await ws.send_json({"type": "auth_ok", "ha_version": "2026.12.0"})
+        async for msg in ws:
+            if msg.type != aiohttp.WSMsgType.TEXT:
+                break
+            data = json.loads(msg.data)
+            self.received.append(data)
+            await self.respond(ws, data)
+        self.close_seen.set()
+        return ws
+
+    async def respond(self, ws: web.WebSocketResponse, data: dict[str, Any]) -> None:
+        msg_id, kind = data["id"], data["type"]
+        if kind == "ping":
+            if self.answer_ping:
+                await ws.send_json({"id": msg_id, "type": "pong"})
+        elif kind == "auth/current_user":
+            user = {"is_admin": self.is_admin, "is_owner": self.is_owner}
+            await ws.send_json({"id": msg_id, "type": "result", "success": True, "result": user})
+        elif kind == "fail":
+            error = {"code": "not_found", "message": "nope"}
+            await ws.send_json({"id": msg_id, "type": "result", "success": False, "error": error})
+        elif kind == "hold":
+            self.held.append(msg_id)
+        elif kind == "coalesced_sub":
+            frame = [
+                {"id": msg_id, "type": "result", "success": True, "result": None},
+                {"id": msg_id, "type": "event", "event": {"first": True}},
+            ]
+            await ws.send_json(frame)
+        else:
+            await ws.send_json({"id": msg_id, "type": "result", "success": True, "result": None})
+
+    async def release_held(self) -> None:
+        assert self.ws is not None
+        for msg_id in self.held:
+            await self.ws.send_json(
+                {"id": msg_id, "type": "result", "success": True, "result": msg_id}
+            )
+        self.held.clear()
+
+
+@pytest.fixture
+async def fake() -> AsyncIterator[FakeHA]:
+    ha = FakeHA()
+    app = web.Application()
+    app.router.add_get("/api/websocket", ha.handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = runner.addresses[0][1]
+    ha.url = f"ws://127.0.0.1:{port}/api/websocket"
+    yield ha
+    await runner.cleanup()
+
+
+@pytest.fixture
+def make_conn(fake: FakeHA, tmp_path: Path) -> Callable[..., HAConnection]:
+    def make(token: str = TOKEN, **kwargs: Any) -> HAConnection:
+        return HAConnection(
+            fake.url,
+            token,
+            AuthLatch(tmp_path / "latch.json"),
+            aiohttp.ClientSession,
+            lambda: NOW,
+            **kwargs,
+        )
+
+    return make
+
+
+async def test_happy_path_ids_and_supported_features(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    try:
+        assert await conn.send_command("get_config") is None
+        assert await conn.send_command("get_states") is None
+    finally:
+        await conn.close()
+    assert [m["id"] for m in fake.received] == [1, 2, 3, 4]
+    assert fake.received[0] == {
+        "id": 1,
+        "type": "supported_features",
+        "features": {"coalesce_messages": 1},
+    }
+    assert fake.received[1]["type"] == "auth/current_user"
+    assert conn.close_reason == "closed"
+
+
+async def test_auth_invalid_latches_with_injected_time(
+    fake: FakeHA, make_conn: Callable[..., HAConnection], tmp_path: Path
+) -> None:
+    conn = make_conn(token="made-up-token-WRONG")
+    with pytest.raises(AuthInvalid) as info:
+        await conn.connect()
+    assert "WRONG" not in str(info.value)
+    latch = AuthLatch(tmp_path / "latch.json")
+    assert latch.is_latched_for("made-up-token-WRONG")
+    assert json.loads((tmp_path / "latch.json").read_text())["latched_at"] == NOW.isoformat()
+    assert fake.received == []
+
+
+@pytest.mark.parametrize("flag", ["is_admin", "is_owner"])
+async def test_admin_token_refused(
+    fake: FakeHA, make_conn: Callable[..., HAConnection], flag: str
+) -> None:
+    setattr(fake, flag, True)
+    conn = make_conn()
+    with pytest.raises(AdminTokenRefused):
+        await conn.connect()
+    assert conn.close_reason == "connect_failed"
+
+
+async def test_coalesced_frame_dispatches_each_message_in_order(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    events: list[Any] = []
+    try:
+        sub_id = await conn.subscribe("coalesced_sub", events.append)
+        assert sub_id == 3
+        assert events == [{"first": True}]
+    finally:
+        await conn.close()
+
+
+async def test_result_error_raises_with_code(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    try:
+        with pytest.raises(CommandError) as info:
+            await conn.send_command("fail")
+        assert info.value.code == "not_found"
+        assert await conn.send_command("get_config") is None
+    finally:
+        await conn.close()
+
+
+async def test_failed_subscribe_removes_registration(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    try:
+        with pytest.raises(CommandError):
+            await conn.subscribe("fail", lambda event: None)
+        assert conn._subs == {}
+    finally:
+        await conn.close()
+
+
+async def test_ninth_command_waits_while_ping_goes_out(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    try:
+        holds = [asyncio.create_task(conn.send_command("hold")) for _ in range(8)]
+        ninth = asyncio.create_task(conn.send_command("hold"))
+        # The pong proves the server read everything sent before the ping.
+        await conn.ping()
+        held_types = [m["type"] for m in fake.received if m["type"] == "hold"]
+        assert len(held_types) == 8
+        assert not ninth.done()
+        await fake.release_held()
+        await asyncio.gather(*holds)
+        while not fake.held:  # each ping is a round trip; the ninth arrives once a slot frees
+            await conn.ping()
+        assert len([m for m in fake.received if m["type"] == "hold"]) == 9
+        await fake.release_held()
+        assert await ninth > 2
+    finally:
+        await conn.close()
+    ids = [m["id"] for m in fake.received]
+    assert ids == sorted(ids) and len(set(ids)) == len(ids)
+
+
+async def test_unanswered_ping_closes_with_ping_timeout(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    fake.answer_ping = False
+    conn = make_conn(ping_interval=0.01, ping_timeout=0.05)
+    await conn.connect()
+    async with asyncio.timeout(5):
+        reason = await conn.wait_closed()
+        await fake.close_seen.wait()
+    assert reason == "ping_timeout"
+    with pytest.raises(ConnectionClosed):
+        await conn.send_command("get_config")
+
+
+async def test_answered_ping_keeps_connection_open(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn(ping_interval=0.01, ping_timeout=1)
+    await conn.connect()
+    try:
+        async with asyncio.timeout(5):
+            while sum(m["type"] == "ping" for m in fake.received) < 3:
+                await asyncio.sleep(0.01)
+        assert conn.close_reason is None
+    finally:
+        await conn.close()
+
+
+async def test_token_never_logged(
+    fake: FakeHA,
+    make_conn: Callable[..., HAConnection],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    conn = make_conn()
+    await conn.connect()
+    assert TOKEN not in repr(conn)
+    await conn.send_command("get_config")
+    await conn.close()
+    bad = make_conn(token="made-up-token-BAD")
+    with pytest.raises(AuthInvalid) as info:
+        await bad.connect()
+    assert "made-up-token-BAD" not in repr(info.value) + str(info.value) + repr(bad)
+    assert TOKEN not in caplog.text
+    assert "made-up-token-BAD" not in caplog.text
