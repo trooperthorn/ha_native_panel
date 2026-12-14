@@ -8,6 +8,7 @@ used, and with neither set the engine does not connect (see hapanel.engine.confi
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 from hapanel.engine.ha_url import ha_url_problem
 
@@ -16,6 +17,7 @@ ACTIONS_VAR = "HAPANEL_ACTIONS"
 BRIDGE_VAR = "HAPANEL_BRIDGE"
 MEDIA_VAR = "HAPANEL_MEDIA"
 HA_URL_VAR = "HAPANEL_HA_URL"
+FAKE_VAR = "HAPANEL_FAKE"
 
 
 @dataclass(frozen=True)
@@ -27,15 +29,20 @@ class Switches:
     bridge_off: bool
     media_off: bool
     ha_url: str | None
+    fake: Path | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Switches":
+        fake = _parse_fake(env)
+        if fake is not None and HA_URL_VAR in env:
+            raise ValueError(f"{FAKE_VAR} and {HA_URL_VAR} must not be set together")
         return cls(
             readonly=_parse_readonly(env),
             actions_off=_parse_on_off(env, ACTIONS_VAR),
             bridge_off=_parse_on_off(env, BRIDGE_VAR),
             media_off=_parse_on_off(env, MEDIA_VAR),
             ha_url=_parse_ha_url(env),
+            fake=fake,
         )
 
 
@@ -67,3 +74,29 @@ def _parse_ha_url(env: Mapping[str, str]) -> str | None:
     if reason is not None:
         raise ValueError(f"{HA_URL_VAR} is not acceptable: {reason}")
     return value
+
+
+def _parse_fake(env: Mapping[str, str]) -> Path | None:
+    value = env.get(FAKE_VAR)
+    if value is None:
+        return None
+    # The value is never echoed: it is a local path chosen by the operator.
+    path = Path(value)
+    if not value or not path.is_absolute() or not path.is_dir():
+        raise ValueError(f"{FAKE_VAR} must be an absolute path to an existing directory")
+    return path
+
+
+def check_fake_switches(switches: Switches) -> None:
+    """Refuse fake mode unless it is fully isolated: read-only on, actions and bridge off."""
+    wrong = [
+        message
+        for message, safe in (
+            ("HAPANEL_READONLY must be 1 or unset", switches.readonly),
+            ("HAPANEL_ACTIONS must be off or unset", switches.actions_off),
+            ("HAPANEL_BRIDGE must be off or unset", switches.bridge_off),
+        )
+        if not safe
+    ]
+    if wrong:
+        raise ValueError(f"{FAKE_VAR} refuses to start: " + "; ".join(wrong))

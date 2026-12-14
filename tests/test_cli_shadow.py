@@ -215,3 +215,16 @@ async def test_stop_event_ends_a_continuous_run_cleanly(
     async with asyncio.timeout(TIMEOUT):
         assert await task == EXIT_OK
 
+
+async def test_fake_switch_refuses(
+    fake: FakeHA, tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    scenario = tmp_path / "scenario"
+    scenario.mkdir()
+    monkeypatch.setenv("HAPANEL_FAKE", str(scenario))
+    assert await shadow(tmp_path, write_config(tmp_path, fake.url), "--once") == EXIT_REFUSED
+    err = capsys.readouterr().err
+    assert "HAPANEL_FAKE" in err
+    assert str(scenario) not in err
+    assert fake.connections == 0
