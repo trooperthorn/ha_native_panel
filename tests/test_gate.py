@@ -725,3 +725,58 @@ def test_placeholder_conditional_children_add_no_pairs() -> None:
     assert cond.card_class is CardClass.PLACEHOLDER
     allow = Allowlist.from_model(model)
     assert not any("switch.y" in targets for _, targets in allow.pairs)
+
+
+# --- confirm and PIN steps, sender timeout ---------------------------------------------------
+
+
+def _step_gate(actions: _Actions, pin_enabled: bool = True) -> tuple[Gate, _Sender]:
+    sender = _Sender()
+    gate = Gate(
+        allowlist=pairs(("light.turn_on", "light.x")), registries=Registries(), states={},
+        actions_config=actions, switches=_Switches(), sender=sender, clock=_Clock(),
+        pin_enabled=pin_enabled,
+    )
+    return gate, sender
+
+
+def test_submit_pin_member_without_ack_refused() -> None:
+    gate, sender = _step_gate(_Actions(pin_entities=("light.x",)))
+    result = run(gate.submit(req("light", "turn_on", "light.x"), "normal"))
+    assert result.reason is Reason.NEEDS_PIN
+    assert not result.allowed
+    assert sender.sent == []
+    acked = run(gate.submit(
+        req("light", "turn_on", "light.x"), "normal", acknowledged=frozenset({"pin"}),
+    ))
+    assert acked.allowed
+    assert len(sender.sent) == 1
+
+
+def test_submit_confirm_without_ack_refused() -> None:
+    gate, sender = _step_gate(_Actions(confirm_entities=("light.x",)))
+    result = run(gate.submit(req("light", "turn_on", "light.x"), "normal"))
+    assert result.reason is Reason.NEEDS_CONFIRM
+    assert sender.sent == []
+    acked = run(gate.submit(
+        req("light", "turn_on", "light.x"), "normal", acknowledged=frozenset({"confirm"}),
+    ))
+    assert acked.allowed
+
+
+def test_submit_sender_timeout_frees_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("hapanel.engine.actions.gate.SEND_TIMEOUT", 0.01)
+    gate, sender = _step_gate(_Actions())
+
+    async def scenario() -> tuple[Any, Any]:
+        sender.gate = asyncio.Event()  # never set: the sender waits forever
+        first = await gate.submit(req("light", "turn_on", "light.x"), "normal")
+        sender.gate = None
+        second = await gate.submit(req("light", "turn_on", "light.x"), "normal")
+        return first, second
+
+    first, second = run(scenario())
+    assert first.reason is Reason.SEND_FAILED
+    assert second.allowed
+    assert len(sender.sent) == 2
+    assert gate._in_flight == 0

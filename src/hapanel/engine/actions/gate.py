@@ -27,7 +27,9 @@ pairs are added (PLAN.md 7.2). Nothing pushed at run time can add a pair: the al
 `Gate.submit` runs `check`, then the rate limits (5 per second per card, 20 per second in total, a
 contact held over 30 s is ignored) and the in-flight limit (2: call_service is always blocking,
 commands.py:356-367, and HAConnection allows 8 outstanding commands, conn.py:26), then awaits the
-injected sender. The sender gets only
+injected sender under a 10 s timeout (a timeout is SEND_FAILED and frees the slot). A call whose
+class needs Confirm or PIN is refused (NEEDS_CONFIRM, NEEDS_PIN) unless the caller acknowledges
+that step. The sender gets only
 `{"type": "call_service", "domain", "service", "target": {"entity_id": [...]}, "service_data"}`:
 no return_response, and never execute_script, which is admin-only (commands.py:1354-1363). A
 script runs as domain `script` with the object id as the service.
@@ -53,6 +55,7 @@ Attribute names used for bounds, from core tag 2026.12.0 (repos/ha-core-referenc
 
 from __future__ import annotations
 
+import asyncio
 import enum
 import logging
 import math
@@ -88,6 +91,10 @@ TOTAL_LIMIT = 20
 RATE_WINDOW_SECONDS = 1.0
 MAX_CONTACT_SECONDS = 30.0
 MAX_IN_FLIGHT = 2
+SEND_TIMEOUT = 10.0
+# Step names a caller passes in `acknowledged` after the user finished that step.
+ACK_CONFIRM = "confirm"
+ACK_PIN = "pin"
 
 _HA_DISPATCH = frozenset({"turn_on", "turn_off", "toggle"})
 # Core calls <member domain>.<service> verbatim and skips a domain without that service
@@ -109,6 +116,8 @@ class Reason(enum.Enum):
     RATE_TOTAL = "rate_total"
     BUSY = "busy"
     SEND_FAILED = "send_failed"
+    NEEDS_CONFIRM = "needs_confirm"
+    NEEDS_PIN = "needs_pin"
 
 
 @dataclass(frozen=True, slots=True)
@@ -419,11 +428,22 @@ class Gate:
             return GateResult(False, Reason.ACTIONS_OFF, gate_class)
         return GateResult(True, Reason.OK, gate_class, message)
 
-    async def submit(self, call: CallRequest, console_state: str) -> GateResult:
-        """`check`, then the contact, rate and in-flight limits, then the sender."""
+    async def submit(
+        self, call: CallRequest, console_state: str, *, acknowledged: frozenset[str] = frozenset(),
+    ) -> GateResult:
+        """`check`, then the confirm and PIN steps, the contact, rate and in-flight limits, then
+        the sender. `acknowledged` names the steps (ACK_CONFIRM, ACK_PIN) the user finished; a
+        call whose class needs a step that is not named is refused. PIN verification itself
+        belongs to the PIN slice (D15). The sender runs under SEND_TIMEOUT."""
         result = self.check(call, console_state)
         if not result.allowed:
             return result
+        gate_class = result.gate_class
+        if gate_class is not None:
+            if gate_class.pin_required and ACK_PIN not in acknowledged:
+                return GateResult(False, Reason.NEEDS_PIN, gate_class)
+            if gate_class.confirm and ACK_CONFIRM not in acknowledged:
+                return GateResult(False, Reason.NEEDS_CONFIRM, gate_class)
         if not (0 <= call.contact_seconds <= MAX_CONTACT_SECONDS):
             return GateResult(False, Reason.CONTACT_TOO_LONG, result.gate_class)
         now = self._clock()
@@ -440,7 +460,10 @@ class Gate:
         self._total.append(now)
         self._in_flight += 1
         try:
-            await self._sender(dict(result.message or {}))
+            await asyncio.wait_for(self._sender(dict(result.message or {})), SEND_TIMEOUT)
+        except TimeoutError:
+            log.warning("service call timed out")
+            return GateResult(False, Reason.SEND_FAILED, result.gate_class)
         except Exception as exc:
             log.warning("service call failed: %s", type(exc).__name__)
             return GateResult(False, Reason.SEND_FAILED, result.gate_class)
