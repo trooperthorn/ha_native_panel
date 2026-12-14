@@ -152,3 +152,54 @@ def test_lintian_overrides_one_documented_tag() -> None:
     tags = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
     assert tags == ["hapanel: initial-upload-closes-no-bugs"]
     assert any(ln.startswith("#") for ln in lines[: lines.index(tags[0])])
+
+
+TRIGGER_PATHS = (
+    "/usr/lib/python3.13",
+    "/usr/lib/python3/dist-packages",
+    "/usr/lib/aarch64-linux-gnu/libssl.so.3",
+    "/usr/lib/aarch64-linux-gnu/libcrypto.so.3",
+    "/usr/lib/x86_64-linux-gnu/libssl.so.3",
+    "/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
+)
+
+
+def test_triggers_file_lists_paths_noawait() -> None:
+    lines = _text("hapanel.triggers").splitlines()
+    assert lines == [f"interest-noawait {path}" for path in TRIGGER_PATHS]
+
+
+def test_postinst_triggered_branch_only() -> None:
+    text = _text("hapanel.postinst")
+    assert text.startswith("#!/bin/sh\n")
+    assert re.search(r"^set -e$", text, re.M)
+    assert "#DEBHELPER#" in text
+    assert "configure" not in text
+    branch = text.split("triggered)", 1)[1].split(";;", 1)[0]
+    assert "[ -d /run/systemd/system ]" in branch
+    assert "deb-systemd-invoke try-restart hapanel-shadow.service || true" in branch
+    assert branch.index("/run/systemd/system") < branch.index("try-restart")
+
+
+def _maintainer_scripts() -> list[Path]:
+    found = [
+        p
+        for pattern in ("*.postinst", "*.preinst", "*.prerm", "*.postrm")
+        for p in DEBIAN.glob(pattern)
+    ]
+    assert found
+    return found
+
+
+def test_maintainer_scripts_never_call_systemctl_or_start() -> None:
+    for path in _maintainer_scripts():
+        text = path.read_text(encoding="ascii")
+        assert "systemctl" not in text, path
+        for line in text.splitlines():
+            if "deb-systemd-invoke" in line:
+                assert re.search(r"deb-systemd-invoke try-restart ", line), line
+        for word in ("invoke-rc.d", "init.d"):
+            assert word not in text, (path, word)
+        assert not re.search(r"^\s*service\s", text, re.M), path
+        stripped = text.replace("try-restart", "").replace("#DEBHELPER#", "")
+        assert not re.search(r"\b(start|restart|reload|stop)\b", stripped), path

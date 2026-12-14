@@ -1,0 +1,16 @@
+#!/bin/sh
+set -e
+
+# Library upgrades (Python, OpenSSL, module packages) reach the running
+# shadow after a try-restart, which leaves a halted unit alone.
+case "$1" in
+    triggered)
+        if [ -d /run/systemd/system ]; then
+            deb-systemd-invoke try-restart hapanel-shadow.service || true
+        fi
+        ;;
+esac
+
+#DEBHELPER#
+
+exit 0
