@@ -94,6 +94,7 @@ def test_normalise_refuses_non_map_target() -> None:
         call("light", "turn_on", "update.core"),
         call("browser_mod", "popup"),
         call("browser_mod", "javascript", "light.a"),
+        call("light", "turn_on", "browser_mod.x"),
         call("homeassistant", "restart"),
         call("homeassistant", "update_entity", "light.a"),
         call("homeassistant", "turn_on", "homeassistant.x"),
@@ -156,8 +157,9 @@ STATES = {
     "light.a": state("light.a"),
     "switch.ev": state("switch.ev"),
     "switch.phyn": state("switch.phyn"),
+    "switch.both": state("switch.both"),
 }
-LISTS = Config(confirm_entities=("switch.ev",), pin_entities=("switch.phyn", "Switch.Ev"))
+LISTS = Config(confirm_entities=("switch.ev",), pin_entities=("switch.phyn", "Switch.Both"))
 
 
 def cls(c: NormalisedCall, pin: bool) -> tuple[bool, bool, bool]:
@@ -197,7 +199,8 @@ CASES = [
         (False, False, True),
         (False, False, True),
     ),
-    (call("switch", "turn_on", "switch.ev"), (True, False, False), (True, True, False)),
+    (call("switch", "turn_on", "switch.ev"), (True, False, False), (True, False, False)),
+    (call("switch", "turn_on", "switch.both"), (False, False, False), (False, True, False)),
     (call("switch", "turn_on", "switch.phyn"), (False, False, False), (False, True, False)),
     (call("light", "turn_on", "light.a"), (False, False, False), (False, False, False)),
     # homeassistant.* reaches the same services
