@@ -141,7 +141,7 @@ def types(fake: FakeHA) -> list[str]:
 
 
 FETCH_TYPES = [
-    "supported_features", "auth/current_user", "subscribe_events", "get_config",
+    "supported_features", "auth/current_user", *["subscribe_events"] * 7, "get_config",
     "config/entity_registry/list", "config/device_registry/list",
     "config/area_registry/list", "config/floor_registry/list", "config/label_registry/list",
     "get_states", "lovelace/config", "subscribe_entities", "render_template",
@@ -157,7 +157,11 @@ async def test_message_order_ids_and_handoff_payloads(
     assert types(fake) == FETCH_TYPES
     assert [c["id"] for c in fake.commands] == list(range(1, len(FETCH_TYPES) + 1))
     by_type = {c["type"]: c for c in fake.commands}
-    assert by_type["subscribe_events"]["event_type"] == "core_config_updated"
+    assert [c["event_type"] for c in fake.of_type("subscribe_events")] == [
+        "core_config_updated", "lovelace_updated", "entity_registry_updated",
+        "device_registry_updated", "area_registry_updated", "floor_registry_updated",
+        "label_registry_updated",
+    ]
     assert by_type["lovelace/config"]["force"] is False
     assert "url_path" not in by_type["lovelace/config"]
     ids = by_type["subscribe_entities"]["entity_ids"]
@@ -197,7 +201,8 @@ async def test_starting_then_event_then_running_imports_exactly_once(
     assert rig.sink.models == []
     assert not rig.model_path.exists()
     assert not rig.seq.startup_complete.is_set()
-    (sub,) = fake.of_type("subscribe_events")
+    (sub,) = [c for c in fake.of_type("subscribe_events")
+              if c["event_type"] == "core_config_updated"]
     await fake.push(sub["id"], {"event_type": "core_config_updated", "data": {}})
     await fake.wait_command(lambda: "render_template" in types(fake))
     assert len(fake.of_type("get_config")) == 2
