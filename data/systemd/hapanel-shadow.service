@@ -1,0 +1,63 @@
+# M2 headless shadow: runs "hapanel shadow" read-only against Home Assistant.
+# PLAN.md 12.4 (headless subset), 12.6; pi-platform.md 8.2 and 12.
+#
+# IPAddressDeny=any with no IPAddressAllow is deliberate: the HA address is
+# allowed by a drop-in written at install time
+# (/etc/systemd/system/hapanel-shadow.service.d/), never by this shipped file.
+#
+# UNVERIFIED until the M2 bench run and a recorded "systemd-analyze security"
+# output (pi-platform.md 12, H1): PrivateDevices=yes, MemoryDenyWriteExecute=yes
+# and keeping AF_NETLINK in RestrictAddressFamilies (drop AF_NETLINK only after
+# the bench run shows no failure without it).
+
+[Unit]
+Description=Home Assistant panel, headless read-only shadow
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/hapanel shadow --config /etc/hapanel/config.toml
+User=hapanel
+# D30: every isolation switch is set explicitly, although unset means safe.
+Environment=HAPANEL_READONLY=1 HAPANEL_ACTIONS=off HAPANEL_BRIDGE=off HAPANEL_MEDIA=off
+# Absolute source path: a missing token fails the start. The credential name is
+# config.CREDENTIAL_FILE_NAME.
+LoadCredential=hapanel-ha-token:/etc/credstore/hapanel-ha-token
+StateDirectory=hapanel
+StateDirectoryMode=0700
+WatchdogSec=30s
+Restart=always
+RestartSec=5
+# 5 = auth latch, 7 = admin token refused: a restart would spend a login.
+RestartPreventExitStatus=5 7
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+# yes, not private or strict: the cgroup memory reader must see the service cgroup.
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+UMask=0077
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target
