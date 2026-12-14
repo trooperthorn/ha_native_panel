@@ -18,7 +18,7 @@ py -3.13 -m venv .venv
 .venv/Scripts/python -m mypy
 ```
 
-mypy reads its settings and its `files = src` from `pyproject.toml`. Tests and agents never contact the production Home Assistant host; see "Isolation switches" in the architecture document.
+mypy reads its settings and its `files = src` from `pyproject.toml`. Runtime dependencies are pinned in `pyproject.toml` to the versions Debian trixie packages. Tests are guarded to reach loopback only (`tests/conftest.py`). Tests and agents never contact the production Home Assistant host; see "Isolation switches" in the architecture document.
 
 ## Architecture
 

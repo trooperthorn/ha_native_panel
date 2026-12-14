@@ -19,15 +19,17 @@ Ids such as C18 refer to the Controls register at the end of this document. Ids 
 
 ## Isolation switches
 
-These environment variables keep development and tests away from production. They are defined here for the code that will read them. No code reads them yet.
+These environment variables keep development and tests away from production. `hapanel.engine.switches.Switches.from_env` reads and validates them. Any value outside the table raises `ValueError` naming the variable (a URL's value is never echoed, because it could carry userinfo). Unset is safe (PLAN.md D30): read-only on, actions, bridge and media off. The production unit sets each one explicitly.
 
-| Variable | Meaning |
-|---|---|
-| `HAPANEL_READONLY` | No service calls at all. The panel reads state and sends nothing that changes Home Assistant. This meaning is this repository's definition; PLAN.md names the switch without defining it. |
-| `HAPANEL_ACTIONS=off` | Actions are logged and never sent. PLAN.md defines it only as "log only"; the exact behaviour here (the gate logs the call and sends nothing) is this repository's definition. |
-| `HAPANEL_BRIDGE=off` | No Browser Mod bridge: the panel does not connect to Browser Mod and takes no pushed pop-ups. |
-| `HAPANEL_MEDIA=off` | No camera or WebRTC traffic: no stills requests, no `camera/webrtc/*` commands, no pipelines. |
-| `HAPANEL_HA_URL` | The Home Assistant address. PLAN.md's rule ("Next steps", phase 2) is that tests may point it only at the dev HA, and (4.10 item 3) that failure tests never run against production. This repository's wording of that rule: it may point only at a fake server on 127.0.0.1 inside a test, or at the disposable development Home Assistant in WSL that PLAN.md "Next steps" describes, and never at the production Home Assistant host. |
+| Variable | Accepted values | Unset means | Meaning |
+|---|---|---|---|
+| `HAPANEL_READONLY` | `0`, `1` | `1` | No service calls at all. The panel reads state and sends nothing that changes Home Assistant. This meaning is this repository's definition; PLAN.md names the switch without defining it. |
+| `HAPANEL_ACTIONS` | `on`, `off` | `off` | `off`: actions are logged and never sent. PLAN.md defines it only as "log only"; the exact behaviour here (the gate logs the call and sends nothing) is this repository's definition. |
+| `HAPANEL_BRIDGE` | `on`, `off` | `off` | `off`: no Browser Mod bridge; the panel does not connect to Browser Mod and takes no pushed pop-ups. |
+| `HAPANEL_MEDIA` | `on`, `off` | `off` | `off`: no camera or WebRTC traffic: no stills requests, no `camera/webrtc/*` commands, no pipelines. |
+| `HAPANEL_HA_URL` | `ws://` or `wss://`, an IPv4 or IPv6 literal host, optional port, path exactly `/api/websocket`, no userinfo, no query, no fragment | no default; the engine does not connect | The Home Assistant address (C11: hostnames are refused). PLAN.md's rule ("Next steps", phase 2) is that tests may point it only at the dev HA, and (4.10 item 3) that failure tests never run against production. This repository's wording of that rule: it may point only at a fake server on 127.0.0.1 inside a test, or at the disposable development Home Assistant in WSL that PLAN.md "Next steps" describes, and never at the production Home Assistant host. |
+
+The test suite enforces the loopback rule: an autouse guard in `tests/conftest.py` patches socket connect (and each asyncio loop's `sock_connect`, which the Windows proactor loop uses instead) so any connection to a peer outside 127.0.0.0/8 and `::1` fails the test. Tests marked `devha` may also reach the single address in `HAPANEL_DEVHA_URL`; that marker is deselected by default and never runs in CI.
 
 No test and no agent ever contacts the production Home Assistant host (PLAN.md 4.10 item 3, 14.1, Next steps). That host is also the house DNS server and the IoT VLAN gateway. Every auth-failure, ban-threshold and malformed-token test runs against a disposable Home Assistant with a low `login_attempts_threshold`, never against production (PLAN.md 4.10). The switches follow the staged-build mapping in the plan's "Next steps" (phase 2).
 
@@ -42,7 +44,7 @@ No test and no agent ever contacts the production Home Assistant host (PLAN.md 4
 | Media | GStreamer 1.26.2 through PyGObject: `webrtcbin`, `rtph264depay`, `h264parse`, `v4l2h264dec`, `glupload`, `qml6glsink`. `qml6glsink` accepts only GL memory, so `glupload` sits between decoder and sink. |
 | Display | labwc 0.20.2 from the Raspberry Pi archive, with the app as a Wayland client. Qt `eglfs_kms` is the M0 alternative (decision D5). |
 | Audio | PipeWire 1.4.2 as session services of the panel user. |
-| WebSocket and HTTP | `python3-aiohttp` from Debian. |
+| WebSocket and HTTP | `python3-aiohttp` from Debian (3.11.16-1+deb13u1). It carries open no-DSA CVEs (security-tracker.debian.org/tracker/source-package/python-aiohttp); the engine uses it only as a client to one IP-literal Home Assistant, and whether any of them reaches the client path is UNVERIFIED. |
 | Markdown | `python3-markdown-it` from Debian, with HTML tokens passed to an allowlist tokenizer. |
 | PIN hashing | `python3-argon2` (Argon2id). |
 
@@ -270,7 +272,7 @@ All five are Enforced (app) (C31). The panel starts with the LIMITED or LOCKED l
 - the QML module packages from section 1 and `qt6-wayland`
 - `gstreamer1.0-qt6`, `gstreamer1.0-gl`, `gstreamer1.0-nice`, `gstreamer1.0-pipewire`
 - the GStreamer base, good and bad plugins, with `gir1.2-gst-plugins-bad-1.0`
-- `python3-gi`, `python3-aiohttp`, `python3-markdown-it`, `python3-argon2`
+- `python3-gi`, `python3-aiohttp`, `python3-yaml`, `python3-markdown-it`, `python3-argon2`
 - `labwc`, `wlr-randr`, `wlopm`
 
 It is built in CI on arm64 with GitHub artifact attestation, and Sean verifies it with `gh attestation verify` before installing. The package ships `hapanel-set-token` (stdin only: no echo, checks the JWT shape, reads `exp`, writes `/etc/credstore/hapanel-ha-token` atomically as root with mode 0600, clears any auth latch for the old token and restarts the service) and `hapanel-set-pin`. The token never appears in argv, the environment, shell history or logs (C7). Sean runs these; no agent handles the value. Each LLAT gets a distinct, date-stamped `client_name`. Incident response: deactivate the panel user in HA.
