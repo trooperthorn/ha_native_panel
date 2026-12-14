@@ -1,3 +1,9 @@
 * text=auto
 tools/ha-config-check/pre-push text eol=lf
 *.sh text eol=lf
+data/systemd/* text eol=lf
+data/systemd/**/* text eol=lf
+data/sysusers.d/* text eol=lf
+data/config.toml text eol=lf
+debian/* text eol=lf
+debian/source/* text eol=lf

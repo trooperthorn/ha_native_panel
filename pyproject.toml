@@ -26,6 +26,7 @@ dependencies = [
 
 [project.scripts]
 hapanel = "hapanel.cli:main"
+hapanel-set-token = "hapanel.settoken:entry"
 
 [project.optional-dependencies]
 dev = [

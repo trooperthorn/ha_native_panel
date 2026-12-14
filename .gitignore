@@ -12,3 +12,15 @@ dist/
 tools/ha-config-check/check.toml
 tools/ha-config-check/baseline-*.json
 tools/ha-config-check/first-*.json
+
+# Debian build outputs (debian/rules copies the unit and sysusers files for debhelper)
+debian/.debhelper/
+debian/hapanel/
+debian/files
+debian/*.substvars
+debian/debhelper-build-stamp
+debian/hapanel.hapanel-shadow.service
+debian/hapanel.sysusers
+debian/*.debhelper.log
+.pybuild/
+out/

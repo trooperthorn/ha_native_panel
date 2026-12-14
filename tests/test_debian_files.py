@@ -1,0 +1,261 @@
+"""Debian packaging files, checked as text (offline; the .deb is built only in CI)."""
+
+import re
+import tomllib
+from pathlib import Path
+
+import pytest
+
+from hapanel import cli
+
+ROOT = Path(__file__).resolve().parent.parent
+DEBIAN = ROOT / "debian"
+ALLOWED_DEPENDS = {"${misc:Depends}", "${python3:Depends}"}
+
+
+def _text(name: str) -> str:
+    return (DEBIAN / name).read_text(encoding="ascii")
+
+
+def _binary_stanza() -> dict[str, str]:
+    stanzas = _text("control").split("\n\n")
+    binary = next(s for s in stanzas if s.startswith("Package:"))
+    fields: dict[str, str] = {}
+    key = ""
+    for line in binary.splitlines():
+        if line[:1] in (" ", "\t"):
+            fields[key] += "\n" + line.strip()
+        else:
+            key, _, value = line.partition(":")
+            fields[key] = value.strip()
+    return fields
+
+
+def test_control_depends_allowlist() -> None:
+    depends = {d.strip() for d in _binary_stanza()["Depends"].split(",") if d.strip()}
+    assert depends == ALLOWED_DEPENDS
+    lowered = _text("control").lower()
+    for banned in ("pyside6", "python3-gi", "gir1.2", "pip"):
+        assert banned not in lowered
+
+
+def test_control_basics() -> None:
+    text = _text("control")
+    assert _binary_stanza()["Architecture"] == "all"
+    assert _binary_stanza()["Package"] == "hapanel"
+    assert re.search(r"^Source: hapanel$", text, re.M)
+    assert re.search(r"^Rules-Requires-Root: no$", text, re.M)
+    assert "python3-setuptools (>= 77)" in text
+    assert "debhelper-compat (= 13)" in text
+    for dep in ("dh-python", "pybuild-plugin-pyproject"):
+        assert dep in text
+
+
+def test_rules() -> None:
+    text = _text("rules")
+    assert "--no-enable --no-start --restart-after-upgrade" in text
+    assert "--no-stop-on-upgrade" not in text
+    assert "/usr/sbin" in text
+    assert "hapanel-set-token" in text
+    assert "ln -s" not in text
+    assert "symlink" not in text.lower()
+    assert "systemctl" not in text
+    assert "cp data/systemd/hapanel-shadow.service debian/hapanel.hapanel-shadow.service" in text
+    assert "cp data/sysusers.d/hapanel.conf debian/hapanel.sysusers" in text
+    # dh_installsysusers is not in the compat 13 sequence, so the override must call it.
+    override = text.split("override_dh_installsystemd:\n", 1)[1].split("\n\n", 1)[0]
+    assert "\tdh_installsysusers" in override
+    assert "execute_before_dh_installsysusers" not in text
+    assert "override_dh_auto_test:\n\n" in text
+
+
+def test_source_format_native() -> None:
+    assert _text("source/format").strip() == "3.0 (native)"
+
+
+def test_changelog_matches_pyproject() -> None:
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="ascii"))["project"][
+        "version"
+    ]
+    first = _text("changelog").splitlines()[0]
+    assert first.startswith(f"hapanel ({version}) ")
+
+
+def test_install_and_copyright() -> None:
+    install = _text("hapanel.install").split()
+    assert install == [
+        "data/config.toml",
+        "etc/hapanel",
+        "data/systemd/hapanel-shadow.service.d/ha-address.conf.example",
+        "etc/hapanel",
+    ]
+    assert "Apache-2.0" in _text("copyright")
+
+
+def test_sources_exist() -> None:
+    for rel in (
+        "data/systemd/hapanel-shadow.service",
+        "data/sysusers.d/hapanel.conf",
+        "data/config.toml",
+        "data/systemd/hapanel-shadow.service.d/ha-address.conf.example",
+    ):
+        assert (ROOT / rel).is_file()
+
+
+def test_ascii_no_em_dash_and_lf() -> None:
+    for path in DEBIAN.rglob("*"):
+        if not path.is_file():
+            continue
+        raw = path.read_bytes()
+        raw.decode("ascii")
+        assert b"\r" not in raw, path
+        assert "\u2014" not in raw.decode("ascii")
+
+
+MAN_PAGES = ("hapanel.1", "hapanel-set-token.8")
+
+
+def _exit_constants(module: str) -> dict[str, int]:
+    text = (ROOT / "src" / "hapanel" / f"{module}.py").read_text(encoding="ascii")
+    return {m[1]: int(m[2]) for m in re.finditer(r"^(EXIT_[A-Z_]+) = (\d+)$", text, re.M)}
+
+
+def _exit_status_section(page: str) -> str:
+    return _text(page).split(".SH EXIT STATUS", 1)[1].split(".SH ", 1)[0]
+
+
+def _documented_codes(page: str) -> set[int]:
+    return {int(m[1]) for m in re.finditer(r"^\.B (\d+)$", _exit_status_section(page), re.M)}
+
+
+def test_man_pages_listed_and_ascii() -> None:
+    assert _text("hapanel.manpages").split() == [f"debian/{name}" for name in MAN_PAGES]
+    for name in MAN_PAGES:
+        assert (DEBIAN / name).is_file()
+        _text(name)
+        assert _text(name).startswith(".TH ")
+        for section in ("NAME", "SYNOPSIS", "DESCRIPTION", "EXIT STATUS", "FILES"):
+            assert f".SH {section}\n" in _text(name), (name, section)
+
+
+def test_hapanel_man_page_names_every_exit_code() -> None:
+    codes = set(_exit_constants("shadow").values()) | set(_exit_constants("cli").values())
+    assert {0, 1, 5, 6, 7} <= codes
+    assert codes | {2} <= _documented_codes("hapanel.1")
+
+
+def test_usage_error_exits_2() -> None:
+    with pytest.raises(SystemExit) as raised:
+        cli.main([])
+    assert raised.value.code == 2
+
+
+def test_set_token_man_page_names_every_exit_code() -> None:
+    codes = set(_exit_constants("settoken").values())
+    assert codes == {0, 1, 2}
+    assert codes <= _documented_codes("hapanel-set-token.8")
+
+
+def test_man_pages_contain_no_token_example() -> None:
+    for name in MAN_PAGES:
+        assert "eyJ" not in _text(name)
+
+
+def test_lintian_overrides_one_documented_tag() -> None:
+    lines = _text("hapanel.lintian-overrides").splitlines()
+    tags = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
+    assert tags == ["hapanel: initial-upload-closes-no-bugs"]
+    assert any(ln.startswith("#") for ln in lines[: lines.index(tags[0])])
+
+
+TRIGGER_PATHS = (
+    "/usr/lib/python3.13",
+    "/usr/lib/python3/dist-packages",
+    "/usr/lib/aarch64-linux-gnu/libssl.so.3",
+    "/usr/lib/aarch64-linux-gnu/libcrypto.so.3",
+    "/usr/lib/x86_64-linux-gnu/libssl.so.3",
+    "/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
+)
+
+
+def test_triggers_file_lists_paths_noawait() -> None:
+    lines = _text("hapanel.triggers").splitlines()
+    assert lines == [f"interest-noawait {path}" for path in TRIGGER_PATHS]
+
+
+def test_postinst_triggered_branch_only() -> None:
+    text = _text("hapanel.postinst")
+    assert text.startswith("#!/bin/sh\n")
+    assert re.search(r"^set -e$", text, re.M)
+    assert "#DEBHELPER#" in text
+    assert "configure" not in text
+    branch = text.split("triggered)", 1)[1].split(";;", 1)[0]
+    assert "[ -d /run/systemd/system ]" in branch
+    assert "deb-systemd-invoke try-restart hapanel-shadow.service || true" in branch
+    assert branch.index("/run/systemd/system") < branch.index("try-restart")
+
+
+def _maintainer_scripts() -> list[Path]:
+    found = [
+        p
+        for pattern in ("*.postinst", "*.preinst", "*.prerm", "*.postrm")
+        for p in DEBIAN.glob(pattern)
+    ]
+    assert found
+    return found
+
+
+def test_maintainer_scripts_never_call_systemctl_or_start() -> None:
+    for path in _maintainer_scripts():
+        text = path.read_text(encoding="ascii")
+        assert "systemctl" not in text, path
+        for line in text.splitlines():
+            if "deb-systemd-invoke" in line:
+                assert re.search(r"deb-systemd-invoke try-restart ", line), line
+        for word in ("invoke-rc.d", "init.d"):
+            assert word not in text, (path, word)
+        assert not re.search(r"^\s*service\s", text, re.M), path
+        stripped = text.replace("try-restart", "").replace("#DEBHELPER#", "")
+        assert not re.search(r"\b(start|restart|reload|stop)\b", stripped), path
+
+
+def test_ci_deb_job_is_pinned_and_attests_on_push() -> None:
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="ascii")
+    job = ci.split("\n  deb:\n", 1)[1]
+    assert re.search(r"image: debian:trixie@sha256:[0-9a-f]{64}\n", job)
+    assert "runs-on: ubuntu-24.04-arm" in job
+    head = ci.split("jobs:", 1)[0]
+    assert re.search(r"^permissions:\n  contents: read\n\n", head, re.M)
+    assert len(re.findall(r"^\s*[a-z-]+: (?:read|write|none)$", head, re.M)) == 1
+    deb_job, attest_job = job.split("\n  attest:\n", 1)
+    for perm in ("id-token", "attestations"):
+        assert perm not in deb_job
+        assert perm in attest_job
+    assert ci.count("id-token") == attest_job.count("id-token")
+    assert ci.count("attestations") == attest_job.count("attestations")
+    deb_perms = re.search(r"\n    permissions:\n((?:      .*\n)+)", deb_job)
+    assert deb_perms is not None
+    assert deb_perms.group(1) == "      contents: read\n"
+    assert "run:" not in attest_job
+    assert "checkout" not in attest_job
+    assert "needs: deb" in attest_job
+    assert "if: github.event_name == 'push'" in attest_job
+    assert "sha256sum" in deb_job
+    attest = attest_job.split("actions/attest-build-provenance@", 1)
+    assert re.match(r"[0-9a-f]{40} ", attest[1])
+    assert "subject-digest: sha256:${{ needs.deb.outputs." in attest[1]
+    assert "lintian --fail-on error,warning --allow-root" in job
+
+
+def test_gitignore_lists_debian_build_outputs() -> None:
+    lines = (ROOT / ".gitignore").read_text(encoding="ascii").splitlines()
+    for entry in (
+        "debian/.debhelper/",
+        "debian/hapanel/",
+        "debian/files",
+        "debian/*.substvars",
+        "debian/debhelper-build-stamp",
+        "debian/hapanel.hapanel-shadow.service",
+        "debian/hapanel.sysusers",
+    ):
+        assert entry in lines

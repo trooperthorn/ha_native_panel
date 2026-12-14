@@ -8,11 +8,19 @@ banned and is retried every 300 s while the state stays BANNED. Every attempt bu
 HAConnection, so message ids restart at 1.
 
 The sleep function and the clock are injected so tests never wait on the wall clock.
+
+`on_closed` is called once for every ended connection and every failed attempt with a fixed reason
+code, never message text: a close reason of `HAConnection` (`closed`, `bad_frame`, `send_failed`,
+`ping_failed`, `ping_timeout`, `connect_failed`), an exception class name (`AuthInvalid`,
+`AdminTokenRefused`, ...), `CommandError:<code>` with the code cut to 64 characters (a code outside
+[A-Za-z0-9_.-] folds to `CommandError:invalid`), or `http_<status>` for a refused upgrade. The
+startup latch check is not an attempt and reports nothing.
 """
 
 import asyncio
 import enum
 import logging
+import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
@@ -25,6 +33,7 @@ from hapanel.engine.ha.conn import (
     AdminTokenRefused,
     AuthInvalid,
     CommandError,
+    ConnectionClosed,
     HAConnection,
     HAConnectionError,
     HandshakeError,
@@ -49,6 +58,7 @@ class ConnState(enum.Enum):
 
 
 StateCallback = Callable[[ConnState], None]
+ClosedCallback = Callable[[str], None]
 ConnectedCallback = Callable[[HAConnection], Awaitable[None]]
 Sleep = Callable[[float], Awaitable[None]]
 
@@ -66,6 +76,7 @@ class ConnectionSupervisor:
         on_state: StateCallback,
         *,
         on_connected: ConnectedCallback | None = None,
+        on_closed: ClosedCallback | None = None,
         sleep: Sleep = asyncio.sleep,
         monotonic: Callable[[], float] = time.monotonic,
         ping_interval: float | None = None,
@@ -79,6 +90,7 @@ class ConnectionSupervisor:
         self._clock = clock
         self._on_state = on_state
         self._on_connected = on_connected
+        self._on_closed = on_closed
         self._sleep = sleep
         self._monotonic = monotonic
         self._stop_event = asyncio.Event()
@@ -154,12 +166,15 @@ class ConnectionSupervisor:
             try:
                 await conn.connect()
             except AuthInvalid:
+                self._report_closed("AuthInvalid")
                 self._set_state(ConnState.LATCHED)
                 return
             except AdminTokenRefused:
+                self._report_closed("AdminTokenRefused")
                 self._set_state(ConnState.ADMIN_REFUSED)
                 return
             except HandshakeError as exc:
+                self._report_closed(_connect_reason(exc))
                 if exc.status == HTTP_UNAUTHORIZED:
                     # HA counts every 401 toward its IP ban (PLAN.md 4.10): latch and stop.
                     log.error("upgrade answered HTTP 401; latching and stopping")
@@ -183,6 +198,7 @@ class ConnectionSupervisor:
                     self._set_state(ConnState.RECONNECTING)
                 continue
             except HAConnectionError as exc:
+                self._report_closed(_connect_reason(exc))
                 banned = False
                 failures += 1
                 delay = _backoff(failures)
@@ -193,22 +209,27 @@ class ConnectionSupervisor:
             connected_at = self._monotonic()
             self._current = conn
             self._set_state(ConnState.CONNECTED)
+            closed_reason = "closed"
             try:
                 if self._on_connected is not None:
                     await self._on_connected(conn)
                 if not self._stopping:
                     reason = await conn.wait_closed()
+                    closed_reason = reason
                     log.info("connection closed: %s", reason)
             except HAConnectionError as exc:
+                closed_reason = _connect_reason(exc)
                 if isinstance(exc, CommandError):
                     log.info("connection lost: CommandError %r", exc.code[:64])
                 else:
                     log.info("connection lost: %s", type(exc).__name__)
             except Exception as exc:
+                closed_reason = "on_connected_failed"
                 log.error("on_connected raised %s; reconnecting", type(exc).__name__)
             finally:
                 self._current = None
                 await conn.close()
+            self._report_closed(closed_reason)
             if self._stopping:
                 return
             # Reset the backoff only after a session stayed up; an early drop is a failure.
@@ -218,10 +239,35 @@ class ConnectionSupervisor:
                 failures += 1
             delay = _backoff(failures)
 
+    def _report_closed(self, reason: str) -> None:
+        if self._on_closed is None:
+            return
+        try:
+            self._on_closed(reason)
+        except Exception as exc:
+            log.error("on_closed raised %s", type(exc).__name__)
+
     def _set_state(self, state: ConnState) -> None:
         if state is not self._state:
             self._state = state
             self._on_state(state)
+
+
+_SAFE_CODE = re.compile(r"[A-Za-z0-9_.-]+")
+
+
+def _connect_reason(exc: HAConnectionError) -> str:
+    """The fixed reason code for a failed attempt or a lost connection; never message text."""
+    if isinstance(exc, HandshakeError):
+        return "connect_failed" if exc.status is None else f"http_{exc.status}"
+    if isinstance(exc, CommandError):
+        code = exc.code[:64]
+        if not _SAFE_CODE.fullmatch(code):
+            code = "invalid"
+        return f"CommandError:{code}"
+    if isinstance(exc, ConnectionClosed):
+        return exc.reason
+    return type(exc).__name__
 
 
 def _backoff(failures: int) -> float:

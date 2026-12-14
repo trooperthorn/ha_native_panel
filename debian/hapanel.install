@@ -1,0 +1,2 @@
+data/config.toml etc/hapanel
+data/systemd/hapanel-shadow.service.d/ha-address.conf.example etc/hapanel

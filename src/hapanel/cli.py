@@ -1,4 +1,4 @@
-"""The `hapanel` command line: `import`, `coverage` and `shadow` (PLAN.md 5.5, 5.9, 4.10).
+"""The `hapanel` command line: `import`, `coverage`, `digest` and `shadow` (PLAN.md 5.5, 5.9, 4.10).
 
 `import` and `coverage` work offline on files. `shadow` follows Home Assistant read-only (see
 hapanel.shadow). `import` loads a dashboard tree with the offline loader,
@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from hapanel.engine.config import ConfigError, load_config
+from hapanel.engine.ha.digest import MAX_DIGEST_IDS, digest_of_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, states_from_get_states
 from hapanel.engine.importer.coverage import (
@@ -42,7 +43,7 @@ from hapanel.engine.importer.coverage import (
 from hapanel.engine.importer.model import PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard, model_file_text
 from hapanel.engine.importer.yaml_loader import YamlLoadError, load_dashboard
-from hapanel.shadow import DEFAULT_STATE_DIR, ShadowError, cmd_shadow
+from hapanel.shadow import ShadowError, cmd_shadow, resolve_state_dir
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -272,6 +273,14 @@ def _cmd_coverage(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
     return code
 
 
+def _cmd_digest(args: argparse.Namespace, out: TextIO) -> int:
+    try:
+        print(digest_of_text(args.entity_id, args.state, args.last_changed), file=out)
+    except ValueError as error:
+        raise _CliError(str(error)) from None
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="hapanel", description="hapanel offline tools")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -297,10 +306,20 @@ def _parser() -> argparse.ArgumentParser:
     shadow = sub.add_parser("shadow", help="follow Home Assistant read-only and log counts")
     shadow.add_argument("--config", type=Path, required=True, help="config.toml")
     shadow.add_argument(
-        "--state-dir", type=Path, default=DEFAULT_STATE_DIR,
-        help="holds auth-latch.json and model.json (default /var/lib/hapanel)",
+        "--state-dir", type=Path, default=None,
+        help="holds auth-latch.json and model.json "
+        "(default $STATE_DIRECTORY, then /var/lib/hapanel)",
     )
     shadow.add_argument("--once", action="store_true", help="stop after startup completes")
+    shadow.add_argument(
+        "--digest", nargs="+", metavar="ENTITY_ID", default=[],
+        help=f"bench only: log a SHA-256 prefix of up to {MAX_DIGEST_IDS} entities' "
+        "id, state and last_changed after startup and on each change",
+    )
+    dig = sub.add_parser("digest", help="print the shadow digest prefix of an entity's state")
+    dig.add_argument("entity_id")
+    dig.add_argument("state")
+    dig.add_argument("last_changed", help="ISO 8601 time as Developer Tools shows it")
     return parser
 
 
@@ -310,7 +329,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "shadow":
             if not logging.getLogger().handlers:
                 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
-            return cmd_shadow(args.config, args.state_dir, args.once)
+            state_dir = resolve_state_dir(args.state_dir, os.environ)
+            return cmd_shadow(args.config, state_dir, args.once, args.digest)
+        if args.command == "digest":
+            return _cmd_digest(args, sys.stdout)
         if args.command == "import":
             return _cmd_import(args, sys.stdout)
         return _cmd_coverage(args, sys.stdout, sys.stderr)

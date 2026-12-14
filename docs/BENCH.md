@@ -1,0 +1,122 @@
+# Bench install, soak and rollback runbook (M2, H1)
+
+Every step in this runbook is Sean-only. No agent runs any of it, and no agent
+ever handles the token. It installs the headless read-only shadow on the bench
+Pi (D3) for the seven-day soak of PLAN.md 14.2 M2. The shadow is one more
+WebSocket client on production Home Assistant; nothing on Home Assistant is
+changed, and nothing here changes it.
+
+## 1. Install (Sean-only)
+
+Run the steps in this order. The address drop-in comes before the config url,
+and both come before the token and enable.
+
+1. Verify the package. Download the `.deb` artifact from the CI run and check
+   its build provenance before installing:
+   `gh attestation verify hapanel_*.deb --repo trooperthorn/ha_native_panel`.
+   Do not install a package that fails this check.
+2. Install it: `sudo apt install ./hapanel_*.deb`. The unit is installed but
+   neither enabled nor started, and the `hapanel` user is created.
+3. Copy the address drop-in and reload. The unit ships `IPAddressDeny=any` with
+   no allow, so it cannot reach anything until this exists:
+   `sudo mkdir -p /etc/systemd/system/hapanel-shadow.service.d`, then
+   `sudo cp /etc/hapanel/ha-address.conf.example /etc/systemd/system/hapanel-shadow.service.d/ha-address.conf`,
+   then edit that file and replace the `<ha-ip>` placeholder with the Home
+   Assistant IP, then `sudo systemctl daemon-reload`.
+4. Edit `/etc/hapanel/config.toml` and set `url` under `[ha]` to
+   `ws://<ha-ip>:8123/api/websocket`, using the same IP literal as the
+   `IPAddressAllow=` address in the drop-in from step 3. Use an IP literal and
+   not a host name: `IPAddressDeny=any` also blocks DNS to any server that is
+   not allowed, so a host name would not resolve. A mismatch fails closed.
+5. Mint the token. In Home Assistant, as the dedicated non-admin `local_only`
+   panel user (H1), create a long-lived access token with a distinct,
+   date-stamped client name. Run `sudo hapanel-set-token` and paste the token
+   at its hidden prompt. Do not pipe it from echo or printf on the command
+   line, which records it in shell history. If you must pipe, redirect from a
+   root-only 0600 file and delete it afterwards. It checks the token
+   shape and reports only the days to expiry. The unit is not enabled yet, so
+   it does not restart anything and tells you how to enable it.
+6. Enable and start: `sudo systemctl enable --now hapanel-shadow`. Confirm
+   with `systemctl status hapanel-shadow` and `journalctl -u hapanel-shadow -b`.
+7. Record the hardening score:
+   `systemd-analyze security hapanel-shadow.service`. Save the full output
+   with the soak notes. The `PrivateDevices`, `MemoryDenyWriteExecute` and
+   `AF_NETLINK` settings in the unit stay UNVERIFIED until this run (PLAN.md
+   12.4, pi-platform.md 12).
+
+## 2. Soak evidence (D21, D37)
+
+The journal on Raspberry Pi OS is in RAM, so a reset would lose the seven days.
+On the bench Pi only, Sean applies a drop-in that keeps a 64 MB persistent
+journal. Create `/etc/systemd/journald.conf.d/hapanel.conf` with this content:
+
+```
+[Journal]
+Storage=persistent
+SystemMaxUse=64M
+```
+
+Then run `sudo mkdir -p /var/log/journal` and
+`sudo systemctl restart systemd-journald`. Do this before step 6 above so the
+whole soak is kept.
+
+Reading the health lines. The shadow logs one line at start, every 1800 s and
+at exit: `journalctl -u hapanel-shadow | grep "health event="`. Each line is
+`health event=start|report|stop rss= memory_current= memory_peak=
+memory_target= uptime= connects= reconnects= latched_events= auth_failures=
+bans= admin_refused= disconnects=reason:count,...`. Values are numbers and
+fixed reason codes only; `none` means unreadable or no disconnects.
+
+- Memory: `memory_peak` is the cgroup peak in bytes. Compare it with
+  `memory_target`, the proposed 600 MB target (UNVERIFIED, U42). The slope of
+  `memory_current` across the seven days must stay under 5 MB per day. There
+  is no `MemoryMax` in M2; the report only logs the peak against the target.
+- Auth: `auth_failures`, `bans`, `latched_events` and `admin_refused` must all
+  stay at zero for the whole soak.
+- Disconnects: every entry in `disconnects=` needs an explanation, for example
+  a Home Assistant restart that Sean performed.
+
+Store equals Home Assistant, 20 spot checks. Run these after the seven-day
+memory and disconnect evidence above has been recorded: the last health report
+before the restart is the soak's `memory_peak`. Each digest restart resets
+`memory_peak`, uptime and the counters, and its disconnect and reconnect are
+expected, so note them in the soak notes.
+
+Start the shadow with the opt-in `--digest` option on the bench only, listing
+up to 20 entity ids. Create the drop-in
+`/etc/systemd/system/hapanel-shadow.service.d/digest.conf`. The empty
+`ExecStart=` line clears the packaged command first; systemd rejects a second
+`ExecStart` on a `Type=notify` unit:
+
+```
+[Service]
+ExecStart=
+ExecStart=/usr/bin/hapanel shadow --config /etc/hapanel/config.toml --digest ENTITY_ID ...
+```
+
+Then `sudo systemctl daemon-reload && sudo systemctl restart hapanel-shadow`.
+It logs `digest <entity_id> <prefix>` for each listed entity. For each of the
+20, compute the prefix from what Home Assistant shows (state and
+`last_changed`) with `hapanel digest ENTITY_ID STATE LAST_CHANGED` and compare
+it with the latest logged prefix. All 20 must match. Remove the temporary
+drop-in afterwards: `sudo rm /etc/systemd/system/hapanel-shadow.service.d/digest.conf`,
+then `sudo systemctl daemon-reload && sudo systemctl restart hapanel-shadow`.
+
+Also check, in the Home Assistant logbook and logs, that no warning is
+attributable to the panel user.
+
+## 3. Rollback (Sean-only)
+
+1. `sudo systemctl disable --now hapanel-shadow`.
+2. Optional: `sudo apt purge hapanel`.
+3. `sudo rm -f /etc/credstore/hapanel-ha-token`.
+4. `sudo rm -rf /etc/systemd/system/hapanel-shadow.service.d && sudo systemctl daemon-reload`.
+5. In Home Assistant, as the panel user, delete the long-lived access token by
+   its date-stamped client name (or deactivate the user, H1).
+6. Optional, after the purge: `sudo rm -rf /var/lib/hapanel`.
+
+Nothing on Home Assistant changes in a rollback except step 5. If the panel
+user is no longer wanted, deactivating it in Home Assistant is a separate
+decision and revokes its token (H1). The persistent journal drop-in can stay
+or be removed by deleting `/etc/systemd/journald.conf.d/hapanel.conf` and
+restarting `systemd-journald`.
