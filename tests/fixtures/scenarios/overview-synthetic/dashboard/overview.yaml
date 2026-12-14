@@ -1,0 +1,398 @@
+# Synthetic scenario dashboard. Nothing here comes from a real installation.
+views:
+  - path: overview
+    type: sections
+    max_columns: 3
+    badges:
+      - type: entity
+        entity: sensor.fx_alpha_temperature
+      - type: entity
+        entity: binary_sensor.fx_alpha_door
+      - type: entity
+        entity: input_select.console_state
+      - type: entity
+        entity: light.fx_alpha
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Now
+            heading_style: title
+          - type: clock
+            clock_style: digital
+            show_seconds: false
+            grid_options:
+              columns: full
+              rows: 2
+          - type: weather-forecast
+            entity: weather.fx_home
+            show_forecast: true
+            grid_options:
+              columns: full
+              rows: 4
+          - type: glance
+            entities:
+              - entity: sensor.fx_alpha_temperature
+              - entity: sensor.fx_beta_temperature
+              - entity: sensor.fx_gamma_temperature
+            grid_options:
+              columns: full
+          - type: gauge
+            entity: sensor.fx_delta_temperature
+            min: 0
+            max: 40
+            grid_options:
+              columns: 6
+              rows: 3
+      - type: grid
+        cards:
+          - type: heading
+            heading: Lights
+            heading_style: title
+          - type: tile
+            entity: light.fx_alpha
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: light.fx_beta
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: light.fx_gamma
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: horizontal-stack
+            cards:
+              - type: tile
+                entity: switch.fx_alpha_plug
+              - type: tile
+                entity: switch.fx_beta_plug
+            grid_options:
+              columns: full
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: binary_sensor.fx_alpha_door
+                state: "on"
+            card:
+              type: tile
+              entity: light.fx_zeta
+            grid_options:
+              columns: full
+          - type: custom:bubble-card
+            card_type: button
+            entity: light.fx_beta
+            name: Room 1
+            tap_action:
+              action: navigate
+              navigation_path: "#room_1"
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: custom:bubble-card
+            card_type: button
+            entity: light.fx_gamma
+            name: Room 2
+            tap_action:
+              action: navigate
+              navigation_path: "#room_2"
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: custom:bubble-card
+            card_type: button
+            entity: light.fx_delta
+            name: Room 3
+            tap_action:
+              action: navigate
+              navigation_path: "#room_3"
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: custom:bubble-card
+            card_type: button
+            entity: light.fx_epsilon
+            name: Room 4
+            tap_action:
+              action: navigate
+              navigation_path: "#room_4"
+            grid_options:
+              columns: 6
+              rows: 1
+      - type: grid
+        column_span: 1
+        cards:
+          - type: heading
+            heading: Rooms
+            heading_style: title
+          - type: grid
+            columns: 2
+            cards:
+              - type: tile
+                entity: light.fx_delta
+              - type: tile
+                entity: light.fx_epsilon
+              - type: tile
+                entity: light.fx_zeta
+              - type: tile
+                entity: cover.fx_garage
+            grid_options:
+              columns: full
+          - type: entities
+            title: Plugs
+            entities:
+              - entity: switch.fx_alpha_plug
+              - entity: switch.fx_beta_plug
+              - entity: switch.fx_gamma_plug
+            grid_options:
+              columns: full
+          - type: picture-glance
+            title: Porch
+            image: /local/fx_porch.jpg
+            camera_image: camera.fx_porch
+            entities:
+              - entity: light.fx_alpha
+            grid_options:
+              columns: full
+              rows: 4
+          - type: markdown
+            content: Console is {{ states('input_select.console_state') }}
+            grid_options:
+              columns: full
+              rows: auto
+      - type: grid
+        cards:
+          - type: heading
+            heading: Security
+            heading_style: title
+          - type: picture-entity
+            entity: camera.fx_porch
+            show_state: false
+            grid_options:
+              columns: full
+              rows: 4
+          - type: alarm-panel
+            entity: alarm_control_panel.fx_panel
+            grid_options:
+              columns: full
+              rows: 5
+          - type: vertical-stack
+            cards:
+              - type: tile
+                entity: binary_sensor.fx_alpha_door
+              - type: tile
+                entity: binary_sensor.fx_beta_door
+              - type: tile
+                entity: binary_sensor.fx_gamma_door
+            grid_options:
+              columns: full
+      - type: grid
+        cards:
+          - type: heading
+            heading: Active
+            heading_style: title
+          - type: custom:auto-entities
+            show_empty: false
+            card:
+              type: entities
+              title: Lights on
+            filter:
+              include:
+                - domain: light
+                  state: "on"
+              exclude:
+                - entity_id: light.fx_zeta
+            sort:
+              method: name
+            grid_options:
+              columns: full
+          - type: tile
+            entity: sensor.fx_beta_temperature
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: sensor.fx_gamma_temperature
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: custom:bubble-card
+            card_type: button
+            entity: light.fx_alpha
+            name: Area 5
+            tap_action:
+              action: navigate
+              navigation_path: "#room_5"
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: custom:bubble-card
+            card_type: button
+            entity: light.fx_beta
+            name: Area 6
+            tap_action:
+              action: navigate
+              navigation_path: "#room_6"
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: custom:bubble-card
+            card_type: button
+            entity: light.fx_gamma
+            name: Area 7
+            tap_action:
+              action: navigate
+              navigation_path: "#room_7"
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: custom:bubble-card
+            card_type: button
+            entity: light.fx_delta
+            name: Area 8
+            tap_action:
+              action: navigate
+              navigation_path: "#room_8"
+            grid_options:
+              columns: 6
+              rows: 1
+      - type: grid
+        cards:
+          - type: heading
+            heading: Status
+            heading_style: title
+          - type: glance
+            entities:
+              - entity: binary_sensor.fx_alpha_door
+              - entity: binary_sensor.fx_beta_door
+              - entity: binary_sensor.fx_gamma_door
+            grid_options:
+              columns: full
+          - type: tile
+            entity: input_select.console_state
+            grid_options:
+              columns: full
+              rows: 1
+          - type: custom:bubble-card
+            card_type: button
+            entity: light.fx_alpha
+            name: Area 9
+            tap_action:
+              action: navigate
+              navigation_path: "#room_9"
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: custom:bubble-card
+            card_type: button
+            entity: light.fx_beta
+            name: Area 10
+            tap_action:
+              action: navigate
+              navigation_path: "#room_10"
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: custom:bubble-card
+            card_type: button
+            entity: light.fx_gamma
+            name: Area 11
+            tap_action:
+              action: navigate
+              navigation_path: "#room_11"
+            grid_options:
+              columns: 6
+              rows: 1
+      - type: grid
+        cards:
+          - type: custom:bubble-card
+            card_type: pop-up
+            hash: "#room_1"
+            name: Pop-up 1
+            entity: light.fx_alpha
+            cards:
+              - type: tile
+                entity: light.fx_alpha
+          - type: custom:bubble-card
+            card_type: pop-up
+            hash: "#room_2"
+            name: Pop-up 2
+            entity: light.fx_beta
+            cards:
+              - type: tile
+                entity: light.fx_beta
+          - type: custom:bubble-card
+            card_type: pop-up
+            hash: "#room_3"
+            name: Pop-up 3
+            entity: light.fx_gamma
+            cards:
+              - type: tile
+                entity: light.fx_gamma
+          - type: custom:bubble-card
+            card_type: pop-up
+            hash: "#room_4"
+            name: Pop-up 4
+            entity: light.fx_delta
+            cards:
+              - type: tile
+                entity: light.fx_delta
+          - type: custom:bubble-card
+            card_type: pop-up
+            hash: "#room_5"
+            name: Pop-up 5
+            entity: light.fx_epsilon
+            cards:
+              - type: tile
+                entity: light.fx_epsilon
+          - type: custom:bubble-card
+            card_type: pop-up
+            hash: "#room_6"
+            name: Pop-up 6
+            entity: light.fx_zeta
+            cards:
+              - type: tile
+                entity: light.fx_zeta
+          - type: custom:bubble-card
+            card_type: pop-up
+            hash: "#room_7"
+            name: Pop-up 7
+            entity: light.fx_alpha
+            cards:
+              - type: tile
+                entity: light.fx_alpha
+          - type: custom:bubble-card
+            card_type: pop-up
+            hash: "#room_8"
+            name: Pop-up 8
+            entity: light.fx_beta
+            cards:
+              - type: tile
+                entity: light.fx_beta
+          - type: custom:bubble-card
+            card_type: pop-up
+            hash: "#room_9"
+            name: Pop-up 9
+            entity: light.fx_gamma
+            cards:
+              - type: tile
+                entity: light.fx_gamma
+          - type: custom:bubble-card
+            card_type: pop-up
+            hash: "#room_10"
+            name: Pop-up 10
+            entity: light.fx_delta
+            cards:
+              - type: tile
+                entity: light.fx_delta
+          - type: custom:bubble-card
+            card_type: pop-up
+            hash: "#room_11"
+            name: Pop-up 11
+            entity: light.fx_epsilon
+            cards:
+              - type: tile
+                entity: light.fx_epsilon

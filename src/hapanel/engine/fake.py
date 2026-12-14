@@ -1,0 +1,309 @@
+"""The fake source: a scenario directory read through the offline loader and replayed in memory.
+
+`read_scenario(root)` reads these files, every one of which must resolve under `root` (a link
+or `..` that leaves it is refused):
+
+- `dashboard.txt`: the dashboard's path relative to `dashboard/`, for example `overview.yaml`;
+- `dashboard/`: the YAML tree, read by `yaml_loader.load_dashboard`, so `!secret` is refused;
+- `registries.json`: the shape `hapanel import --registries` takes;
+- `states.json`: a `get_states` result, parsed by `states_from_get_states`;
+- `themes/optimized.yaml` (optional) and `templates.json` (optional).
+
+`script.jsonl` (optional) is the timeline. Each line is one JSON object of one of these forms:
+
+- `{"at": 2.0, "event": {...}}`: a compressed `subscribe_entities` event, applied through
+  `EntityStore.apply` exactly as live data is;
+- `{"at": 5.0, "conn": "RECONNECTING"}`: a `ConnState` name for the connection callback;
+- `{"loop": true}`: the last line only; the timeline then repeats, its period being the last `at`.
+
+`at` is seconds from the start of the replay and never decreases. A bad line is refused with a
+`script.jsonl:<line>` message that names the key or the type, never a value.
+
+`FakeSource.run` replays the snapshot, then the timeline, with an injected clock and sleep. It
+imports no socket, HTTP or WebSocket code and opens nothing.
+"""
+
+import json
+import logging
+import math
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.store import (
+    Change,
+    EntityState,
+    EntityStore,
+    states_from_get_states,
+)
+from hapanel.engine.ha.supervisor import ConnState
+from hapanel.engine.importer.yaml_loader import YamlLoadError, load_dashboard
+
+log = logging.getLogger(__name__)
+
+DASHBOARD_TXT = "dashboard.txt"
+DASHBOARD_DIR = "dashboard"
+REGISTRIES_JSON = "registries.json"
+STATES_JSON = "states.json"
+THEME_DIR = "themes"
+THEME_FILE = "optimized.yaml"
+TEMPLATES_JSON = "templates.json"
+SCRIPT_JSONL = "script.jsonl"
+_REGISTRY_KEYS = ("entities", "devices", "areas", "floors", "labels")
+
+Sleep = Callable[[float], Awaitable[None]]
+Clock = Callable[[], float]
+
+
+class ScenarioError(Exception):
+    """A scenario file is missing, unreadable, malformed or leaves the scenario directory."""
+
+
+@dataclass(frozen=True, slots=True)
+class TimelineEntry:
+    at: float
+    event: Mapping[str, Any] | None = field(default=None, repr=False)
+    conn: ConnState | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ScriptTimeline:
+    entries: tuple[TimelineEntry, ...] = ()
+    loop: bool = False
+
+    @property
+    def period(self) -> float:
+        """Seconds one pass takes: the last entry's `at`."""
+        return self.entries[-1].at if self.entries else 0.0
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _bad(line: int, why: str) -> ScenarioError:
+    return ScenarioError(f"{SCRIPT_JSONL}:{line}: {why}")
+
+
+def _entry(line: int, obj: Mapping[str, Any]) -> TimelineEntry:
+    keys = set(obj)
+    if keys not in ({"at", "event"}, {"at", "conn"}):
+        unknown = sorted(str(k) for k in keys - {"at", "event", "conn", "loop"})
+        if unknown:
+            raise _bad(line, f"unknown keys: {', '.join(unknown)}")
+        raise _bad(line, 'a line is {"at", "event"}, {"at", "conn"} or {"loop": true}')
+    at = obj["at"]
+    if not _is_number(at) or not math.isfinite(at) or at < 0:
+        raise _bad(line, "at must be a finite number of seconds, zero or more")
+    if "event" in obj:
+        if not isinstance(obj["event"], Mapping):
+            raise _bad(line, "event must be an object")
+        return TimelineEntry(float(at), event=obj["event"])
+    name = obj["conn"]
+    if not isinstance(name, str) or name not in ConnState.__members__:
+        raise _bad(line, "conn must be a ConnState name")
+    return TimelineEntry(float(at), conn=ConnState[name])
+
+
+def parse_script(text: str) -> ScriptTimeline:
+    """Parse the text of a script.jsonl; raise ScenarioError naming the first bad line."""
+    entries: list[TimelineEntry] = []
+    loop = False
+    for number, raw in enumerate(text.splitlines(), start=1):
+        if not raw.strip():
+            continue
+        if loop:
+            raise _bad(number, "nothing may follow the loop line")
+        try:
+            obj = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise _bad(number, "not valid JSON") from None
+        if not isinstance(obj, dict):
+            raise _bad(number, "a line must be a JSON object")
+        if set(obj) == {"loop"}:
+            if obj["loop"] is not True:
+                raise _bad(number, "loop must be true")
+            loop = True
+            continue
+        entry = _entry(number, obj)
+        if entries and entry.at < entries[-1].at:
+            raise _bad(number, "at must not decrease")
+        entries.append(entry)
+    if loop and (not entries or entries[-1].at <= 0):
+        raise ScenarioError(f"{SCRIPT_JSONL}: loop needs entries that end after time zero")
+    return ScriptTimeline(tuple(entries), loop)
+
+
+@dataclass(frozen=True, slots=True)
+class Scenario:
+    root: Path
+    dashboard: Any = field(repr=False)
+    registries: Registries = field(repr=False)
+    states: Mapping[str, EntityState] = field(repr=False)
+    timeline: ScriptTimeline = field(default_factory=ScriptTimeline, repr=False)
+    theme: Any = field(default=None, repr=False)
+    templates: Mapping[str, str] | None = field(default=None, repr=False)
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        """The states in the `a` shape of the first subscribe_entities event."""
+        return {
+            eid: {
+                "s": st.state,
+                "a": _thaw(st.attributes),
+                "lc": st.last_changed,
+                "lu": st.last_updated,
+                "c": st.context_id,
+            }
+            for eid, st in self.states.items()
+        }
+
+
+def _thaw(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _thaw(v) for k, v in value.items()}
+    if isinstance(value, tuple | list):
+        return [_thaw(v) for v in value]
+    return value
+
+
+def _resolve(root: Path, relative: str | Path, base: Path | None = None) -> Path:
+    """`relative` under `base` (default root), resolved; refuse anything outside root."""
+    path = ((base or root) / relative).resolve()
+    if not path.is_relative_to(root):
+        raise ScenarioError(f"{relative}: path leaves the scenario directory")
+    return path
+
+
+def _read_text(root: Path, relative: str, *, required: bool) -> str | None:
+    path = _resolve(root, relative)
+    if not path.is_file():
+        if required:
+            raise ScenarioError(f"{relative}: missing")
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, ValueError) as error:
+        raise ScenarioError(f"{relative}: cannot be read ({type(error).__name__})") from None
+
+
+def _read_json(root: Path, relative: str, *, required: bool) -> Any:
+    text = _read_text(root, relative, required=required)
+    if text is None:
+        return None
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        raise ScenarioError(f"{relative}: not valid JSON") from None
+
+
+def _registries(root: Path) -> Registries:
+    data = _read_json(root, REGISTRIES_JSON, required=True)
+    if not isinstance(data, Mapping):
+        raise ScenarioError(f"{REGISTRIES_JSON}: not a JSON object")
+    unknown = sorted(str(k) for k in data if k not in _REGISTRY_KEYS)
+    if unknown:
+        raise ScenarioError(f"{REGISTRIES_JSON}: unknown keys: {', '.join(unknown)}")
+    try:
+        return Registries.from_payloads(**{k: data.get(k) for k in _REGISTRY_KEYS})
+    except Exception as error:
+        raise ScenarioError(f"{REGISTRIES_JSON}: invalid ({type(error).__name__})") from None
+
+
+def _states(root: Path) -> Mapping[str, EntityState]:
+    payload = _read_json(root, STATES_JSON, required=True)
+    if not isinstance(payload, list):
+        raise ScenarioError(f"{STATES_JSON}: not a JSON list")
+    return states_from_get_states(payload)
+
+
+def _templates(root: Path) -> Mapping[str, str] | None:
+    data = _read_json(root, TEMPLATES_JSON, required=False)
+    if data is None:
+        return None
+    if not isinstance(data, Mapping) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in data.items()
+    ):
+        raise ScenarioError(f"{TEMPLATES_JSON}: not an object of strings")
+    return dict(data)
+
+
+def _load_yaml(tree: Path, relative: str | Path) -> Any:
+    try:
+        return load_dashboard(tree, relative)
+    except YamlLoadError as error:
+        raise ScenarioError(str(error)) from None
+    except OSError as error:
+        raise ScenarioError(f"{relative}: cannot be read ({type(error).__name__})") from None
+
+
+def read_scenario(root: str | Path) -> Scenario:
+    """Read a scenario directory; raise ScenarioError for anything wrong with it."""
+    base = Path(root).resolve()
+    if not base.is_dir():
+        raise ScenarioError("scenario directory does not exist")
+    named = _read_text(base, DASHBOARD_TXT, required=True)
+    relative = (named or "").strip()
+    if not relative:
+        raise ScenarioError(f"{DASHBOARD_TXT}: empty")
+    tree = _resolve(base, DASHBOARD_DIR)
+    _resolve(base, relative, tree)
+    dashboard = _load_yaml(tree, relative)
+    theme = None
+    if _resolve(base, Path(THEME_DIR) / THEME_FILE).is_file():
+        theme = _load_yaml(_resolve(base, THEME_DIR), THEME_FILE)
+    script = _read_text(base, SCRIPT_JSONL, required=False)
+    return Scenario(
+        root=base,
+        dashboard=dashboard,
+        registries=_registries(base),
+        states=_states(base),
+        timeline=parse_script(script) if script is not None else ScriptTimeline(),
+        theme=theme,
+        templates=_templates(base),
+    )
+
+
+class FakeSource:
+    """Replays a scenario into an EntityStore with an injected clock; opens nothing."""
+
+    def __init__(self, scenario: Scenario) -> None:
+        self.scenario = scenario
+
+    async def run(
+        self,
+        store: EntityStore,
+        on_conn_state: Callable[[ConnState], None],
+        on_changes: Callable[[list[Change]], None],
+        sleep: Sleep,
+        clock: Clock,
+    ) -> None:
+        """Replay the snapshot, then the timeline; a looping timeline never returns.
+
+        The snapshot goes through `EntityStore.replace`, then `on_conn_state(CONNECTED)`.
+        Each entry waits until `start + offset + at` on `clock` (awaiting `sleep` for the
+        remainder), then applies the event through `EntityStore.apply` or reports the
+        ConnState. `on_changes` is called only with a non-empty list.
+        """
+        start = clock()
+        changes = store.replace(self.scenario.snapshot())
+        if changes:
+            on_changes(changes)
+        on_conn_state(ConnState.CONNECTED)
+        timeline = self.scenario.timeline
+        offset = 0.0
+        while True:
+            for entry in timeline.entries:
+                delay = start + offset + entry.at - clock()
+                if delay > 0:
+                    await sleep(delay)
+                if entry.conn is not None:
+                    on_conn_state(entry.conn)
+                else:
+                    changes = store.apply(entry.event)
+                    if changes:
+                        on_changes(changes)
+            if not timeline.loop:
+                return
+            offset += timeline.period

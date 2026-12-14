@@ -1,0 +1,316 @@
+[
+  {
+    "entity_id": "light.fx_alpha",
+    "state": "on",
+    "attributes": {
+      "friendly_name": "Light alpha"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "clight_fx_alpha",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "light.fx_beta",
+    "state": "on",
+    "attributes": {
+      "friendly_name": "Light beta"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "clight_fx_beta",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "light.fx_gamma",
+    "state": "on",
+    "attributes": {
+      "friendly_name": "Light gamma"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "clight_fx_gamma",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "light.fx_delta",
+    "state": "on",
+    "attributes": {
+      "friendly_name": "Light delta"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "clight_fx_delta",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "light.fx_epsilon",
+    "state": "on",
+    "attributes": {
+      "friendly_name": "Light epsilon"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "clight_fx_epsilon",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "light.fx_zeta",
+    "state": "off",
+    "attributes": {
+      "friendly_name": "Light zeta"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "clight_fx_zeta",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "switch.fx_alpha_plug",
+    "state": "off",
+    "attributes": {
+      "friendly_name": "fx_alpha_plug"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "cswitch_fx_alpha_plug",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "switch.fx_beta_plug",
+    "state": "off",
+    "attributes": {
+      "friendly_name": "fx_beta_plug"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "cswitch_fx_beta_plug",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "switch.fx_gamma_plug",
+    "state": "off",
+    "attributes": {
+      "friendly_name": "fx_gamma_plug"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "cswitch_fx_gamma_plug",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "sensor.fx_alpha_temperature",
+    "state": "20",
+    "attributes": {
+      "friendly_name": "fx_alpha_temperature",
+      "unit_of_measurement": "C",
+      "device_class": "temperature"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "csensor_fx_alpha_temperature",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "sensor.fx_beta_temperature",
+    "state": "21",
+    "attributes": {
+      "friendly_name": "fx_beta_temperature",
+      "unit_of_measurement": "C",
+      "device_class": "temperature"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "csensor_fx_beta_temperature",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "sensor.fx_gamma_temperature",
+    "state": "22",
+    "attributes": {
+      "friendly_name": "fx_gamma_temperature",
+      "unit_of_measurement": "C",
+      "device_class": "temperature"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "csensor_fx_gamma_temperature",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "sensor.fx_delta_temperature",
+    "state": "23",
+    "attributes": {
+      "friendly_name": "fx_delta_temperature",
+      "unit_of_measurement": "C",
+      "device_class": "temperature"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "csensor_fx_delta_temperature",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "binary_sensor.fx_alpha_door",
+    "state": "off",
+    "attributes": {
+      "friendly_name": "fx_alpha_door",
+      "device_class": "door"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "cbinary_sensor_fx_alpha_door",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "binary_sensor.fx_beta_door",
+    "state": "off",
+    "attributes": {
+      "friendly_name": "fx_beta_door",
+      "device_class": "door"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "cbinary_sensor_fx_beta_door",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "binary_sensor.fx_gamma_door",
+    "state": "off",
+    "attributes": {
+      "friendly_name": "fx_gamma_door",
+      "device_class": "door"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "cbinary_sensor_fx_gamma_door",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "input_select.console_state",
+    "state": "normal",
+    "attributes": {
+      "options": [
+        "normal",
+        "limited",
+        "locked"
+      ],
+      "friendly_name": "Console state"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "cinput_select_console_state",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "weather.fx_home",
+    "state": "sunny",
+    "attributes": {
+      "temperature": 21,
+      "temperature_unit": "C",
+      "friendly_name": "Fixture home"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "cweather_fx_home",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "alarm_control_panel.fx_panel",
+    "state": "disarmed",
+    "attributes": {
+      "friendly_name": "Fixture panel",
+      "supported_features": 63
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "calarm_control_panel_fx_panel",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "camera.fx_porch",
+    "state": "idle",
+    "attributes": {
+      "friendly_name": "Fixture porch"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "ccamera_fx_porch",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
+    "entity_id": "cover.fx_garage",
+    "state": "closed",
+    "attributes": {
+      "friendly_name": "Fixture garage",
+      "device_class": "garage"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {
+      "id": "ccover_fx_garage",
+      "parent_id": null,
+      "user_id": null
+    }
+  }
+]

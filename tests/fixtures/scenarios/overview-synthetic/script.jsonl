@@ -1,0 +1,7 @@
+{"at":1.0,"event":{"c":{"light.fx_beta":{"+":{"s":"off","lu":1796205601.0}}}}}
+{"at":2.0,"event":{"c":{"sensor.fx_alpha_temperature":{"+":{"s":"21","lu":1796205602.0}}}}}
+{"at":3.0,"conn":"RECONNECTING"}
+{"at":5.0,"conn":"CONNECTED"}
+{"at":6.0,"event":{"c":{"input_select.console_state":{"+":{"s":"limited","lu":1796205606.0}}}}}
+{"at":7.0,"event":{"c":{"light.fx_beta":{"+":{"s":"on","lu":1796205607.0}},"sensor.fx_alpha_temperature":{"+":{"s":"20","lu":1796205607.0}},"input_select.console_state":{"+":{"s":"normal","lu":1796205607.0}}}}}
+{"loop":true}
