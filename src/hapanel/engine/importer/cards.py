@@ -231,7 +231,8 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     "custom:horizon-card": _schema(title=STR, moon=BOOL, refresh_period=NUM, elevation=NUM),
     # UNVERIFIED: kalkih/mini-media-player README at v1.17.0 (resource URL,
     # dashboard-inventory.md section 5); keys entity, name (string or list), icon, artwork,
-    # source, sound_mode, volume_step, min_volume, max_volume, group, toggle_power, hide and the three actions.
+    # source, sound_mode, volume_step, min_volume, max_volume, group, toggle_power,
+    # hide and the three actions.
     "custom:mini-media-player": _schema(
         entity=ENTITY, name=STR_OR_LIST, icon=STR, artwork=STR, source=STR, sound_mode=STR,
         volume_step=NUM, min_volume=NUM, max_volume=NUM, group=BOOL, toggle_power=BOOL, hide=MAP,
