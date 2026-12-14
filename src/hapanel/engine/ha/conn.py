@@ -35,7 +35,14 @@ class HAConnectionError(Exception):
 
 
 class HandshakeError(HAConnectionError):
-    """The socket could not be opened or the auth exchange did not complete."""
+    """The socket could not be opened or the auth exchange did not complete.
+
+    `status` is the HTTP status of a refused upgrade, or None for any other failure.
+    """
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class AuthInvalid(HAConnectionError):
@@ -165,6 +172,8 @@ class HAConnection:
             async with asyncio.timeout(HANDSHAKE_TIMEOUT):
                 await self._ws.send_json({"type": "auth", "access_token": self._token})
                 answer = await self._receive_handshake()
+        except aiohttp.WSServerHandshakeError as exc:
+            raise HandshakeError(f"upgrade refused: HTTP {exc.status}", exc.status) from None
         except (TimeoutError, aiohttp.ClientError, OSError) as exc:
             raise HandshakeError(f"handshake failed: {type(exc).__name__}") from None
         kind = answer.get("type")
