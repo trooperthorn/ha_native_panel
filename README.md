@@ -18,7 +18,7 @@ py -3.13 -m venv .venv
 .venv/Scripts/python -m mypy
 ```
 
-The static QML lint (`hapanel._qmllint`) needs no Qt; it runs inside pytest as `tests/test_qml_lint.py` and fails on QML that could render Home Assistant text as markup or load code or pictures from data.
+`hapanel panel` shows the root QML (`src/hapanel/ui/qml/Main.qml`) with the LIMITED, LOCKED and no-data screens; the main view is an empty placeholder until M3.2. The Qt tests (`tests/qt`) skip where PySide6 is absent and run in the CI qt job. The static QML lint (`hapanel._qmllint`) needs no Qt; it runs inside pytest as `tests/test_qml_lint.py` and fails on QML that could render Home Assistant text as markup or load code or pictures from data.
 
 mypy reads its settings and its `files = src` from `pyproject.toml`. Runtime dependencies are pinned in `pyproject.toml` to the versions Debian trixie packages. Tests are guarded to reach loopback only (`tests/conftest.py`). Tests and agents never contact the production Home Assistant host; see "Isolation switches" in the architecture document.
 

@@ -3,7 +3,8 @@
 Imported only by the `panel` command, because it imports PySide6. `run` sets
 QT_QUICK_CONTROLS_CONF (Style=Basic) before the QGuiApplication exists, refuses every QML
 network request, starts the PanelRuntime with a sink that emits `UiBridge.frame`, and runs the
-Qt event loop on the main thread. The runtime is stopped and joined on every way out.
+Qt event loop on the main thread. The root QML binds to the `layerModel` context property (a
+`LayerModel` fed by the bridge). The runtime is stopped and joined on every way out.
 """
 
 import os
@@ -11,7 +12,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QUrl
+from PySide6.QtCore import QObject, Qt, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory
@@ -20,11 +21,14 @@ from hapanel.engine.config import Config
 from hapanel.engine.runtime import PanelRuntime
 from hapanel.engine.switches import Switches
 from hapanel.ui.bridge import BridgeSink, UiBridge
+from hapanel.ui.layer_model import LayerModel
 
 UI_DIR = Path(__file__).resolve().parent
 MAIN_QML = UI_DIR / "qml" / "Main.qml"
 CONTROLS_CONF = UI_DIR / "qtquickcontrols2.conf"
 CONF_VAR = "QT_QUICK_CONTROLS_CONF"
+CLOCK_MS = 1000
+LAYER_MODEL_NAME = "layerModel"
 # A scheme no handler knows: the request fails at once with ProtocolUnknownError, off the wire.
 _REFUSED = QUrl("hapanel-refused:")
 
@@ -57,8 +61,14 @@ def run(
     bridge = UiBridge()
     runtime = PanelRuntime(config, switches, state_dir, BridgeSink(bridge))
     bridge.set_heartbeat(runtime.gui_heartbeat)
+    layer_model = LayerModel()
+    bridge.frame.connect(layer_model.apply, Qt.ConnectionType.QueuedConnection)
+    clock_timer = QTimer()
+    clock_timer.setInterval(CLOCK_MS)
+    clock_timer.timeout.connect(layer_model.refresh_clock)
     factory = RefusingNamFactory()
     engine = QQmlApplicationEngine()
+    engine.rootContext().setContextProperty(LAYER_MODEL_NAME, layer_model)
     engine.setNetworkAccessManagerFactory(factory)
     engine.load(QUrl.fromLocalFile(str(MAIN_QML)))
     if not engine.rootObjects():
@@ -66,7 +76,9 @@ def run(
     runtime.start()
     try:
         bridge.start_heartbeat()
+        clock_timer.start()
         return int(app.exec())
     finally:
+        clock_timer.stop()
         bridge.stop_heartbeat()
         runtime.stop()
