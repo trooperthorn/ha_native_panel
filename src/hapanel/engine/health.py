@@ -1,4 +1,4 @@
-"""systemd readiness and watchdog notifications (PLAN.md 12.6).
+"""systemd readiness and watchdog notifications (PLAN.md 12.6) and the health report (12.7).
 
 `SdNotifier` speaks the sd_notify protocol: one datagram of newline-separated `KEY=VALUE` fields
 sent over an AF_UNIX SOCK_DGRAM socket to the address in `NOTIFY_SOCKET`. It is a no-op object
@@ -8,10 +8,13 @@ per datagram, so nothing touches the network stack at import time. `watchdog_int
 `WATCHDOG_USEC` and `WATCHDOG_PID` into the ping period (half the interval).
 """
 
+import asyncio
 import logging
 import socket
-from collections.abc import Mapping
-from typing import Any
+import time
+from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
+from typing import Any, NamedTuple
 
 from hapanel.engine.ha.supervisor import ConnState
 
@@ -190,3 +193,133 @@ class HealthCounters:
             "admin_refused": self.admin_refused,
             "disconnects": dict(self.disconnects),
         }
+
+
+MEMORY_TARGET_BYTES = 600 * 1024 * 1024
+DEFAULT_REPORT_INTERVAL_S = 1800.0
+_NONE = "none"
+
+
+def _read_bytes_field(path: Path) -> int | None:
+    try:
+        text = path.read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        return None
+    return _digits(text)
+
+
+def read_rss_bytes(proc_status: Path = Path("/proc/self/status")) -> int | None:
+    """Resident set size from the `VmRSS` line of a status file, or None when unreadable."""
+    try:
+        text = proc_status.read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("VmRSS:"):
+            parts = line[len("VmRSS:") :].split()
+            if len(parts) == 2 and parts[1] == "kB":
+                kib = _digits(parts[0])
+                return None if kib is None else kib * 1024
+            return None
+    return None
+
+
+class CgroupMemory(NamedTuple):
+    current: int | None
+    peak: int | None
+
+
+def read_cgroup_memory(
+    proc_cgroup: Path = Path("/proc/self/cgroup"),
+    cgroup_root: Path = Path("/sys/fs/cgroup"),
+) -> CgroupMemory:
+    """`memory.current` and `memory.peak` of the cgroup v2 entry (`0::` line) of a process.
+
+    Each value is None when the file is missing, unreadable or not a number. The cgroup path
+    must stay under `cgroup_root` (no `..` part, no symlink out); otherwise both are None.
+    """
+    none = CgroupMemory(None, None)
+    try:
+        text = proc_cgroup.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return none
+    rel: str | None = None
+    for line in text.splitlines():
+        if line.startswith("0::"):
+            rel = line[3:]
+            break
+    if rel is None or not rel.startswith("/") or "\0" in rel:
+        return none
+    if ".." in rel.split("/"):
+        return none
+    try:
+        root = cgroup_root.resolve()
+        directory = (root / rel.lstrip("/")).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return none
+    if not directory.is_relative_to(root):
+        return none
+    return CgroupMemory(
+        _read_bytes_field(directory / "memory.current"),
+        _read_bytes_field(directory / "memory.peak"),
+    )
+
+
+def _num(value: int | None) -> str:
+    return _NONE if value is None else str(value)
+
+
+class HealthReporter:
+    """Logs one `key=value` health line at start, every interval and at stop (PLAN.md 12.7).
+
+    Only numbers and fixed reason codes are logged. `memory_target` is the proposed 600 MB
+    ceiling (U42), logged for comparison; nothing enforces it in M2.
+    """
+
+    def __init__(
+        self,
+        counters: HealthCounters,
+        *,
+        interval: float = DEFAULT_REPORT_INTERVAL_S,
+        sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
+        monotonic: Callable[[], float] = time.monotonic,
+        proc_status: Path = Path("/proc/self/status"),
+        proc_cgroup: Path = Path("/proc/self/cgroup"),
+        cgroup_root: Path = Path("/sys/fs/cgroup"),
+    ) -> None:
+        self._counters = counters
+        self._interval = interval
+        self._sleep = sleep
+        self._monotonic = monotonic
+        self._proc_status = proc_status
+        self._proc_cgroup = proc_cgroup
+        self._cgroup_root = cgroup_root
+        self._started = monotonic()
+
+    def line(self, event: str) -> str:
+        mem = read_cgroup_memory(self._proc_cgroup, self._cgroup_root)
+        snap = self._counters.snapshot()
+        reasons = ",".join(f"{k}:{v}" for k, v in sorted(snap["disconnects"].items())) or _NONE
+        return (
+            f"health event={event}"
+            f" rss={_num(read_rss_bytes(self._proc_status))}"
+            f" memory_current={_num(mem.current)}"
+            f" memory_peak={_num(mem.peak)}"
+            f" memory_target={MEMORY_TARGET_BYTES}"
+            f" uptime={int(self._monotonic() - self._started)}"
+            f" connects={snap['connects']} reconnects={snap['reconnects']}"
+            f" latched_events={snap['latched_events']} auth_failures={snap['auth_failures']}"
+            f" bans={snap['bans']} admin_refused={snap['admin_refused']}"
+            f" disconnects={reasons}"
+        )
+
+    async def run(self) -> None:
+        """Report until cancelled; the stop line is logged on cancel, which is re-raised."""
+        self._started = self._monotonic()
+        log.info("%s", self.line("start"))
+        try:
+            while True:
+                await self._sleep(self._interval)
+                log.info("%s", self.line("report"))
+        finally:
+            log.info("%s", self.line("stop"))
