@@ -4,7 +4,9 @@ The token is read without echo from a terminal, or from a pipe, never from argv 
 environment. Its shape is checked (three base64url segments, JSON object header and payload,
 a finite numeric `exp`) and only the days left are reported. The file is written atomically as
 root with mode 0600, any auth latch is removed, and the service restarts only when it is
-enabled (D37).
+enabled (D37): reset-failed first, then restart, because try-restart would leave a unit that
+the latch (exit 5), the admin refusal (exit 7) or StartLimitBurst left failed. `--no-restart`
+skips the restart step.
 
 Every message here is fixed text. Nothing echoes the input, an exception message or the
 token's fingerprint.
@@ -30,7 +32,8 @@ from typing import TextIO
 from hapanel.engine.ha.auth import DEFAULT_LATCH_PATH, AuthLatch, days_until_expiry, token_expiry
 
 DEFAULT_TARGET = Path("/etc/credstore/hapanel-ha-token")
-SERVICE = "hapanel.service"
+SERVICE = "hapanel-shadow.service"
+NO_RESTART = "--no-restart"
 MAX_INPUT_CHARS = 8192
 _SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
 _SYSTEMCTL_TIMEOUT_S = 60
@@ -134,9 +137,13 @@ def main(
     geteuid: Callable[[], int] | None = _REAL_GETEUID,
 ) -> int:
     """Install the token read from stdin. See the module text for the steps and exit codes."""
-    if argv:
-        print("usage: hapanel-set-token  (the token is read from standard input)", file=stderr)
+    if list(argv) not in ([], [NO_RESTART]):
+        print(
+            f"usage: hapanel-set-token [{NO_RESTART}]  (the token is read from standard input)",
+            file=stderr,
+        )
         return EXIT_USAGE
+    restart = NO_RESTART not in argv
     if geteuid is None or geteuid() != 0:
         print("refused: run as root", file=stderr)
         return EXIT_FAILED
@@ -165,9 +172,16 @@ def main(
         AuthLatch(latch_path).clear()
     except OSError:
         print("warning: could not remove the auth latch", file=stderr)
-    if runner(["systemctl", "is-enabled", "--quiet", SERVICE]) != 0:
-        print("service not enabled, not restarted", file=stdout)
+    if not restart:
+        print("restart skipped (--no-restart)", file=stdout)
         return EXIT_OK
+    if runner(["systemctl", "is-enabled", "--quiet", SERVICE]) != 0:
+        print(
+            f"service not enabled, not restarted; enable it with: systemctl enable --now {SERVICE}",
+            file=stdout,
+        )
+        return EXIT_OK
+    runner(["systemctl", "reset-failed", SERVICE])
     if runner(["systemctl", "restart", SERVICE]) != 0:
         print("failed: the token is installed but the service did not restart", file=stderr)
         return EXIT_FAILED

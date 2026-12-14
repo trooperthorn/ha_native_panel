@@ -294,7 +294,7 @@ def test_token_never_in_output_on_success_or_failure(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     token = make_jwt()
-    run.runner = Recorder([0, 1])
+    run.runner = Recorder([0, 0, 1])
     assert run.go(token) == 1
     assert "did not restart" in run.err.getvalue()
     assert token not in run.output
@@ -356,16 +356,41 @@ def test_latch_cleared_and_service_restarted_when_enabled(run: Run) -> None:
     assert run.go(make_jwt()) == 0
     assert not run.latch.exists()
     assert run.runner.calls == [
-        ["systemctl", "is-enabled", "--quiet", "hapanel.service"],
-        ["systemctl", "restart", "hapanel.service"],
+        ["systemctl", "is-enabled", "--quiet", "hapanel-shadow.service"],
+        ["systemctl", "reset-failed", "hapanel-shadow.service"],
+        ["systemctl", "restart", "hapanel-shadow.service"],
     ]
 
 
 def test_no_restart_when_not_enabled(run: Run) -> None:
     run.runner = Recorder([1])
     assert run.go(make_jwt()) == 0
-    assert run.runner.calls == [["systemctl", "is-enabled", "--quiet", "hapanel.service"]]
+    assert run.runner.calls == [["systemctl", "is-enabled", "--quiet", "hapanel-shadow.service"]]
     assert "not restarted" in run.out.getvalue()
+    assert "systemctl enable --now hapanel-shadow.service" in run.out.getvalue()
+
+
+def test_no_restart_flag_calls_nothing_but_still_clears_latch(run: Run) -> None:
+    AuthLatch(run.latch).latch("old-token", datetime.now(UTC))
+    assert run.go(make_jwt(), argv=["--no-restart"]) == 0
+    assert run.runner.calls == []
+    assert not run.latch.exists()
+    assert run.target.exists()
+
+
+def test_unknown_flag_is_usage_error(run: Run) -> None:
+    assert run.go(make_jwt(), argv=["--no-restart", "--other"]) == 2
+    assert run.runner.calls == []
+    assert not run.target.exists()
+
+
+def test_failed_restart_exit_code_and_no_token_in_output(run: Run) -> None:
+    token = make_jwt()
+    run.runner = Recorder([0, 0, 1])
+    assert run.go(token) == 1
+    assert [c[1] for c in run.runner.calls] == ["is-enabled", "reset-failed", "restart"]
+    assert "did not restart" in run.err.getvalue()
+    assert token not in run.output
 
 
 def test_missing_latch_is_fine(run: Run) -> None:
