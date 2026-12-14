@@ -40,6 +40,9 @@ class Loaded:
         from PySide6.QtQml import QQmlApplicationEngine
 
         self.messages: list[str] = []
+        # Hold the model for the window's life: a context property does not keep the
+        # Python object alive, and a collected model reads as null in every binding.
+        self.model = model
         self._qobject = QObject
         qInstallMessageHandler(lambda _mode, _ctx, message: self.messages.append(message))
         self.app = QGuiApplication.instance() or QGuiApplication([])
