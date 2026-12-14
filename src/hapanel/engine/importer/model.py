@@ -7,7 +7,8 @@ value of an unknown key: `CardNode.fields` holds the schema-validated known fiel
 option cannot change behaviour silently and no value reaches a report. Action maps and visibility
 conditions have schemas of known keys. The one exception is `data`, `service_data` and `target`,
 which are free-form (their keys are the service's own). A `perform_action` whose data holds a
-`code` is refused, and its data is dropped. A card left unexpanded keeps a fixed
+`code` is refused first, and `code` is removed from every `data` and `service_data` map in the
+card fields whatever else refused it. A card left unexpanded keeps a fixed
 "decluttering expansion failed: <code>" reason, never the error text that names templates.
 
 Defaults (frontend 20261125.5, read through the cards review): a view's `max_columns` is 4
@@ -83,7 +84,7 @@ from hapanel.engine.importer.actions import (
     control_actions,
     extract_actions,
 )
-from hapanel.engine.importer.cards import CardClass, classify_card
+from hapanel.engine.importer.cards import CardClass, classify_card, clean_visibility
 from hapanel.engine.importer.decluttering import (
     CARD_TYPE as DECLUTTERING_TYPE,
 )
@@ -316,11 +317,11 @@ def _valid_id(raw: str) -> str | None:
 
 
 def _without_codes(value: Any) -> Any:
-    """`value` with the `code` key removed from every `data` map (a hardcoded alarm PIN)."""
+    """`value` with `code` removed from every `data` and `service_data` map (an alarm PIN)."""
     if isinstance(value, dict):
         out: dict[Any, Any] = {}
         for key, item in value.items():
-            if key == "data" and isinstance(item, dict):
+            if key in ("data", "service_data") and isinstance(item, dict):
                 item = {k: v for k, v in item.items() if k != "code"}
             out[key] = _without_codes(item)
         return out
@@ -391,6 +392,9 @@ class _Builder:
             return spec
         if spec.kind not in ("toggle", "perform_action"):
             return spec
+        if spec.kind == "perform_action" and spec.data is not None and "code" in spec.data:
+            # A hardcoded code (an alarm PIN) must not reach the model or any saved file.
+            return dataclasses.replace(_refuse(spec, REASON_HARDCODED_CODE), data=None)
         ids = {spec.entity_id} if spec.entity_id else set()
         ids |= set(spec.target_entity_ids)
         targets: list[str] = []
@@ -399,9 +403,6 @@ class _Builder:
             if entity_id is None:
                 return _refuse(spec, REASON_BAD_ENTITY)
             targets.append(entity_id)
-        if spec.kind == "perform_action" and spec.data is not None and "code" in spec.data:
-            # A hardcoded code (an alarm PIN) must not reach the model or any saved file.
-            return dataclasses.replace(_refuse(spec, REASON_HARDCODED_CODE), data=None)
         classes: list[tuple[str, Any]] = []
         for service in spec.services:
             domain, _, name = service.partition(".")
@@ -680,8 +681,7 @@ class _Builder:
             )
 
         actions, action_ids = self._actions(type_name, fields) if type_name else ((), ())
-        if any(e.spec.reason == REASON_HARDCODED_CODE for e in actions):
-            fields = _without_codes(fields)
+        fields = _without_codes(fields)  # whatever refusal fired, a code never reaches a file
         visibility = fields.get("visibility", ())
         return CardNode(
             path=path,
@@ -755,7 +755,8 @@ class _Builder:
         visibility: tuple[Any, ...] = ()
         refs = EntityRefs()
         if isinstance(vis, list):
-            visibility = _freeze(vis)
+            visibility, unknown = clean_visibility(vis, f"{path}.visibility")
+            self.side.extend(unknown)
             refs = extract_visibility(vis, None, "visibility")
             self.side.extend(f"{path}.{p}" for p in refs.unsupported)
         elif vis is not None:

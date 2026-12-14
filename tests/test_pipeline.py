@@ -324,3 +324,40 @@ def test_hardcoded_code_refused(tmp_path: Path) -> None:
         if entry.spec.kind == "refused" and entry.spec.reason == "hardcoded code"
     ]
     assert len(specs) == 1
+
+
+@pytest.mark.parametrize("variant", [
+    {"target": {"entity_id": "lock.front"}, "data": {"code": SENTINEL}},
+    {"target": {"entity_id": "lock.front"}, "service_data": {"code": SENTINEL}},
+    {"target": {"entity_id": "Bad Id!"}, "data": {"code": SENTINEL}},
+    {"target": {"area_id": "x"}, "data": {"code": SENTINEL}},
+    {"target": {"area_id": "x"}, "service_data": {"code": SENTINEL}},
+])
+def test_hardcoded_code_never_saved_whatever_refuses_first(
+    tmp_path: Path, variant: dict[str, Any]
+) -> None:
+    config = with_cards({
+        "type": "tile", "entity": "lock.front",
+        "tap_action": {"action": "perform-action", "perform_action": "lock.unlock", **variant},
+    })
+    _, text = _saved_text(config, tmp_path)
+    assert SENTINEL not in text
+
+
+def test_section_visibility_unknown_key_not_saved(tmp_path: Path) -> None:
+    config = load()
+    config["views"][0]["sections"][0]["visibility"] = [
+        {"condition": "state", "entity": "light.a", "state": "on", "x_new": SENTINEL}
+    ]
+    result, text = _saved_text(config, tmp_path)
+    assert SENTINEL not in text
+    assert "views[0].sections[0].visibility[0].x_new" in result.model.side_table
+
+
+def test_confirmation_unknown_key_not_saved(tmp_path: Path) -> None:
+    config = with_cards({
+        "type": "tile", "entity": "light.a",
+        "tap_action": {"action": "toggle", "confirmation": {"text": "ok", "x_new": SENTINEL}},
+    })
+    _, text = _saved_text(config, tmp_path)
+    assert SENTINEL not in text

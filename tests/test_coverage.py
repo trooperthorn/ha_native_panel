@@ -424,11 +424,12 @@ def test_cycle_reason_hides_template_names() -> None:
     }
     config["views"][0]["sections"][0]["cards"].append({
         "type": "custom:decluttering-card", "template": "tpl_a",
+        "for_each": {"domain": "light"},
     })
     model, _ = build(config)
     text = json.dumps(build_report(model))
     assert "tpl_a" not in text and "tpl_b" not in text and "->" not in text
-    assert "template_cycle" in text or "references itself" not in text
+    assert "template_cycle" in text
 
 
 def test_clean_trims_template_reason_after_paren() -> None:

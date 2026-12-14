@@ -26,6 +26,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from hapanel.engine.ha.store import _freeze
+
 REASON_UNSUPPORTED_TYPE = "unsupported type"
 REASON_MISSING_TYPE = "missing or non-string type"
 REASON_NOT_EXPANDED = "decluttering card not expanded"
@@ -79,9 +81,10 @@ def _req(spec: FieldSpec) -> FieldSpec:
 # An action map and a visibility condition have a schema of known keys, so the value of an unknown
 # key is a key path in the side table and never reaches model.json. `data`, `service_data` and
 # `target` stay free-form: the keys under them are the service's own.
+_CONFIRMATION = FieldSpec((bool, dict), sub={"text": STR, "exemptions": LIST})
 _ACTION_KEYS: Mapping[str, FieldSpec] = {
     "action": STR, "entity": STR, "navigation_path": STR, "perform_action": STR, "service": STR,
-    "data": MAP, "service_data": MAP, "target": MAP, "confirmation": FieldSpec((bool, dict)),
+    "data": MAP, "service_data": MAP, "target": MAP, "confirmation": _CONFIRMATION,
     "url_path": STR,
 }
 ACTION = FieldSpec((dict,), sub=_ACTION_KEYS)
@@ -101,6 +104,17 @@ def _condition_schema(depth: int) -> Mapping[str, FieldSpec]:
 
 
 VISIBILITY = FieldSpec((list,), item=_condition_schema(3))
+
+
+_CONDITION_SCHEMA = _condition_schema(3)
+
+
+def clean_visibility(items: list[Any], path: str) -> tuple[tuple[Any, ...], list[str]]:
+    """Known-key visibility conditions (frozen) and the key paths of the unknown keys."""
+    unknown: list[str] = []
+    errors: list[str] = []
+    kept = _check_items(items, _CONDITION_SCHEMA, path, unknown, errors)
+    return _freeze(kept), unknown
 
 
 GRID_OPTIONS = FieldSpec(
