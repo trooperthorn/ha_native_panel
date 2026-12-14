@@ -22,3 +22,5 @@ debian/debhelper-build-stamp
 debian/hapanel.hapanel-shadow.service
 debian/hapanel.sysusers
 debian/*.debhelper.log
+.pybuild/
+out/

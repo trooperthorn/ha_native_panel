@@ -52,6 +52,8 @@ jobs:
       contents: read
       id-token: write
       attestations: write
+    env:
+      DEBIAN_FRONTEND: noninteractive
     steps:
       - name: Install build tools
         run: |
@@ -68,6 +70,10 @@ jobs:
           cd "$RUNNER_TEMP/src"
           dpkg-buildpackage -us -uc -b
           ls -l "$RUNNER_TEMP"/hapanel_*.deb
+          # The upload and attest actions take a path as an input. runner.temp evaluates to the
+          # host path in a container job, so hand them a path relative to the workspace.
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp "$RUNNER_TEMP"/hapanel_*.deb "$GITHUB_WORKSPACE/out/"
       - name: Lintian
         run: lintian --fail-on error,warning --allow-root "$RUNNER_TEMP"/hapanel_*.changes
       - name: Depends against trixie
@@ -106,13 +112,15 @@ jobs:
           set -u
           hapanel --help
           set +e
-          printf 'not-a-token\n' | hapanel-set-token --no-restart
+          printf 'not-a-token\n' | hapanel-set-token --no-restart 2> "$RUNNER_TEMP/settoken.err"
           status=$?
           set -e
+          cat "$RUNNER_TEMP/settoken.err"
           if [ "$status" -ne 1 ]; then
             echo "hapanel-set-token exited $status, expected 1"
             exit 1
           fi
+          grep -q 'not a token of the expected shape' "$RUNNER_TEMP/settoken.err"
           test ! -e /etc/credstore/hapanel-ha-token
       - name: Reinstall the package
         run: apt-get install -y --no-install-recommends --reinstall "$RUNNER_TEMP"/hapanel_*.deb
@@ -122,10 +130,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: hapanel-deb
-          path: ${{ runner.temp }}/hapanel_*.deb
+          path: out/hapanel_*.deb
           if-no-files-found: error
       - name: Attest the .deb
         if: github.event_name == 'push'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/hapanel_*.deb
+          subject-path: out/hapanel_*.deb
