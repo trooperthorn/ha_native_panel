@@ -6,7 +6,8 @@ configured. The ids are lowercased and validated when the session is built, beca
 makes Home Assistant fail the whole subscribe; a bad id raises ValueError there and nothing is
 sent. An empty or absent set subscribes to everything and logs that it did.
 
-`set_entity_ids` swaps the set: while connected it subscribes with the new ids first (its first
+`set_entity_ids` refuses an empty or None set with SubscriptionError (the constructor's default
+still means all). It swaps the set: while connected it subscribes with the new ids first (its first
 event goes to `store.replace`), then unsubscribes the old id; events of the old stream are ignored.
 
 The first event after each subscribe is the snapshot and goes to `EntityStore.replace()`, so a
@@ -39,6 +40,10 @@ BATCH_SECONDS = 0.016
 _MAX_ID_LEN = 255
 # Home Assistant's valid_entity_id: no leading, trailing or doubled underscore in a part.
 _VALID_ENTITY_ID = re.compile(r"(?!.+__)(?!_)[a-z0-9_]+(?<!_)\.(?!_)[a-z0-9_]+(?<!_)")
+
+
+class SubscriptionError(Exception):
+    """The subscription set could not be built or applied (for example, it is empty)."""
 
 
 class ChangeSink(Protocol):
@@ -213,11 +218,17 @@ class EntitySession:
     async def set_entity_ids(self, entity_ids: Iterable[str] | None) -> None:
         """Replace the subscribed ids. Raises ValueError for a bad id before changing anything.
 
+        An empty or None set raises SubscriptionError before anything changes or is sent: an empty
+        filter would subscribe to every entity. Only the constructor means "all" by None.
+
         While connected: subscribe with the new ids first, so its snapshot goes to
         `EntityStore.replace()`, then unsubscribe the old id. Events of the old stream are
         ignored from the moment the new subscription is registered.
         """
-        self._entity_ids = validate_entity_ids(entity_ids)
+        ids = validate_entity_ids(entity_ids)
+        if not ids:
+            raise SubscriptionError("the entity set is empty; refusing to subscribe to all")
+        self._entity_ids = ids
         conn, old = self._conn, self._active
         if conn is None or old is None or not self._connected:
             return

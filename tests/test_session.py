@@ -17,7 +17,12 @@ import pytest
 from aiohttp import web
 
 from hapanel.engine.ha.auth import AuthLatch
-from hapanel.engine.ha.session import ChangeBatcher, EntitySession, validate_entity_ids
+from hapanel.engine.ha.session import (
+    ChangeBatcher,
+    EntitySession,
+    SubscriptionError,
+    validate_entity_ids,
+)
 from hapanel.engine.ha.store import Change, ChangeKind, EntityStore
 from hapanel.engine.ha.supervisor import ConnectionSupervisor
 
@@ -530,3 +535,17 @@ async def test_set_entity_ids_with_a_bad_id_raises_and_changes_nothing(
     await rig.session.set_entity_ids(["light.a", "light.d"])
     await until(lambda: fake.unsubscribes != [])
     assert fake.subscribes[1]["entity_ids"] == ["light.a", "light.d"]
+
+
+@pytest.mark.parametrize("ids", [None, []])
+async def test_set_entity_ids_empty_raises(
+    fake: FakeHA, make_rig: Any, ids: list[str] | None
+) -> None:
+    fake.snapshot = {"light.a": rec("on")}
+    rig: Rig = make_rig(["light.a"])
+    rig.start()
+    await rig.sink.next()
+    with pytest.raises(SubscriptionError):
+        await rig.session.set_entity_ids(ids)
+    assert len(fake.subscribes) == 1 and fake.unsubscribes == []
+    assert rig.session._entity_ids == ["light.a"]

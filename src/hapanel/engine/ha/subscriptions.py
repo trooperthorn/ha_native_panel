@@ -16,7 +16,7 @@ import logging
 from dataclasses import dataclass
 
 from hapanel.engine.config import Config
-from hapanel.engine.ha.session import validate_entity_ids
+from hapanel.engine.ha.session import SubscriptionError, validate_entity_ids
 from hapanel.engine.importer.model import Dashboard
 
 log = logging.getLogger(__name__)
@@ -28,10 +28,6 @@ CONTROL_IDS: tuple[str, ...] = (
     "alarm_control_panel.elk_m1_area_1",
     "input_boolean.console_threat_test",
 )
-
-
-class SubscriptionError(Exception):
-    """The subscription set could not be built."""
 
 
 @dataclass(frozen=True)
