@@ -40,17 +40,25 @@ def test_entities_card_mixed_rows_and_conditional_row():
             "sensor.a",
         ],
     })
-    assert out.ids == ("sensor.a", "sensor.b", "switch.d", "sensor.c", "button.e", "button.f")
+    assert out.ids == ("sensor.a", "sensor.b", "sensor.c", "switch.d", "button.e", "button.f")
+    assert out.unsupported == ("entities[3].conditions[0].entity",)
 
 
-def test_conditional_row_condition_falls_back_to_row_entity():
+def test_conditional_row_has_no_host():
     out = extract_entities("entities", {"entities": [{
         "type": "conditional",
-        "conditions": [{"condition": "numeric_state", "above": 3}],
-        "row": "sensor.host",
+        "conditions": [{"condition": "state", "state": "on"}],
+        "row": {"entity": "light.a"},
     }]})
-    assert out.ids == ("sensor.host",)
-    assert out.unsupported == ()
+    assert out.ids == ("light.a",)
+    assert "entities[0].conditions[0].entity" in out.unsupported
+
+
+def test_malformed_shapes_reported():
+    assert "entities[0]" in extract_entities("entities", {"entities": [{"name": "x"}]}).unsupported
+    out = extract_entities("custom:bubble-card", {"sub_button": ["x"]})
+    assert "sub_button[0]" in out.unsupported
+    assert "features" in extract_entities("tile", {"features": "x"}).unsupported
 
 
 def test_glance_and_picture_glance():

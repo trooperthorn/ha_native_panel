@@ -18,6 +18,12 @@ What is read:
   `entity` key under `entities` (a string, or a map such as {consumption, production});
 - `visibility` conditions, and the `conditions` of a conditional card.
 
+A `conditional` row has no host entity for its conditions, as in the frontend (the row's own entity
+is not borrowed, conditional-listener-mixin.ts:58, hui-conditional-row.ts:15-37), so a state
+condition without `entity` is recorded in `unsupported`; the visibility-evaluation slice must treat
+it the same way. A row map with neither `type` nor `entity`, a non-map `sub_button` item, a non-list
+`sub_button`, `features` or area-controls `controls` value is also recorded in `unsupported`.
+
 What is not read: tile features add nothing, because they act on the tile's own entity
 (card-features/types.ts:420-423); the one exception is `area-controls`, whose `controls[].entity_id`
 ids are added. Entities named by actions are carried on ActionSpec by card-actions and added by
@@ -213,7 +219,7 @@ def _row(acc: _Acc, row: Any, path: str, depth: int = 0) -> None:
     if row_type == "conditional":
         inner = row.get("row")
         if "conditions" in row:
-            _conditions(acc, row["conditions"], _entity_of(inner), f"{path}.conditions")
+            _conditions(acc, row["conditions"], None, f"{path}.conditions")
         else:
             acc.bad(f"{path}.conditions")
         if inner is None:
@@ -227,6 +233,8 @@ def _row(acc: _Acc, row: Any, path: str, depth: int = 0) -> None:
                 _row(acc, button, f"{path}.entities[{index}]", depth + 1)
     elif "entity" in row:
         acc.add(row["entity"], f"{path}.entity")
+    elif row_type is None:
+        acc.bad(path)
 
 
 def _rows(acc: _Acc, rows: Any, path: str) -> None:
@@ -266,12 +274,14 @@ def extract_view_badges(badges: Any, path: str = "badges") -> EntityRefs:
 
 def _features(acc: _Acc, features: Any, path: str) -> None:
     if not isinstance(features, list):
+        acc.bad(path)
         return
     for index, feature in enumerate(features):
         if not isinstance(feature, dict) or feature.get("type") != "area-controls":
             continue
         controls = feature.get("controls")
         if not isinstance(controls, list):
+            acc.bad(f"{path}[{index}].controls")
             continue
         for c_index, control in enumerate(controls):
             if not isinstance(control, dict) or "entity_id" not in control:
@@ -288,11 +298,13 @@ def _sub_buttons(acc: _Acc, sub: Any, card_entity: str | None, path: str) -> Non
                 _sub_buttons(acc, sub[section], card_entity, f"{path}.{section}")
         return
     if not isinstance(sub, list):
+        acc.bad(path)
         return
     for index, button in enumerate(sub):
-        if not isinstance(button, dict):
-            continue
         where = f"{path}[{index}]"
+        if not isinstance(button, dict):
+            acc.bad(where)
+            continue
         host = card_entity
         if "entity" in button:
             acc.add(button["entity"], f"{where}.entity")
