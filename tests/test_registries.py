@@ -39,8 +39,17 @@ def test_entities_valid() -> None:
         }
     ]
     assert parse_entities(payload) == [
-        EntityEntry("light.kitchen", "kitchen", "dev1", ("wall",), "Counter", "Light")
+        EntityEntry("light.kitchen", "kitchen", "dev1", ("wall",), "Counter", "Light", "hue")
     ]
+
+
+def test_entity_platform_parsed_and_absent_is_none() -> None:
+    [with_platform, without] = parse_entities(
+        [{"entity_id": "sensor.a", "platform": "browser_mod"}, {"entity_id": "sensor.b"}]
+    )
+    assert with_platform.platform == "browser_mod"
+    assert without.platform is None
+    assert parse_entities([{"entity_id": "sensor.c", "platform": 5}]) == []
 
 
 def test_entities_missing_optional() -> None:

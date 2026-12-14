@@ -82,7 +82,7 @@ The systemd layout: `hapanel-session.service` runs labwc as user `hapanel` in a 
 | `ha.conn` | engine | The token, the socket, message ids | Token read once from `$CREDENTIALS_DIRECTORY`. It never crosses to the GUI thread, QML or GStreamer. In one process this is code structure, not a security boundary (C48). |
 | `ha.auth` | engine | Authentication-failure latch | `/var/lib/hapanel/auth-latch.json` (token hash prefix and time; atomic write, fails closed if unreadable; also reads the JWT `exp` locally for the 30-day banner) |
 | `ha.store` | engine | Entity states with scrubbed attributes | Memory only. Replaced, never merged, on reconnect. |
-| `ha.registries` | engine | Entity, device, area, floor and label registry entries (frozen, parsed from the `config/*_registry/list` results; malformed entries skipped and logged by id) and the `Registries` bundle with lookups by id | Memory only. Replaced, never merged, on reconnect. |
+| `ha.registries` | engine | Entity (with its integration `platform`), device, area, floor and label registry entries (frozen, parsed from the `config/*_registry/list` results; malformed entries skipped and logged by id) and the `Registries` bundle with lookups by id | Memory only. Replaced, never merged, on reconnect. |
 | `ha.templates` | engine | `render_template` results for T1 to T4 | Memory |
 | `ha.history` | engine | Statistics and history series | Memory |
 | `ha.stills` | engine plus worker | Latest JPEG per camera, decoded image | Memory |
@@ -207,6 +207,8 @@ A state change follows this path: HA event on the `subscribe_entities` subscript
 - Bounds: variable fields (brightness, set-point, volume, numeric input) are typed and clamped to the entity's own `min`, `max` and `step`.
 - Rate limits: at most 5 calls per second per card and 20 per second in total. A touch contact held for more than 30 s is ignored.
 - Remap table: after H9, `config.toml` can map a sensitive YAML action to pressing an `input_button` that an HA automation acts on.
+
+**Policy module (`hapanel.engine.actions.policy`).** Pure, no I/O, never logs data. `normalise_call(domain, service, target, service_data)` lowercases domain and service, unions the entity ids of `target` and `service_data` (HA merges them), splits comma strings, strips and lowercases ids, and returns a `Refusal` (fixed reason) for `device_id`, `area_id`, `floor_id`, `label_id`, `exclude`, `all`, `none` and malformed ids. `is_denied(call, registries)` applies only the 7.2 deny list: `automation`, `update` and `browser_mod` as service domain or target (a target whose registry `platform` is `browser_mod` counts), any target `script.console_*` or `input_select.console_state` whatever the service, `homeassistant.*` other than `turn_on`, `turn_off` and `toggle`, and those three when any target is denied for the same service in its own domain. The allowlist half of that rule is the gate's. `classify(call, states, config, pin_enabled)` returns `GateClass(confirm, pin_required, code_required)`: confirm for garage covers, water valves and alarm arm; PIN (only when enabled) for locks, garage covers, water valves and alarm arm; code for alarm disarm. A cover or valve missing from the store is classed as garage or water. The config `confirm` and `pin` lists only add. `homeassistant.turn_on` and `turn_off` are classed as open and close on a cover or valve.
 
 Under `HAPANEL_READONLY` no call passes the gate. Under `HAPANEL_ACTIONS=off` the gate logs the call and sends nothing.
 

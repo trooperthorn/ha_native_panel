@@ -34,6 +34,7 @@ class EntityEntry:
     labels: tuple[str, ...] = ()
     name: str | None = None
     original_name: str | None = None
+    platform: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +114,7 @@ def _entity(raw: Mapping[str, Any]) -> EntityEntry:
         labels=_labels(raw),
         name=_opt_str(raw, "name"),
         original_name=_opt_str(raw, "original_name"),
+        platform=_opt_str(raw, "platform"),
     )
 
 
