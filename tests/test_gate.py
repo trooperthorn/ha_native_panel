@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -107,9 +108,12 @@ def test_readonly_blocks_every_call() -> None:
 def test_actions_off_logs_ids_and_never_calls_the_sender(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    allow = Allowlist(
+        [("light.turn_on", frozenset({"light.x"}))],
+        {("light.turn_on", frozenset({"light.x"})): frozenset({"effect"})},
+    )
     gate, sender, _ = make(
-        pairs(("light.turn_on", "light.x")), switches=_Switches(actions_off=True),
-        states={"light.x": state("light.x")},
+        allow, switches=_Switches(actions_off=True), states={"light.x": state("light.x")},
     )
     caplog.set_level(logging.DEBUG)
     result = run(gate.submit(req("light", "turn_on", "light.x", effect="SECRET-EFFECT"), "normal"))
@@ -780,3 +784,101 @@ def test_submit_sender_timeout_frees_slot(monkeypatch: pytest.MonkeyPatch) -> No
     assert second.allowed
     assert len(sender.sent) == 2
     assert gate._in_flight == 0
+
+
+# --- data keys (D35) -------------------------------------------------------------------------
+
+
+def _model_allowlist(card: dict[str, Any]) -> tuple[Allowlist, Any]:
+    model = model_for([card])
+    return Allowlist.from_model(model), model
+
+
+def test_toggle_tile_pins_no_data_keys() -> None:
+    allow, _ = _model_allowlist({"type": "tile", "entity": "light.a"})
+    gate, sender, _ = make(allow, states={"light.a": state("light.a")})
+    assert gate.check(req("light", "turn_on", "light.a"), "normal").allowed
+    # brightness_pct is a bounds-table key of light.turn_on, so use a key no table names.
+    refused = gate.check(req("light", "turn_on", "light.a", effect="rainbow"), "normal")
+    assert refused.reason is Reason.NOT_ALLOWED
+    assert sender.sent == []
+
+
+def test_bounds_key_alone_does_not_need_a_yaml_key() -> None:
+    allow, _ = _model_allowlist({"type": "tile", "entity": "light.a"})
+    gate, _, _ = make(allow, states={"light.a": state("light.a")})
+    assert gate.check(req("light", "turn_on", "light.a", brightness_pct=50), "normal").allowed
+
+
+def test_yaml_data_key_is_pinned_and_other_keys_refused() -> None:
+    allow, _ = _model_allowlist({
+        "type": "tile", "entity": "sensor.x",
+        "tap_action": {
+            "action": "perform-action", "perform_action": "fan.set_preset_mode",
+            "target": {"entity_id": "fan.f"}, "data": {"preset_mode": "x"},
+        },
+    })
+    gate, _, _ = make(allow, states={"fan.f": state("fan.f")})
+    assert gate.check(req("fan", "set_preset_mode", "fan.f", preset_mode="x"), "normal").allowed
+    other = gate.check(
+        req("fan", "set_preset_mode", "fan.f", preset_mode="x", oscillating=True), "normal"
+    )
+    assert other.reason is Reason.NOT_ALLOWED
+
+
+def test_control_spec_variable_and_bounds_keys_pass() -> None:
+    allow, _ = _model_allowlist({"type": "thermostat", "entity": "climate.c"})
+    gate, _, _ = make(
+        allow, states={"climate.c": state("climate.c", min_temp=10, max_temp=30)}
+    )
+    assert gate.check(
+        req("climate", "set_temperature", "climate.c", temperature=21), "normal"
+    ).allowed
+    assert gate.check(
+        req("climate", "set_temperature", "climate.c", temperature=21, hvac_mode="heat"),
+        "normal",
+    ).reason is Reason.NOT_ALLOWED
+
+
+def test_code_key_only_for_alarm_and_lock_services() -> None:
+    allow = Allowlist([
+        ("light.turn_on", frozenset({"light.x"})),
+        ("lock.unlock", frozenset({"lock.door"})),
+        ("alarm_control_panel.alarm_arm_away", frozenset({ELK})),
+    ])
+    gate, _, _ = make(allow, states={"light.x": state("light.x")})
+    assert gate.check(
+        req("alarm_control_panel", "alarm_disarm", ELK, code="1234"), "normal"
+    ).allowed
+    assert gate.check(
+        req("alarm_control_panel", "alarm_arm_away", ELK, code="1234"), "normal"
+    ).allowed
+    assert gate.check(req("lock", "unlock", "lock.door", code="1234"), "normal").allowed
+    assert gate.check(req("light", "turn_on", "light.x", code="1234"), "normal").reason is (
+        Reason.NOT_ALLOWED
+    )
+
+
+def test_nested_yaml_data_reaches_the_sender_as_plain_json() -> None:
+    allow, model = _model_allowlist({
+        "type": "tile", "entity": "sensor.x",
+        "tap_action": {
+            "action": "perform-action", "perform_action": "light.turn_on",
+            "target": {"entity_id": "light.a"},
+            "data": {"data": {"a": {"b": 1}, "c": [1, {"d": 2}]}},
+        },
+    })
+    spec = next(
+        e.spec for n in model.live_nodes() for e in n.actions
+        if e.spec.kind == "perform_action"
+    )
+    gate, sender, _ = make(allow, states={"light.a": state("light.a")})
+    result = run(gate.submit(
+        CallRequest("light", "turn_on", {"entity_id": "light.a"}, spec.data, "c"), "normal"
+    ))
+    assert result.allowed
+    sent = sender.sent[0]["service_data"]
+    assert sent == {"data": {"a": {"b": 1}, "c": [1, {"d": 2}]}}
+    assert type(sent["data"]) is dict and type(sent["data"]["a"]) is dict
+    assert type(sent["data"]["c"]) is list and type(sent["data"]["c"][1]) is dict
+    assert json.loads(json.dumps(sent)) == sent

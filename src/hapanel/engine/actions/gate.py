@@ -19,9 +19,14 @@ pairs are added (PLAN.md 7.2). Nothing pushed at run time can add a pair: the al
    the matching `<domain>.<service>` pair, verbatim (protocol P9: core calls that service per
    member domain and skips a domain
    without it, homeassistant/services.py:77-121, so cover and valve have no alias).
-4. Bounds: variable fields are typed and clamped to the entity's own attributes (A5). A missing
+4. Data keys (D35): every top-level `service_data` key must be one the pair's node can produce
+   (the YAML action data keys and the control spec `variable`s, unioned over the nodes that make
+   the pair), a bounds-table or option-table key of the service, or `code` for
+   `alarm_control_panel.alarm_disarm`, `alarm_arm_*` and `lock.*`. `entity_id` is the target
+   rules' business. Any other key is NOT_ALLOWED; values are checked only by step 5.
+5. Bounds: variable fields are typed and clamped to the entity's own attributes (A5). A missing
    or non-finite bound refuses the call. `code` is sent as a string.
-5. HAPANEL_ACTIONS off: the service and entity ids are logged, never the data (C7, A6), and
+6. HAPANEL_ACTIONS off: the service and entity ids are logged, never the data (C7, A6), and
    nothing is sent.
 
 `Gate.submit` runs `check`, then the rate limits (5 per second per card, 20 per second in total, a
@@ -181,13 +186,21 @@ def _control_nodes(model: Dashboard) -> Iterator[CardNode]:
 class Allowlist:
     """The (domain.service, target entity ids) pairs the gate may send. Immutable."""
 
-    __slots__ = ("_index", "_pairs")
+    __slots__ = ("_data_keys", "_index", "_pairs")
 
-    def __init__(self, pairs: Iterable[tuple[str, frozenset[str]]]) -> None:
-        # The two fixed panel-native pairs are always present.
+    def __init__(
+        self,
+        pairs: Iterable[tuple[str, frozenset[str]]],
+        data_keys: Mapping[tuple[str, frozenset[str]], frozenset[str]] | None = None,
+    ) -> None:
+        # The two fixed panel-native pairs are always present. `data_keys` maps a pair to the
+        # top-level data keys it may carry (D35); a pair with no entry carries none.
         self._pairs: frozenset[tuple[str, frozenset[str]]] = (
             frozenset(pairs) | frozenset(_FIXED_PAIRS)
         )
+        self._data_keys: dict[tuple[str, frozenset[str]], frozenset[str]] = {
+            pair: frozenset(keys) for pair, keys in (data_keys or {}).items()
+        }
         index: dict[str, set[str]] = {}
         for service, targets in self._pairs:
             index.setdefault(service, set()).update(targets)
@@ -200,6 +213,7 @@ class Allowlist:
     @classmethod
     def from_model(cls, model: Dashboard) -> Allowlist:
         pairs: set[tuple[str, frozenset[str]]] = set()
+        keys: dict[tuple[str, frozenset[str]], set[str]] = {}
         for node in _control_nodes(model):
             for entry in node.actions:
                 spec = entry.spec
@@ -209,9 +223,17 @@ class Allowlist:
                     targets = spec.target_entity_ids
                 else:
                     continue
+                produced = {k for k in (spec.data or {}) if isinstance(k, str)}
+                if spec.variable is not None:
+                    produced.add(spec.variable)
                 for service in spec.services:
                     pairs.add((service, targets))
-        return cls(pairs)
+                    keys.setdefault((service, targets), set()).update(produced)
+        return cls(pairs, {pair: frozenset(v) for pair, v in keys.items()})
+
+    def data_keys(self, service: str, entity_ids: tuple[str, ...]) -> frozenset[str]:
+        """The top-level data keys the (service, exact target set) pair may carry."""
+        return self._data_keys.get((service, frozenset(entity_ids)), frozenset())
 
     def has_pair(self, service: str, entity_id: str) -> bool:
         return entity_id in self._index.get(service, ())
@@ -353,6 +375,33 @@ def _apply_bounds(
     return True
 
 
+def _bounds_keys(call: NormalisedCall, members: tuple[str, ...]) -> set[str]:
+    """Every bounds-table or option-table key of the service, for each entity it reaches."""
+    out: set[str] = set()
+    targets: tuple[str | None, ...] = members or (None,)
+    for entity_id in targets:
+        out.update(_BOUNDS.get(_effective_key(call, entity_id), ()))
+    out.update(_BOUNDS.get((call.domain, call.service), ()))
+    return out
+
+
+def _takes_code(call: NormalisedCall) -> bool:
+    if call.domain == "lock":
+        return True
+    return call.domain == "alarm_control_panel" and (
+        call.service == "alarm_disarm" or call.service.startswith("alarm_arm_")
+    )
+
+
+def _plain(value: Any) -> Any:
+    """A deep copy as plain JSON containers: mappings to dict, tuples and lists to list."""
+    if isinstance(value, Mapping):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value
+
+
 class Gate:
     def __init__(
         self,
@@ -400,6 +449,8 @@ class Gate:
         if not self._allowed(normalised, members, console_state):
             return GateResult(False, Reason.NOT_ALLOWED)
         data = self._data(call.service_data)
+        if data is not None and not self._keys_allowed(normalised, members, data):
+            return GateResult(False, Reason.NOT_ALLOWED)
         if data is None or not _apply_bounds(effective, data, self._states):
             return GateResult(False, Reason.BOUNDS)
         if "code" in data and not isinstance(data["code"], str):
@@ -522,13 +573,25 @@ class Gate:
                     return False
         return True
 
+    def _keys_allowed(
+        self, call: NormalisedCall, members: tuple[str, ...], data: dict[str, Any]
+    ) -> bool:
+        """D35: every top-level key is pinned by the pair, a bounds or option table, or `code`."""
+        allowed = set(
+            self._allowlist.data_keys(f"{call.domain}.{call.service}", call.entity_ids)
+        )
+        allowed |= _bounds_keys(call, members)
+        if _takes_code(call):
+            allowed.add("code")
+        return all(key in allowed for key in data)
+
     @staticmethod
     def _data(service_data: Any) -> dict[str, Any] | None:
         if service_data is None:
             return {}
         if not isinstance(service_data, Mapping):
             return None
-        data = dict(service_data)
+        data: dict[str, Any] = _plain(service_data)
         data.pop("entity_id", None)
         return data
 
