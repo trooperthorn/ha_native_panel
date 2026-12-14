@@ -1,0 +1,329 @@
+"""PanelRuntime on the fake source: layer frames, state directory, threads (GUI-DESIGN.md 5, E4)."""
+
+import asyncio
+import json
+import logging
+import shutil
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from hapanel.engine.config import Config
+from hapanel.engine.layer import Content
+from hapanel.engine.present.frame import UiFrame
+from hapanel.engine.runtime import FAKE_DIR_PREFIX, PanelRuntime, UiInput
+from hapanel.engine.switches import Switches
+
+SCENARIO = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
+WAIT = 10.0
+
+
+class ManualClock:
+    """An injected clock. Each sleeper advances it in small steps and yields, so sleepers wake
+    in the order of their targets and no real time passes."""
+
+    STEP = 0.002
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        target = self.now + max(0.0, seconds)
+        while self.now < target:
+            self.now += self.STEP
+            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+
+class Recorder:
+    """A UiSink that records frames and lets a test wait for a content."""
+
+    def __init__(self) -> None:
+        self.frames: list[UiFrame] = []
+        self.threads: set[int] = set()
+        self._lock = threading.Lock()
+        self._changed = threading.Condition(self._lock)
+
+    def on_frame(self, frame: UiFrame) -> None:
+        with self._changed:
+            self.frames.append(frame)
+            self.threads.add(threading.get_ident())
+            self._changed.notify_all()
+
+    def wait_for(self, content: Content) -> bool:
+        with self._changed:
+            return self._changed.wait_for(
+                lambda: any(f.layer.content is content for f in self.frames), WAIT
+            )
+
+    def contents(self) -> list[Content]:
+        with self._lock:
+            out: list[Content] = []
+            for frame in self.frames:
+                if not out or out[-1] is not frame.layer.content:
+                    out.append(frame.layer.content)
+            return out
+
+
+def _scenario(tmp_path: Path, script: list[dict[str, object]]) -> Path:
+    target = tmp_path / "scenario"
+    shutil.copytree(SCENARIO, target)
+    lines = [json.dumps(entry) for entry in script]
+    (target / "script.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return target
+
+
+def _switches(scenario: Path, **over: object) -> Switches:
+    base: dict[str, object] = {
+        "readonly": True,
+        "actions_off": True,
+        "bridge_off": True,
+        "media_off": True,
+        "ha_url": None,
+        "fake": scenario,
+    }
+    base.update(over)
+    return Switches(**base)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def clock() -> ManualClock:
+    return ManualClock()
+
+
+@pytest.fixture
+def made() -> Iterator[list[PanelRuntime]]:
+    runtimes: list[PanelRuntime] = []
+    yield runtimes
+    for runtime in runtimes:
+        runtime.stop()
+
+
+def _runtime(
+    made: list[PanelRuntime],
+    clock: ManualClock,
+    scenario: Path,
+    state_dir: Path | None = None,
+    sink: Recorder | None = None,
+    config: Config | None = None,
+) -> PanelRuntime:
+    runtime = PanelRuntime(
+        config or Config(),
+        _switches(scenario),
+        state_dir,
+        sink or Recorder(),
+        clock,
+        sleep=clock.sleep,
+    )
+    made.append(runtime)
+    return runtime
+
+
+def _live_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == "hapanel-runtime"]
+
+
+# --- the frames -----------------------------------------------------------------------------
+
+
+def test_layers_go_limited_then_full_then_token_rejected(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    scenario = _scenario(
+        tmp_path,
+        [
+            {"at": 1.0, "conn": "RECONNECTING"},
+            {"at": 2.0, "conn": "CONNECTED"},
+            {"at": 3.0, "conn": "LATCHED"},
+        ],
+    )
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_for(Content.TOKEN_REJECTED)
+    runtime.stop()
+    assert sink.contents() == [Content.LIMITED, Content.FULL, Content.TOKEN_REJECTED]
+    first, *rest = sink.frames
+    assert first.layer.conn_state == "connecting"
+    assert first.conn.stale is True
+    assert first.model_hash is not None
+    assert [f.seq for f in sink.frames] == list(range(1, len(sink.frames) + 1))
+    # The drop to RECONNECTING keeps FULL with the reconnecting marker (L2), then clears it.
+    assert [f.layer.reconnecting for f in rest if f.layer.content is Content.FULL] == [
+        False,
+        True,
+        False,
+    ]
+    # Frames come from the loop thread, never the caller's.
+    assert sink.threads == {runtime.thread_id}
+    assert runtime.thread_id != threading.get_ident()
+
+
+def test_a_console_event_changes_the_frame(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    event = {"c": {"input_select.console_state": {"+": {"s": "away_locked", "lu": 1796205601.0}}}}
+    scenario = _scenario(tmp_path, [{"at": 1.0, "event": event}])
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_for(Content.LOCKED)
+    runtime.stop()
+    assert sink.contents() == [Content.LIMITED, Content.FULL, Content.LOCKED]
+    assert sink.frames[-1].layer.locked_kind == "away"
+
+
+# --- the state directory --------------------------------------------------------------------
+
+
+def test_the_made_directory_is_removed_on_stop(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    runtime = _runtime(made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]))
+    assert runtime.state_dir is None
+    runtime.start()
+    made_dir = runtime.state_dir
+    assert made_dir is not None
+    assert made_dir.name.startswith(FAKE_DIR_PREFIX)
+    assert made_dir.is_dir()
+    runtime.stop()
+    assert not made_dir.exists()
+
+
+def test_a_given_directory_survives_stop(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    given = tmp_path / "state"
+    given.mkdir()
+    (given / "keep.txt").write_text("x", encoding="utf-8")
+    runtime = _runtime(made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]), given)
+    runtime.start()
+    assert runtime.state_dir == given
+    runtime.stop()
+    assert (given / "keep.txt").is_file()
+
+
+def test_state_directory_env_is_ignored(
+    tmp_path: Path,
+    clock: ManualClock,
+    made: list[PanelRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from_env = tmp_path / "from-env"
+    from_env.mkdir()
+    monkeypatch.setenv("STATE_DIRECTORY", str(from_env))
+    runtime = _runtime(made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]))
+    runtime.start()
+    assert runtime.state_dir is not None
+    assert runtime.state_dir != from_env
+    assert runtime.state_dir.name.startswith(FAKE_DIR_PREFIX)
+    runtime.stop()
+    assert list(from_env.iterdir()) == []
+
+
+# --- the entry points and the thread --------------------------------------------------------
+
+
+def test_input_and_heartbeat_reach_the_loop_from_another_thread(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    sink = Recorder()
+    runtime = _runtime(made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]),
+                       tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_for(Content.FULL)
+    message = UiInput("touch")
+    results: list[bool] = []
+    caller = threading.Thread(
+        target=lambda: results.extend([runtime.ui_input(message), runtime.gui_heartbeat()])
+    )
+    caller.start()
+    caller.join(WAIT)
+    assert results == [True, True]
+    # Callbacks run in order on the loop, so once stop() has joined, both were handled.
+    runtime.stop()
+    (record,) = runtime.inputs
+    assert record.message is message
+    assert record.thread_id == runtime.thread_id
+    assert record.thread_id not in (caller.ident, threading.get_ident())
+    assert runtime.last_heartbeat is not None
+    assert runtime.ui_input(message) is False
+    assert runtime.gui_heartbeat() is False
+
+
+def test_stop_joins_and_leaves_no_thread(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    before = len(threading.enumerate())
+    runtime = _runtime(made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]),
+                       tmp_path / "state")
+    runtime.start()
+    assert len(_live_threads()) == 1
+    runtime.stop(timeout=WAIT)
+    assert _live_threads() == []
+    assert len(threading.enumerate()) == before
+    runtime.stop()  # idempotent
+
+
+def test_start_twice_is_refused(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    from hapanel.engine.runtime import PanelRuntimeError
+
+    runtime = _runtime(made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]),
+                       tmp_path / "state")
+    runtime.start()
+    with pytest.raises(PanelRuntimeError):
+        runtime.start()
+    runtime.stop()
+
+
+# --- the switch rules and the config url ----------------------------------------------------
+
+
+def test_a_config_url_is_ignored_and_the_start_line_says_so(
+    tmp_path: Path,
+    clock: ManualClock,
+    made: list[PanelRuntime],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    url = "ws://192.0.2.7:8123/api/websocket"
+    runtime = _runtime(
+        made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]),
+        tmp_path / "state", config=Config(ha_url=url),
+    )
+    with caplog.at_level(logging.INFO, logger="hapanel.engine.runtime"):
+        runtime.start()
+    runtime.stop()
+    assert "[ha] url in config.toml is ignored" in caplog.text
+    assert url not in caplog.text
+
+
+def test_the_live_path_is_not_built(tmp_path: Path, clock: ManualClock) -> None:
+    switches = _switches(tmp_path, fake=None)
+    with pytest.raises(NotImplementedError):
+        PanelRuntime(Config(), switches, None, Recorder(), clock)
+
+
+@pytest.mark.parametrize(
+    ("over", "needle"),
+    [
+        ({"ha_url": "ws://127.0.0.1:8123/api/websocket"}, "HAPANEL_HA_URL"),
+        ({"readonly": False}, "HAPANEL_READONLY"),
+        ({"actions_off": False}, "HAPANEL_ACTIONS"),
+        ({"bridge_off": False}, "HAPANEL_BRIDGE"),
+    ],
+)
+def test_switch_rules_refuse_before_anything_runs(
+    tmp_path: Path, clock: ManualClock, over: dict[str, object], needle: str
+) -> None:
+    missing = tmp_path / "no-such-scenario"  # a scenario read would raise a different error
+    switches = _switches(missing, **over)
+    with pytest.raises(ValueError, match=needle):
+        PanelRuntime(Config(), switches, None, Recorder(), clock)
+    assert not [p for p in tmp_path.iterdir()]

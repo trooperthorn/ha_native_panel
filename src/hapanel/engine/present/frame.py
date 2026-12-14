@@ -115,6 +115,11 @@ class FrameThrottle:
         self._pending: tuple[LayerView, ConnView, str | None] | None = None
         self._pending_since = 0.0
 
+    @property
+    def has_pending(self) -> bool:
+        """True while a frame is held until the interval has passed."""
+        return self._pending is not None
+
     def offer(self, layer: LayerView, conn: ConnView, model_hash: str | None = None) -> bool:
         """Record the newest content; return True if a frame was emitted."""
         content = (layer, conn, model_hash)
