@@ -376,6 +376,42 @@ def test_no_restart_flag_calls_nothing_but_still_clears_latch(run: Run) -> None:
     assert run.runner.calls == []
     assert not run.latch.exists()
     assert run.target.exists()
+    assert (
+        "restart skipped (--no-restart); to apply: systemctl reset-failed "
+        "hapanel-shadow.service; systemctl restart hapanel-shadow.service"
+    ) in run.out.getvalue()
+
+
+def test_dir_fsync_failure_warns_and_still_clears_latch_and_restarts(
+    run: Run, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def fail(directory: Path) -> None:
+        raise OSError("made-up sync failure")
+
+    monkeypatch.setattr(settoken, "_fsync_dir", fail)
+    AuthLatch(run.latch).latch("old-token", datetime.now(UTC))
+    token = make_jwt()
+    assert run.go(token) == 0
+    assert run.target.read_text() == token + "\n"
+    assert not run.latch.exists()
+    assert [c[1] for c in run.runner.calls] == ["is-enabled", "reset-failed", "restart"]
+    assert "warning: token file written but the directory sync failed" in run.err.getvalue()
+    assert token not in run.output
+    assert token not in caplog.text
+
+
+@pytest.mark.parametrize("argv", [[], ["--no-restart"]])
+def test_latch_clear_failure_fails_before_systemctl(run: Run, argv: list[str]) -> None:
+    run.latch.mkdir(parents=True)
+    token = make_jwt()
+    assert run.go(token, argv=argv) == 1
+    assert (
+        "failed: the token is installed but the auth latch could not be removed; "
+        "delete /var/lib/hapanel/auth-latch.json"
+    ) in run.err.getvalue()
+    assert run.target.read_text() == token + "\n"
+    assert run.runner.calls == []
+    assert token not in run.output
 
 
 def test_unknown_flag_is_usage_error(run: Run) -> None:

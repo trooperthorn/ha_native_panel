@@ -11,7 +11,8 @@ skips the restart step.
 Every message here is fixed text. Nothing echoes the input, an exception message or the
 token's fingerprint.
 
-Exit codes: 0 installed, 1 refused or failed, 2 usage error.
+Exit codes: 0 installed, 1 refused or failed (a failed restart or a latch that could not be
+removed leaves the token already installed), 2 usage error.
 """
 
 import base64
@@ -122,7 +123,6 @@ def _write_atomic(target: Path, token: str) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    _fsync_dir(parent)
 
 
 def main(
@@ -167,13 +167,26 @@ def main(
     except OSError as exc:
         print(f"failed: could not write the token file ({type(exc).__name__})", file=stderr)
         return EXIT_FAILED
+    try:
+        _fsync_dir(target.parent)
+    except OSError:
+        print("warning: token file written but the directory sync failed", file=stderr)
     print("token file written", file=stdout)
     try:
         AuthLatch(latch_path).clear()
     except OSError:
-        print("warning: could not remove the auth latch", file=stderr)
+        print(
+            "failed: the token is installed but the auth latch could not be removed; "
+            "delete /var/lib/hapanel/auth-latch.json",
+            file=stderr,
+        )
+        return EXIT_FAILED
     if not restart:
-        print("restart skipped (--no-restart)", file=stdout)
+        print(
+            "restart skipped (--no-restart); to apply: systemctl reset-failed "
+            f"{SERVICE}; systemctl restart {SERVICE}",
+            file=stdout,
+        )
         return EXIT_OK
     if runner(["systemctl", "is-enabled", "--quiet", SERVICE]) != 0:
         print(

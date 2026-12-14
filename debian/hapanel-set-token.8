@@ -32,6 +32,9 @@ If the service is not enabled it says so and does not start it.
 .TP
 .B \-\-no\-restart
 Install the token but do not touch the service.
+It prints how to apply the token later: restart skipped (\-\-no\-restart); to apply:
+.B systemctl reset\-failed hapanel\-shadow.service;
+.B systemctl restart hapanel\-shadow.service
 .SH EXIT STATUS
 .TP
 .B 0
@@ -40,7 +43,8 @@ The token was installed, including when the service was not enabled or
 .TP
 .B 1
 The input was refused, the command was not run as root, the file could not be
-written, or the service did not restart (the token is then already installed).
+written, the auth latch could not be removed or the service did not restart
+(the token is then already installed).
 .TP
 .B 2
 Usage error.
