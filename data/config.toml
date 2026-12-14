@@ -1,0 +1,8 @@
+# hapanel default config (installed as /etc/hapanel/config.toml).
+#
+# Before enabling hapanel-shadow.service, set the url below to the Home Assistant
+# IP literal, and use the same address in the IPAddressAllow= drop-in
+# (/etc/systemd/system/hapanel-shadow.service.d/ha-address.conf). A host name
+# would not resolve: the unit blocks DNS to any server not allowed.
+[ha]
+# url = "ws://<ha-ip>:8123/api/websocket"

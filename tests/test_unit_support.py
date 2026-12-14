@@ -1,0 +1,46 @@
+"""The drop-in example, sysusers.d entry and default config, checked as text (offline)."""
+
+import re
+from pathlib import Path
+
+import pytest
+
+from hapanel.engine.config import load_config
+
+DATA = Path(__file__).resolve().parent.parent / "data"
+EXAMPLE = DATA / "systemd" / "hapanel-shadow.service.d" / "ha-address.conf.example"
+SYSUSERS = DATA / "sysusers.d" / "hapanel.conf"
+CONFIG = DATA / "config.toml"
+IPV4 = re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")
+
+
+def test_example_dropin() -> None:
+    text = EXAMPLE.read_text(encoding="ascii")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
+    assert lines == ["[Service]", "IPAddressAllow=<ha-ip>/32"]
+    assert "<ha-ip>" in text
+    assert not IPV4.search(text)
+
+
+def test_sysusers_line_exact() -> None:
+    text = SYSUSERS.read_text(encoding="ascii")
+    lines = [ln for ln in text.splitlines() if not ln.startswith("#")]
+    assert lines == ['u hapanel - "hapanel panel" /var/lib/hapanel /usr/sbin/nologin']
+
+
+def test_no_tmpfiles_d() -> None:
+    assert not (DATA / "tmpfiles.d").exists()
+
+
+def test_default_config_loads() -> None:
+    text = CONFIG.read_text(encoding="ascii")
+    assert not IPV4.search(text)
+    assert load_config(CONFIG).ha_url is None
+
+
+@pytest.mark.parametrize("path", [EXAMPLE, SYSUSERS, CONFIG], ids=lambda p: p.name)
+def test_ascii_without_em_dash(path: Path) -> None:
+    data = path.read_bytes()
+    data.decode("ascii")
+    assert b"\xe2\x80\x94" not in data
+    assert b"\r" not in data
