@@ -78,7 +78,7 @@ The systemd layout: `hapanel-session.service` runs labwc as user `hapanel` in a 
 |---|---|---|---|
 | `config` | engine | HA address (IP literal), TLS pin, output name, rotation, touch ids, offline policy, action remap table, the Browser Mod browser id, the camera allowlist | `/etc/hapanel/config.toml`, root-owned, read-only to the app. Invalid values stop startup and name every bad key. |
 | `ha.conn` | engine | The token, the socket, message ids | Token read once from `$CREDENTIALS_DIRECTORY`. It never crosses to the GUI thread, QML or GStreamer. In one process this is code structure, not a security boundary (C48). |
-| `ha.auth` | engine | Authentication-failure latch | `/var/lib/hapanel/auth-latch.json` (token hash prefix and time) |
+| `ha.auth` | engine | Authentication-failure latch | `/var/lib/hapanel/auth-latch.json` (token hash prefix and time; atomic write, fails closed if unreadable; also reads the JWT `exp` locally for the 30-day banner) |
 | `ha.store` | engine | Entity states with scrubbed attributes; entity, device, area, floor and label registries | Memory only. Replaced, never merged, on reconnect. |
 | `ha.templates` | engine | `render_template` results for T1 to T4 | Memory |
 | `ha.history` | engine | Statistics and history series | Memory |
