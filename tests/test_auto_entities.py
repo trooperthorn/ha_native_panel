@@ -241,3 +241,21 @@ def test_unique_true_keeps_different_options() -> None:
     assert [i["name"] for i in both.card["entities"]] == ["A", "B"]
     one = _two(filter={"include": list(entries)}, unique="entity")
     assert [i["name"] for i in one.card["entities"]] == ["A"]
+
+
+def test_numeric_sort_non_numbers_and_reverse() -> None:
+    states = {
+        "sensor.a": st("sensor.a", "unavailable"),
+        "sensor.b": st("sensor.b", "5"),
+        "sensor.c": st("sensor.c", "10"),
+        "sensor.d": st("sensor.d", "unknown"),
+    }
+    flt = {"include": [{"domain": "sensor"}]}
+    fwd = evaluate({"filter": flt, "sort": {"method": "state", "numeric": True}}, REGS, states)
+    assert ids(fwd) == ["sensor.b", "sensor.c", "sensor.a", "sensor.d"]
+    rev = evaluate(
+        {"filter": flt, "sort": {"method": "state", "numeric": True, "reverse": True}},
+        REGS,
+        states,
+    )
+    assert ids(rev) == ["sensor.d", "sensor.a", "sensor.c", "sensor.b"]

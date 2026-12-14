@@ -1,12 +1,10 @@
 """auto-entities filter evaluation, a port of the semantics of lovelace-auto-entities.
 
-Semantics of github.com/thomasloven/lovelace-auto-entities, tag v1.16.1 (MIT). No upstream source
-file was read for this module: the upstream repository is not available locally. UNVERIFIED
-against upstream: src/main.ts (card merge order, `unique`), src/sort.ts (`compare`), LICENSE.txt,
-the include/exclude combination order and the placement of `sort` before `unique`. They follow the
-card's README, dashboard-inventory.md 1.3 and the slice specification, and the sort details below
-(collation versus code-unit order, NaN placement, reverse with numeric) are unconfirmed. Only the
-semantics are ported; no code is copied, so the licence does not constrain this module.
+Semantics of github.com/thomasloven/lovelace-auto-entities, tag v1.16.1 (MIT, LICENSE.txt). Read
+at that tag: src/main.ts (`sort`, then `unique`, then the card merge) and src/sort.ts (`compare`,
+`get_sorter`). The include/exclude combination order and the filter rules follow the card's README
+and dashboard-inventory.md 1.3 (src/filter.ts and src/match.ts were not read). Only the semantics
+are ported; no code is copied, so the licence does not constrain this module.
 
 `evaluate(fields, registries, states)` takes `CardValidation.fields` of a `custom:auto-entities`
 card. Supported filter rules: `domain`, `integration` (the registry `platform`; an entity with no
@@ -27,11 +25,12 @@ Items are `{"entity": id, **options}` (options deep-copied per item). The result
 `{"type": "entities", card_param: items, **card}` as in main.ts, so every key of the configured
 `card` wins, including an `entities` list it already holds; `card_param` is `entities` by default,
 or `cards` or `badges`. `sort` by `name` (friendly name, else the object id after the dot) or by
-`state` is modelled on sort.ts `compare` (UNVERIFIED): strings are compared (en-US collation,
-as `localeCompare`) unless `sort.numeric` is set, which compares `parseFloat` values with
-non-numbers last;
-`ignore_case` lower-cases first; `reverse`. `unique: true` drops an item only when its entity id
-and options both equal an earlier item; `unique: "entity"` keeps the first item per entity id.
+`state` follows sort.ts `compare`: `ignore_case` lower-cases first; strings are compared (en-US
+collation, as `localeCompare`) unless `sort.numeric` is set, which compares `parseFloat` values,
+puts a non-number after a number, and orders two non-numbers by code point (`<`); `reverse`
+negates the whole comparison, so non-numbers come first. `unique: true` drops an item only when
+its entity id and options both equal an earlier item;
+`unique: "entity"` keeps the first item per entity id.
 `show_empty: false` with no member gives no card. The result card is plain config the
 model validates against the registry like any other card (C17).
 
@@ -44,6 +43,7 @@ subset of them. State comparisons stay live: a change of state moves an entity i
 """
 
 import copy
+import functools
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -196,7 +196,7 @@ def _name(entity_id: str, state: EntityState) -> str:
 
 def _sort_key(
     method: str, sort: Mapping[str, Any], states: Mapping[str, EntityState]
-) -> Callable[[str], Any]:
+) -> Callable[[str, str], int]:
     numeric = sort.get("numeric") is True
     ignore_case = sort.get("ignore_case") is True
 
@@ -204,14 +204,26 @@ def _sort_key(
         state = states[entity_id]
         return _name(entity_id, state) if method == "name" else state.state
 
-    def key(entity_id: str) -> Any:
+    def prepared(entity_id: str) -> str:
         text = value(entity_id)
-        if numeric:
-            number = _parse_float(text)
-            return (0, number, ()) if number is not None else (1, 0.0, ())
-        return (0, 0.0, collation_key(text.lower() if ignore_case else text))
+        return text.lower() if ignore_case else text
 
-    return key
+    def compare(a_id: str, b_id: str) -> int:
+        a, b = prepared(a_id), prepared(b_id)
+        if not numeric:
+            ka, kb = collation_key(a), collation_key(b)
+            return -1 if ka < kb else 1 if ka > kb else 0
+        na, nb = _parse_float(a), _parse_float(b)
+        if na is None and nb is None:
+            # sort.ts keeps two non-numbers as strings and orders them with `<` (code points)
+            return 0 if a == b else -1 if a < b else 1
+        if na is None:
+            return 1
+        if nb is None:
+            return -1
+        return 0 if na == nb else -1 if na < nb else 1
+
+    return compare
 
 
 def _placeholder(reason: str) -> AutoEntitiesResult:
@@ -243,8 +255,13 @@ def evaluate(
 
     sort = fields.get("sort")
     if isinstance(sort, Mapping) and sort.get("method") in ("name", "state"):
-        key = _sort_key(str(sort["method"]), sort, states)
-        items.sort(key=lambda item: key(item[0]), reverse=bool(sort.get("reverse")))
+        compare = _sort_key(str(sort["method"]), sort, states)
+        sign = -1 if sort.get("reverse") else 1
+
+        def order(x: tuple[str, Any], y: tuple[str, Any]) -> int:
+            return sign * compare(x[0], y[0])
+
+        items.sort(key=functools.cmp_to_key(order))
     unique = fields.get("unique")
     if unique == "entity" or unique is True:
         kept: list[tuple[str, Mapping[str, Any]]] = []
