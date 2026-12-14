@@ -18,6 +18,7 @@ from hapanel.engine.importer.model import (
     build_model,
     iter_nodes,
 )
+from hapanel.engine.importer.pipeline import load_model, save_model
 
 FIXTURE = Path(__file__).parent / "fixtures" / "model" / "dashboard.yaml"
 SENTINEL = "SENTINEL-VALUE-1234"
@@ -330,6 +331,43 @@ def test_badge_visibility_and_unknown_keys() -> None:
     assert node.visibility
     assert "views[0].badges[0].x_new" in model.side_table
     assert "x_new" not in node.fields
+
+
+def test_badge_unknown_key_value_stays_out_of_fields_and_file(tmp_path: Path) -> None:
+    badge = {"entity": "light.a", "x_secret": SENTINEL, "tap_action": {"action": "none", "x_in": 1}}
+    model = build_model({"views": [{"badges": [badge]}]}, REGS, STATES, INPUTS)
+    node = model.views[0].badges[0]
+    assert "x_secret" not in node.fields
+    assert "views[0].badges[0].x_secret" in model.side_table
+    assert "views[0].badges[0].tap_action.x_in" in model.side_table
+    assert SENTINEL not in repr(model)
+    path = tmp_path / "model.json"
+    save_model(model, path)
+    assert SENTINEL not in path.read_text(encoding="ascii")
+
+
+def test_badge_bad_field_type_is_placeholder() -> None:
+    model = build_model({"views": [{"badges": [{"entity": "light.a", "name": 5}]}]},
+                        REGS, STATES, INPUTS)
+    node = model.views[0].badges[0]
+    assert node.card_class is CardClass.PLACEHOLDER
+    assert node.reason == "invalid badge field: name: expected string or map or list"
+    assert "name" not in node.fields
+
+
+def test_valid_badge_round_trips(tmp_path: Path) -> None:
+    badge = {
+        "type": "entity", "entity": "light.a", "name": "Lamp", "icon": "mdi:lamp", "color": "red",
+        "show_name": True, "show_state": False, "show_icon": True, "show_entity_picture": False,
+        "state_content": ["state", "name"], "tap_action": {"action": "toggle"},
+    }
+    model = build_model({"views": [{"badges": [badge]}]}, REGS, STATES, INPUTS)
+    node = model.views[0].badges[0]
+    assert node.card_class is CardClass.NATIVE and node.reason == ""
+    assert dict(node.fields)["name"] == "Lamp" and dict(node.fields)["show_icon"] is True
+    path = tmp_path / "model.json"
+    save_model(model, path)
+    assert load_model(path).model == model
 
 
 def test_masonry_view_reported() -> None:

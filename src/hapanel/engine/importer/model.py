@@ -97,7 +97,7 @@ from hapanel.engine.importer.actions import (
     control_actions,
     extract_actions,
 )
-from hapanel.engine.importer.cards import CardClass, classify_card, clean_visibility
+from hapanel.engine.importer.cards import CardClass, classify_card, clean_visibility, validate_badge
 from hapanel.engine.importer.decluttering import (
     CARD_TYPE as DECLUTTERING_TYPE,
 )
@@ -781,7 +781,9 @@ class _Builder:
         self.side.extend(f"{path}.{p}" for p in refs.unsupported)
         entries, action_ids = self._actions("heading", {"badges": [dict(cfg) if is_map else badge]})
         self._unknown(cfg, _BADGE_KEYS, path)
-        fields = {k: v for k, v in cfg.items() if k in _BADGE_KEYS and k != "visibility"}
+        validation = validate_badge(cfg)
+        self.side.extend(f"{path}.{p}" for p in validation.unknown_key_paths)
+        fields = {k: v for k, v in validation.fields.items() if k != "visibility"}
         visibility: tuple[Any, ...] = ()
         vis = cfg.get("visibility")
         if isinstance(vis, list):
@@ -789,7 +791,13 @@ class _Builder:
             self.side.extend(unknown)
         elif vis is not None:
             self.side.append(f"{path}.visibility")
-        native = type_name == "entity"
+        native = type_name == "entity" and not validation.errors
+        if type_name != "entity":
+            reason = REASON_BAD_BADGE
+        elif validation.errors:
+            reason = f"invalid badge field: {validation.errors[0]}"
+        else:
+            reason = ""
         return CardNode(
             path=path,
             type=type_name,
@@ -802,7 +810,7 @@ class _Builder:
             visibility=visibility,
             disabled=False,
             card_class=CardClass.NATIVE if native else CardClass.PLACEHOLDER,
-            reason="" if native else REASON_BAD_BADGE,
+            reason=reason,
         )
 
     # --- views -----------------------------------------------------------------------------

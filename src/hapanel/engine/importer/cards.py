@@ -163,6 +163,12 @@ _HEADING_BADGE: Mapping[str, FieldSpec] = {
 }
 # A legacy heading `entities` row can be a bare entity id; the other elements are badge maps.
 _HEADING_BADGES = FieldSpec((list,), item=_HEADING_BADGE, scalar_items=True)
+# A view badge (frontend data/lovelace/config/badge.ts, panels/lovelace/badges/types.ts).
+BADGE_SCHEMA: Mapping[str, FieldSpec] = {
+    "type": STR, "entity": STR, "name": NAME, "icon": STR, "color": STR, "show_name": BOOL,
+    "show_state": BOOL, "show_icon": BOOL, "show_entity_picture": BOOL,
+    "state_content": STR_OR_LIST, "visibility": VISIBILITY, **_ACTIONS,
+}
 _STACK: Mapping[str, FieldSpec] = {"cards": CARDS, "title": STR}
 
 
@@ -494,6 +500,15 @@ def validate_card(config: Mapping[str, Any]) -> CardValidation:
         _check_map(config, schema, "", fields, unknown, errors, True)
     dropped = tuple(sorted(k for k in config if isinstance(k, str) and k in DROPPED_KEYS))
     return CardValidation(fields, tuple(unknown), tuple(errors), dropped)
+
+
+def validate_badge(config: Mapping[str, Any]) -> CardValidation:
+    """Validate one view badge map. The caller records top-level unknown keys."""
+    fields: dict[str, Any] = {}
+    unknown: list[str] = []
+    errors: list[str] = []
+    _check_map(config, BADGE_SCHEMA, "", fields, unknown, errors, False)
+    return CardValidation(fields, tuple(unknown), tuple(errors))
 
 
 Classify = Callable[[Mapping[str, Any]], tuple[CardClass, str]]
