@@ -4,6 +4,7 @@ import base64
 import json
 import logging
 import os
+import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -88,10 +89,44 @@ def test_corrupt_file_fails_closed(
         assert content.decode() not in caplog.text
 
 
-def test_unreadable_file_fails_closed(tmp_path: Path) -> None:
+def test_unreadable_file_fails_closed(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     path = tmp_path / "latch.json"
     path.mkdir()
-    assert AuthLatch(path).is_latched_for(TOKEN)
+    with caplog.at_level(logging.DEBUG):
+        assert AuthLatch(path).is_latched_for(TOKEN)
+    assert "unreadable" in caplog.text
+    [record] = caplog.records
+    assert record.levelno == logging.ERROR
+    # Only the exception type is logged: no path, no contents.
+    assert record.getMessage() in {
+        "auth latch unreadable (IsADirectoryError); treating as latched",
+        "auth latch unreadable (PermissionError); treating as latched",
+    }
+    assert str(tmp_path) not in caplog.text
+
+
+def test_deeply_nested_file_fails_closed(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    path = tmp_path / "latch.json"
+    path.write_bytes(b"[" * 200000)
+    with caplog.at_level(logging.DEBUG):
+        assert AuthLatch(path).is_latched_for(TOKEN)
+    assert "corrupt" in caplog.text
+
+
+@pytest.mark.skipif(not hasattr(os, "O_DIRECTORY"), reason="no O_DIRECTORY on this platform")
+def test_latch_fsyncs_parent_directory_after_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_fsync = os.fsync
+    synced: list[bool] = []  # True for a directory
+
+    def recording_fsync(fd: int) -> None:
+        synced.append(stat.S_ISDIR(os.fstat(fd).st_mode))
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", recording_fsync)
+    AuthLatch(tmp_path / "latch.json").latch(TOKEN, NOW)
+    assert synced == [False, True]
 
 
 def test_interrupted_write_keeps_old_file_and_leaves_no_temp(

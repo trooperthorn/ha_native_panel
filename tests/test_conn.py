@@ -90,6 +90,43 @@ class FakeHA:
         self.held.clear()
 
 
+class ManualSleep:
+    """Injected sleep: each call records its delay and waits until the test releases it."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[float, asyncio.Event]] = []
+        self.cancelled: list[float] = []
+        self.called = asyncio.Event()
+
+    async def __call__(self, seconds: float) -> None:
+        gate = asyncio.Event()
+        self.calls.append((seconds, gate))
+        self.called.set()
+        try:
+            await gate.wait()
+        except asyncio.CancelledError:
+            self.cancelled.append(seconds)
+            raise
+
+    async def next_call(self, seconds: float) -> asyncio.Event:
+        """Wait for the next unreleased call with this delay and return its gate."""
+        while True:
+            for delay, gate in self.calls:
+                if delay == seconds and not gate.is_set():
+                    return gate
+            self.called.clear()
+            await self.called.wait()
+
+    async def release(self, seconds: float) -> None:
+        (await self.next_call(seconds)).set()
+
+
+async def wait_for(predicate: Callable[[], bool]) -> None:
+    """Yield to the loop until predicate() holds; the caller bounds it with asyncio.timeout."""
+    while not predicate():
+        await asyncio.sleep(0)
+
+
 @pytest.fixture
 async def fake() -> AsyncIterator[FakeHA]:
     ha = FakeHA()
@@ -231,13 +268,25 @@ async def test_ninth_command_waits_while_ping_goes_out(
     assert ids == sorted(ids) and len(set(ids)) == len(ids)
 
 
+INTERVAL = 30.0
+PONG_WAIT = 10.0
+
+
+def _pings(fake: FakeHA) -> int:
+    return sum(m["type"] == "ping" for m in fake.received)
+
+
 async def test_unanswered_ping_closes_with_ping_timeout(
     fake: FakeHA, make_conn: Callable[..., HAConnection]
 ) -> None:
     fake.answer_ping = False
-    conn = make_conn(ping_interval=0.01, ping_timeout=0.05)
+    sleep = ManualSleep()
+    conn = make_conn(ping_interval=INTERVAL, ping_timeout=PONG_WAIT, sleep=sleep)
     await conn.connect()
     async with asyncio.timeout(5):
+        await sleep.release(INTERVAL)
+        await wait_for(lambda: _pings(fake) == 1)
+        await sleep.release(PONG_WAIT)
         reason = await conn.wait_closed()
         await fake.close_seen.wait()
     assert reason == "ping_timeout"
@@ -248,15 +297,91 @@ async def test_unanswered_ping_closes_with_ping_timeout(
 async def test_answered_ping_keeps_connection_open(
     fake: FakeHA, make_conn: Callable[..., HAConnection]
 ) -> None:
-    conn = make_conn(ping_interval=0.01, ping_timeout=1)
+    sleep = ManualSleep()
+    conn = make_conn(ping_interval=INTERVAL, ping_timeout=PONG_WAIT, sleep=sleep)
     await conn.connect()
     try:
         async with asyncio.timeout(5):
-            while sum(m["type"] == "ping" for m in fake.received) < 3:
-                await asyncio.sleep(0.01)
+            for count in (1, 2, 3):
+                await sleep.release(INTERVAL)
+                await wait_for(lambda: sleep.cancelled.count(PONG_WAIT) == count)  # noqa: B023
+        assert _pings(fake) == 3
         assert conn.close_reason is None
+        assert [delay for delay, gate in sleep.calls if gate.is_set()] == [INTERVAL] * 3
     finally:
         await conn.close()
+
+
+async def test_unexpected_ping_error_closes_connection(
+    fake: FakeHA, make_conn: Callable[..., HAConnection], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sleep = ManualSleep()
+    conn = make_conn(ping_interval=INTERVAL, ping_timeout=PONG_WAIT, sleep=sleep)
+    await conn.connect()
+
+    async def broken_ping() -> None:
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(conn, "ping", broken_ping)
+    async with asyncio.timeout(5):
+        await sleep.release(INTERVAL)
+        assert await conn.wait_closed() == "ping_failed"
+
+
+async def test_latch_write_failure_still_raises_auth_invalid(
+    fake: FakeHA,
+    make_conn: Callable[..., HAConnection],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    conn = make_conn(token="made-up-token-WRONG")
+
+    def broken(token: str, when: datetime) -> None:
+        raise OSError("read-only /var/lib/hapanel")
+
+    monkeypatch.setattr(conn._latch, "latch", broken)
+    with pytest.raises(AuthInvalid) as info:
+        await conn.connect()
+    assert info.value.__cause__ is None
+    assert "could not persist" in caplog.text
+    assert "/var/lib/hapanel" not in caplog.text
+    assert conn.close_reason == "connect_failed"
+
+
+async def test_event_callback_error_logs_type_only(
+    fake: FakeHA, make_conn: Callable[..., HAConnection], caplog: pytest.LogCaptureFixture
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+
+    def callback(event: Any) -> None:
+        raise ValueError("attr-secret-XYZ")
+
+    try:
+        with caplog.at_level(logging.DEBUG):
+            await conn.subscribe("coalesced_sub", callback)  # the event shares the result frame
+    finally:
+        await conn.close()
+    assert "ValueError" in caplog.text
+    assert "attr-secret-XYZ" not in caplog.text
+
+
+async def test_socket_close_failure_still_closes(
+    fake: FakeHA, make_conn: Callable[..., HAConnection], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    assert conn._ws is not None and conn._session is not None
+    session = conn._session
+
+    async def broken_close(*args: Any, **kwargs: Any) -> bool:
+        raise RuntimeError("close failed")
+
+    monkeypatch.setattr(conn._ws, "close", broken_close)
+    await conn.close()
+    async with asyncio.timeout(1):
+        assert await conn.wait_closed() == "closed"
+    assert session.closed
 
 
 async def test_token_never_logged(

@@ -12,7 +12,7 @@ message and never shown by repr.
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any
 
@@ -83,6 +83,7 @@ class HAConnection:
         *,
         ping_interval: float = PING_INTERVAL,
         ping_timeout: float = PING_TIMEOUT,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._url = url
         self._token = token
@@ -91,6 +92,7 @@ class HAConnection:
         self._clock = clock
         self._ping_interval = ping_interval
         self._ping_timeout = ping_timeout
+        self._sleep = sleep
         self._session: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._next_id = 1
@@ -178,8 +180,11 @@ class HAConnection:
             raise HandshakeError(f"handshake failed: {type(exc).__name__}") from None
         kind = answer.get("type")
         if kind == "auth_invalid":
-            self._latch.latch(self._token, self._clock())
-            raise AuthInvalid("Home Assistant rejected the token")
+            try:
+                self._latch.latch(self._token, self._clock())
+            except OSError as exc:
+                log.error("could not persist the auth latch: %s", type(exc).__name__)
+            raise AuthInvalid("Home Assistant rejected the token") from None
         if kind != "auth_ok":
             raise HandshakeError("expected auth_ok or auth_invalid")
 
@@ -270,21 +275,40 @@ class HAConnection:
             if callback is not None:
                 try:
                     callback(message.get("event"))
-                except Exception:
-                    log.exception("event callback for id %d raised", msg_id)
+                except Exception as exc:
+                    log.error("event callback for id %d raised %s", msg_id, type(exc).__name__)
 
     async def _ping_loop(self) -> None:
         while True:
-            await asyncio.sleep(self._ping_interval)
+            await self._sleep(self._ping_interval)
             try:
-                async with asyncio.timeout(self._ping_timeout):
-                    await self.ping()
-            except TimeoutError:
+                answered = await self._ping_within_timeout()
+            except ConnectionClosed:
+                return
+            except Exception as exc:
+                log.error("ping failed: %s; closing", type(exc).__name__)
+                await self._teardown("ping_failed")
+                return
+            if not answered:
                 log.warning("no pong within %s s; closing", self._ping_timeout)
                 await self._teardown("ping_timeout")
                 return
-            except ConnectionClosed:
-                return
+
+    async def _ping_within_timeout(self) -> bool:
+        """Ping once; False if the timeout sleep finished before the pong."""
+        pinger = asyncio.ensure_future(self.ping())
+        timer = asyncio.ensure_future(self._sleep(self._ping_timeout))
+        try:
+            await asyncio.wait({pinger, timer}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (pinger, timer):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(pinger, timer, return_exceptions=True)
+        if pinger.done() and not pinger.cancelled():
+            pinger.result()  # re-raise a ping failure
+            return True
+        return False
 
     async def _teardown(self, reason: str) -> None:
         if self._torn_down:
@@ -306,8 +330,14 @@ class HAConnection:
         self._results.clear()
         self._pongs.clear()
         self._subs.clear()
-        if self._ws is not None:
-            await self._ws.close()
-        if self._session is not None:
-            await self._session.close()
-        self._closed.set()
+        try:
+            if self._ws is not None:
+                await self._ws.close()
+        except Exception as exc:
+            log.warning("socket close failed: %s", type(exc).__name__)
+        finally:
+            try:
+                if self._session is not None:
+                    await self._session.close()
+            finally:
+                self._closed.set()

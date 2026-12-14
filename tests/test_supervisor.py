@@ -2,10 +2,12 @@
 
 import asyncio
 import json
+import logging
 import socket
 from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import aiohttp
 import pytest
@@ -28,6 +30,7 @@ class FakeHA:
         self.drop_first_after_auth = False
         self.drop_every_session = False
         self.fail_commands = False
+        self.fail_code = "unauthorized"
         self.connections = 0
         self.sessions = 0
         self.first_ids: list[int] = []
@@ -65,7 +68,7 @@ class FakeHA:
                         "id": data["id"],
                         "type": "result",
                         "success": False,
-                        "error": {"code": "unauthorized", "message": "no"},
+                        "error": {"code": self.fail_code, "message": "no"},
                     }
                 )
                 continue
@@ -120,6 +123,7 @@ class Harness:
         self,
         token: str = TOKEN,
         on_connected: Callable[[HAConnection], Awaitable[None]] | None = None,
+        ping_sleep: Callable[[float], Awaitable[None]] | None = None,
     ) -> ConnectionSupervisor:
         self.supervisor = ConnectionSupervisor(
             self.url,
@@ -131,6 +135,7 @@ class Harness:
             on_connected=on_connected,
             sleep=self.fake_sleep,
             monotonic=self.monotonic,
+            ping_sleep=ping_sleep,
         )
         return self.supervisor
 
@@ -343,3 +348,117 @@ async def test_latch_write_failure_ends_in_latched(
     await harness.run(harness.build(token="made-up-token-WRONG"))
     assert fake.connections == 1
     assert harness.states == [ConnState.CONNECTING, ConnState.LATCHED]
+
+
+async def test_bare_os_error_from_connect_is_not_latched(
+    fake: FakeHA, harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken_connect(self: HAConnection) -> None:
+        raise OSError("not the latch")
+
+    monkeypatch.setattr(HAConnection, "connect", broken_connect)
+    with pytest.raises(OSError, match="not the latch"):
+        await harness.run(harness.build())
+    assert ConnState.LATCHED not in harness.states
+    assert not harness.latch.is_latched_for(TOKEN)
+
+
+async def test_socket_os_error_during_connect_reconnects(
+    fake: FakeHA, harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = 0
+    real_ws_connect = aiohttp.ClientSession.ws_connect
+
+    async def flaky_ws_connect(
+        self: aiohttp.ClientSession, *args: Any, **kwargs: Any
+    ) -> aiohttp.ClientWebSocketResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise ConnectionResetError("reset")
+        return await real_ws_connect(self, *args, **kwargs)
+
+    monkeypatch.setattr(aiohttp.ClientSession, "ws_connect", flaky_ws_connect)
+    harness.stop_after_sleeps = 2
+    await harness.run(harness.build())
+    assert harness.sleeps == [0, 1]
+    assert harness.states == [ConnState.CONNECTING, ConnState.RECONNECTING]
+    assert not harness.latch.is_latched_for(TOKEN)
+
+
+async def test_on_connected_bug_reconnects_with_backoff(
+    fake: FakeHA, harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    seen = 0
+
+    async def on_connected(conn: HAConnection) -> None:
+        nonlocal seen
+        seen += 1
+        if seen == 1:
+            raise RuntimeError("consumer bug")
+        assert harness.supervisor is not None
+        await harness.supervisor.stop()
+
+    await harness.run(harness.build(on_connected=on_connected))
+    assert harness.states == [
+        ConnState.CONNECTING,
+        ConnState.CONNECTED,
+        ConnState.RECONNECTING,
+        ConnState.CONNECTED,
+    ]
+    assert harness.sleeps == [0, 1]  # the early drop counts as a failure
+    assert "on_connected raised RuntimeError" in caplog.text
+    assert "consumer bug" not in caplog.text
+
+
+async def test_failing_sleep_ends_run(fake: FakeHA, harness: Harness) -> None:
+    fake.upgrade_status = 403
+    sup = harness.build()
+
+    async def broken_sleep(seconds: float) -> None:
+        harness.sleeps.append(seconds)
+        if seconds:
+            raise RuntimeError("sleep failed")
+
+    sup._sleep = broken_sleep
+    with pytest.raises(RuntimeError, match="sleep failed"):
+        await harness.run(sup)
+    assert fake.connections <= 1
+    assert harness.sleeps == [0, 300]
+
+
+async def test_command_error_logs_short_code(
+    fake: FakeHA, harness: Harness, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake.fail_commands = True
+    fake.fail_code = "not_allowed"
+
+    async def on_connected(conn: HAConnection) -> None:
+        assert harness.supervisor is not None
+        try:
+            await conn.send_command("never/answered_ok")
+        finally:
+            await harness.supervisor.stop()
+
+    with caplog.at_level(logging.INFO):
+        await harness.run(harness.build(on_connected=on_connected))
+    assert "connection lost: CommandError 'not_allowed'" in caplog.text
+
+
+async def test_ping_sleep_reaches_the_connection(fake: FakeHA, harness: Harness) -> None:
+    ping_sleeps: list[float] = []
+    pinged = asyncio.Event()
+
+    async def ping_sleep(seconds: float) -> None:
+        ping_sleeps.append(seconds)
+        pinged.set()
+        await asyncio.Event().wait()
+
+    async def on_connected(conn: HAConnection) -> None:
+        await pinged.wait()
+        assert harness.supervisor is not None
+        await harness.supervisor.stop()
+
+    await harness.run(harness.build(on_connected=on_connected, ping_sleep=ping_sleep))
+    assert ping_sleeps == [30.0]
+    assert harness.sleeps == [0]

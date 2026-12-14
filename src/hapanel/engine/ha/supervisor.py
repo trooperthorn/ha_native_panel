@@ -16,6 +16,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from typing import Any
 
 import aiohttp
 
@@ -23,6 +24,7 @@ from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.conn import (
     AdminTokenRefused,
     AuthInvalid,
+    CommandError,
     HAConnection,
     HAConnectionError,
     HandshakeError,
@@ -68,6 +70,7 @@ class ConnectionSupervisor:
         monotonic: Callable[[], float] = time.monotonic,
         ping_interval: float | None = None,
         ping_timeout: float | None = None,
+        ping_sleep: Sleep | None = None,
     ) -> None:
         self._url = url
         self._token = token
@@ -79,11 +82,15 @@ class ConnectionSupervisor:
         self._sleep = sleep
         self._monotonic = monotonic
         self._stop_event = asyncio.Event()
-        self._conn_kwargs: dict[str, float] = {}
+        self._conn_kwargs: dict[str, Any] = {}
         if ping_interval is not None:
             self._conn_kwargs["ping_interval"] = ping_interval
         if ping_timeout is not None:
             self._conn_kwargs["ping_timeout"] = ping_timeout
+        if ping_sleep is not None:
+            # Kept apart from `sleep`: a fake backoff sleep that returns at once would make the
+            # keepalive fire continuously.
+            self._conn_kwargs["sleep"] = ping_sleep
         self._state: ConnState | None = None
         self._stopping = False
         self._current: HAConnection | None = None
@@ -114,6 +121,11 @@ class ConnectionSupervisor:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(sleeper, stopper, return_exceptions=True)
+        # A failing sleep must not turn the backoff and the ban retry into a tight loop.
+        if sleeper.done() and not sleeper.cancelled():
+            error = sleeper.exception()
+            if error is not None:
+                raise error
 
     async def run(self) -> None:
         """Run until stopped or a terminal state (LATCHED, ADMIN_REFUSED) is reached."""
@@ -146,11 +158,6 @@ class ConnectionSupervisor:
                 return
             except AdminTokenRefused:
                 self._set_state(ConnState.ADMIN_REFUSED)
-                return
-            except OSError as exc:
-                # Only the latch write can raise this out of connect(); stop either way.
-                log.error("could not persist the auth latch: %s", type(exc).__name__)
-                self._set_state(ConnState.LATCHED)
                 return
             except HandshakeError as exc:
                 if exc.status == HTTP_UNAUTHORIZED:
@@ -193,7 +200,12 @@ class ConnectionSupervisor:
                     reason = await conn.wait_closed()
                     log.info("connection closed: %s", reason)
             except HAConnectionError as exc:
-                log.info("connection lost: %s", type(exc).__name__)
+                if isinstance(exc, CommandError):
+                    log.info("connection lost: CommandError %r", exc.code[:64])
+                else:
+                    log.info("connection lost: %s", type(exc).__name__)
+            except Exception as exc:
+                log.error("on_connected raised %s; reconnecting", type(exc).__name__)
             finally:
                 self._current = None
                 await conn.close()

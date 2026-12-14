@@ -53,7 +53,7 @@ class AuthLatch:
             stored = data["fingerprint"]
             if not isinstance(stored, str):
                 raise TypeError("fingerprint is not a string")
-        except (ValueError, KeyError, TypeError) as exc:
+        except (ValueError, KeyError, TypeError, RecursionError) as exc:
             log.error("auth latch corrupt (%s); treating as latched", type(exc).__name__)
             return True
         return stored == token_fingerprint(token)
@@ -76,6 +76,13 @@ class AuthLatch:
         except BaseException:
             Path(tmp_name).unlink(missing_ok=True)
             raise
+        # Make the rename durable. Windows has no O_DIRECTORY and keeps the plain replace.
+        if hasattr(os, "O_DIRECTORY"):
+            dfd = os.open(self._path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
 
     def clear(self) -> None:
         """Remove the latch. A missing file is already clear."""
