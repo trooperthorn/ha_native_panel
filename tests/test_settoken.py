@@ -55,23 +55,39 @@ def _no_real_subprocess(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
 
 
+def _secret_fragments(texts: Sequence[str]) -> set[str]:
+    """Whole inputs, their dot-separated pieces, and the first 16 characters of long pieces."""
+    pieces = {piece for text in texts for piece in (text.strip(), *text.split("."))}
+    fragments = {piece for piece in pieces if len(piece) >= 5}
+    fragments |= {piece[:16] for piece in pieces if len(piece) > 16}
+    return fragments
+
+
+def _leaks(texts: Sequence[str], haystacks: Sequence[str]) -> list[str]:
+    return [f for f in _secret_fragments(texts) if any(f in hay for hay in haystacks)]
+
+
+def _logged_text(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Every record from every phase; caplog.text only holds the current phase."""
+    records = [r for when in ("setup", "call", "teardown") for r in caplog.get_records(when)]
+    return [r.getMessage() for r in records] + [caplog.text]
+
+
 @pytest.fixture(autouse=True)
 def _no_token_leak(
     caplog: pytest.LogCaptureFixture, capsys: pytest.CaptureFixture[str]
 ) -> Iterator[None]:
-    """Whatever a test does, no token or secret bad-shape input reaches any output."""
+    """Whatever a test does, no token or rejected input reaches any output."""
     caplog.set_level(logging.DEBUG)
-    _secrets.clear()
-    _runs.clear()
-    yield
-    pieces = {piece for text in _secrets for piece in (text.strip(), *text.split("."))}
-    secrets = {piece for piece in pieces if len(piece) > 6}
-    captured = capsys.readouterr()
-    haystacks = [caplog.text, captured.out, captured.err]
-    haystacks += [r.output for r in _runs]
-    for secret in secrets:
-        for hay in haystacks:
-            assert secret not in hay, "a token or rejected input leaked into an output"
+    try:
+        yield
+        captured = capsys.readouterr()
+        haystacks = [*_logged_text(caplog), captured.out, captured.err]
+        haystacks += [r.output for r in _runs]
+        assert not _leaks(_secrets, haystacks), "a token or rejected input leaked into an output"
+    finally:
+        _secrets.clear()
+        _runs.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -504,3 +520,14 @@ def test_failed_reset_failed_then_failed_restart_exits_1(run: Run) -> None:
     assert run.go(make_jwt()) == 1
     assert [c[1] for c in run.runner.calls] == ["is-enabled", "reset-failed", "restart"]
     assert "did not restart" in run.err.getvalue()
+
+
+def test_no_leak_check_detects_planted_leaks(caplog: pytest.LogCaptureFixture) -> None:
+    token = make_jwt()
+    assert _leaks([token], ["clean output"]) == []
+    assert _leaks([token], [f"oops {token}"])
+    assert _leaks([token], [f"oops {token.split('.')[2]}"])
+    assert _leaks([token], [f"oops {token[:20]}"])
+    logging.getLogger("planted").debug("tok %s", token)
+    assert _leaks([token], _logged_text(caplog))
+    _secrets.clear()
