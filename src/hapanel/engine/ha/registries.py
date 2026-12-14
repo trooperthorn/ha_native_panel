@@ -6,9 +6,10 @@ entries, keeping only the fields the panel resolves names and areas with (core h
 as_partial_dict, dict_repr and list handlers).
 
 Everything in a payload is untrusted. An entry with a missing or non-string id, or a field of the
-wrong type, is logged by id only (never a value) and skipped; the rest of the list is still parsed.
-A missing optional field is None, or an empty tuple for labels. A payload that is not a list yields
-no entries.
+wrong type, is logged by id only (never a value) and skipped; the rest of the list is still
+parsed. An entity entry with a usable id but another malformed field is kept as a minimal entry
+carrying its platform (or "<malformed>"), so the action policy fails closed. A missing optional
+field is None, or an empty tuple for labels. A payload that is not a list yields no entries.
 """
 
 import logging
@@ -20,6 +21,7 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 _MAX_ID_LEN = 255
+MALFORMED_PLATFORM = "<malformed>"
 
 
 class _Malformed(Exception):
@@ -145,7 +147,24 @@ def _label(raw: Mapping[str, Any]) -> LabelEntry:
     return LabelEntry(label_id=_req_id(raw, "label_id"), name=_opt_str(raw, "name"))
 
 
-def _parse_list(payload: Any, build: Any, id_key: str, what: str) -> list[Any]:
+def _entity_minimal(raw: Any) -> EntityEntry | None:
+    """A malformed entity entry reduced to its id and platform, so deny rules that key on the
+    platform fail closed. None when the id itself is unusable."""
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        entity_id = _req_id(raw, "entity_id")
+    except _Malformed:
+        return None
+    platform = raw.get("platform")
+    return EntityEntry(
+        entity_id, platform=platform if isinstance(platform, str) else MALFORMED_PLATFORM
+    )
+
+
+def _parse_list(
+    payload: Any, build: Any, id_key: str, what: str, fallback_build: Any = None
+) -> list[Any]:
     if not isinstance(payload, list):
         log.warning("%s registry payload is not a list; ignored", what)
         return []
@@ -156,13 +175,18 @@ def _parse_list(payload: Any, build: Any, id_key: str, what: str) -> list[Any]:
                 raise _Malformed("entry is not an object")
             out.append(build(raw))
         except _Malformed as exc:
-            log.warning("%s registry entry %s skipped: %s", what, _key(raw, id_key), exc)
+            fallback = fallback_build(raw) if fallback_build is not None else None
+            if fallback is None:
+                log.warning("%s registry entry %s skipped: %s", what, _key(raw, id_key), exc)
+                continue
+            log.warning("%s registry entry %s reduced: %s", what, _key(raw, id_key), exc)
+            out.append(fallback)
     return out
 
 
 def parse_entities(payload: Any) -> list[EntityEntry]:
     """Parse a config/entity_registry/list result."""
-    return _parse_list(payload, _entity, "entity_id", "entity")
+    return _parse_list(payload, _entity, "entity_id", "entity", _entity_minimal)
 
 
 def parse_devices(payload: Any) -> list[DeviceEntry]:

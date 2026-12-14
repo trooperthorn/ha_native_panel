@@ -168,6 +168,22 @@ def test_denied_action_is_refused(model: Dashboard) -> None:
     assert spec.gate_classes == ()
 
 
+def test_scene_apply_entities_map_refused() -> None:
+    config = {"views": [{"sections": [{"cards": [{
+        "type": "tile",
+        "entity": "light.a",
+        "tap_action": {
+            "action": "perform-action",
+            "perform_action": "scene.apply",
+            "data": {"entities": {"automation.x": "off"}},
+        },
+    }]}]}]}
+    node = build_model(config, REGS, STATES, INPUTS).views[0].sections[0].cards[0]
+    spec = next(e.spec for e in node.actions if e.path == "tap_action")
+    assert spec.kind == "refused"
+    assert spec.reason == "denied by action policy"
+
+
 def test_toggle_on_lock_has_two_gate_classes(model: Dashboard) -> None:
     node = find(model, entity="lock.front")
     spec = next(e.spec for e in node.actions if e.path == "tap_action")

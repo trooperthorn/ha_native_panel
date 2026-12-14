@@ -26,7 +26,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.registries import MALFORMED_PLATFORM, Registries
 from hapanel.engine.ha.store import EntityState
 
 _ENTITY_ID = re.compile(r"^(?!.+__)(?!_)[\da-z_]+(?<!_)\.(?!_)[\da-z_]+(?<!_)$")
@@ -36,12 +36,21 @@ _SELECTOR_KEYS = ("device_id", "area_id", "floor_id", "label_id", "exclude")
 _DENIED_DOMAINS = frozenset({"automation", "update", "browser_mod"})
 _CONSOLE_STATE = "input_select.console_state"
 _BROWSER_MOD_PLATFORM = "browser_mod"
+# These services take their entities from service data maps the deny list never sees.
+_DENIED_SERVICES = frozenset({
+    ("scene", "apply"),
+    ("scene", "create"),
+    ("scene", "delete"),
+    ("group", "set"),
+    ("group", "remove"),
+})
 _HA_DISPATCH = frozenset({"turn_on", "turn_off", "toggle"})
 
 _COVER_GUARDED = frozenset({"open_cover", "close_cover", "set_cover_position", "toggle"})
 _VALVE_GUARDED = frozenset({"open_valve", "close_valve", "set_valve_position", "toggle"})
 _LOCK_SERVICES = frozenset({"lock", "unlock", "open"})
-# homeassistant.turn_on and turn_off reach a cover or valve as open and close.
+# Core skips cover and valve (homeassistant/services.py:107-109); classed as open/close only to
+# fail closed.
 _HA_ALIAS = {
     ("cover", "turn_on"): "open_cover",
     ("cover", "turn_off"): "close_cover",
@@ -137,7 +146,7 @@ def _split(entity_id: str) -> str:
 def is_denied(call: NormalisedCall, registries: Registries) -> bool:
     """True when PLAN.md 7.2 forbids the call, whatever the YAML says."""
     domain, service = call.domain, call.service
-    if domain in _DENIED_DOMAINS:
+    if domain in _DENIED_DOMAINS or (domain, service) in _DENIED_SERVICES:
         return True
     if domain == "script" and service.startswith("console_"):
         return True
@@ -148,7 +157,7 @@ def is_denied(call: NormalisedCall, registries: Registries) -> bool:
         if entity_id.startswith("script.console_") or entity_id == _CONSOLE_STATE:
             return True
         entry = registries.entities.get(entity_id)
-        if entry is not None and entry.platform == _BROWSER_MOD_PLATFORM:
+        if entry is not None and entry.platform in (_BROWSER_MOD_PLATFORM, MALFORMED_PLATFORM):
             return True
     if domain == "homeassistant":
         if service not in _HA_DISPATCH:

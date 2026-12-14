@@ -229,3 +229,36 @@ def test_lists_cannot_lower_a_class() -> None:
 def test_unlisted_lock_is_ordinary_without_pin() -> None:
     g = classify(call("lock", "unlock", "lock.front"), STATES, Config(), False)
     assert g == GateClass()
+
+
+def test_scene_apply_denied() -> None:
+    assert is_denied(call("scene", "apply"), EMPTY)
+
+
+def test_group_set_denied() -> None:
+    assert is_denied(call("group", "set"), EMPTY)
+
+
+def test_browser_mod_malformed_labels_denied() -> None:
+    regs = Registries.from_payloads(
+        entities=[{"entity_id": "media_player.tab", "platform": "browser_mod", "labels": 5}]
+    )
+    assert is_denied(call("media_player", "media_play", "media_player.tab"), regs)
+
+
+def test_malformed_platform_denied() -> None:
+    regs = Registries.from_payloads(
+        entities=[{"entity_id": "media_player.tab", "platform": 7}]
+    )
+    assert is_denied(call("media_player", "media_play", "media_player.tab"), regs)
+
+
+def test_homeassistant_turn_on_lock_is_pin() -> None:
+    result = classify(
+        call("homeassistant", "turn_on", "lock.front"),
+        {},
+        Config(),
+        pin_enabled=True,
+    )
+    assert result.pin_required is True
+    assert result.confirm is False
