@@ -477,3 +477,33 @@ def test_deeply_nested_expansion_is_one_error_record(monkeypatch: pytest.MonkeyP
     result = expand_dashboard(dashboard_with({"t": {"card": {}}}, card))
     assert [e.reason for e in result.errors] == ["template is nested too deeply"]
     assert result.config["views"][0]["cards"] == [card]
+
+
+def test_deep_template_body_is_one_error_record() -> None:
+    deep = _deep(5000)
+    config = {"decluttering_templates": {"t": {"card": deep}, "u": {"card": {"a": 1}}}}
+    result = expand_dashboard(config)
+    assert [(e.path, e.template, e.reason) for e in result.errors] == [
+        ("decluttering_templates.t", "t", "template is nested too deeply")
+    ]
+    assert result.config["decluttering_templates"]["t"]["card"] is deep
+    assert result.config["decluttering_templates"]["u"] == {"card": {"a": 1}}
+
+
+def test_deep_plain_card_is_one_error_record() -> None:
+    deep = _deep(5000)
+    result = expand_dashboard(dashboard_with({}, {"type": "x", "a": deep}, {"k": 1}))
+    assert [(e.path, e.template, e.reason) for e in result.errors] == [
+        ("views[0].cards[0]", None, "template is nested too deeply")
+    ]
+    assert result.config["views"][0]["cards"][0]["a"] is deep
+    assert result.config["views"][0]["cards"][1] == {"k": 1}
+
+
+def test_deep_top_level_value_is_one_error_record() -> None:
+    deep = _deep(5000)
+    result = expand_dashboard({"views": deep, "title": "t"})
+    assert [(e.path, e.reason) for e in result.errors] == [
+        ("views", "template is nested too deeply")
+    ]
+    assert result.config == {"views": deep, "title": "t"}

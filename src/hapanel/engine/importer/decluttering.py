@@ -26,6 +26,10 @@ card. A card that uses `repeat` is recorded as an ExpansionError; `for_each` car
 for-each slice. Nesting is guarded by a chain of template names that refuses cycles (a stricter
 guard than the fork's, which threads the chain only through a template whose whole content is a
 nested card). The input config is never changed; failed cards stay in the output as they were.
+Anything nested too deeply for the recursion limit (a variable, an expansion, a template body in
+`decluttering_templates`, or plain view content) is an ExpansionError record at the nearest map
+that holds it, not an abort. Such a node cannot be copied, so the output holds the input object
+itself there, not a copy; a caller that mutates the output must not mutate those nodes.
 """
 
 import copy
@@ -40,6 +44,7 @@ from typing import Any
 CARD_TYPE = "custom:decluttering-card"
 TEMPLATE_CARD_TYPE = "custom:decluttering-template"
 _THING_KEYS = ("card", "row", "element")
+_TOO_DEEP = "template is nested too deeply"
 
 # JavaScript's \s, which differs from Python's (no \x1c-\x1f or \x85, but U+FEFF).
 _WS = r"[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
@@ -262,7 +267,7 @@ def expand_template(
     try:
         return _expand(template, content, variables, keep)
     except RecursionError:
-        raise ExpansionError("template is nested too deeply") from None
+        raise ExpansionError(_TOO_DEEP) from None
 
 
 def _expand(
@@ -373,11 +378,23 @@ class _Expander:
         self.dashboard = dashboard
         self.errors: list[ExpansionError] = []
 
+    def too_deep(self, node: Any, path: str, template: str | None) -> Any:
+        """Record a node too deeply nested to walk or copy; it stays in the output as is."""
+        self.errors.append(ExpansionError(_TOO_DEEP).at(path, template))
+        return node
+
     def walk(self, node: Any, path: str, chain: list[str]) -> Any:
         if isinstance(node, list):
             return [self.walk(item, f"{path}[{i}]", chain) for i, item in enumerate(node)]
         if not isinstance(node, Mapping):
             return copy.deepcopy(node)
+        try:
+            return self.mapping(node, path, chain)
+        except RecursionError:
+            name = node.get("template") if node.get("type") == TEMPLATE_CARD_TYPE else None
+            return self.too_deep(node, path, name if isinstance(name, str) else None)
+
+    def mapping(self, node: Mapping[str, Any], path: str, chain: list[str]) -> Any:
         card_type = node.get("type")
         if card_type == CARD_TYPE:
             return self.card(node, path, chain)
@@ -418,16 +435,16 @@ class _Expander:
         try:
             return self.walk(expanded, path, [*chain, name])
         except RecursionError:
-            self.errors.append(ExpansionError("template is nested too deeply").at(path, shown))
+            self.errors.append(ExpansionError(_TOO_DEEP).at(path, shown))
             return _unchanged(card)
 
 
-def _unchanged(card: Mapping[str, Any]) -> dict[str, Any]:
-    """A copy of a card that failed; a top-level copy when it is too deep to copy whole."""
+def _unchanged(card: Mapping[str, Any]) -> Any:
+    """A copy of a card that failed; the input card itself when it is too deep to copy."""
     try:
         return copy.deepcopy(dict(card))
     except RecursionError:
-        return dict(card)
+        return card
 
 
 def expand_dashboard(config: Mapping[str, Any]) -> ExpansionResult:
@@ -439,8 +456,23 @@ def expand_dashboard(config: Mapping[str, Any]) -> ExpansionResult:
     expander = _Expander(config)
     out: dict[str, Any] = {}
     for key, value in config.items():
-        if key == "decluttering_templates":
-            out[key] = copy.deepcopy(value)
+        if key == "decluttering_templates" and isinstance(value, Mapping):
+            out[key] = {
+                name: _copy_or_record(expander, entry, f"{key}.{name}", str(name))
+                for name, entry in value.items()
+            }
+        elif key == "decluttering_templates":
+            out[key] = _copy_or_record(expander, value, str(key), None)
         else:
-            out[key] = expander.walk(value, str(key), [])
+            try:
+                out[key] = expander.walk(value, str(key), [])
+            except RecursionError:
+                out[key] = expander.too_deep(value, str(key), None)
     return ExpansionResult(out, expander.errors)
+
+
+def _copy_or_record(expander: _Expander, value: Any, path: str, template: str | None) -> Any:
+    try:
+        return copy.deepcopy(value)
+    except RecursionError:
+        return expander.too_deep(value, path, template)
