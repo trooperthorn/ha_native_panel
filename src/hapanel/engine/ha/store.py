@@ -19,6 +19,7 @@ import math
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any
 
@@ -153,6 +154,64 @@ def _context_id(raw: object) -> str | None:
         if cid is None or isinstance(cid, str):
             return cid
     raise _Malformed("context")
+
+
+def _iso_seconds(value: object, what: str) -> float:
+    """An ISO 8601 time string as epoch seconds; a time with no offset is read as UTC."""
+    if not isinstance(value, str):
+        raise _Malformed(what)
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        raise _Malformed(what) from None
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return _number(moment.timestamp(), what)
+
+
+def _parse_full_state(raw: object) -> EntityState:
+    if not isinstance(raw, Mapping):
+        raise _Malformed("record")
+    entity_id = _valid_id(raw.get("entity_id"))
+    state, attrs = raw.get("state"), raw.get("attributes", {})
+    if not isinstance(state, str) or not isinstance(attrs, Mapping):
+        raise _Malformed("record fields")
+    last_changed = _iso_seconds(raw.get("last_changed"), "last_changed")
+    last_updated = (
+        last_changed
+        if raw.get("last_updated") is None
+        else _iso_seconds(raw.get("last_updated"), "last_updated")
+    )
+    return EntityState(
+        entity_id=entity_id,
+        state=state,
+        attributes=_scrub(entity_id, attrs),
+        context_id=_context_id(raw.get("context")),
+        last_changed=last_changed,
+        last_updated=last_updated,
+    )
+
+
+def states_from_get_states(payload: object) -> Mapping[str, EntityState]:
+    """Parse the full `get_states` result (a list of state objects) into EntityStates by id.
+
+    Ids are checked as the compressed parser does and attributes are scrubbed the same way (C35).
+    A malformed entry is skipped and logged by entity id only; a payload that is not a list gives
+    an empty mapping.
+    """
+    if not isinstance(payload, list):
+        log.warning("store: get_states payload is not a list, skipped")
+        return {}
+    out: dict[str, EntityState] = {}
+    for raw in payload:
+        try:
+            state = _parse_full_state(raw)
+        except (_Malformed, RecursionError) as exc:
+            entity_id = raw.get("entity_id") if isinstance(raw, Mapping) else None
+            log.warning("store: malformed state for %s skipped (%s)", _safe_id(entity_id), exc)
+            continue
+        out[state.entity_id] = state
+    return out
 
 
 def _parse_record(entity_id: str, raw: object) -> EntityState:

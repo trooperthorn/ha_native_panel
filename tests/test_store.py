@@ -12,6 +12,7 @@ from hapanel.engine.ha.store import (
     EntityState,
     EntityStore,
     redact,
+    states_from_get_states,
 )
 
 SECRET = "SECRET-ATTR-VALUE"
@@ -381,3 +382,59 @@ def test_logs_never_carry_attribute_values(
         delta(store, "light.nope", {"+": {"a": {"x": SECRET}}})
     assert caplog.text
     assert SECRET not in caplog.text
+
+
+def _full(entity_id: str, **extra: object) -> dict[str, object]:
+    record: dict[str, object] = {
+        "entity_id": entity_id,
+        "state": "on",
+        "attributes": {"friendly_name": "X"},
+        "last_changed": "2026-12-01T10:00:00+00:00",
+        "last_updated": "2026-12-01T10:00:05.500000+00:00",
+        "context": {"id": "ctx1", "parent_id": None, "user_id": None},
+    }
+    record.update(extra)
+    return record
+
+
+def test_get_states_valid_list_parses_with_float_times() -> None:
+    states = states_from_get_states([_full("light.a"), _full("sensor.b", state="5")])
+    assert list(states) == ["light.a", "sensor.b"]
+    a = states["light.a"]
+    assert a.state == "on"
+    assert a.attributes["friendly_name"] == "X"
+    assert a.context_id == "ctx1"
+    assert a.last_changed == 1796119200.0
+    assert a.last_updated == 1796119205.5
+    assert isinstance(a.last_changed, float)
+
+
+def test_get_states_camera_access_token_dropped() -> None:
+    record = _full("camera.door", attributes={"access_token": "SECRET-TOKEN", "x": 1})
+    state = states_from_get_states([record])["camera.door"]
+    assert "access_token" not in state.attributes
+    assert state.attributes["x"] == 1
+
+
+def test_get_states_tokenised_entity_picture_flagged() -> None:
+    record = _full("camera.door", attributes={"entity_picture": "/api/camera_proxy/c?token=abc"})
+    attrs = states_from_get_states([record])["camera.door"].attributes
+    assert "entity_picture" not in attrs
+    assert attrs[ENTITY_PICTURE_FLAG] is True
+
+
+def test_get_states_malformed_entry_skipped_and_logged_by_id_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bad = _full("light.bad", state="LEAKED-STATE", last_changed="not a time")
+    with caplog.at_level(logging.WARNING):
+        states = states_from_get_states([bad, "junk", _full("light.ok")])
+    assert list(states) == ["light.ok"]
+    assert "light.bad" in caplog.text
+    assert "LEAKED-STATE" not in caplog.text
+    assert "not a time" not in caplog.text
+
+
+def test_get_states_bad_id_and_non_list() -> None:
+    assert list(states_from_get_states([_full("Bad Id")])) == []
+    assert dict(states_from_get_states({"a": 1})) == {}

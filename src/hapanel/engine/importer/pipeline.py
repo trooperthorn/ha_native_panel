@@ -78,6 +78,7 @@ class ImportResult:
     model: Dashboard | None
     errors: tuple[ImportIssue, ...]
     model_hash: str = ""
+    wrappers_expanded: int = 0  # decluttering wrappers the expander replaced (U23 count)
 
 
 class LoadStatus(enum.Enum):
@@ -292,7 +293,7 @@ def import_dashboard(
     except Exception as error:
         _LOG.warning("model build raised %s", type(error).__name__)
         return ImportResult(None, (*issues, ImportIssue(CODE_BUILD_RAISED)))
-    return ImportResult(model, issues, model_hash(model))
+    return ImportResult(model, issues, model_hash(model), expansion.expanded)
 
 
 def import_and_store(

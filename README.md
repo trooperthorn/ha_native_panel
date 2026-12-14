@@ -20,6 +20,17 @@ py -3.13 -m venv .venv
 
 mypy reads its settings and its `files = src` from `pyproject.toml`. Runtime dependencies are pinned in `pyproject.toml` to the versions Debian trixie packages. Tests are guarded to reach loopback only (`tests/conftest.py`). Tests and agents never contact the production Home Assistant host; see "Isolation switches" in the architecture document.
 
+## Command line
+
+`hapanel` (also `python -m hapanel`) works offline on files and never contacts Home Assistant.
+
+```
+hapanel import --root DIR --dashboard REL [--registries FILE] [--states FILE] [--report PATH] [--model PATH]
+hapanel coverage --report PATH [--baseline PATH] [--theme-root DIR --theme REL --theme-name NAME --fingerprint PATH] [--write-baseline] [--write-fingerprint]
+```
+
+`import` loads the dashboard tree with the offline loader, imports it and writes `coverage.json` (default `./coverage.json`) and, with `--model`, `model.json`. `--registries` is a JSON object with optional keys `entities`, `devices`, `areas`, `floors` and `labels` holding the `config/*_registry/list` results; `--states` is the `get_states` result. A load error or a `!secret` refusal exits 1 and names the file and line, never the content. `coverage` prints the totals and the U23 counts under both rules. It exits 3 on a ratchet failure and 4 on a card-mod fingerprint mismatch; `--write-baseline` and `--write-fingerprint` record the current values on a first run.
+
 ## Architecture
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the stack, the process and module layout, the Home Assistant connection rules, the action gate, the security model and the isolation switches.

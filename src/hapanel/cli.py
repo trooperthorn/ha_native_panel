@@ -1,0 +1,245 @@
+"""The `hapanel` command line: `import` and `coverage` (PLAN.md 5.5, 5.9).
+
+Both commands work offline on files. `import` loads a dashboard tree with the offline loader,
+optionally reads registry and state JSON files captured earlier, runs the import pipeline and
+writes coverage.json (and, if asked, model.json). `coverage` prints a report's totals and the U23
+counts under both rules, and checks the ratchet against a baseline report and the card-mod
+fingerprint against the recorded value.
+
+Output holds file names, line numbers, codes, type names and numbers, never a config value. A
+`!secret` refusal and any other load error name the file and line only.
+
+Exit codes: 0 success, 1 load or import failure, 2 usage error (argparse), 3 ratchet failure,
+4 fingerprint mismatch (3 wins when both fail).
+"""
+
+import argparse
+import json
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, TextIO
+
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.store import EntityState, states_from_get_states
+from hapanel.engine.importer.coverage import (
+    FingerprintError,
+    card_mod_fingerprint,
+    compare_fingerprint,
+    load_theme,
+    ratchet,
+    read_recorded_fingerprint,
+    read_report,
+    report_text,
+    write_report,
+)
+from hapanel.engine.importer.model import PolicyInputs
+from hapanel.engine.importer.pipeline import import_dashboard, save_model
+from hapanel.engine.importer.yaml_loader import YamlLoadError, load_dashboard
+
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_RATCHET = 3
+EXIT_FINGERPRINT = 4
+
+_REGISTRY_KEYS = ("entities", "devices", "areas", "floors", "labels")
+
+
+class _NoActions:
+    confirm_entities: tuple[str, ...] = ()
+    pin_entities: tuple[str, ...] = ()
+
+
+class _CliError(Exception):
+    """A failure to report on stderr; the text names a file or a code, never a value."""
+
+
+def _read_json(path: Path, what: str) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError) as error:
+        kind = type(error).__name__
+        raise _CliError(f"{what} file {path.name} cannot be read ({kind})") from None
+
+
+def _load_registries(path: Path | None) -> Registries:
+    if path is None:
+        return Registries.from_payloads()
+    data = _read_json(path, "registries")
+    if not isinstance(data, Mapping):
+        raise _CliError(f"registries file {path.name} is not a JSON object")
+    unknown = sorted(str(k) for k in data if k not in _REGISTRY_KEYS)
+    if unknown:
+        raise _CliError(f"registries file {path.name} has unknown keys: {', '.join(unknown)}")
+    try:
+        return Registries.from_payloads(**{k: data.get(k) for k in _REGISTRY_KEYS})
+    except Exception as error:
+        kind = type(error).__name__
+        raise _CliError(f"registries file {path.name} is invalid ({kind})") from None
+
+
+def _load_states(path: Path | None) -> Mapping[str, EntityState]:
+    if path is None:
+        return {}
+    return states_from_get_states(_read_json(path, "states"))
+
+
+def _cmd_import(args: argparse.Namespace, out: TextIO) -> int:
+    try:
+        raw = load_dashboard(args.root, args.dashboard)
+    except YamlLoadError as error:
+        raise _CliError(str(error)) from None
+    except OSError as error:
+        raise _CliError(f"dashboard cannot be read ({type(error).__name__})") from None
+    registries = _load_registries(args.registries)
+    states = _load_states(args.states)
+    result = import_dashboard(raw, registries, states, PolicyInputs(_NoActions()))
+    for issue in result.errors:
+        print(f"import issue: {issue.code} {issue.path}".rstrip(), file=out)
+    if result.model is None:
+        raise _CliError("import failed")
+    report = write_report(args.report, result.model, result.wrappers_expanded)
+    if args.model is not None:
+        save_model(result.model, args.model)
+    totals = report["totals"]
+    print(f"imported: {totals['live']} live rows, {totals['placeholders']} placeholders", file=out)
+    print(f"model hash: {result.model_hash}", file=out)
+    print(f"report: {args.report.name}", file=out)
+    return EXIT_OK
+
+
+def _print_rules(report: Mapping[str, Any], out: TextIO) -> None:
+    rules = report.get("rules")
+    if not isinstance(rules, Mapping):
+        return
+    print("U23 counts", file=out)
+    for name in ("card_node_rule", "typed_node_rule"):
+        counts = rules.get(name)
+        if isinstance(counts, Mapping):
+            parts = ", ".join(f"{k}={v}" for k, v in counts.items())
+            print(f"  {name}: {parts}", file=out)
+    entity = rules.get("entity_rule")
+    if isinstance(entity, Mapping):
+        for name, counts in entity.items():
+            if isinstance(counts, Mapping):
+                parts = ", ".join(f"{k}={v}" for k, v in counts.items())
+                print(f"  entity_rule.{name}: {parts}", file=out)
+
+
+def _print_totals(report: Mapping[str, Any], out: TextIO) -> None:
+    totals = report.get("totals")
+    if not isinstance(totals, Mapping):
+        return
+    print(
+        f"rows={totals.get('rows')} live={totals.get('live')} not_live={totals.get('not_live')}",
+        file=out,
+    )
+    by_class = totals.get("by_class")
+    if isinstance(by_class, Mapping):
+        print("by class: " + ", ".join(f"{k}={v}" for k, v in by_class.items()), file=out)
+    print(f"placeholders={totals.get('placeholders')}", file=out)
+    unsupported = totals.get("unsupported_types") or []
+    print("unsupported types: " + (", ".join(unsupported) if unsupported else "none"), file=out)
+
+
+def _current_fingerprint(args: argparse.Namespace) -> str:
+    try:
+        return card_mod_fingerprint(load_theme(args.theme_root, args.theme_name, args.theme))
+    except FingerprintError as error:
+        raise _CliError(str(error)) from None
+    except YamlLoadError as error:
+        raise _CliError(str(error)) from None
+    except OSError as error:
+        raise _CliError(f"theme file cannot be read ({type(error).__name__})") from None
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="ascii", newline="\n")
+
+
+def _cmd_coverage(args: argparse.Namespace, out: TextIO, err: TextIO) -> int:
+    try:
+        report = read_report(args.report)
+    except ValueError as error:
+        raise _CliError(str(error)) from None
+    _print_totals(report, out)
+    _print_rules(report, out)
+    theme_args = (args.theme_root, args.theme, args.theme_name, args.fingerprint)
+    if any(a is not None for a in theme_args) and not all(a is not None for a in theme_args):
+        raise _CliError("--theme-root, --theme, --theme-name and --fingerprint go together")
+    if args.write_baseline and args.baseline is None:
+        raise _CliError("--write-baseline needs --baseline")
+    if args.write_fingerprint and args.fingerprint is None:
+        raise _CliError("--write-fingerprint needs the theme options")
+    if args.write_baseline:
+        _write_text(args.baseline, report_text(report))
+        print(f"baseline written: {args.baseline.name}", file=out)
+    current = _current_fingerprint(args) if args.fingerprint is not None else None
+    if args.write_fingerprint and current is not None:
+        _write_text(
+            args.fingerprint, "# sha256 of the card-mod keys of the theme; review before changing\n"
+            f"{current}\n",
+        )
+        print(f"fingerprint written: {args.fingerprint.name}", file=out)
+    code = EXIT_OK
+    if args.baseline is not None:
+        try:
+            baseline = read_report(args.baseline)
+        except ValueError as error:
+            raise _CliError(f"baseline: {error}") from None
+        failures = ratchet(baseline, report)
+        for failure in failures:
+            print(f"ratchet failure: {failure}", file=err)
+        if failures:
+            code = EXIT_RATCHET
+        else:
+            print("ratchet: ok", file=out)
+    if current is not None:
+        problems = compare_fingerprint(read_recorded_fingerprint(args.fingerprint), current)
+        for problem in problems:
+            print(f"fingerprint failure: {problem}", file=err)
+        if problems:
+            code = code or EXIT_FINGERPRINT
+        else:
+            print("fingerprint: ok", file=out)
+    return code
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="hapanel", description="hapanel offline tools")
+    sub = parser.add_subparsers(dest="command", required=True)
+    imp = sub.add_parser("import", help="import a dashboard tree and write coverage.json")
+    imp.add_argument("--root", type=Path, required=True, help="dashboard root directory")
+    imp.add_argument("--dashboard", required=True, help="dashboard file, relative to --root")
+    imp.add_argument("--registries", type=Path, help="JSON object of config/*_registry/list")
+    imp.add_argument("--states", type=Path, help="get_states JSON")
+    imp.add_argument("--report", type=Path, default=Path("coverage.json"), help="coverage.json")
+    imp.add_argument("--model", type=Path, help="also write model.json here")
+    cov = sub.add_parser("coverage", help="print a report and check the ratchet and fingerprint")
+    cov.add_argument("--report", type=Path, required=True, help="coverage.json")
+    cov.add_argument("--baseline", type=Path, help="baseline report for the ratchet")
+    cov.add_argument("--theme-root", type=Path, help="themes root directory")
+    cov.add_argument("--theme", help="themes file, relative to --theme-root")
+    cov.add_argument("--theme-name", help="theme name inside the themes file")
+    cov.add_argument("--fingerprint", type=Path, help="recorded card-mod fingerprint file")
+    cov.add_argument("--write-baseline", action="store_true", help="record --report as baseline")
+    cov.add_argument(
+        "--write-fingerprint", action="store_true", help="record the current fingerprint"
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        if args.command == "import":
+            return _cmd_import(args, sys.stdout)
+        return _cmd_coverage(args, sys.stdout, sys.stderr)
+    except _CliError as error:
+        print(f"hapanel {args.command}: {error}", file=sys.stderr)
+        return EXIT_FAILED
+
+
+if __name__ == "__main__":
+    sys.exit(main())
