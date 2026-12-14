@@ -194,22 +194,24 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     "custom:bubble-card": _schema(card_type=STR),
     # vertical-stack-in-card, auto-entities, mini-media-player, universal-remote-card, alarmo-card,
     # horizon-card and power-flow-card-plus have no local fork (frontend-and-cards.md Part A, B9).
-    # Every field name below is UNVERIFIED: it names the public repository, and the tag where the
-    # research records one, but the source was not read in this build.
+    # Every field name below is UNVERIFIED: it was read from the public README of the tag named
+    # (the latest release when this was written), not from the card's source code.
     #
-    # UNVERIFIED: ofekashery/vertical-stack-in-card (tag not recorded); keys cards, title,
+    # UNVERIFIED: ofekashery/vertical-stack-in-card README at v1.1.4; keys cards, title,
     # horizontal. `styles` is card CSS, which the panel does not render, so it is an unknown key.
     "custom:vertical-stack-in-card": _schema(horizontal=BOOL, **_STACK),
-    # UNVERIFIED: thomasloven/lovelace-auto-entities (tag not recorded); keys card, card_param,
-    # filter, sort, show_empty, unique. `filter` and `sort` stay maps because the classify hook
-    # names the first unsupported key inside them (dashboard-inventory.md 1.3).
+    # UNVERIFIED: thomasloven/lovelace-auto-entities README at v1.16.1; keys card, card_param,
+    # filter, sort, show_empty. `card` is optional upstream (it defaults to an entities card).
+    # `unique` is not documented in that README; it is read from dashboard-inventory.md 1.3 only.
+    # `filter` and `sort` stay maps because the classify hook names the first unsupported key
+    # inside them, which makes the card a PLACEHOLDER (dashboard-inventory.md 1.3).
     "custom:auto-entities": _schema(
-        card=_req(MAP), card_param=STR, filter=MAP, sort=MAP, show_empty=BOOL,
+        card=MAP, card_param=STR, filter=MAP, sort=MAP, show_empty=BOOL,
         unique=FieldSpec((bool, str)),
     ),
-    # UNVERIFIED: flixlix/power-flow-card-plus tag v0.6.1 (the resource URL, dashboard-inventory.md
-    # section 5); keys title, entities (grid, solar, battery, home, individual), clickable_entities,
-    # disable_dots. Only the minified bundle was ever seen (frontend-and-cards.md B5).
+    # UNVERIFIED: flixlix/power-flow-card-plus README at v0.6.1 (the resource URL,
+    # dashboard-inventory.md section 5); keys title, entities, clickable_entities. `disable_dots`
+    # is not in that README; it is set by the Overview today card (frontend-and-cards.md B5).
     "custom:power-flow-card-plus": _schema(
         title=STR, entities=_req(MAP), clickable_entities=BOOL, disable_dots=BOOL,
     ),
@@ -224,28 +226,31 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
         title=STR, data_period=MAP, refresh_interval=NUM, wind_direction_entity=_req(MAP),
         windspeed_entities=LIST,
     ),
-    # UNVERIFIED: rejuvenate/lovelace-horizon-card (tag not recorded); keys moon, refresh_period,
-    # elevation, title as listed in dashboard-inventory.md 1.3.
-    "custom:horizon-card": _schema(title=STR, moon=FieldSpec((bool, str)), refresh_period=NUM,
-                                   elevation=NUM),
-    # UNVERIFIED: kalkih/mini-media-player tag v1.17.0 (resource URL, dashboard-inventory.md
-    # section 5); keys entity, name, icon, artwork, source, sound_mode, volume_step, min_volume,
-    # max_volume, group, toggle_power, hide and the three actions.
+    # UNVERIFIED: rejuvenate/lovelace-horizon-card README at v1.5.3; keys title, moon,
+    # refresh_period, elevation.
+    "custom:horizon-card": _schema(title=STR, moon=BOOL, refresh_period=NUM, elevation=NUM),
+    # UNVERIFIED: kalkih/mini-media-player README at v1.17.0 (resource URL,
+    # dashboard-inventory.md section 5); keys entity, name (string or list), icon, artwork,
+    # source, sound_mode, volume_step, min_volume, max_volume, group, toggle_power, hide and the three actions.
     "custom:mini-media-player": _schema(
-        entity=ENTITY, name=STR, icon=STR, artwork=STR, source=STR, sound_mode=STR,
+        entity=ENTITY, name=STR_OR_LIST, icon=STR, artwork=STR, source=STR, sound_mode=STR,
         volume_step=NUM, min_volume=NUM, max_volume=NUM, group=BOOL, toggle_power=BOOL, hide=MAP,
         **_ACTIONS,
     ),
-    # UNVERIFIED: Nerwyn/android-tv-card, the repository of universal-remote-card (tag not
-    # recorded); keys platform, remote_id, media_player_id, keyboard_id, rows, custom_keys,
-    # custom_sources, custom_actions. `styles` is card CSS and is an unknown key.
+    # UNVERIFIED: Nerwyn/android-tv-card, the repository of universal-remote-card, README at
+    # 4.12.6; keys platform, remote_id, media_player_id, keyboard_id, rows, custom_actions (a
+    # list). The README does not document custom_keys or custom_sources, so they are unknown key
+    # paths. `styles` is card CSS and is an unknown key.
     "custom:universal-remote-card": _schema(
         platform=STR, remote_id=STR, media_player_id=STR, keyboard_id=STR, rows=LIST,
-        custom_keys=MAP, custom_sources=MAP, custom_actions=MAP,
+        custom_actions=LIST,
     ),
-    # UNVERIFIED: nielsfaber/alarmo-card (tag not recorded); keys entity, name, states (arm modes,
-    # `armed_night` is hidden on Overview), scaling.
-    "custom:alarmo-card": _schema(entity=ENTITY, name=STR, states=LIST, scaling=NUM),
+    # UNVERIFIED: nielsfaber/alarmo-card README at v1.6.9; keys entity, name, button_scale_actions,
+    # button_scale_keypad, and states, a map from an arm mode to {hide, button_label,
+    # button_icon, state_label, color, button_order} (`armed_night` is hidden on Overview).
+    "custom:alarmo-card": _schema(
+        entity=ENTITY, name=STR, states=MAP, button_scale_actions=NUM, button_scale_keypad=NUM,
+    ),
     # Local fork repos/ha_card_HTML-Jinja2-Template, src/types.ts:1-18 (HtmlTemplateCardConfig).
     # The card is dropped and rebuilt natively; only the template text and entities are read.
     "custom:html-template-card": _schema(
@@ -262,6 +267,15 @@ _SUB_BUTTON: Mapping[str, FieldSpec] = _schema(
 )
 _BUBBLE_BUTTON_ACTION = FieldSpec((dict,), sub=_ACTIONS)
 _SUB_BUTTONS = FieldSpec((list,), item=_SUB_BUTTON)
+# The fork also accepts a sectioned map {main, bottom, main_layout, bottom_layout}
+# (src/components/sub-button/create.js:28-32, changes.js:28-31).
+_SUB_BUTTONS_ANY = FieldSpec(
+    (list, dict),
+    item=_SUB_BUTTON,
+    sub={
+        "main": _SUB_BUTTONS, "bottom": _SUB_BUTTONS, "main_layout": STR, "bottom_layout": STR,
+    },
+)
 
 # bubble-card fields per card_type, from the local fork ha_card_bubble (src/):
 #   button, slider: src/cards/button/helpers.js:4-13 (button_type), create.js:58-78
@@ -274,7 +288,13 @@ _SUB_BUTTONS = FieldSpec((list,), item=_SUB_BUTTON)
 #   media-player: src/cards/media-player/changes.js:172 (show_icon), :613-620
 #     (hide.play_pause_button, volume_button, next_button, previous_button, power_button),
 #     create.js:141 (entity), and
-#     src/editor/bubble-card-editor.js:682-684 (card_layout).
+#     src/tools/utils.js:1036,1070 (card_layout).
+#   button, slider, pop-up: the top-level tap_action, hold_action and double_tap_action are the
+#     icon actions (src/components/base-card/create.js:138-143, src/tools/tap-actions.js:286-288,
+#     src/cards/pop-up/create.js:189-191); button_action holds the background actions
+#     (base-card/create.js:148-153).
+#   pop-up `cards` holds the child cards (src/bubble-card.js:171,
+#     src/cards/pop-up/cards/create.js:120).
 _BUBBLE_STATE = _schema(show_state=BOOL, show_attribute=BOOL, show_last_changed=BOOL)
 _BUBBLE_HIDE = FieldSpec(
     (dict,),
@@ -286,18 +306,19 @@ _BUBBLE_HIDE = FieldSpec(
 _BUBBLE_BUTTON: Mapping[str, FieldSpec] = _schema(
     card_type=STR, entity=STR, name=STR, icon=STR, button_type=STR, show_name=BOOL, show_icon=BOOL,
     button_action=_BUBBLE_BUTTON_ACTION, tap_to_slide=BOOL, use_accent_color=BOOL, icon_color=STR,
-    sub_button=_SUB_BUTTONS, **_BUBBLE_STATE,
+    sub_button=_SUB_BUTTONS_ANY, **_ACTIONS, **_BUBBLE_STATE,
 )
 BUBBLE_SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     "button": _BUBBLE_BUTTON,
     "slider": _BUBBLE_BUTTON,
     "pop-up": _schema(
         card_type=STR, hash=_req(STR), entity=STR, name=STR, icon=STR, button_type=STR,
-        button_action=_BUBBLE_BUTTON_ACTION, sub_button=_SUB_BUTTONS, **_BUBBLE_STATE,
+        button_action=_BUBBLE_BUTTON_ACTION, sub_button=_SUB_BUTTONS_ANY, cards=LIST,
+        **_ACTIONS, **_BUBBLE_STATE,
     ),
     "media-player": _schema(
         card_type=STR, entity=STR, name=STR, icon=STR, show_icon=BOOL, card_layout=STR,
-        hide=_BUBBLE_HIDE, sub_button=_SUB_BUTTONS,
+        hide=_BUBBLE_HIDE, sub_button=_SUB_BUTTONS_ANY,
     ),
 }
 
@@ -419,6 +440,8 @@ class RegistryEntry:
     type: str
     card_class: CardClass
     gap_text: str = ""
+    # For custom:bubble-card this is the base schema (card_type only); use schema_for() to get
+    # the per-card_type schema.
     schema: Mapping[str, FieldSpec] | None = None
     classify: Classify | None = None
 

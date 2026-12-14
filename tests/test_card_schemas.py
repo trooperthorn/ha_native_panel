@@ -84,13 +84,14 @@ CASES: dict[str, tuple[dict[str, Any], str, Any]] = {
          "hide": {"power": True}, "tap_action": {"action": "more-info"}}, "group", "yes"),
     "custom:alarmo-card": (
         {"type": "custom:alarmo-card", "entity": "alarm_control_panel.a",
-         "states": ["armed_home", "armed_away"], "scaling": 0.8}, "scaling", "big"),
+         "states": {"armed_night": {"hide": True}}, "button_scale_keypad": 1.5},
+        "button_scale_keypad", "big"),
     "custom:html-template-card": (
         {"type": "custom:html-template-card", "content": "<b>{{ 1 }}</b>",
          "entities": ["media_player.a"]}, "entities", "media_player.a"),
     "custom:universal-remote-card": (
         {"type": "custom:universal-remote-card", "platform": "Android TV",
-         "remote_id": "remote.a", "rows": [["power"]], "custom_keys": {"x": {}}},
+         "remote_id": "remote.a", "rows": [["power"]], "custom_actions": [{"name": "x"}]},
         "remote_id", 7),
 }
 
@@ -167,8 +168,37 @@ def test_sub_buttons_are_validated_one_by_one() -> None:
 
 def test_sub_button_list_must_be_a_list() -> None:
     config = copy.deepcopy(CASES["custom:bubble-card/button"][0])
-    config["sub_button"] = {"main": []}
-    assert validate_card(config).errors == ("sub_button: expected list",)
+    config["sub_button"] = "main"
+    assert validate_card(config).errors == ("sub_button: expected list or map",)
+
+
+def test_sectioned_sub_buttons_are_validated_one_by_one() -> None:
+    config = copy.deepcopy(CASES["custom:bubble-card/button"][0])
+    config["sub_button"] = {
+        "main": [{"entity": "light.a"}, {"entity": 5}],
+        "bottom": [{"bogus": 1}],
+        "main_layout": "inline",
+        "other": 1,
+    }
+    result = validate_card(config)
+    assert result.errors == ("sub_button.main[1].entity: expected string",)
+    assert result.unknown_key_paths == ("sub_button.bottom[0].bogus", "sub_button.other")
+
+
+def test_bubble_top_level_actions_are_known_icon_actions() -> None:
+    for case in ("button", "slider", "pop-up"):
+        config = copy.deepcopy(CASES[f"custom:bubble-card/{case}"][0])
+        config["tap_action"] = {"action": "none"}
+        config["hold_action"] = {"action": "toggle"}
+        result = validate_card(config)
+        assert result.unknown_key_paths == ()
+        assert result.fields["tap_action"] == {"action": "none"}
+
+
+def test_pop_up_cards_is_a_list() -> None:
+    config = copy.deepcopy(CASES["custom:bubble-card/pop-up"][0])
+    config["cards"] = [{"type": "tile", "entity": "light.a"}]
+    assert validate_card(config).unknown_key_paths == ()
 
 
 def test_valid_sub_buttons_keep_only_known_fields() -> None:
@@ -203,7 +233,6 @@ def test_required_fields_of_custom_cards() -> None:
         ("custom:html-template-card", "content"),
         ("custom:windrose-card", "wind_direction_entity"),
         ("custom:power-flow-card-plus", "entities"),
-        ("custom:auto-entities", "card"),
         ("custom:mini-media-player", "entity"),
         ("custom:alarmo-card", "entity"),
     ]:
