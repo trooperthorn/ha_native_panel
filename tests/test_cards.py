@@ -82,6 +82,8 @@ def test_bubble_card_dispatch(card_type: object, klass: CardClass) -> None:
     config: dict[str, Any] = {"type": "custom:bubble-card"}
     if card_type is not None:
         config["card_type"] = card_type
+    if card_type == "pop-up":
+        config["hash"] = "#room"
     result = classify_card(config)
     assert result.card_class is klass
     if klass is P:
@@ -214,8 +216,9 @@ def test_card_mod_is_dropped_and_recorded() -> None:
 
 
 def test_schema_less_type_validates_common_keys_only() -> None:
-    result = validate_card({"type": "custom:horizon-card", "whatever": 1, "disabled": True})
-    assert result.fields == {"type": "custom:horizon-card", "disabled": True}
+    card = {"type": "custom:decluttering-template", "whatever": 1, "disabled": True}
+    result = validate_card(card)
+    assert result.fields == {"type": "custom:decluttering-template", "disabled": True}
     assert result.unknown_key_paths == ()
 
 

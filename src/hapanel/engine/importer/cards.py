@@ -44,12 +44,14 @@ class FieldSpec:
 
     `strings` restricts every str value; when `str` is not in `types` the listed strings are
     still accepted (so `columns` is an int or "full"). bool is never an int or a number.
+    `item` validates a list one element at a time (`sub_button[2].tap_action`).
     """
 
     types: tuple[type, ...]
     strings: tuple[str, ...] = ()
     sub: Mapping[str, FieldSpec] | None = None
     required: bool = False
+    item: Mapping[str, FieldSpec] | None = None  # each list element is a map with this schema
 
 
 STR = FieldSpec((str,))
@@ -66,7 +68,7 @@ CARDS = FieldSpec((list,), required=True)
 
 
 def _req(spec: FieldSpec) -> FieldSpec:
-    return FieldSpec(spec.types, spec.strings, spec.sub, True)
+    return FieldSpec(spec.types, spec.strings, spec.sub, True, spec.item)
 
 
 GRID_OPTIONS = FieldSpec(
@@ -155,7 +157,6 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
         show_header_toggle=BOOL, title=STR, entities=_req(LIST), theme=STR, icon=STR, header=MAP,
         footer=MAP, state_color=BOOL, color=STR,
     ),
-    "custom:vertical-stack-in-card": _schema(horizontal=BOOL, styles=MAP, **_STACK),
     "markdown": _schema(
         content=_req(STR), text_only=BOOL, title=STR, card_size=NUM, entity_ids=STR_OR_LIST,
         theme=STR, show_empty=BOOL, **_ACTIONS,
@@ -185,17 +186,118 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     "humidifier": _schema(
         entity=ENTITY, theme=STR, name=NAME, show_current_as_primary=BOOL, features=LIST,
     ),
-    # Custom cards: only the keys a classify hook reads, plus the keys Overview uses
-    # (dashboard-inventory.md 1.3). A later slice completes them.
-    "custom:bubble-card": _schema(
-        card_type=STR, entity=STR, hash=STR, name=NAME, icon=STR, button_type=STR,
-        sub_button=LIST, button_action=MAP, show_state=BOOL, show_name=BOOL, show_icon=BOOL,
-        show_attribute=BOOL, show_last_changed=BOOL, tap_to_slide=BOOL, use_accent_color=BOOL,
-        icon_color=STR, card_layout=STR, **_ACTIONS,
-    ),
+    # Custom cards (PLAN.md 5.4). Each schema holds only the fields the release 1 rendering and
+    # the entity and action extractors read; every other key is an unknown key path.
+    #
+    # bubble-card: the base schema holds `card_type` only. The fields per card_type are in
+    # BUBBLE_SCHEMAS below and come from the local fork ha_card_bubble (src/), file:line there.
+    "custom:bubble-card": _schema(card_type=STR),
+    # vertical-stack-in-card, auto-entities, mini-media-player, universal-remote-card, alarmo-card,
+    # horizon-card and power-flow-card-plus have no local fork (frontend-and-cards.md Part A, B9).
+    # Every field name below is UNVERIFIED: it names the public repository, and the tag where the
+    # research records one, but the source was not read in this build.
+    #
+    # UNVERIFIED: ofekashery/vertical-stack-in-card (tag not recorded); keys cards, title,
+    # horizontal. `styles` is card CSS, which the panel does not render, so it is an unknown key.
+    "custom:vertical-stack-in-card": _schema(horizontal=BOOL, **_STACK),
+    # UNVERIFIED: thomasloven/lovelace-auto-entities (tag not recorded); keys card, card_param,
+    # filter, sort, show_empty, unique. `filter` and `sort` stay maps because the classify hook
+    # names the first unsupported key inside them (dashboard-inventory.md 1.3).
     "custom:auto-entities": _schema(
-        card=MAP, card_param=STR, filter=MAP, sort=MAP, show_empty=BOOL,
-        unique=FieldSpec((bool, str)), entities=LIST,
+        card=_req(MAP), card_param=STR, filter=MAP, sort=MAP, show_empty=BOOL,
+        unique=FieldSpec((bool, str)),
+    ),
+    # UNVERIFIED: flixlix/power-flow-card-plus tag v0.6.1 (the resource URL, dashboard-inventory.md
+    # section 5); keys title, entities (grid, solar, battery, home, individual), clickable_entities,
+    # disable_dots. Only the minified bundle was ever seen (frontend-and-cards.md B5).
+    "custom:power-flow-card-plus": _schema(
+        title=STR, entities=_req(MAP), clickable_entities=BOOL, disable_dots=BOOL,
+    ),
+    # Local fork repos/ha_card_weatherwise, src/types.ts:33-68 (WeatherWiseConfig). The placeholder
+    # reads only the hourly strip settings and the location.
+    "custom:weatherwise-card": _schema(
+        title=STR, latitude=NUM, longitude=NUM, view=STR, show_hourly=BOOL, hourly_count=INT,
+    ),
+    # Local fork repos/ha_card_windrose, src/card/CardConfig.ts:15-44 (CardConfig),
+    # src/config/CardConfigWrapper.ts:138-142 (data_period, refresh_interval, entities).
+    "custom:windrose-card": _schema(
+        title=STR, data_period=MAP, refresh_interval=NUM, wind_direction_entity=_req(MAP),
+        windspeed_entities=LIST,
+    ),
+    # UNVERIFIED: rejuvenate/lovelace-horizon-card (tag not recorded); keys moon, refresh_period,
+    # elevation, title as listed in dashboard-inventory.md 1.3.
+    "custom:horizon-card": _schema(title=STR, moon=FieldSpec((bool, str)), refresh_period=NUM,
+                                   elevation=NUM),
+    # UNVERIFIED: kalkih/mini-media-player tag v1.17.0 (resource URL, dashboard-inventory.md
+    # section 5); keys entity, name, icon, artwork, source, sound_mode, volume_step, min_volume,
+    # max_volume, group, toggle_power, hide and the three actions.
+    "custom:mini-media-player": _schema(
+        entity=ENTITY, name=STR, icon=STR, artwork=STR, source=STR, sound_mode=STR,
+        volume_step=NUM, min_volume=NUM, max_volume=NUM, group=BOOL, toggle_power=BOOL, hide=MAP,
+        **_ACTIONS,
+    ),
+    # UNVERIFIED: Nerwyn/android-tv-card, the repository of universal-remote-card (tag not
+    # recorded); keys platform, remote_id, media_player_id, keyboard_id, rows, custom_keys,
+    # custom_sources, custom_actions. `styles` is card CSS and is an unknown key.
+    "custom:universal-remote-card": _schema(
+        platform=STR, remote_id=STR, media_player_id=STR, keyboard_id=STR, rows=LIST,
+        custom_keys=MAP, custom_sources=MAP, custom_actions=MAP,
+    ),
+    # UNVERIFIED: nielsfaber/alarmo-card (tag not recorded); keys entity, name, states (arm modes,
+    # `armed_night` is hidden on Overview), scaling.
+    "custom:alarmo-card": _schema(entity=ENTITY, name=STR, states=LIST, scaling=NUM),
+    # Local fork repos/ha_card_HTML-Jinja2-Template, src/types.ts:1-18 (HtmlTemplateCardConfig).
+    # The card is dropped and rebuilt natively; only the template text and entities are read.
+    "custom:html-template-card": _schema(
+        content=_req(STR), title=STR, entities=LIST, variables=MAP,
+    ),
+}
+
+_SUB_BUTTON: Mapping[str, FieldSpec] = _schema(
+    # Local fork ha_card_bubble: src/components/sub-button/utils.js:23-57 (entity, name, icon,
+    # show_name, show_icon, attribute), :287-289 (visibility), :238-240 (the three actions);
+    # src/tools/state-content.js:49,88-90 (show_state, show_attribute, show_last_changed).
+    entity=STR, name=STR, icon=STR, show_name=BOOL, show_icon=BOOL, show_state=BOOL,
+    show_attribute=BOOL, attribute=STR, show_last_changed=BOOL, visibility=LIST, **_ACTIONS,
+)
+_BUBBLE_BUTTON_ACTION = FieldSpec((dict,), sub=_ACTIONS)
+_SUB_BUTTONS = FieldSpec((list,), item=_SUB_BUTTON)
+
+# bubble-card fields per card_type, from the local fork ha_card_bubble (src/):
+#   button, slider: src/cards/button/helpers.js:4-13 (button_type), create.js:58-78
+#     (button_action.hold_action, tap_to_slide), changes.js:45 (use_accent_color);
+#     icon_color is a key Overview uses and the fork does not read it by that name in src/
+#     (a module style hook), so it is accepted but not interpreted.
+#   pop-up: src/bubble-card.js:166,512 and src/cards/pop-up/create.js:20-21,90,162 (hash, entity,
+#     name, icon, sub_button), create.js:188-220 (button_type, button_action),
+#     src/tools/state-content.js:88-90 (show_state, show_attribute, show_last_changed).
+#   media-player: src/cards/media-player/changes.js:172 (show_icon), :613-620
+#     (hide.play_pause_button, volume_button, next_button, previous_button, power_button),
+#     create.js:141 (entity), and
+#     src/editor/bubble-card-editor.js:682-684 (card_layout).
+_BUBBLE_STATE = _schema(show_state=BOOL, show_attribute=BOOL, show_last_changed=BOOL)
+_BUBBLE_HIDE = FieldSpec(
+    (dict,),
+    sub={
+        "play_pause_button": BOOL, "volume_button": BOOL, "next_button": BOOL,
+        "previous_button": BOOL, "power_button": BOOL,
+    },
+)
+_BUBBLE_BUTTON: Mapping[str, FieldSpec] = _schema(
+    card_type=STR, entity=STR, name=STR, icon=STR, button_type=STR, show_name=BOOL, show_icon=BOOL,
+    button_action=_BUBBLE_BUTTON_ACTION, tap_to_slide=BOOL, use_accent_color=BOOL, icon_color=STR,
+    sub_button=_SUB_BUTTONS, **_BUBBLE_STATE,
+)
+BUBBLE_SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
+    "button": _BUBBLE_BUTTON,
+    "slider": _BUBBLE_BUTTON,
+    "pop-up": _schema(
+        card_type=STR, hash=_req(STR), entity=STR, name=STR, icon=STR, button_type=STR,
+        button_action=_BUBBLE_BUTTON_ACTION, sub_button=_SUB_BUTTONS, **_BUBBLE_STATE,
+    ),
+    "media-player": _schema(
+        card_type=STR, entity=STR, name=STR, icon=STR, show_icon=BOOL, card_layout=STR,
+        hide=_BUBBLE_HIDE, sub_button=_SUB_BUTTONS,
     ),
 }
 
@@ -232,6 +334,25 @@ def _type_ok(spec: FieldSpec, value: Any) -> bool:
     return isinstance(value, tuple(t for t in spec.types if t is not bool and t is not str))
 
 
+def _check_items(
+    items: list[Any],
+    schema: Mapping[str, FieldSpec],
+    path: str,
+    unknown: list[str],
+    errors: list[str],
+) -> list[Any]:
+    out: list[Any] = []
+    for index, element in enumerate(items):
+        where = f"{path}[{index}]"
+        if not isinstance(element, dict):
+            errors.append(f"{where}: expected map")
+            continue
+        sub_fields: dict[str, Any] = {}
+        _check_map(element, schema, f"{where}.", sub_fields, unknown, errors, True)
+        out.append(sub_fields)
+    return out
+
+
 def _check_map(
     value: Mapping[Any, Any],
     schema: Mapping[str, FieldSpec],
@@ -252,7 +373,9 @@ def _check_map(
         if not _type_ok(spec, item):
             errors.append(f"{path}: expected {_type_names(spec)}")
             continue
-        if spec.sub is not None and isinstance(item, dict):
+        if spec.item is not None and isinstance(item, list):
+            fields[name] = _check_items(item, spec.item, path, unknown, errors)
+        elif spec.sub is not None and isinstance(item, dict):
             sub_fields: dict[str, Any] = {}
             _check_map(item, spec.sub, f"{path}.", sub_fields, unknown, errors, True)
             fields[name] = sub_fields
@@ -263,10 +386,21 @@ def _check_map(
             errors.append(f"{prefix}{name}: required")
 
 
+def schema_for(config: Mapping[str, Any]) -> Mapping[str, FieldSpec] | None:
+    """The schema for a card config: by `type`, and for a bubble-card also by `card_type`."""
+    card_type = config.get("type")
+    if not isinstance(card_type, str):
+        return None
+    if card_type == "custom:bubble-card":
+        sub_type = config.get("card_type")
+        if isinstance(sub_type, str) and sub_type in BUBBLE_SCHEMAS:
+            return BUBBLE_SCHEMAS[sub_type]
+    return SCHEMAS.get(card_type)
+
+
 def validate_card(config: Mapping[str, Any]) -> CardValidation:
     """Validate one card config against its schema. Never raises on a bad config."""
-    card_type = config.get("type")
-    schema = SCHEMAS.get(card_type) if isinstance(card_type, str) else None
+    schema = schema_for(config)
     fields: dict[str, Any] = {}
     unknown: list[str] = []
     errors: list[str] = []
