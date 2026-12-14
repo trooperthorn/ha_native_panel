@@ -76,6 +76,7 @@ class ExpansionError(Exception):
 class ExpansionResult:
     config: Any
     errors: list[ExpansionError] = field(default_factory=list)
+    expanded: int = 0  # decluttering cards replaced by their template (nested ones included)
 
 
 # --- JavaScript value semantics -------------------------------------------------------------
@@ -381,6 +382,7 @@ class _Expander:
     def __init__(self, dashboard: Mapping[str, Any]) -> None:
         self.dashboard = dashboard
         self.errors: list[ExpansionError] = []
+        self.expanded = 0
 
     def too_deep(self, node: Any, path: str, template: str | None) -> Any:
         """Record a node too deeply nested to walk or copy; it stays in the output as is."""
@@ -436,6 +438,7 @@ class _Expander:
         except ExpansionError as exc:
             self.errors.append(exc.at(path, shown))
             return _unchanged(card)
+        self.expanded += 1
         try:
             return self.walk(expanded, path, [*chain, name])
         except RecursionError:
@@ -472,7 +475,7 @@ def expand_dashboard(config: Mapping[str, Any]) -> ExpansionResult:
                 out[key] = expander.walk(value, str(key), [])
             except RecursionError:
                 out[key] = expander.too_deep(value, str(key), None)
-    return ExpansionResult(out, expander.errors)
+    return ExpansionResult(out, expander.errors, expander.expanded)
 
 
 def expand_card(
@@ -489,7 +492,7 @@ def expand_card(
         out = expander.walk(card, path, list(chain))
     except RecursionError:
         out = expander.too_deep(card, path, None)
-    return ExpansionResult(out, expander.errors)
+    return ExpansionResult(out, expander.errors, expander.expanded)
 
 
 def _copy_or_record(expander: _Expander, value: Any, path: str, template: str | None) -> Any:
