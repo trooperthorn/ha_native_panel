@@ -1,0 +1,8 @@
+title: Den
+path: den
+cards:
+  - type: custom:decluttering-card
+    template: room_light
+    variables:
+      - entity: light.den_lamp
+      - name: Den lamp

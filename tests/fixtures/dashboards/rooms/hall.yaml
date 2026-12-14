@@ -1,0 +1,5 @@
+title: Hall
+path: hall
+cards:
+  - type: tile
+    entity: light.hall_ceiling

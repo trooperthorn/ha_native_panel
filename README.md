@@ -2,7 +2,7 @@
 
 A native Home Assistant wall panel for a Raspberry Pi 4 on Raspberry Pi OS (trixie): a Python engine that follows Home Assistant over its WebSocket API, and a Qt Quick screen built from a fixed library of QML card components through Debian's PySide6. It replaces the Chromium kiosk on the wall display.
 
-Status: scaffolding. The engine has the Home Assistant WebSocket client (`hapanel.engine.ha.conn`) the reconnect supervisor (`hapanel.engine.ha.supervisor`) the entity store (`hapanel.engine.ha.store`) and the entity session that feeds it across reconnects (`hapanel.engine.ha.session`); the dashboard loader is still to come. Nothing here runs on a panel yet. The decluttering quirk-table test and the disposable dev Home Assistant recipe for WSL named in PLAN.md are deferred to the M1 slices.
+Status: scaffolding. The engine has the Home Assistant WebSocket client (`hapanel.engine.ha.conn`) the reconnect supervisor (`hapanel.engine.ha.supervisor`) the entity store (`hapanel.engine.ha.store`) and the entity session that feeds it across reconnects (`hapanel.engine.ha.session`); the offline dashboard YAML loader (`hapanel.engine.importer.yaml_loader`) reads dashboards with Home Assistant's include semantics and confines every path to its root. Nothing here runs on a panel yet. The decluttering quirk-table test and the disposable dev Home Assistant recipe for WSL named in PLAN.md are deferred to the M1 slices.
 
 Licensed under the Apache License, Version 2.0 (see `LICENSE`).
 
