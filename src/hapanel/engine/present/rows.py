@@ -7,7 +7,9 @@ order, at most `MAX_ITEMS` elements considered. Row kinds (the `ItemView.kind` f
   does (name, state text, icon, D40 colours). A domain in `TOGGLE_DOMAINS` whose state is on, off,
   unavailable or unknown (or missing) is drawn with an on/off control instead: kind "toggle", with
   `active` true only for "on" (inert, read only); any other state of such a domain stays text.
-  Every other domain stays text only. The domain list and the state rule come from hass_frontend
+  fan, valve and group rows also draw the control under their own rules (see the comment at
+  `TOGGLE_DOMAINS`). Every other domain stays text only. A string element that is not an entity id
+  is a malformed element. The domain list and the state rule come from hass_frontend
   20260930.5 (older than the pinned build; not checked against the pinned one).
 - "attribute": `type: attribute` with `entity` and `attribute`; name plus the attribute value
   between `prefix` and `suffix` (a dash replaces the value when the attribute is missing or not a
@@ -24,11 +26,13 @@ order, at most `MAX_ITEMS` elements considered. Row kinds (the `ItemView.kind` f
 Rows are inert: there is no action, and a toggle does not call a service.
 """
 
+import logging
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Final
 
 from hapanel.engine.format import MAX_TEXT, clean_text
+from hapanel.engine.ha.digest import is_entity_id
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.icons import glyph_for, icon_for
@@ -45,6 +49,8 @@ from hapanel.engine.theme import ThemeTokens, card_style
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext, evaluate
 
+log = logging.getLogger(__name__)
+
 KIND_TOGGLE: Final = "toggle"
 KIND_ATTRIBUTE: Final = "attribute"
 KIND_DIVIDER: Final = "divider"
@@ -54,13 +60,27 @@ UNSUPPORTED_TEXT: Final = "Not supported"
 MISSING_ATTRIBUTE: Final = "-"
 MAX_DEPTH: Final = 4
 # The entities-row type map of hass_frontend 20260930.5 (older than the pinned 20261125.5; read in
-# frontend_latest/58992.*.js) sends these domains to the "toggle" row. fan, group, humidifier and
-# valve have their own row elements and stay text only here. Not checked against the pinned build.
+# frontend_latest/58992.*.js) sends these domains to the "toggle" row. Not checked against the
+# pinned build. Three more domains have their own row element that also draws an ha-entity-toggle
+# (same build), each under its own rule, handled in `_toggle_active`: fan (hui-fan-entity-row:
+# supports TURN_ON or TURN_OFF and the state is on, off, unavailable or unknown; the slider fan
+# without those features stays text here), valve (hui-valve-entity-row: open, closed, unavailable
+# or unknown) and group (hui-group-entity-row: a member, nested groups included, is in
+# `_GROUP_TOGGLE_DOMAINS`, whatever the group state). humidifier has its own row and stays text.
 TOGGLE_DOMAINS: Final = frozenset(
     {"alert", "automation", "input_boolean", "light", "remote", "siren", "switch", "vacuum"}
 )
 # hui-toggle-entity-row (same build) draws the control only in these states, text otherwise.
 _TOGGLE_STATES: Final = frozenset({"on", "off", "unavailable", "unknown"})
+_VALVE_STATES: Final = frozenset({"open", "closed", "unavailable", "unknown"})
+# The frontend's can-toggle domain set (60666 module, same build).
+_GROUP_TOGGLE_DOMAINS: Final = frozenset(
+    {"fan", "input_boolean", "light", "switch", "group", "automation", "humidifier", "valve"}
+)
+_FAN_TURN_OFF: Final = 16
+_FAN_TURN_ON: Final = 32
+_GROUP_DEPTH: Final = 4
+_GROUP_MEMBERS: Final = 200
 
 
 def _unsupported(tokens: ThemeTokens) -> ItemView:
@@ -148,6 +168,46 @@ def _attribute_row(
     )
 
 
+def _group_can_toggle(store: EntityStore, entity_id: str, depth: int) -> bool:
+    state = store.get(entity_id)
+    members = state.attributes.get("entity_id") if state is not None else None
+    if depth > _GROUP_DEPTH or not isinstance(members, list | tuple):
+        return False
+    for member in members[:_GROUP_MEMBERS]:
+        if not isinstance(member, str):
+            continue
+        domain = member.partition(".")[0]
+        if domain == "group":
+            if _group_can_toggle(store, member, depth + 1):
+                return True
+        elif domain in _GROUP_TOGGLE_DOMAINS:
+            return True
+    return False
+
+
+def _toggle_active(store: EntityStore, entity_id: str) -> bool | None:
+    """None: drawn as text. Otherwise whether the on/off control reads on."""
+    domain = entity_id.partition(".")[0]
+    state = store.get(entity_id)
+    raw = state.state if state is not None else "unavailable"
+    if domain in TOGGLE_DOMAINS:
+        return raw == "on" if raw in _TOGGLE_STATES else None
+    if state is None:
+        return None
+    if domain == "fan":
+        features = state.attributes.get("supported_features")
+        if not isinstance(features, int) or isinstance(features, bool):
+            return None
+        if not features & (_FAN_TURN_ON | _FAN_TURN_OFF):
+            return None
+        return raw == "on" if raw in _TOGGLE_STATES else None
+    if domain == "valve":
+        return raw == "open" if raw in _VALVE_STATES else None
+    if domain == "group":
+        return raw == "on" if _group_can_toggle(store, entity_id, 0) else None
+    return None
+
+
 def _entity_row(
     config: object,
     store: EntityStore,
@@ -157,14 +217,10 @@ def _entity_row(
     codepoints: Mapping[str, int] | None,
 ) -> ItemView:
     item = entity_item(config, store, registries, tokens, translations, codepoints)
-    domain = _entity_id(config).partition(".")[0]
-    if domain in TOGGLE_DOMAINS and "." in _entity_id(config):
-        state = store.get(_entity_id(config))
-        raw = state.state if state is not None else "unavailable"
-        if raw not in _TOGGLE_STATES:
-            return item
-        return replace(item, kind=KIND_TOGGLE, active=raw == "on")
-    return item
+    active = _toggle_active(store, _entity_id(config))
+    if active is None:
+        return item
+    return replace(item, kind=KIND_TOGGLE, active=active)
 
 
 def _row(
@@ -178,6 +234,8 @@ def _row(
     depth: int,
 ) -> ItemView | None:
     if isinstance(config, str):
+        if not is_entity_id(config):
+            return _unsupported(tokens)
         return _entity_row(config, store, registries, tokens, translations, codepoints)
     if not isinstance(config, Mapping):
         return _unsupported(tokens)
@@ -222,6 +280,8 @@ def build_rows(
     if not isinstance(entities, list | tuple):
         return ()
     rows: list[ItemView] = []
+    if len(entities) > MAX_ITEMS:
+        log.warning("rows: entities list over the bound; extra elements dropped")
     for config in entities[:MAX_ITEMS]:
         row = _row(config, store, registries, tokens, ctx, translations, codepoints, 0)
         if row is not None:

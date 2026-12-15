@@ -1,5 +1,6 @@
 """Entities card rows and heights (M3.4 part 2, pure engine)."""
 
+import logging
 import math
 from dataclasses import dataclass
 from typing import Any
@@ -53,6 +54,19 @@ def make_store() -> EntityStore:
         "light.u": ("unknown", {"friendly_name": "U"}),
         "group.g": ("home", {"friendly_name": "G"}),
         "group.on": ("on", {"friendly_name": "G on"}),
+        "group.lights": ("on", {"friendly_name": "Lights", "entity_id": ["light.lamp"]}),
+        "group.nested": ("off", {"friendly_name": "Nested", "entity_id": ["group.lights"]}),
+        "group.sensors": ("on", {"entity_id": ["sensor.temp", 5]}),
+        "group.loop": ("on", {"entity_id": ["group.loop"]}),
+        "fan.f": ("on", {"supported_features": 49}),
+        "fan.off": ("off", {"supported_features": 48}),
+        "fan.slider": ("on", {"supported_features": 1}),
+        "fan.odd": ("on", {"supported_features": True}),
+        "fan.nostate": ("auto", {"supported_features": 48}),
+        "valve.v": ("open", {}),
+        "valve.c": ("closed", {}),
+        "valve.moving": ("opening", {}),
+        "vacuum.v": ("docked", {}),
     }
     for entity_id, (state, attributes) in states.items():
         store._set(EntityState(entity_id, state, attributes))
@@ -118,8 +132,33 @@ def test_toggle_unknown_is_not_on() -> None:
 
 
 def test_toggle_domain_with_other_state_is_text() -> None:
-    assert one("group.g").kind == "entity"
-    assert one("group.on").kind == "entity"
+    assert one("vacuum.v").kind == "entity"
+    assert one("fan.nostate").kind == "entity"
+    assert one("valve.moving").kind == "entity"
+
+
+@pytest.mark.parametrize(
+    ("entity", "kind", "active"),
+    [
+        ("fan.f", "toggle", True),
+        ("fan.off", "toggle", False),
+        ("fan.slider", "entity", False),
+        ("fan.odd", "entity", False),
+        ("valve.v", "toggle", True),
+        ("valve.c", "toggle", False),
+        ("group.lights", "toggle", True),
+        ("group.nested", "toggle", False),
+        ("group.g", "entity", False),
+        ("group.on", "entity", False),
+        ("group.sensors", "entity", False),
+        ("group.loop", "entity", False),
+    ],
+)
+def test_fan_valve_group_rows(entity: str, kind: str, active: bool) -> None:
+    row = one(entity)
+    assert row.kind == kind
+    if kind == "toggle":
+        assert row.active is active
 
 
 @pytest.mark.parametrize("domain", sorted(TOGGLE_DOMAINS))
@@ -258,7 +297,15 @@ def test_unsupported_types_carry_no_config(kind: str) -> None:
     assert secret not in repr(row) and "light.lamp" not in repr(row)
 
 
-@pytest.mark.parametrize("element", [None, 5, 1.5, True, [], ["light.lamp"], {}, {"type": 3}])
+@pytest.mark.parametrize("element", ["", "nodot", ".", "light.", "Light.X"])
+def test_invalid_id_string_is_unsupported(element: str) -> None:
+    assert one(element).kind == "unsupported"
+
+
+@pytest.mark.parametrize(
+    "element",
+    [None, 5, 1.5, True, [], ["light.lamp"], {}, {"type": 3}],
+)
 def test_malformed_element_is_unsupported_and_never_raises(element: Any) -> None:
     assert one(element).kind == "unsupported"
 
@@ -266,6 +313,21 @@ def test_malformed_element_is_unsupported_and_never_raises(element: Any) -> None
 def test_unsupported_row_is_disabled_colour() -> None:
     row = one({"type": "button", "entity": "light.lamp"})
     assert row.name_color == TOKENS.disabled_text
+
+
+def test_malformed_string_carries_no_config_value() -> None:
+    row = one("secret-value")
+    assert row.name == UNSUPPORTED_TEXT and "secret" not in row.name + row.state_text
+
+
+def test_rows_over_the_bound_are_logged_without_values(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING)
+    rows(["sensor.plain"] * 500)
+    assert [r.getMessage() for r in caplog.records if "bound" in r.getMessage()]
+    assert "sensor" not in caplog.text
+    caplog.clear()
+    rows(["sensor.plain"] * 200)
+    assert not caplog.records
 
 
 def test_rows_keep_order_and_are_bounded() -> None:
