@@ -37,6 +37,7 @@ limit timer and the layer.json writes belong to the live path (M3.3).
 
 import asyncio
 import atexit
+import collections
 import functools
 import logging
 import shutil
@@ -74,6 +75,7 @@ LAYER_FILE = "layer.json"
 FAKE_DIR_PREFIX = "hapanel-fake-"
 START_TIMEOUT = 10.0
 STOP_TIMEOUT = 5.0
+INPUT_HISTORY = 256
 THREAD_NAME = "hapanel-runtime"
 FAKE_VIEWPORT_WIDTH = 1920.0  # physical pixels; the panel size is not known yet (Q2)
 
@@ -164,7 +166,7 @@ class PanelRuntime:
         self._ready = threading.Event()
         self._error: BaseException | None = None
         self._stop_event: asyncio.Event | None = None
-        self._inputs: list[InputRecord] = []
+        self._inputs: collections.deque[InputRecord] = collections.deque(maxlen=INPUT_HISTORY)
         self._heartbeat: float | None = None
         self._thread_id: int | None = None
         # Loop-thread state.
@@ -274,6 +276,10 @@ class PanelRuntime:
                 pass
         if thread is not None and thread.is_alive():
             thread.join(STOP_TIMEOUT)
+            if thread.is_alive():
+                # A hung loop may still hold the layer store: keep the directory, as stop()
+                # does; the atexit handler removes it at process exit.
+                return
         self._remove_made_dir()
 
     def _remove_made_dir(self) -> None:

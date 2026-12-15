@@ -11,11 +11,18 @@ from pathlib import Path
 
 import pytest
 
+from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
-from hapanel.engine.layer import Content
+from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import UiFrame
 from hapanel.engine.present.views import TileView
-from hapanel.engine.runtime import FAKE_DIR_PREFIX, PanelRuntime, UiInput
+from hapanel.engine.runtime import (
+    FAKE_DIR_PREFIX,
+    MeasuredHeight,
+    PanelRuntime,
+    UiInput,
+    Viewport,
+)
 from hapanel.engine.switches import Switches
 
 SCENARIO = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
@@ -425,6 +432,114 @@ def test_start_twice_is_refused(
     with pytest.raises(PanelRuntimeError):
         runtime.start()
     runtime.stop()
+
+
+def test_abort_keeps_state_dir_while_loop_alive(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hapanel.engine.runtime import PanelRuntimeError
+
+    registered, unregistered = _record_atexit(monkeypatch)
+    monkeypatch.setattr(runtime_module, "START_TIMEOUT", 0.2)
+    monkeypatch.setattr(runtime_module, "STOP_TIMEOUT", 0.2)
+    release = threading.Event()
+    real_load = LayerStore.load
+
+    def hung_load(self: LayerStore) -> object:
+        release.wait(WAIT)
+        return real_load(self)
+
+    monkeypatch.setattr(LayerStore, "load", hung_load)
+    runtime = _runtime(made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]))
+    try:
+        with pytest.raises(PanelRuntimeError):
+            runtime.start()
+        made_dir = runtime.state_dir
+        assert made_dir is not None
+        assert made_dir.is_dir()  # the hung loop may still use it
+        assert len(registered) == 1  # the atexit handler stays for process exit
+        assert unregistered == []
+    finally:
+        release.set()
+        for thread in _live_threads():
+            thread.join(WAIT)
+    assert _live_threads() == []
+    runtime.stop()  # now nothing holds the directory
+    assert not made_dir.exists()
+    assert unregistered == registered
+
+
+def test_inputs_bounded(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    sink = Recorder()
+    runtime = _runtime(made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]),
+                       tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_for(Content.FULL)
+    for index in range(300):
+        assert runtime.ui_input(Viewport(1000.0 + index, 800.0))
+    reached = threading.Event()
+    loop = runtime._loop
+    assert loop is not None
+    loop.call_soon_threadsafe(reached.set)  # callbacks run in order: all 300 are handled
+    assert reached.wait(WAIT)
+    inputs = runtime.inputs
+    assert len(inputs) == 256
+    assert inputs[-1].message == Viewport(1299.0, 800.0)
+    assert inputs[0].message == Viewport(1044.0, 800.0)
+
+
+def test_one_relayout_per_batch(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sink = Recorder()
+    runtime = _runtime(made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]),
+                       tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: f.layer.content is Content.FULL and bool(f.views))
+    with sink._lock:
+        first = next(f for f in sink.frames if f.views)
+        known = len(sink.frames)
+    paths = [view.path for view in first.views][:2]
+    assert len(paths) == 2
+    presenter = runtime._presenter
+    calls: list[bool] = []
+    real_relayout = presenter.relayout
+
+    def counting() -> bool:
+        moved = real_relayout()
+        calls.append(moved)
+        return moved
+
+    monkeypatch.setattr(presenter, "relayout", counting)
+    loop = runtime._loop
+    assert loop is not None
+
+    def batch() -> None:
+        runtime._on_input(MeasuredHeight(paths[0], 1000.0, 5000.0))
+        runtime._on_input(MeasuredHeight(paths[1], 1000.0, 4000.0))
+        runtime._on_input(Viewport(1000.0, 800.0))
+
+    loop.call_soon_threadsafe(batch)
+
+    def has_rects(frame: UiFrame) -> bool:
+        return any(name == "rect" for delta in frame.cards for name, _v in delta.changes)
+
+    with sink._changed:
+        assert sink._changed.wait_for(
+            lambda: any(has_rects(f) for f in sink.frames[known:]), WAIT
+        )
+        later = list(sink.frames[known:])
+    assert calls == [True]  # one placement for the whole batch
+    carrying = [f for f in later if has_rects(f)]
+    assert len(carrying) == 1
+    moved = {
+        delta.path
+        for delta in carrying[0].cards
+        if any(name == "rect" for name, _v in delta.changes)
+    }
+    assert moved >= set(paths)
 
 
 # --- the switch rules and the config url ----------------------------------------------------
