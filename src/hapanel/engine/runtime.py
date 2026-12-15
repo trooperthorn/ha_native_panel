@@ -24,6 +24,9 @@ size arrives with the viewport message (a later slice). Each CONNECTED report pr
 against the store: the first gives the frame that carries the tree and every CardView, a
 reconnect gives only what differs. Each change batch goes to `Presenter.on_changes`, and the
 deltas ride the next frame the throttle emits (deltas held by the throttle merge by path).
+Cards only ride FULL frames: while the layer is not FULL the runtime offers none, and the first
+FULL frame after that (or after a UI sink error or a presenter error, which may leave the GUI
+out of step) carries a fresh snapshot of the tree and every view.
 
 The layer inputs follow layer.py: the first frame is LIMITED (boot, no data, no layer.json) or
 LOCKED from the persisted state; the scenario snapshot is the first fresh data. The offline
@@ -49,7 +52,7 @@ from hapanel.engine.ha.store import Change, EntityStore
 from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.importer.model import PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
-from hapanel.engine.layer import LayerInputs, LayerLoad, LayerStore, resolve_layer
+from hapanel.engine.layer import Content, LayerInputs, LayerLoad, LayerStore, resolve_layer
 from hapanel.engine.present.frame import (
     CONSOLE_STATE_ENTITY,
     FRAME_INTERVAL,
@@ -153,6 +156,7 @@ class PanelRuntime:
             self._on_present,
         )
         self._outbox: PresenterUpdate | None = None
+        self._gui_has_tree = False
         self._layer_store: LayerStore | None = None
         self._last_known = LayerLoad.MISSING
         self._conn = ConnState.CONNECTING
@@ -329,14 +333,16 @@ class PanelRuntime:
         try:
             self._presenter.on_changes(changes)
         except Exception as error:
-            log.error("the presenter raised %s", type(error).__name__)
+            self._gui_has_tree = False  # resync with a snapshot on the next FULL frame
+            log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
         self._evaluate()
 
     def _present_model(self) -> None:
         try:
             self._presenter.on_model(self._model, self._model_hash)
         except Exception as error:
-            log.error("the presenter raised %s", type(error).__name__)
+            self._gui_has_tree = False
+            log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
 
     def _on_present(self, update: PresenterUpdate) -> None:
         """Collect what the presenter emitted until the next `_evaluate` offers it."""
@@ -376,6 +382,12 @@ class PanelRuntime:
         if result.journal is not None:
             log.warning("journal %s", result.journal)
         update, self._outbox = self._outbox, None
+        if result.content is not Content.FULL:
+            update = None
+            self._gui_has_tree = False
+        elif not self._gui_has_tree:
+            update = self._presenter.snapshot()
+            self._gui_has_tree = update is not None
         try:
             self._throttle.offer(
                 layer_view(result, self._conn, self._store, self._last_fresh),
@@ -386,6 +398,7 @@ class PanelRuntime:
                 update.deltas if update is not None else (),
             )
         except Exception as error:
+            self._gui_has_tree = False
             log.error("the UI sink raised %s", type(error).__name__)
         self._ensure_pump()
 
@@ -401,6 +414,7 @@ class PanelRuntime:
                 try:
                     self._throttle.poll()
                 except Exception as error:
+                    self._gui_has_tree = False
                     log.error("the UI sink raised %s", type(error).__name__)
         finally:
             self._pump = None

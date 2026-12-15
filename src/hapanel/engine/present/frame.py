@@ -136,9 +136,15 @@ class FrameThrottle:
         views: tuple[CardView, ...] = (),
         cards: tuple[CardDelta, ...] = (),
     ) -> bool:
-        """Record the newest content; return True if a frame was emitted."""
+        """Record the newest content; return True if a frame was emitted.
+
+        Cards only ride a FULL frame: offered while the layer is not FULL they are dropped, and
+        so is anything held for a frame that will now resolve to another layer.
+        """
         content = (layer, conn, model_hash)
-        if tree is not None:
+        if layer.content is not Content.FULL:
+            self._tree, self._views, self._cards = None, (), ()
+        elif tree is not None:
             self._tree, self._views, self._cards = tree, views, cards
         elif cards:
             self._cards = merge_deltas(self._cards, cards)

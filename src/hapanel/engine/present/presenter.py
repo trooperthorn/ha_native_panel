@@ -34,13 +34,14 @@ from hapanel.engine.importer.model import CardNode, Dashboard, Section
 from hapanel.engine.layout import ROW_HEIGHT, Placement, place_cards, place_sections
 from hapanel.engine.present.views import (
     NO_RECT,
+    PLACEHOLDER_TYPE,
+    TILE_TYPE,
     CardDelta,
     CardTree,
     CardView,
     Rect,
     diff_fields,
     placeholder_view,
-    safe_type,
     tile_view,
 )
 from hapanel.engine.theme import ThemeTokens
@@ -81,9 +82,13 @@ class DependencyIndex:
 
         for node in model.live_nodes():
             host = node.fields.get("entity")
-            add(node.entity_refs, node.path)
-            add(extract_visibility(node.visibility, host if isinstance(host, str) else None).ids,
-                node.path)
+            add(_valid_ids(node.entity_refs), node.path)
+            add(
+                _valid_ids(
+                    extract_visibility(node.visibility, host if isinstance(host, str) else None).ids
+                ),
+                node.path,
+            )
         for view in model.views:
             for section in view.sections:
                 ids = _valid_ids(section.entity_refs)
@@ -99,10 +104,14 @@ class DependencyIndex:
 
 
 def _valid_ids(raw: Iterable[str]) -> tuple[str, ...]:
-    try:
-        return tuple(validate_entity_ids(raw))
-    except ValueError:
-        return ()
+    """The valid ids of `raw`, each checked on its own so one bad id drops only itself."""
+    out: list[str] = []
+    for item in raw:
+        try:
+            out.extend(validate_entity_ids([item]))
+        except ValueError:
+            continue
+    return tuple(out)
 
 
 def _section_height(section: Section, width: float, content_height: ContentHeight) -> float:
@@ -152,6 +161,13 @@ class Presenter:
         self._sent = {view.path: view for view in views}
         self._emit(PresenterUpdate(model_hash, self._tree, views, ()))
 
+    def snapshot(self) -> PresenterUpdate | None:
+        """The tree and every view as last sent, for a GUI that has none; None before a model."""
+        if self._hash is None:
+            return None
+        views = tuple(self._sent[path] for path in self._tree.paths)
+        return PresenterUpdate(self._hash, self._tree, views, ())
+
     def on_changes(self, changes: list[Change]) -> None:
         """ChangeSink: rebuild the cards that read a changed entity and emit changed fields."""
         if self._hash is None:
@@ -164,14 +180,16 @@ class Presenter:
             self._refresh(paths, self._hash)
 
     def _refresh(self, paths: tuple[str, ...], model_hash: str) -> None:
+        # Build and diff every view before recording any, so a raise leaves `_sent` unchanged.
         deltas: list[CardDelta] = []
+        fresh: dict[str, CardView] = {}
         for path in paths:
             new = self._view(path)
-            old = self._sent[path]
-            changed = diff_fields(old, new)
+            changed = diff_fields(self._sent[path], new)
             if changed:
-                self._sent[path] = new
+                fresh[path] = new
                 deltas.append(CardDelta(path, changed))
+        self._sent.update(fresh)
         if deltas:
             self._emit(PresenterUpdate(model_hash, None, (), tuple(deltas)))
 
@@ -218,7 +236,8 @@ class Presenter:
 
     @staticmethod
     def _view_type(node: CardNode) -> str:
-        return "tile" if _is_tile(node) else safe_type(node.type)
+        """The component key: "tile" for a drawn tile, else "placeholder"."""
+        return TILE_TYPE if _is_tile(node) else PLACEHOLDER_TYPE
 
     def _view(self, path: str) -> CardView:
         node = self._nodes[path]

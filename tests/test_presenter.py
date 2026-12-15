@@ -256,17 +256,17 @@ def test_an_unknown_type_is_a_placeholder_with_a_fixed_reason() -> None:
     unknown, native, gap = updates[0].views
     assert isinstance(unknown, PlaceholderView)
     assert (unknown.type, unknown.type_name, unknown.reason) == (
-        UNSUPPORTED_TYPE, UNSUPPORTED_TYPE, "unsupported type"
+        "placeholder", UNSUPPORTED_TYPE, "unsupported type"
     )
     assert hostile not in repr(updates[0])
     assert isinstance(native, PlaceholderView)
-    assert (native.type, native.reason) == ("weather-forecast", "not drawn in this build")
+    assert (native.type, native.type_name, native.reason) == (
+        "placeholder", "weather-forecast", "not drawn in this build"
+    )
     assert isinstance(gap, PlaceholderView)
     assert gap.reason == "radar not available on this display"
     assert updates[0].tree is not None
-    assert updates[0].tree.types == (
-        UNSUPPORTED_TYPE, "weather-forecast", "custom:weatherwise-card"
-    )
+    assert updates[0].tree.types == ("placeholder", "placeholder", "placeholder")
     assert not any(v.interactive for v in updates[0].views)
 
 
@@ -279,7 +279,8 @@ def test_an_invalid_tile_config_is_a_placeholder_and_its_reason_is_capped() -> N
     Presenter(EntityStore(), Registries(), TOKENS, 1000.0, updates.append).on_model(model, digest)
     (view,) = updates[0].views
     assert isinstance(view, PlaceholderView)
-    assert view.type == "tile"
+    assert view.type == "placeholder"
+    assert updates[0].tree is not None and updates[0].tree.types == ("placeholder",)
     assert view.reason.startswith("invalid config:")
     assert len(view.reason) <= 120
 
@@ -323,3 +324,24 @@ def test_the_index_covers_visibility_entities() -> None:
     assert index.paths_for("light.a") == {first}
     # The section's visibility entity reaches every card of the section.
     assert index.paths_for("input_boolean.section_switch") == {first, second, third}
+
+
+def test_one_bad_visibility_id_drops_only_itself() -> None:
+    raw = {"views": [{"type": "sections", "sections": [
+        {"type": "grid", "visibility": [
+            {"condition": "state", "entity": "Bad Id!", "state": "on"},
+            {"condition": "state", "entity": "input_boolean.ok", "state": "on"}],
+         "cards": [{"type": "tile", "entity": "light.a"}]},
+    ]}]}
+    model, _digest = _import(raw, Registries(), {})
+    index = DependencyIndex.build(model)
+    assert index.paths_for("input_boolean.ok") == {"views[0].sections[0].cards[0]"}
+
+
+def test_a_snapshot_carries_the_views_as_last_sent(rig: Rig) -> None:
+    rig.event("light.fx_alpha", s="off", lu=5.0)
+    snapshot = rig.presenter.snapshot()
+    assert snapshot is not None and snapshot.tree == rig.presenter.tree
+    assert len(snapshot.views) == 50 and snapshot.deltas == ()
+    alpha = next(v for v in snapshot.views if v.path == ALPHA)
+    assert isinstance(alpha, TileView) and alpha.state_text == "Off"

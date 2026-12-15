@@ -4,7 +4,10 @@ A `CardView` is everything QML needs to draw one card: its rectangle, whether it
 inert, its colours and the plain text of its fields. `TileView` carries a tile (icon name, name,
 state text, feature count); `PlaceholderView` carries every other card in M3.2, with a type name
 taken from the registry key set (else the literal "unsupported type") and the model's fixed
-reason, cleaned and capped, so no free Home Assistant text reaches the GUI through either.
+reason, cleaned and capped, so no free Home Assistant text reaches the GUI through either. The
+`type` of a view (and of the tree) is the component key the GUI loads: "tile" or "placeholder",
+never the card's own type, so a card whose tile config is invalid loads the placeholder.
+A reason can name a config word (a condition kind); the GUI draws it as Text.PlainText only.
 
 `CardView.fields()` flattens a view to the names a delta uses: `rect`, `visible`, `interactive`,
 `background`, `icon_color` and the subclass's own fields. `diff_fields(old, new)` returns the
@@ -15,6 +18,7 @@ for a top-level card).
 
 The card-mod text colour and the `dimmed` flag of `CardStyle` are not view fields in M3.2: a
 light turning off changes the state text, the background and the icon colour, and nothing else.
+This departs from GUI-DESIGN 2.4 (grey text for off, red for unavailable) and is an open decision.
 """
 
 import re
@@ -28,6 +32,8 @@ from hapanel.engine.importer.cards import REGISTRY
 from hapanel.engine.importer.model import CardNode
 from hapanel.engine.theme import ThemeTokens, card_style
 
+TILE_TYPE: Final = "tile"
+PLACEHOLDER_TYPE: Final = "placeholder"
 UNSUPPORTED_TYPE: Final = "unsupported type"
 REASON_NOT_DRAWN: Final = "not drawn in this build"
 UNAVAILABLE: Final = "unavailable"
@@ -59,7 +65,7 @@ class ViewStyle:
 @dataclass(frozen=True, slots=True)
 class CardView:
     path: str
-    type: str  # a registry key, or "unsupported type"
+    type: str  # the component key: "tile" or "placeholder"
     rect: Rect
     visible: bool
     interactive: bool
@@ -160,7 +166,7 @@ def tile_view(
     features = node.fields.get("features")
     return TileView(
         path=node.path,
-        type="tile",
+        type=TILE_TYPE,
         rect=rect,
         visible=visible,
         interactive=style.interactive,
@@ -180,7 +186,7 @@ def placeholder_view(
     reason = node.reason if isinstance(node.reason, str) and node.reason else REASON_NOT_DRAWN
     return PlaceholderView(
         path=node.path,
-        type=name,
+        type=PLACEHOLDER_TYPE,
         rect=rect,
         visible=visible,
         interactive=False,

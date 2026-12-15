@@ -14,6 +14,7 @@ import pytest
 from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
 from hapanel.engine.present.frame import UiFrame
+from hapanel.engine.present.views import TileView
 from hapanel.engine.runtime import FAKE_DIR_PREFIX, PanelRuntime, UiInput
 from hapanel.engine.switches import Switches
 
@@ -210,6 +211,66 @@ def test_the_first_full_frame_carries_the_tree_and_a_change_carries_one_delta(
     }
     assert delta_frames[0].tree is None
     assert sink.frames.index(delta_frames[0]) > sink.frames.index(full)
+
+
+def _console(state: str, at: float) -> dict[str, object]:
+    event = {"c": {"input_select.console_state": {"+": {"s": state, "lu": 1796205601.0}}}}
+    return {"at": at, "event": event}
+
+
+def test_cards_ride_only_full_frames_and_a_return_to_full_resends_them(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    beta = {"c": {"light.fx_beta": {"+": {"s": "off", "lu": 1796205602.0}}}}
+    scenario = _scenario(
+        tmp_path,
+        [_console("away_locked", 1.0), {"at": 2.0, "event": beta}, _console("normal", 3.0)],
+    )
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(
+        lambda f: f.layer.content is Content.FULL and f.tree is not None and f.seq > 3
+    )
+    runtime.stop()
+    assert sink.contents() == [Content.LIMITED, Content.FULL, Content.LOCKED, Content.FULL]
+    for frame in sink.frames:
+        if frame.layer.content is not Content.FULL:
+            assert (frame.tree, frame.views, frame.cards) == (None, (), ())
+    with_tree = [f for f in sink.frames if f.tree is not None]
+    assert len(with_tree) == 2
+    first, again = with_tree
+    assert again.layer.content is Content.FULL
+    assert again.tree == first.tree
+    assert len(again.views) == len(first.views) == 50
+    off = next(v for v in again.views if v.path == "views[0].sections[1].cards[2]")
+    assert isinstance(off, TileView) and off.state_text == "Off"
+
+
+def test_a_connect_while_locked_sends_no_cards_until_full(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    scenario = _scenario(tmp_path, [_console("normal", 2.0)])
+    states = scenario / "states.json"
+    text = states.read_text(encoding="utf-8")
+    entity = text.index('"input_select.console_state"')
+    start = text.index('"state": "normal"', entity)
+    states.write_text(
+        text[:start] + '"state": "away_locked"' + text[start + len('"state": "normal"'):],
+        encoding="utf-8",
+    )
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: f.layer.content is Content.FULL and f.tree is not None)
+    runtime.stop()
+    assert Content.LOCKED in sink.contents()
+    for frame in sink.frames:
+        if frame.layer.content is not Content.FULL:
+            assert (frame.tree, frame.views, frame.cards) == (None, (), ())
+    (full,) = [f for f in sink.frames if f.tree is not None]
+    assert full.layer.content is Content.FULL
+    assert len(full.views) == 50
 
 
 # --- the state directory --------------------------------------------------------------------
