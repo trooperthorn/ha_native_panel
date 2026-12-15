@@ -14,6 +14,7 @@ import pytest
 from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
 from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.subscriptions import subscription_ids
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import UiFrame
 from hapanel.engine.present.views import TileView
@@ -228,14 +229,13 @@ def test_the_first_full_frame_carries_the_tree_and_a_change_carries_one_delta(
     assert full.layer.content is Content.FULL
     assert full.model_hash is not None
     assert full.tree is not None
-    assert len(full.views) == len(full.tree.paths) == 50
+    assert len(full.views) == len(full.tree.paths) == 51
     assert full.cards == ()
     assert full.theme is not None
     assert [f.theme for f in sink.frames if f.theme is not None] == [full.theme]
     delta_frames = [f for f in sink.frames if f.cards]
     assert len(delta_frames) == 1
-    (delta,) = delta_frames[0].cards
-    assert delta.path == "views[0].sections[1].cards[2]"
+    (delta,) = [c for c in delta_frames[0].cards if c.path == "views[0].sections[1].cards[2]"]
     assert dict(delta.changes) == {
         "state_text": "Off", "background": "#121212", "icon_color": "#666666",
         "name_color": "#727272", "state_color": "#727272", "icon": "mdi:lightbulb-off",
@@ -263,6 +263,67 @@ def test_a_scripted_event_hides_a_card_and_closes_the_gap(
     assert deltas[BETA_CARD]["visible"] is False
     assert deltas[BETA_CARD]["rect"].width == 0.0
     assert deltas[GAMMA_CARD] == {"rect": before[BETA_CARD].rect}
+
+
+def test_a_scripted_door_event_draws_the_conditional_child_and_moves_the_next_card(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    door = {"c": {"binary_sensor.fx_alpha_door": {"+": {"s": "on", "lu": 1796205601.0}}}}
+    scenario = _scenario(tmp_path, [{"at": 1.0, "event": door}])
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: bool(f.cards))
+    runtime.stop()
+    (full,) = [f for f in sink.frames if f.tree is not None]
+    before = {v.path: v for v in full.views}
+    wrapper = "views[0].sections[1].cards[8]"
+    child, after_it = wrapper + ".card", "views[0].sections[1].cards[9]"
+    assert before[child].visible is False
+    deltas = {d.path: dict(d.changes) for f in sink.frames if f.cards for d in f.cards}
+    assert deltas[child]["visible"] is True
+    # Only the door moved, so the card after the wrapper is pushed down by the child's row.
+    assert deltas[after_it]["rect"].y > before[after_it].rect.y
+
+
+LIGHTS_CARD = "views[0].sections[4].cards[1].card"  # the "Lights on" list, drawn for its wrapper
+LIGHTS_NEXT = "views[0].sections[4].cards[2]"  # the card after it
+
+
+def test_a_scripted_timeline_toggles_the_list_membership_with_deltas_only(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    def event(entity: str, state: str, at: float) -> dict[str, object]:
+        return {"at": at, "event": {"c": {f"light.fx_{entity}": {"+": {"s": state, "lu": at}}}}}
+
+    off = ("beta", "alpha", "gamma", "delta", "epsilon")
+    script = [event(name, "off", float(at)) for at, name in enumerate(off, 1)]
+    script.append(event("gamma", "on", 6.0))
+    scenario = _scenario(tmp_path, script)
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    ids_before = subscription_ids(runtime._model, Config(), section_visibility=True).ids
+    runtime.start()
+    assert sink.wait_frame(
+        lambda f: any(d.path == LIGHTS_CARD and dict(d.changes).get("visible") is True
+                      for d in f.cards)
+    )
+    runtime.stop()
+    (full,) = [f for f in sink.frames if f.tree is not None]
+    before = {v.path: v for v in full.views}
+    assert before[LIGHTS_CARD].visible and len(before[LIGHTS_CARD].items) == 5
+    later = sink.frames[sink.frames.index(full) + 1 :]
+    assert all(f.tree is None and f.views == () for f in later)  # deltas only, no new tree
+    changes = [dict(d.changes) for f in later for d in f.cards if d.path == LIGHTS_CARD]
+    assert [len(c["items"]) for c in changes] == [4, 3, 2, 1, 0, 1]
+    assert [c.get("visible") for c in changes] == [None, None, None, None, False, True]
+    moved = [dict(d.changes) for f in later for d in f.cards if d.path == LIGHTS_NEXT]
+    assert moved[-2]["rect"].y == before[LIGHTS_CARD].rect.y  # the gap closed while it was empty
+    assert moved[-1]["rect"].y > before[LIGHTS_CARD].rect.y  # and reopened for one row
+    # Membership needs no new subscription: every candidate was in the set from the start.
+    ids_after = subscription_ids(runtime._model, Config(), section_visibility=True).ids
+    assert ids_after == ids_before
+    assert {f"light.fx_{name}" for name in off} <= set(ids_before)
 
 
 class _Sequence:
@@ -318,7 +379,7 @@ def test_cards_ride_only_full_frames_and_a_return_to_full_resends_them(
     first, again = with_tree
     assert again.layer.content is Content.FULL
     assert again.tree == first.tree
-    assert len(again.views) == len(first.views) == 50
+    assert len(again.views) == len(first.views) == 51
     off = next(v for v in again.views if v.path == "views[0].sections[1].cards[2]")
     assert isinstance(off, TileView) and off.state_text == "Off"
 
@@ -346,7 +407,7 @@ def test_a_connect_while_locked_sends_no_cards_until_full(
             assert (frame.tree, frame.views, frame.cards) == (None, (), ())
     (full,) = [f for f in sink.frames if f.tree is not None]
     assert full.layer.content is Content.FULL
-    assert len(full.views) == 50
+    assert len(full.views) == 51
 
 
 # --- the state directory --------------------------------------------------------------------

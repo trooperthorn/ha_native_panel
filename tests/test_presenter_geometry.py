@@ -8,12 +8,21 @@ import pytest
 from hapanel.engine.fake import read_scenario
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityStore
-from hapanel.engine.importer.model import Dashboard, PolicyInputs
+from hapanel.engine.importer.auto_entities import is_live, live_child
+from hapanel.engine.importer.model import CardNode, Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
-from hapanel.engine.layout import content_height, place_cards, place_sections
-from hapanel.engine.present.presenter import Presenter, PresenterUpdate
+from hapanel.engine.layout import (
+    BADGES_HEIGHT,
+    content_height,
+    place_cards,
+    place_sections,
+    rows_height,
+)
+from hapanel.engine.present.presenter import Presenter, PresenterUpdate, resolve_drawn
+from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.views import NO_RECT, Rect
 from hapanel.engine.theme import ThemeTokens
+from hapanel.engine.visibility import EvalContext
 
 SCENARIO = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
 TOKENS = ThemeTokens()
@@ -64,27 +73,57 @@ class Rig:
 def _scenario_rig(width: float) -> Rig:
     scenario = read_scenario(SCENARIO)
     model, digest = _import(scenario.dashboard, scenario.registries, scenario.states)
-    return Rig(model, digest, width, scenario.registries)
+    store = EntityStore()
+    store.replace(scenario.snapshot())  # the auto-entities list shows only with members
+    return Rig(model, digest, width, scenario.registries, store)
 
 
-def _direct(model: Dashboard, width: float) -> dict[str, Rect]:
-    """The rectangles place_sections and place_cards give when called directly."""
+DOOR_WRAPPER = "views[0].sections[1].cards[8]"  # the synthetic conditional; its door starts off
+
+
+def _direct(
+    model: Dashboard, width: float, hidden: frozenset[str] = frozenset({DOOR_WRAPPER})
+) -> dict[str, Rect]:
+    """The rectangles place_sections and place_cards give when called directly. `hidden` holds
+    section cards that take no cell (the synthetic conditional, its door being off)."""
     view = model.views[0]
 
+    scenario = read_scenario(SCENARIO)
+    store = EntityStore()
+    store.replace(scenario.snapshot())
+
+    def drawn_of(node: CardNode) -> CardNode:
+        """What is drawn for a section card: an auto-entities wrapper draws its live child."""
+        drawn = resolve_drawn(node)[0]
+        child = live_child(drawn, scenario.registries, store) if is_live(drawn) else None
+        return child if child is not None else drawn
+
     def height(node: Any, w: float) -> float:
-        return content_height(node, w, None)
+        drawn = drawn_of(node)
+        if drawn.type == "entities":  # as tall as its drawn rows (the scenario's one card)
+            rows = build_rows(
+                drawn.fields.get("entities"), store, scenario.registries, TOKENS,
+                EvalContext(width, None),
+            )
+            return rows_height(drawn.fields.get("title"), [row.kind for row in rows])
+        return content_height(drawn, w, None)
 
     def section_height(sec: Any, w: float) -> float:
-        return max((p.y + p.height for p in place_cards(sec, w, height, lambda _n: True)),
-                   default=0.0)
+        placed = place_cards(sec, w, height, lambda n: n.path not in hidden)
+        return max((p.y + p.height for p in placed), default=0.0)
 
-    grid = place_sections(width, view, section_height, lambda _s: True)
+    header = BADGES_HEIGHT if view.badges else 0.0  # every badge of the fixtures shows
+    grid = place_sections(width, view, section_height, lambda _s: True, header_height=header)
     out: dict[str, Rect] = {}
+    if view.badges:
+        out[f"{view.node_path}.badges"] = Rect(0.0, 0.0, width, header)
     for placed in grid.sections:
         section = next(s for s in view.sections if s.path == placed.path)
-        for p in place_cards(section, placed.width, height, lambda _n: True):
-            out[p.path] = Rect(round(placed.x + p.x, 2), round(placed.y + p.y, 2),
-                               p.width, p.height)
+        for p in place_cards(section, placed.width, height, lambda n: n.path not in hidden):
+            node = next(c for c in section.cards if c.path == p.path)
+            out[drawn_of(node).path] = Rect(
+                round(placed.x + p.x, 2), round(placed.y + p.y, 2), p.width, p.height
+            )
     return out
 
 
@@ -380,3 +419,291 @@ def test_a_section_with_a_malformed_condition_stays_visible(condition: Any) -> N
     assert any(p.startswith("views[0].sections[0].visibility[0]") for p in model.side_table)
     rig = Rig(model, digest, 1000.0, Registries())
     assert [v.visible for v in rig.full.views] == [True]
+
+
+# --- a conditional card's child takes the wrapper's cell (M3.4 part 2) ---------------------------
+
+GATE = "binary_sensor.gate"
+
+
+WRAPPER = {"type": "conditional", "card": {"type": "tile", "entity": "light.b"},
+           "conditions": [{"condition": "state", "entity": GATE, "state": "on"}]}
+
+
+def _conditional_rig(sections: list[list[dict[str, Any]]], gate: str) -> Rig:
+    raw = {"views": [{"type": "sections", "max_columns": 1,
+                      "sections": [{"type": "grid", "cards": cards} for cards in sections]}]}
+    model, digest = _import(raw, Registries(), {})
+    store = EntityStore()
+    store.replace({GATE: {"s": gate, "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"},
+                   "binary_sensor.gate2": {"s": "off", "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}})
+    return Rig(model, digest, 1000.0, Registries(), store)
+
+
+def _gate(rig: Rig, state: str) -> None:
+    rig.updates.clear()
+    changes = rig.store.apply({"c": {GATE: {"+": {"s": state, "lu": 2.0}}}})
+    rig.presenter.on_changes(changes)
+
+
+def test_the_following_card_closes_and_reopens_the_gap_around_a_conditional() -> None:
+    tile = {"type": "tile", "entity": "light.a"}
+    rig = _conditional_rig([[tile, WRAPPER, {"type": "tile", "entity": "light.c"}]], "off")
+    first, wrapper, last = (c.path for c in rig.model.views[0].sections[0].cards)
+    child = wrapper + ".card"
+    closed = rig.rects()
+    assert closed[child] == NO_RECT
+    _gate(rig, "on")
+    opened = rig.rects()
+    assert opened[child] != NO_RECT and opened[child].height > 0
+    assert opened[last] != closed[last]  # the card after it opened a gap
+    assert opened[first] == closed[first]
+    _gate(rig, "off")
+    assert rig.rects()[last] == closed[last]  # and closed it again
+
+
+def test_a_section_holding_only_a_false_conditional_takes_no_cell() -> None:
+    other = {"type": "tile", "entity": "light.z"}
+    rig = _conditional_rig([[WRAPPER], [other]], "off")
+    only, second = rig.model.views[0].sections
+    assert only.path in rig.presenter._hidden
+    solo = _conditional_rig([[other]], "off")
+    assert rig.rects()[second.cards[0].path] == next(iter(solo.rects().values()))
+    child = only.cards[0].path + ".card"
+    _gate(rig, "on")
+    assert rig.rects()[child] != NO_RECT
+    assert rig.rects()[second.cards[0].path] != next(iter(solo.rects().values()))
+
+
+def test_report_height_on_the_child_path_moves_the_cards_below() -> None:
+    wrapper = {"type": "conditional", "card": {"type": "markdown", "content": "x"},
+               "conditions": [{"condition": "state", "entity": GATE, "state": "on"}]}
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [{"type": "grid",
+        "cards": [wrapper, {"type": "tile", "entity": "light.c"}]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    store = EntityStore()
+    store.replace({GATE: {"s": "on", "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}})
+    rig = Rig(model, digest, 1000.0, Registries(), store)
+    cards = model.views[0].sections[0].cards
+    child, below = cards[0].path + ".card", cards[1].path
+    assert rig.presenter.tree.paths == (child, below)
+    width = rig.rects()[child].width
+    before = rig.rects()
+    rig.presenter.report_height(cards[0].path, width, 200.0)  # the wrapper has no height
+    assert rig.moved() == set()
+    rig.presenter.report_height(child, width, before[child].height + 20.0)
+    assert rig.moved() == {child, below}
+    after = rig.rects()
+    assert after[child].height == before[child].height + 20.0
+    assert after[below].y == before[below].y + 20.0
+
+
+# --- the view badges row shifts the sections (M3.4 part 2) -----------------------------------
+
+BADGE_ROW = "views[0].badges"
+
+
+def _badged(badges: list[Any]) -> tuple[Dashboard, str]:
+    first = {"type": "grid", "cards": _tiles("a", "b")}
+    second = {"type": "grid", "cards": _tiles("c")}
+    raw = {"views": [{"type": "sections", "max_columns": 2, "badges": badges,
+                      "sections": [first, second]}]}
+    return _import(raw, Registries(), {})
+
+
+def _tile_rects(rig: Rig) -> dict[str, Rect]:
+    return {p: r for p, r in rig.rects().items() if p != BADGE_ROW}
+
+
+def test_all_sections_shift_by_the_header_height_and_the_row_spans_the_viewport() -> None:
+    plain, plain_digest = _badged([])
+    badged, badged_digest = _badged([{"type": "entity", "entity": "light.a"}])
+    base = Rig(plain, plain_digest, 1000.0, Registries(), _switch_store())
+    shifted = Rig(badged, badged_digest, 1000.0, Registries(), _switch_store())
+    before, after = _tile_rects(base), _tile_rects(shifted)
+    assert after.keys() == before.keys() and before
+    for path, rect in before.items():
+        moved = Rect(rect.x, round(rect.y + BADGES_HEIGHT, 2), rect.width, rect.height)
+        assert after[path] == moved
+    assert shifted.rects()[BADGE_ROW] == Rect(0.0, 0.0, 1000.0, BADGES_HEIGHT)
+    assert BADGE_ROW not in base.rects()
+
+
+def test_a_view_without_badges_keeps_the_rectangles_it_had() -> None:
+    plain, digest = _badged([])
+    rig = Rig(plain, digest, 1000.0, Registries(), _switch_store())
+    assert rig.rects() == _direct(plain, 1000.0)
+    first = rig.rects()["views[0].sections[0].cards[0]"]
+    assert first.y == place_sections(
+        1000.0, plain.views[0], lambda _s, _w: 0.0, lambda _s: True
+    ).layout.row_gap
+
+
+def test_hiding_the_last_badge_closes_the_space_and_showing_it_reopens_it() -> None:
+    model, digest = _badged([{"type": "entity", "entity": "light.a", "visibility": [SWITCH_ON]}])
+    rig = Rig(model, digest, 1000.0, Registries(), _switch_store())
+    tile = "views[0].sections[0].cards[0]"
+    open_y = rig.rects()[tile].y
+    assert rig.full.views[0].path == BADGE_ROW and rig.full.views[0].visible
+    _flip(rig, "off")
+    closed = {d.path: dict(d.changes) for u in rig.updates for d in u.deltas}
+    assert closed[BADGE_ROW]["rect"] == Rect(0.0, 0.0, 1000.0, 0.0)
+    assert closed[BADGE_ROW]["visible"] is False
+    assert rig.rects()[tile].y == round(open_y - BADGES_HEIGHT, 2)
+    _flip(rig, "on")
+    assert rig.rects()[tile].y == open_y
+    assert rig.rects()[BADGE_ROW] == Rect(0.0, 0.0, 1000.0, BADGES_HEIGHT)
+
+
+def test_the_row_follows_the_viewport_width() -> None:
+    model, digest = _badged([{"type": "entity", "entity": "light.a"}])
+    rig = Rig(model, digest, 1000.0, Registries(), _switch_store())
+    rig.presenter.set_viewport(1300.0)
+    assert BADGE_ROW in rig.moved()
+    assert rig.rects()[BADGE_ROW].width == 1300.0
+
+
+def test_a_measured_height_report_for_the_row_is_ignored() -> None:
+    model, digest = _badged([{"type": "entity", "entity": "light.a"}])
+    rig = Rig(model, digest, 1000.0, Registries(), _switch_store())
+    rig.presenter.report_height(BADGE_ROW, 1000.0, 300.0)
+    assert rig.moved() == set()
+    assert rig.rects()[BADGE_ROW].height == BADGES_HEIGHT
+
+
+# --- an entities card follows its drawn rows (M3.4 part 2) ---------------------------------------
+
+ROW_GATE = {"condition": "state", "entity": GATE, "state": "on"}
+GATE2 = "binary_sensor.gate2"
+ROW_GATE_2 = {"condition": "state", "entity": GATE2, "state": "on"}
+ENTITIES_CARD = "views[0].sections[0].cards[0]"
+BELOW_IN_SECTION = "views[0].sections[0].cards[1]"
+SECOND_SECTION_CARD = "views[0].sections[1].cards[0]"
+
+
+def _rows_rig(gate: str) -> Rig:
+    entities = {
+        "type": "entities",
+        "title": "Rows",
+        "entities": [
+            "light.a",
+            {"type": "conditional", "conditions": [ROW_GATE], "row": {"entity": "light.b"}},
+            {"type": "divider"},
+        ],
+        "grid_options": {"columns": "full"},
+    }
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+        {"type": "grid", "cards": [entities, {"type": "tile", "entity": "light.c"}]},
+        {"type": "grid", "cards": [{"type": "tile", "entity": "light.d"}]},
+    ]}]}
+    model, digest = _import(raw, Registries(), {})
+    store = EntityStore()
+    store.replace({GATE: {"s": gate, "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}})
+    return Rig(model, digest, 1000.0, Registries(), store)
+
+
+def test_a_conditional_row_flip_moves_only_the_cards_and_sections_below() -> None:
+    from hapanel.engine.layout import ENTITIES_ROW_HEIGHT
+
+    rig = _rows_rig("off")
+    closed = rig.rects()
+    _gate(rig, "on")
+    opened = rig.rects()
+    assert opened[ENTITIES_CARD].height == closed[ENTITIES_CARD].height + ENTITIES_ROW_HEIGHT
+    assert opened[ENTITIES_CARD].y == closed[ENTITIES_CARD].y
+    for below in (BELOW_IN_SECTION, SECOND_SECTION_CARD):
+        assert opened[below].y == round(closed[below].y + ENTITIES_ROW_HEIGHT, 2)
+        assert opened[below].height == closed[below].height
+    moved = {
+        d.path for u in rig.updates for d in u.deltas if any(n == "rect" for n, _ in d.changes)
+    }
+    assert moved == {ENTITIES_CARD, BELOW_IN_SECTION, SECOND_SECTION_CARD}
+    # The flip is one update: the rows and the moved rectangles arrive together.
+    assert len(rig.updates) == 1
+    _gate(rig, "off")
+    assert rig.rects() == closed
+
+
+def test_no_flip_gives_no_rect_delta() -> None:
+    rig = _rows_rig("off")
+    rig.updates.clear()
+    # The gate changes but still reads off, and a drawn row changes its state: items only.
+    rig.presenter.on_changes(rig.store.apply({"c": {GATE: {"+": {"s": "off", "lu": 2.0}}}}))
+    changes = rig.store.apply({"c": {"light.a": {"+": {"s": "on", "lu": 2.0}}}})
+    rig.presenter.on_changes(changes)
+    rect_deltas = [
+        d.path for u in rig.updates for d in u.deltas if any(n == "rect" for n, _ in d.changes)
+    ]
+    assert rect_deltas == []
+    assert rig.moved() == set()
+
+
+def test_a_raise_restores_rectangles_hidden_set_and_row_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hapanel.engine.present import presenter as presenter_module
+
+    rig = _rows_rig("off")
+    before = rig.rects()
+    old = (rig.presenter._rects, rig.presenter._hidden, rig.presenter._kinds)
+    real = presenter_module.entities_view
+    armed = [True]
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        if armed[0]:
+            armed[0] = False
+            raise RuntimeError("view fault")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(presenter_module, "entities_view", failing)
+    rig.updates.clear()
+    changes = rig.store.apply({"c": {GATE: {"+": {"s": "on", "lu": 2.0}}}})
+    with pytest.raises(RuntimeError):
+        rig.presenter.on_changes(changes)
+    assert rig.updates == []
+    assert (rig.presenter._rects, rig.presenter._hidden, rig.presenter._kinds) == old
+    assert rig.rects() == before
+    # The next pass sees the row again and places everything once.
+    rig.presenter.on_model(rig.model, rig.full.model_hash)
+    assert rig.rects()[ENTITIES_CARD].height > before[ENTITIES_CARD].height
+    assert rig.rects()[SECOND_SECTION_CARD].y > before[SECOND_SECTION_CARD].y
+
+
+def test_a_measured_height_report_for_an_entities_card_is_ignored() -> None:
+    rig = _rows_rig("off")
+    before = rig.rects()
+    rig.updates.clear()
+    rig.presenter.report_height(ENTITIES_CARD, 1000.0, before[ENTITIES_CARD].height + 90.0)
+    rig.presenter.relayout()
+    assert rig.rects() == before
+    assert rig.updates == []
+
+
+def test_an_entities_card_under_a_conditional_follows_its_rows() -> None:
+    from hapanel.engine.layout import ENTITIES_ROW_HEIGHT
+    from hapanel.engine.present.views import ENTITIES_TYPE
+
+    wrapper = {
+        "type": "conditional",
+        "conditions": [{"condition": "state", "entity": GATE, "state": "on"}],
+        "card": {
+            "type": "entities",
+            "title": "Kid",
+            "entities": [
+                "light.a",
+                {"type": "conditional", "conditions": [ROW_GATE_2], "row": {"entity": "light.b"}},
+            ],
+        },
+    }
+    rig = _conditional_rig([[wrapper, {"type": "tile", "entity": "light.c"}]], "on")
+    rig.updates.clear()
+    rig.presenter.on_changes(
+        rig.store.apply({"c": {GATE2: {"+": {"s": "on", "lu": 3.0}}}})
+    )
+    tree = rig.presenter.tree
+    child = next(p for p, t in zip(tree.paths, tree.types, strict=True) if t == ENTITIES_TYPE)
+    below = next(p for p in tree.paths if p != child)
+    before = {v.path: v.rect for v in rig.full.views}
+    after = rig.rects()
+    assert after[child].height == before[child].height + ENTITIES_ROW_HEIGHT
+    assert after[below].y == round(before[below].y + ENTITIES_ROW_HEIGHT, 2)

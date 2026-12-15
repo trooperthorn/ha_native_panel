@@ -34,6 +34,20 @@ its entity id and options both equal an earlier item;
 `show_empty: false` with no member gives no card. The result card is plain config the
 model validates against the registry like any other card (C17).
 
+Live evaluation: `template_fields(card)` is the part of the configured `card` the model keeps on
+`CardNode.auto_template` (transient, never saved or hashed): the keys the card schema knows
+(validated, with the type `entities` assumed when the card names none, as `evaluate` does), plus
+any key with a wrong type, at any depth, so the child is still a placeholder. Known limit: live
+children are built with no dashboard and only the outer card's candidate states, so a nested
+decluttering for_each or auto-entities card differs from the import. `live_child(node, registries,
+store)` re-runs `evaluate` over the candidate ids that are in the store, in `matched` order, and
+builds the child through the importer's own card builder, so nested cards of a stack, grid or
+conditional template are rebuilt too; every node it returns has no actions. A node with no
+template (loaded from model.json) or a placeholder node keeps its imported child.
+`is_live(node)` says whether a node carries its template, `matched_ids(node)` gives its candidate
+ids, and `empty_child(node, registries)` builds the template card with an empty list for the
+presenter, which keeps a wrapper with no member in the tree while `show_empty: false` hides it.
+
 Subscription rule (PLAN.md 4.2 step 8): `candidate_ids` are the entities in `states` that pass
 every rule that does not read state (domain, integration, entity_id, attributes.device_class,
 including inside `not`), after dropping those that a state-free `exclude` entry removes in any
@@ -48,11 +62,13 @@ subset of them. State comparisons stay live: a change of state moves an entity i
 """
 
 import copy
+import dataclasses
 import functools
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
 
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState
@@ -60,8 +76,13 @@ from hapanel.engine.importer.cards import (
     AE_MAX_NOT_DEPTH,
     CardClass,
     _first_unsupported_auto_entities_key,
+    validate_card,
 )
 from hapanel.engine.importer.for_each import collation_key
+
+if TYPE_CHECKING:
+    from hapanel.engine.ha.store import EntityStore
+    from hapanel.engine.importer.model import CardNode, Provenance
 
 SOURCE = "auto-entities"
 _GLOB_SPECIAL = frozenset(".+^${}()|[]\\?")
@@ -356,3 +377,151 @@ def _candidates(
             for ex in state_free
         )
     )
+
+
+def template_fields(card: Any) -> dict[str, Any]:
+    """The schema-known keys of a configured `card`, validated (a nested unknown key is pruned),
+    plus any key with a wrong type so the child is still a placeholder; {} when absent.
+
+    `evaluate` gives a card with no `type` the type `entities`, so the card is validated with
+    that default, and `type` is kept only when the card names it."""
+    if not isinstance(card, Mapping):
+        return {}
+    validation = validate_card({"type": "entities", **card})
+    bad = {re.split(r"[.\[:]", error, maxsplit=1)[0] for error in validation.errors}
+    out: dict[str, Any] = {}
+    for key, value in card.items():
+        name = str(key)
+        if name in bad:
+            out[name] = copy.deepcopy(value)
+        elif name in validation.fields:
+            out[name] = copy.deepcopy(validation.fields[name])
+    return out
+
+
+def _thaw(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _thaw(v) for k, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_thaw(v) for v in value]
+    return value
+
+
+class _NoActions:
+    confirm_entities: tuple[str, ...] = ()
+    pin_entities: tuple[str, ...] = ()
+
+
+def _without_actions(node: "CardNode") -> "CardNode":
+    for_each = node.for_each
+    if for_each is not None:
+        for_each = dataclasses.replace(for_each, groups=tuple(
+            dataclasses.replace(g, cards=tuple(_without_actions(c) for c in g.cards))
+            for g in for_each.groups
+        ))
+    return dataclasses.replace(
+        node, actions=(), for_each=for_each,
+        children=tuple(_without_actions(c) for c in node.children),
+    )
+
+
+def _placeholder_node(path: str, reason: str, provenance: "Provenance") -> "CardNode":
+    from hapanel.engine.importer.model import CardNode as Node
+    from hapanel.engine.importer.model import GridOptions  # model imports this module
+
+    return Node(
+        path=path, type="", grid_options=GridOptions(), fields=MappingProxyType({}),
+        children=(), entity_refs=(), candidate_sets=(), actions=(), visibility=(),
+        disabled=False, card_class=CardClass.PLACEHOLDER, reason=reason,
+        provenance=provenance,
+    )
+
+
+def template_visibility(node: "CardNode") -> Any:
+    """The template card's `visibility` as plain lists and maps, which the extractor needs."""
+    return _thaw(node.auto_template.get("visibility")) if node.auto_template is not None else None
+
+
+def live_child(
+    node: "CardNode", registries: Registries, store: "EntityStore"
+) -> "CardNode | None":
+    """The child of an auto-entities node from the live state; None when it has no card now.
+
+    The child, nested cards included, is built by the importer's own card builder, so a stack,
+    grid or conditional template keeps its generated member cards. No node has actions."""
+    from hapanel.engine.importer.model import (  # model imports this module
+        PolicyInputs,
+        Provenance,
+        _Builder,
+    )
+
+    if node.auto_template is None or node.card_class is CardClass.PLACEHOLDER:
+        return node.children[0] if node.children else None
+    matched: tuple[str, ...] = ()
+    for candidate in node.candidate_sets:
+        if candidate.source == SOURCE:
+            matched = candidate.matched
+    states: dict[str, EntityState] = {}
+    for entity_id in matched:
+        state = store.get(entity_id)
+        if state is not None:
+            states[entity_id] = state
+    fields = _thaw(dict(node.fields))
+    template = _thaw(node.auto_template)
+    result = evaluate({**fields, "card": template}, registries, states)
+    path = f"{node.path}.card"
+    provenance = Provenance(wrapper_path=node.path, auto_entities=True)
+    if result.card_class is CardClass.PLACEHOLDER:
+        return _placeholder_node(path, result.reason, provenance)
+    if result.card is None:
+        return None
+    builder = _Builder(
+        registries, states, PolicyInputs(_NoActions()), frozenset(), {}, frozenset()
+    )
+    built = builder.cards([(result.card, path, provenance)], 1, ())
+    return _without_actions(built[0]) if built else None
+
+
+def is_live(node: "CardNode") -> bool:
+    """True for a native auto-entities wrapper that carries its template: its generated child
+    can be rebuilt from live state. A node loaded from model.json or a placeholder is not."""
+    return (
+        node.type == "custom:auto-entities"
+        and node.auto_template is not None
+        and node.card_class is not CardClass.PLACEHOLDER
+    )
+
+
+def matched_ids(node: "CardNode") -> tuple[str, ...]:
+    """The candidate ids of the wrapper's own filter, in the order the importer found them."""
+    matched: tuple[str, ...] = ()
+    for candidate in node.candidate_sets:
+        if candidate.source == SOURCE:
+            matched = candidate.matched
+    return matched
+
+
+def empty_child(node: "CardNode", registries: Registries) -> "CardNode":
+    """The child of a live wrapper that has no member: the template card with an empty list, built
+    like `live_child` builds it. The presenter keeps it in the tree while `show_empty: false`
+    hides it, so a membership change never needs a new tree. A template the builder makes no card
+    from (a pop-up) gives a placeholder."""
+    from hapanel.engine.importer.model import (  # model imports this module
+        PolicyInputs,
+        Provenance,
+        _Builder,
+    )
+
+    param = node.fields.get("card_param")
+    card: dict[str, Any] = {
+        "type": "entities",
+        param if isinstance(param, str) and param else _DEFAULT_PARAM: [],
+        **_thaw(node.auto_template or {}),
+    }
+    path = f"{node.path}.card"
+    builder = _Builder(registries, {}, PolicyInputs(_NoActions()), frozenset(), {}, frozenset())
+    provenance = Provenance(wrapper_path=node.path, auto_entities=True)
+    built = builder.cards([(card, path, provenance)], 1, ())
+    if not built:
+        return _placeholder_node(path, "template is not a card", provenance)
+    return _without_actions(built[0])

@@ -14,7 +14,9 @@ from hapanel.engine.importer.model import (
     build_model,
 )
 from hapanel.engine.layout import (
+    HEADING_HEIGHT,
     Placement,
+    content_height,
     default_grid_options,
     effective_grid_options,
     place_cards,
@@ -285,3 +287,81 @@ def test_clamped_values_place_quickly() -> None:
     placed = place(section(cards))
     assert len(placed) == 2
     assert all(p.rows is None or p.rows <= 100 for p in placed)
+
+
+# ---------------------------------------------------------------------------------------------
+# Glance content height (E21). Every constant is UNVERIFIED until the M3.13 browser dump.
+# ---------------------------------------------------------------------------------------------
+
+
+def _glance_node(**fields: Any) -> CardNode:
+    return section([{"type": "glance", **fields}]).cards[0]
+
+
+def _glance_height(**fields: Any) -> float:
+    return content_height(_glance_node(**fields), 400.0)
+
+
+ENTITIES_2 = ["sensor.a", "sensor.b"]
+
+
+def test_glance_height_one_row_no_title() -> None:
+    # 16 top + (22.4 name + 56 icon (40 badge + 2 x 8 margin) + 20 state + 12 gap) + 4 bottom
+    assert _glance_height(entities=ENTITIES_2) == pytest.approx(16.0 + 110.4 + 4.0)
+
+
+def test_glance_height_title_replaces_top_padding() -> None:
+    assert _glance_height(title="T", entities=ENTITIES_2) == pytest.approx(72.8 + 110.4 + 4.0)
+    assert _glance_height(title="  ", entities=ENTITIES_2) == _glance_height(entities=ENTITIES_2)
+
+
+def test_glance_height_two_rows() -> None:
+    three = ["sensor.a", "sensor.b", "sensor.c"]
+    assert _glance_height(entities=three, columns=2) == pytest.approx(16.0 + 2 * 110.4 + 4.0)
+    two_rows = pytest.approx(16.0 + 2 * 110.4 + 4.0)
+    assert _glance_height(entities=three * 2, columns=3) == two_rows
+    assert _glance_height(entities=three * 2, columns=0) == two_rows  # default 5
+
+
+@pytest.mark.parametrize(
+    ("flag", "cell"),
+    [("show_name", 76.0), ("show_icon", 42.4), ("show_state", 78.4)],
+)
+def test_glance_height_each_show_flag_off(flag: str, cell: float) -> None:
+    height = _glance_height(entities=ENTITIES_2, **{flag: False})
+    assert height == pytest.approx(16.0 + cell + 12.0 + 4.0)
+
+
+def test_glance_height_all_flags_off_leaves_row_gap_only() -> None:
+    height = _glance_height(
+        entities=ENTITIES_2, show_name=False, show_icon=False, show_state=False
+    )
+    assert height == 16.0 + 12.0 + 4.0
+
+
+def test_glance_height_huge_columns_are_capped() -> None:
+    four = ["sensor.a", "sensor.b", "sensor.c", "sensor.d"]
+    huge = _glance_height(entities=four, columns=10**400)
+    assert huge == _glance_height(entities=four, columns=4)
+    assert huge > 20.0
+
+
+def test_glance_height_without_entities_is_padding_only() -> None:
+    assert _glance_height(entities=[]) == 20.0
+
+
+def test_glance_height_skips_malformed_elements() -> None:
+    assert _glance_height(entities=[1, None, "sensor.a"]) == _glance_height(entities=["sensor.a"])
+
+
+def test_glance_height_ignores_width_and_measured() -> None:
+    glance_node = _glance_node(entities=ENTITIES_2)
+    base = content_height(glance_node, 400.0)
+    for width in (float("nan"), float("inf"), -float("inf"), 0.0, -5.0):
+        assert content_height(glance_node, width) == base
+    assert content_height(glance_node, 400.0, 500.0) == base
+
+
+def test_heading_height_is_fixed() -> None:
+    node = section([{"type": "heading", "heading": "x"}]).cards[0]
+    assert content_height(node, float("nan"), 500.0) == HEADING_HEIGHT

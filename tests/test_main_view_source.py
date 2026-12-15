@@ -7,7 +7,20 @@ import pytest
 from hapanel._qmllint import QML_ROOT, lint_tree
 
 CARDS = QML_ROOT / "cards"
-FILES = ("MainView.qml", "cards/Tile.qml", "cards/Placeholder.qml", "cards/CardRegistry.qml")
+NEW_CARD_FILES = (
+    "cards/Heading.qml",
+    "cards/Glance.qml",
+    "cards/Entities.qml",
+    "cards/ItemBadge.qml",
+    "cards/BadgesRow.qml",
+)
+FILES = (
+    "MainView.qml",
+    "cards/Tile.qml",
+    "cards/Placeholder.qml",
+    "cards/CardRegistry.qml",
+    *NEW_CARD_FILES,
+)
 
 
 def _text(name: str) -> str:
@@ -33,10 +46,24 @@ def test_nothing_in_the_main_view_pinches_or_takes_raw_touch(word: str) -> None:
         assert word not in path.read_text(encoding="ascii"), path.name
 
 
-def test_the_registry_maps_tile_to_tile_and_everything_else_to_the_placeholder() -> None:
+def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placeholder() -> None:
     text = _text("cards/CardRegistry.qml")
-    assert 'return type === "tile" ? tile : placeholder' in text
-    assert re.findall(r"Component \{\s+(\w+) \{\}", text) == ["Tile", "Placeholder"]
+    assert re.findall(r"Component \{\s+(\w+) \{\}", text) == [
+        "Tile",
+        "Heading",
+        "Glance",
+        "Entities",
+        "BadgesRow",
+        "Placeholder",
+    ]
+    assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
+        ("tile", "tile"),
+        ("heading", "heading"),
+        ("glance", "glance"),
+        ("entities", "entities"),
+        ("badges", "badges"),
+    ]
+    assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
     assert "createObject(" in view
     assert "createQmlObject" not in view
@@ -53,9 +80,95 @@ def test_the_tile_feedback_is_an_overlay_only_and_absent_when_not_interactive() 
 
 
 def test_every_text_item_of_the_cards_is_plain_text() -> None:
-    for name in ("cards/Tile.qml", "cards/Placeholder.qml"):
+    names = sorted(f"cards/{p.name}" for p in CARDS.glob("*.qml") if p.name != "CardRegistry.qml")
+    assert set(NEW_CARD_FILES) <= set(names)
+    for name in names:
         text = _text(name)
         assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+
+
+def _text_blocks(text: str) -> list[str]:
+    """The source of each `Text { ... }` block, found by counting braces."""
+    blocks: list[str] = []
+    for found in re.finditer(r"\bText \{", text):
+        depth, end = 0, found.end() - 1
+        for end in range(found.end() - 1, len(text)):
+            depth += {"{": 1, "}": -1}.get(text[end], 0)
+            if depth == 0:
+                break
+        blocks.append(text[found.start() : end + 1])
+    return blocks
+
+
+@pytest.mark.parametrize("name", NEW_CARD_FILES)
+def test_the_heading_glance_and_badge_files_take_no_touch_and_one_line_text(name: str) -> None:
+    text = _text(name)
+    assert "TapHandler" not in text
+    assert "Handler" not in text
+    assert "MouseArea" not in text
+    blocks = _text_blocks(text)
+    assert blocks or name == "cards/BadgesRow.qml"  # the row draws no text of its own
+    for block in blocks:
+        # A glyph is one character and never wraps; every other text is one elided line.
+        glyph = 'font.family: "Material Design Icons"' in block
+        assert glyph or ("maximumLineCount: 1" in block and "elide: Text.ElideRight" in block)
+    assert "wrapMode" not in text
+
+
+def test_the_entities_card_draws_the_toggle_as_plain_shapes_and_has_no_touch() -> None:
+    text = _text("cards/Entities.qml")
+    assert "TapHandler" not in text and "Handler" not in text and "MouseArea" not in text
+    assert "Switch" not in text and "CheckBox" not in text and "import QtQuick." not in text
+    assert 'objectName: "toggleTrack"' in text and 'objectName: "toggleKnob"' in text
+    # Fixed row heights: the card measures nothing and reports nothing.
+    assert "implicitHeight" not in text
+
+
+def test_the_new_cards_keep_the_card_object_name_and_the_stale_property() -> None:
+    for name in (
+        "cards/Heading.qml",
+        "cards/Glance.qml",
+        "cards/Entities.qml",
+        "cards/BadgesRow.qml",
+    ):
+        text = _text(name)
+        assert 'objectName: card ? "card:" + card.path : "card"' in text
+        assert "property bool stale: false" in text
+        assert 'objectName: "staleMark"' in text
+
+
+def test_the_qml_heights_equal_the_layout_constants() -> None:
+    from hapanel.engine import layout
+
+    def value(text: str, name: str) -> float:
+        match = re.search(rf"readonly property real {name}: ([0-9.]+)", text)
+        assert match, name
+        return float(match.group(1))
+
+    heading = _text("cards/Heading.qml")
+    assert value(heading, "headingHeight") == layout.HEADING_HEIGHT
+    assert value(_text("cards/BadgesRow.qml"), "badgesHeight") == layout.BADGES_HEIGHT
+    glance = _text("cards/Glance.qml")
+    for qml, const in (
+        ("titleHeight", layout.GLANCE_TITLE_HEIGHT),
+        ("padTop", layout.GLANCE_PAD_TOP),
+        ("padBottom", layout.GLANCE_PAD_BOTTOM),
+        ("rowGap", layout.GLANCE_ROW_GAP),
+        ("nameHeight", layout.GLANCE_NAME_HEIGHT),
+        ("iconHeight", layout.GLANCE_ICON_HEIGHT),
+        ("stateHeight", layout.GLANCE_STATE_HEIGHT),
+    ):
+        assert value(glance, qml) == const, qml
+    entities = _text("cards/Entities.qml")
+    for qml, const in (
+        ("titleHeight", layout.ENTITIES_TITLE_HEIGHT),
+        ("padTop", layout.ENTITIES_PAD_TOP),
+        ("padBottom", layout.ENTITIES_PAD_BOTTOM),
+        ("rowHeight", layout.ENTITIES_ROW_HEIGHT),
+        ("dividerHeight", layout.ENTITIES_DIVIDER_HEIGHT),
+        ("sectionHeight", layout.ENTITIES_SECTION_HEIGHT),
+    ):
+        assert value(entities, qml) == const, qml
 
 
 def test_the_main_loader_is_active_only_in_full_and_builds_the_main_view() -> None:
@@ -100,3 +213,11 @@ def test_the_tile_icon_glyph_is_plain_text_in_the_icon_colour_and_the_font_famil
     assert "color: root.card ? root.card.iconColor" in block
     assert f'font.family: "{MDI_FONT_FAMILY}"' in block
     assert "root.card.iconGlyph" in block
+
+
+def test_the_badges_row_reuses_the_item_badge_and_is_centred_and_inert() -> None:
+    text = _text("cards/BadgesRow.qml")
+    assert "ItemBadge {" in text
+    assert "anchors.horizontalCenter: parent.horizontalCenter" in text
+    assert "model: root.card ? root.card.items : []" in text
+    assert 'objectName: card ? "card:" + card.path : "card"' in text

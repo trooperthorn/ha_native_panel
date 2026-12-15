@@ -71,7 +71,7 @@ def test_non_string_icons_rejected() -> None:
 def test_no_entity_and_no_icon_is_empty() -> None:
     assert icon_for(None, None, None) == ""
     assert icon_for(None, None, None, "switch.x") == "mdi:toggle-switch-variant"
-    assert icon_for(None, None, EntityEntry("lock.x")) == "mdi:lock"
+    assert icon_for(None, None, EntityEntry("lock.x")) == "mdi:lock-question"
 
 
 @pytest.mark.parametrize(
@@ -86,8 +86,8 @@ def test_no_entity_and_no_icon_is_empty() -> None:
         ("binary_sensor.d", "off", {"device_class": "nonsense"}, "mdi:radiobox-blank"),
         ("binary_sensor.d", "on", {"device_class": ["door"]}, "mdi:checkbox-marked-circle"),
         ("lock.f", "locked", {}, "mdi:lock"),
-        ("lock.f", "unavailable", {}, "mdi:lock"),
-        ("lock.f", "unknown", {}, "mdi:lock"),
+        ("lock.f", "unavailable", {}, "mdi:lock-question"),  # D41
+        ("lock.f", "unknown", {}, "mdi:lock-question"),  # D41
         ("lock.f", "unlocked", {}, "mdi:lock-open-variant"),
         ("input_boolean.b", "on", {}, "mdi:check-circle-outline"),
         ("input_boolean.b", "off", {}, "mdi:close-circle-outline"),

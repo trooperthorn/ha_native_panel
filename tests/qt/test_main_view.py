@@ -1,5 +1,6 @@
-"""The main view: Tile and Placeholder, placement from engine rectangles, inert touch."""
+"""The main view: Tile, Heading, Glance, Entities, Placeholder; engine rectangles; inert."""
 
+import dataclasses
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,19 @@ from test_layer_screens import QML_DIR, Loaded, _frame
 
 from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
-from hapanel.engine.present.views import CardTree, PlaceholderView, Rect, TileView, ViewStyle
+from hapanel.engine.present.items import ItemView
+from hapanel.engine.present.views import (
+    BadgesView,
+    CardTree,
+    CardView,
+    EntitiesView,
+    GlanceView,
+    HeadingView,
+    PlaceholderView,
+    Rect,
+    TileView,
+    ViewStyle,
+)
 from hapanel.engine.runtime import PanelRuntime, Viewport
 from test_runtime_fake import (
     BETA_CARD,
@@ -20,10 +33,25 @@ from test_runtime_fake import (
     _switches,
 )
 
+DOOR_WRAPPER = "views[0].sections[1].cards[8]"  # conditional on binary_sensor.fx_alpha_door
+DOOR_CHILD = DOOR_WRAPPER + ".card"  # its tile, drawn in the wrapper's cell
+DOOR_NEXT = "views[0].sections[1].cards[9]"  # the card after the wrapper
+LIGHTS = "views[0].sections[4].cards[1].card"  # the "Lights on" list of the auto-entities wrapper
+LIGHTS_NEXT = "views[0].sections[4].cards[2]"  # the card after it, in the same column
 WAIT_MS = 10000
 LOGICAL_WIDTH = 1920  # the fake runtime's viewport, so the report changes nothing
 WINDOW_HEIGHT = 3000
 QUARTER_PX = 0.5
+# The view type (component key) to the objectName of a child that only its component has. Each
+# slice that adds a card component adds its row here.
+INSIDE_BY_TYPE = {
+    "tile": "nameText",
+    "heading": "headingText",
+    "glance": "glanceGrid",
+    "entities": "entitiesRows",
+    "badges": "badgeRow",
+    "placeholder": "typeText",
+}
 
 
 def _drain() -> None:
@@ -48,10 +76,87 @@ def _placeholder_view() -> PlaceholderView:
     )  # fmt: skip
 
 
+def _badge(state: str, glyph: str = "", name: str = "") -> ItemView:
+    return ItemView(
+        "entity", name, state, "mdi:x" if glyph else "", glyph,
+        "#44739e", "#f0f0f0", "#b0b0b0", True,
+    )  # fmt: skip
+
+
+def _heading_view(items: tuple[ItemView, ...] = (), text: str = "Now <b>x</b>") -> HeadingView:
+    return HeadingView(
+        "h0", "heading", Rect(0.0, 0.0, 400.0, 56.0), True, False,
+        ViewStyle("transparent", "#44739e", "#f0f0f0", "#b0b0b0"),
+        text, "title", "", "", items,
+    )  # fmt: skip
+
+
+def _badges_view(items: tuple[ItemView, ...] = (), width: float = 400.0) -> BadgesView:
+    return BadgesView(
+        "views[0].badges", "badges", Rect(0.0, 0.0, width, 56.0), True, False,
+        ViewStyle("transparent", "#44739e", "#f0f0f0", "#b0b0b0"),
+        items,
+    )  # fmt: skip
+
+
+def _glance_view(count: int = 3, columns: int = 2, title: str = "") -> GlanceView:
+    from hapanel.engine import layout
+
+    # The card height is the engine's, which the cells follow.
+    height = layout._glance_height(
+        {"entities": ["sensor.x"] * count, "columns": columns, "title": title or None}
+    )
+    items = tuple(
+        _badge(f"{20 + i} <i>C</i>", chr(0xF050F), f"Sensor {i} <b>b</b>") for i in range(count)
+    )
+    return GlanceView(
+        "g0", "glance", Rect(0.0, 0.0, 400.0, height), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        title, columns, items,
+    )  # fmt: skip
+
+
+def _entities_view(items: tuple[ItemView, ...], title: str = "Plugs <b>x</b>") -> EntitiesView:
+    from hapanel.engine import layout
+
+    # The card height is the engine's: the title or the top padding, the rows and the bottom one.
+    height = layout.rows_height(title, [item.kind for item in items])
+    return EntitiesView(
+        "e0", "entities", Rect(0.0, 0.0, 400.0, height), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        title, "mdi:x", chr(0xF0335), items,
+    )  # fmt: skip
+
+
+def _row(
+    kind: str, name: str = "", state: str = "", glyph: str = "", active: bool = False
+) -> ItemView:
+    return ItemView(
+        kind, name, state, "mdi:x" if glyph else "", glyph,
+        "#44739e", "#f0f0f0", "#b0b0b0", active,
+    )  # fmt: skip
+
+
+def _walk(root: Any) -> list[Any]:
+    """`root` and every item below it, Repeater delegates included."""
+    found: list[Any] = []
+    stack = [root]
+    while stack:
+        item = stack.pop()
+        found.append(item)
+        stack.extend(reversed(item.childItems()))
+    return found
+
+
 class Card:
     """One card component created from its file with a dummy CardProxy, warnings captured."""
 
-    def __init__(self, name: str, view: TileView | PlaceholderView) -> None:
+    def __init__(
+        self, name: str, view: CardView, properties: dict[str, Any] | None = None
+    ) -> None:
+        # Without QtQuick imported, PySide6 wraps the made item as a plain QObject, which has no
+        # childItems().
+        import PySide6.QtQuick  # noqa: F401
         from PySide6.QtCore import QObject, QUrl, qInstallMessageHandler
         from PySide6.QtGui import QGuiApplication
         from PySide6.QtQml import QQmlComponent, QQmlEngine
@@ -74,7 +179,9 @@ class Card:
         )
         component = self.component
         assert component.status() == QQmlComponent.Status.Ready, component.errorString()
-        made = component.createWithInitialProperties({"card": self.proxy})
+        made = component.createWithInitialProperties(
+            {"card": self.proxy} if properties is None else properties
+        )
         assert made is not None, component.errorString()
         QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
         self.item: Any = made
@@ -83,7 +190,22 @@ class Card:
         self.engine_destroyed = True
 
     def find(self, name: str) -> Any:
-        return self.item.findChild(self._qobject, name)
+        found = self.find_all(name)
+        return found[0] if found else None
+
+    def find_all(self, name: str) -> list[Any]:
+        """Every item called `name` below the root. A Repeater delegate has a visual parent but no
+        QObject parent, so QObject.findChild would never reach it: walk `childItems()`."""
+        return [item for item in self.items() if item.objectName() == name]
+
+    def items(self) -> list[Any]:
+        found: list[Any] = []
+        stack = [self.item]
+        while stack:
+            item = stack.pop()
+            found.append(item)
+            stack.extend(reversed(item.childItems()))
+        return found
 
     def close(self) -> None:
         from PySide6.QtCore import qInstallMessageHandler
@@ -102,8 +224,8 @@ class Card:
 def card() -> Iterator[Any]:
     cards: list[Card] = []
 
-    def make(name: str, view: TileView | PlaceholderView) -> Card:
-        item = Card(name, view)
+    def make(name: str, view: CardView, properties: dict[str, Any] | None = None) -> Card:
+        item = Card(name, view, properties)
         cards.append(item)
         return item
 
@@ -372,6 +494,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert flick.property("contentWidth") == flick.width()
         tiles = 0
         bottom = 0.0
+        seen_types: set[str] = set()
         for path, rect in engine_rects.items():
             item = view.findChild(QQuickItem, f"card:{path}")
             assert item is not None, path
@@ -380,13 +503,15 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
             assert abs(origin.y() - rect.y) <= QUARTER_PX, path
             assert abs(item.width() - rect.width) <= QUARTER_PX, path
             assert abs(item.height() - rect.height) <= QUARTER_PX, path
-            # The registry: a tile view makes a Tile, any other view a Placeholder.
-            inside = "nameText" if engine_types[path] == "tile" else "typeText"
+            # The registry: each view type makes its own component (later slices add rows).
+            inside = INSIDE_BY_TYPE[engine_types[path]]
             assert item.findChild(QObject, inside) is not None, path
+            seen_types.add(engine_types[path])
             tiles += engine_types[path] == "tile"
             bottom = max(bottom, rect.y + rect.height)
         assert tiles >= 1
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
+        assert {"tile", "heading", "glance", "entities", "badges", "placeholder"} <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
         # landed on the tile, and the release must send nothing.
@@ -408,6 +533,23 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         )
         window.app.processEvents()
         assert overlay.property("opacity") == 0
+        # Click a toggle of the entities card: it is drawn only, so it moves nothing and sends
+        # nothing (the check on `runtime.inputs` below allows the viewport report only).
+        entities = next(p for p, t in engine_types.items() if t == "entities")
+        card_item = view.findChild(QQuickItem, f"card:{entities}")
+        toggles = [
+            i for i in _walk(card_item) if i.objectName() == "rowToggle" and i.isVisible()
+        ]
+        assert toggles
+        knob = next(i for i in _walk(toggles[0]) if i.objectName() == "toggleKnob")
+        knob_x = knob.x()
+        spot = toggles[0].mapToScene(QPointF(toggles[0].width() / 2, toggles[0].height() / 2))
+        point = QPoint(round(spot.x()), round(spot.y()))
+        QTest.mouseClick(
+            window.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point
+        )
+        window.app.processEvents()
+        assert knob.x() == knob_x
     finally:
         runtime.stop()
     assert window.messages == []
@@ -535,7 +677,10 @@ def test_a_scripted_visibility_change_hides_the_item_and_moves_its_neighbour(
     from hapanel.ui.viewport import ViewportReporter
 
     event = {"c": {"light.fx_beta": {"+": {"s": "off", "lu": 1796205601.0}}}}
-    scenario = _hiding_scenario(tmp_path, [{"at": 1.0, "event": event}])
+    door = {"c": {"binary_sensor.fx_alpha_door": {"+": {"s": "on", "lu": 1796205601.0}}}}
+    scenario = _hiding_scenario(
+        tmp_path, [{"at": 1.0, "event": event}, {"at": 1.0, "event": door}]
+    )
     clock = ManualClock()
     bridge = UiBridge()
     runtime = PanelRuntime(
@@ -551,13 +696,16 @@ def test_a_scripted_visibility_change_hides_the_item_and_moves_its_neighbour(
     window.root.setHeight(WINDOW_HEIGHT)
     window.app.processEvents()
     loop = QEventLoop()
+    seen: set[str] = set()
 
     class Watcher(QObject):
         @Slot(object)
         def got(self, frame: object) -> None:
             # Queued after the bridge routed the frame, so the proxies and the items are done.
-            if isinstance(frame, UiFrame) and any(d.path == BETA_CARD for d in frame.cards):
-                loop.quit()
+            if isinstance(frame, UiFrame):
+                seen.update(d.path for d in frame.cards)
+                if {BETA_CARD, DOOR_CHILD} <= seen:
+                    loop.quit()
 
     first_views: dict[str, Any] = {}
 
@@ -596,6 +744,450 @@ def test_a_scripted_visibility_change_hides_the_item_and_moves_its_neighbour(
         assert abs(rect.x() - beta_before.x) <= QUARTER_PX
         assert abs(rect.y() - beta_before.y) <= QUARTER_PX
         assert gamma_proxy.property("visible") is True
+        # The conditional's child is drawn in the wrapper's cell once the door opens, with its
+        # own item, and the card after the wrapper sits below it.
+        child_proxy = view_root.proxy(DOOR_CHILD)
+        next_proxy = view_root.proxy(DOOR_NEXT)
+        assert child_proxy is not None and next_proxy is not None
+        assert view_root.parentOf(DOOR_CHILD) == DOOR_WRAPPER
+        assert first_views[DOOR_CHILD].visible is False
+        assert child_proxy.property("visible") is True
+        child = view.findChild(QQuickItem, f"card:{DOOR_CHILD}")
+        assert child is not None and child.isVisible() is True
+        child_rect = child_proxy.property("rect")
+        child_origin = child.mapToItem(flick, QPointF(0.0, 0.0))
+        assert abs(child_origin.y() - child_rect.y()) <= QUARTER_PX
+        next_rect = next_proxy.property("rect")
+        assert next_rect.y() >= child_rect.y() + child_rect.height() - QUARTER_PX
+        # Beta closed one row and the door opened one, so the neighbour ends where it began;
+        # the door alone moving it is the next test.
+        assert next_rect.y() == first_views[DOOR_NEXT].rect.y
     finally:
         runtime.stop()
     assert window.messages == []
+
+
+def test_a_door_event_alone_opens_the_conditional_child_and_pushes_its_neighbour_down(
+    tmp_path: Path, loaded: Any
+) -> None:
+    from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Slot
+    from PySide6.QtQuick import QQuickItem
+
+    from hapanel.engine.present.frame import UiFrame
+    from hapanel.ui.bridge import BridgeSink, UiBridge
+    from hapanel.ui.layer_model import LayerModel
+    from hapanel.ui.view_root import ViewRoot
+    from hapanel.ui.viewport import ViewportReporter
+
+    door = {"c": {"binary_sensor.fx_alpha_door": {"+": {"s": "on", "lu": 1796205601.0}}}}
+    scenario = _scenario(tmp_path, [{"at": 1.0, "event": door}])
+    clock = ManualClock()
+    bridge = UiBridge()
+    runtime = PanelRuntime(
+        Config(), _switches(scenario), tmp_path / "state", BridgeSink(bridge), clock,
+        sleep=clock.sleep,
+    )  # fmt: skip
+    model = LayerModel()
+    view_root = ViewRoot()
+    reporter = ViewportReporter(runtime.ui_input)
+    bridge.route(model, None, view_root)
+    window = loaded("Main.qml", model, {"viewRoot": view_root, "viewportReporter": reporter})
+    window.root.setWidth(LOGICAL_WIDTH)
+    window.root.setHeight(WINDOW_HEIGHT)
+    window.app.processEvents()
+    loop = QEventLoop()
+    seen: set[str] = set()
+    first_views: dict[str, Any] = {}
+
+    class Watcher(QObject):
+        @Slot(object)
+        def got(self, frame: object) -> None:
+            if isinstance(frame, UiFrame):
+                if frame.views and not first_views:
+                    first_views.update({v.path: v for v in frame.views})
+                seen.update(d.path for d in frame.cards)
+                if DOOR_CHILD in seen:
+                    loop.quit()
+
+    watcher = Watcher()
+    bridge.frame.connect(watcher.got, Qt.ConnectionType.QueuedConnection)
+    try:
+        runtime.start()
+        QTimer.singleShot(WAIT_MS, loop.quit)
+        loop.exec()
+        window.app.processEvents()
+        view = window.find("mainLoader").property("item")
+        child_proxy = view_root.proxy(DOOR_CHILD)
+        next_proxy = view_root.proxy(DOOR_NEXT)
+        assert child_proxy is not None and next_proxy is not None
+        assert first_views[DOOR_CHILD].visible is False
+        assert child_proxy.property("visible") is True
+        child = view.findChild(QQuickItem, f"card:{DOOR_CHILD}")
+        assert child is not None and child.isVisible() is True
+        next_rect = next_proxy.property("rect")
+        assert next_rect.y() > first_views[DOOR_NEXT].rect.y
+    finally:
+        runtime.stop()
+    assert window.messages == []
+
+
+# --- Heading, Glance and ItemBadge (M3.4 part 2) ----------------------------------------------
+
+
+def test_a_heading_draws_literal_text_and_only_the_visible_badges(card: Any) -> None:
+    heading = card("Heading.qml", _heading_view((_badge("21 <i>C</i>", chr(0xF050F)),)))
+    assert heading.messages == []
+    text = heading.find("headingText")
+    assert text.property("text") == "Now <b>x</b>"
+    assert _qml_true(text, "textFormat === Text.PlainText")
+    assert _qml_true(text, "maximumLineCount === 1")
+    assert heading.item.objectName() == "card:h0"
+    assert heading.item.property("stale") is False
+    assert len(heading.find_all("itemBadge")) == 1
+    badge_text = heading.find("badgeText")
+    assert badge_text.property("text") == "21 <i>C</i>"
+    assert _qml_true(badge_text, "textFormat === Text.PlainText")
+    assert bool(heading.find("headingGlyph").property("visible")) is False
+    assert heading.item.height() == 56.0
+    # Without an icon the text starts at the side padding, and the badge, the glyph and the text
+    # all centre on the card's own 56 px, not on the 32 px heading constant.
+    assert abs(text.x() - 8.0) <= QUARTER_PX
+    badge = heading.find("itemBadge")
+    assert abs(badge.height() - 56.0) <= QUARTER_PX
+    assert abs((text.y() + text.height() / 2) - (badge.y() + badge.height() / 2)) <= QUARTER_PX
+
+
+def test_a_hidden_badge_is_absent(card: Any) -> None:
+    heading = card("Heading.qml", _heading_view((_badge("1"), _badge("2"))))
+    assert len(heading.find_all("itemBadge")) == 2
+    assert heading.proxy.apply([("items", (_badge("1"),))]) == ["items"]
+    assert [b.property("text") for b in heading.find_all("badgeText")] == ["1"]
+
+
+def test_a_badge_loads_alone_with_a_dummy_entry(card: Any) -> None:
+    entry = {"stateText": "5 <b>x</b>", "iconGlyph": "", "iconColor": "#44739e",
+             "stateColor": "#b0b0b0"}  # fmt: skip
+    badge = card("ItemBadge.qml", _heading_view(), {"entry": entry})
+    assert badge.messages == []
+    text = badge.find("badgeText")
+    assert text.property("text") == "5 <b>x</b>"
+    assert _qml_true(text, "textFormat === Text.PlainText")
+    assert bool(badge.find("badgeGlyph").property("visible")) is False
+
+
+def test_a_heading_without_badges_has_none_and_a_badge_without_a_glyph_draws_no_icon(
+    card: Any,
+) -> None:
+    none = card("Heading.qml", _heading_view())
+    assert none.find_all("itemBadge") == []
+    assert none.find("badges") is not None
+    plain = card("Heading.qml", _heading_view((_badge("on"),)))
+    assert bool(plain.find("badgeGlyph").property("visible")) is False
+    assert bool(plain.find("badgeText").property("visible")) is True
+
+
+def test_a_badge_change_fires_items_changed_exactly_once(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    heading = card("Heading.qml", _heading_view((_badge("1"), _badge("2"))))
+    spy = QSignalSpy(heading.proxy.itemsChanged)
+    changed = (_badge("1"), _badge("3"))
+    assert heading.proxy.apply([("items", changed)]) == ["items"]
+    assert heading.proxy.apply([("items", changed)]) == []
+    assert spy.count() == 1
+    texts = heading.find_all("badgeText")
+    assert sorted(b.property("text") for b in texts) == ["1", "3"]
+
+
+def test_a_heading_and_a_glance_have_no_touch_handler(card: Any) -> None:
+    views = (("Heading.qml", _heading_view((_badge("1"),))), ("Glance.qml", _glance_view()))
+    for name, view in views:
+        built = card(name, view)
+        visited = built.items()
+        # The walk reaches the Repeater delegates: a badge or a cell is among what it visits.
+        assert any(i.objectName() in ("itemBadge", "glanceCell0") for i in visited), name
+        for item in visited:
+            for child in [item, *item.children()]:
+                assert "Handler" not in child.metaObject().className(), name
+
+
+def test_a_glance_draws_literal_cells_at_the_engine_geometry(card: Any) -> None:
+    from hapanel.engine import layout
+
+    glance = card("Glance.qml", _glance_view(count=3, columns=2, title="Title <b>t</b>"))
+    assert glance.messages == []
+    assert glance.find("glanceTitle").property("text") == "Title <b>t</b>"
+    names = glance.find_all("cellName")
+    assert len(names) == 3
+    assert sorted(n.property("text") for n in names) == [
+        "Sensor 0 <b>b</b>", "Sensor 1 <b>b</b>", "Sensor 2 <b>b</b>",
+    ]
+    for item in names + glance.find_all("cellState"):
+        assert _qml_true(item, "textFormat === Text.PlainText")
+    cell = glance.find("glanceCell0")
+    expected_cell = (
+        layout.GLANCE_NAME_HEIGHT + layout.GLANCE_ICON_HEIGHT + layout.GLANCE_STATE_HEIGHT
+    )
+    assert abs(cell.height() - expected_cell) <= QUARTER_PX
+    second_row = glance.find("glanceCell2")
+    assert abs(second_row.y() - (expected_cell + layout.GLANCE_ROW_GAP)) <= QUARTER_PX
+    # Two columns in 400 px with 16 px side padding: cells 184 px wide, the third wraps to row two.
+    width = (400.0 - 32.0) / 2
+    for index, (x, y) in enumerate(((0.0, 0.0), (width, 0.0), (0.0, expected_cell + 12.0))):
+        built = glance.find(f"glanceCell{index}")
+        assert abs(built.x() - x) <= QUARTER_PX and abs(built.width() - width) <= QUARTER_PX
+        assert abs(built.y() - y) <= QUARTER_PX
+    state = glance.find("cellState")
+    assert abs(state.y() - (expected_cell - layout.GLANCE_STATE_HEIGHT)) <= QUARTER_PX
+    grid = glance.find("glanceGrid")
+    assert abs(grid.y() - layout.GLANCE_TITLE_HEIGHT) <= QUARTER_PX
+
+
+def test_a_glance_cell_without_a_glyph_draws_no_icon(card: Any) -> None:
+    view = _glance_view(count=1, columns=1)
+    bare = dataclasses.replace(view, title="", columns=1, items=(_badge("5", "", "Name"),))
+    glance = card("Glance.qml", bare)
+    assert glance.messages == []
+    assert bool(glance.find("cellGlyph").property("visible")) is False
+
+
+# --- BadgesRow (M3.4 part 2, view badges) ------------------------------------------------------
+
+
+def test_a_badges_row_loads_clean_centres_its_badges_and_takes_the_engine_rectangle(
+    card: Any,
+) -> None:
+    row = card(
+        "BadgesRow.qml",
+        _badges_view((_badge("1 <b>x</b>", chr(0xF050F)), _badge("22"), _badge("3", "", "Name"))),
+    )
+    assert row.messages == []
+    assert row.item.objectName() == "card:views[0].badges"
+    assert row.item.property("stale") is False
+    assert (row.item.x(), row.item.y(), row.item.width(), row.item.height()) == (
+        0.0, 0.0, 400.0, 56.0,
+    )  # fmt: skip
+    badges = row.find_all("itemBadge")
+    assert len(badges) == 3
+    inner = row.find("badgeRow")
+    assert abs((inner.x() + inner.width() / 2) - 200.0) <= QUARTER_PX
+    assert abs(inner.width() - (badges[-1].x() + badges[-1].width())) <= QUARTER_PX
+    texts = [b.property("text") for b in row.find_all("badgeText")]
+    assert texts == ["1 <b>x</b>", "22", "3"]
+    names = [n for n in row.find_all("badgeName") if bool(n.property("visible"))]
+    assert [n.property("text") for n in names] == ["Name"]
+    for item in row.items():
+        for child in [item, *item.children()]:
+            assert "Handler" not in child.metaObject().className()
+
+
+def test_a_hidden_badges_row_is_not_visible_and_a_new_item_list_redraws(card: Any) -> None:
+    row = card("BadgesRow.qml", _badges_view((_badge("1"), _badge("2"))))
+    assert row.proxy.apply([("items", (_badge("1"),))]) == ["items"]
+    assert [b.property("text") for b in row.find_all("badgeText")] == ["1"]
+    assert row.proxy.apply([("rect", Rect(0.0, 0.0, 400.0, 0.0)), ("visible", False)]) == [
+        "rect",
+        "visible",
+    ]
+    assert bool(row.item.property("visible")) is False
+    assert row.item.height() == 0.0
+
+
+ALL_ROW_KINDS = (
+    _row("entity", "Lamp <b>one</b>", "On <i>now</i>", chr(0xF0335)),
+    _row("attribute", "Attr", "5 W"),
+    _row("toggle", "Plug <u>a</u>", "On", chr(0xF0335), True),
+    _row("toggle", "Plug b", "Off", chr(0xF0335), False),
+    _row("divider"),
+    _row("section", "Section <b>s</b>"),
+    _row("unsupported", "Not supported"),
+)
+
+
+def test_the_entities_card_loads_with_every_row_kind_and_draws_the_engine_geometry(
+    card: Any,
+) -> None:
+    from PySide6.QtCore import QPointF
+
+    from hapanel.engine import layout
+
+    entities = card("Entities.qml", _entities_view(ALL_ROW_KINDS))
+    assert entities.messages == []
+    item = entities.item
+    expected = layout.rows_height("Plugs <b>x</b>", [row.kind for row in ALL_ROW_KINDS])
+    assert abs(item.height() - expected) <= QUARTER_PX
+    assert entities.find("entitiesTitle").property("text") == "Plugs <b>x</b>"
+    heights = {
+        "entity": layout.ENTITIES_ROW_HEIGHT,
+        "attribute": layout.ENTITIES_ROW_HEIGHT,
+        "toggle": layout.ENTITIES_ROW_HEIGHT,
+        "unsupported": layout.ENTITIES_ROW_HEIGHT,
+        "divider": layout.ENTITIES_DIVIDER_HEIGHT,
+        "section": layout.ENTITIES_SECTION_HEIGHT,
+    }
+    top = layout.ENTITIES_TITLE_HEIGHT
+    rows = [entities.find(f"entitiesRow{i}") for i in range(len(ALL_ROW_KINDS))]
+    column = entities.find("entitiesRows")
+    assert abs(column.y() - top) <= QUARTER_PX
+    for index, (row, view) in enumerate(zip(rows, ALL_ROW_KINDS, strict=True)):
+        assert abs(row.height() - heights[view.kind]) <= QUARTER_PX, index
+        assert abs(row.mapToItem(item, QPointF(0.0, 0.0)).y() - (top + sum(
+            heights[v.kind] for v in ALL_ROW_KINDS[:index]
+        ))) <= QUARTER_PX, index
+    last = rows[-1]
+    bottom = last.mapToItem(item, QPointF(0.0, 0.0)).y() + last.height()
+    assert abs(bottom + layout.ENTITIES_PAD_BOTTOM - item.height()) <= QUARTER_PX
+    # Markup stays literal in every text item.
+    names = sorted(t.property("text") for t in entities.find_all("rowName") if t.property("text"))
+    assert "Lamp <b>one</b>" in names and "Plug <u>a</u>" in names
+    assert [t.property("text") for t in entities.find_all("rowSection") if t.property("text")] == [
+        "Section <b>s</b>"
+    ]
+    for name in ("entitiesTitle", "rowName", "rowState", "rowSection", "rowGlyph"):
+        for text in entities.find_all(name):
+            assert _qml_true(text, "textFormat === Text.PlainText"), name
+    # Four rows with a glyph or a state: the toggles draw a control and no state text.
+    toggles = [t for t in entities.find_all("rowToggle") if t.isVisible()]
+    assert len(toggles) == 2
+    assert len([d for d in entities.find_all("rowDivider") if d.isVisible()]) == 1
+    states = [t.property("text") for t in entities.find_all("rowState") if t.isVisible()]
+    assert states == ["On <i>now</i>", "5 W"]
+
+
+def test_an_entities_toggle_is_drawn_as_shapes_and_follows_the_active_flag(card: Any) -> None:
+    on = _row("toggle", "A", "On", "", True)
+    off = _row("toggle", "B", "Off", "", False)
+    entities = card("Entities.qml", _entities_view((on, off), title=""))
+    assert entities.messages == []
+    knobs = entities.find_all("toggleKnob")
+    assert len(knobs) == 2
+    assert knobs[0].x() > knobs[1].x()  # the active knob sits at the right end of the track
+    entities.proxy.apply([("items", (off, on))])
+    knobs = entities.find_all("toggleKnob")
+    assert knobs[0].x() < knobs[1].x()
+    assert entities.messages == []
+
+
+def test_an_entities_card_has_no_touch_handler(card: Any) -> None:
+    entities = card("Entities.qml", _entities_view(ALL_ROW_KINDS))
+    visited = entities.items()
+    assert any(i.objectName() == "rowToggle" for i in visited)  # the walk reaches the delegates
+    for item in visited:
+        for child in [item, *item.children()]:
+            assert "Handler" not in child.metaObject().className()
+
+
+# --- auto-entities membership and the card registry (M3.4 part 2) ------------------------------
+
+
+def test_a_scripted_membership_change_updates_the_rows_and_moves_the_neighbour(
+    tmp_path: Path, loaded: Any
+) -> None:
+    from PySide6.QtCore import QEventLoop, QObject, QPointF, Qt, QTimer, Slot
+    from PySide6.QtQuick import QQuickItem
+
+    from hapanel.engine.present.frame import UiFrame
+    from hapanel.ui.bridge import BridgeSink, UiBridge
+    from hapanel.ui.layer_model import LayerModel
+    from hapanel.ui.view_root import ViewRoot
+    from hapanel.ui.viewport import ViewportReporter
+
+    event = {"c": {"light.fx_beta": {"+": {"s": "off", "lu": 1796205601.0}}}}
+    scenario = _scenario(tmp_path, [{"at": 1.0, "event": event}])
+    clock = ManualClock()
+    bridge = UiBridge()
+    runtime = PanelRuntime(
+        Config(), _switches(scenario), tmp_path / "state", BridgeSink(bridge), clock,
+        sleep=clock.sleep,
+    )  # fmt: skip
+    model = LayerModel()
+    view_root = ViewRoot()
+    reporter = ViewportReporter(runtime.ui_input)
+    bridge.route(model, None, view_root)
+    window = loaded("Main.qml", model, {"viewRoot": view_root, "viewportReporter": reporter})
+    window.root.setWidth(LOGICAL_WIDTH)
+    window.root.setHeight(WINDOW_HEIGHT)
+    window.app.processEvents()
+    loop = QEventLoop()
+    seen: set[str] = set()
+    first_views: dict[str, Any] = {}
+
+    class Watcher(QObject):
+        @Slot(object)
+        def got(self, frame: object) -> None:
+            if isinstance(frame, UiFrame):
+                if frame.views and not first_views:
+                    first_views.update({v.path: v for v in frame.views})
+                seen.update(d.path for d in frame.cards)
+                if LIGHTS in seen:
+                    loop.quit()
+
+    watcher = Watcher()
+    bridge.frame.connect(watcher.got, Qt.ConnectionType.QueuedConnection)
+
+    def row_names(item: Any) -> list[str]:
+        return [
+            str(i.property("text")) for i in _walk(item)
+            if i.objectName() == "rowName" and i.property("text")
+        ]
+
+    try:
+        runtime.start()
+        QTimer.singleShot(WAIT_MS, loop.quit)
+        loop.exec()
+        window.app.processEvents()
+        flick = _flick(window)
+        view = window.find("mainLoader").property("item")
+        lights = view.findChild(QQuickItem, f"card:{LIGHTS}")
+        neighbour = view.findChild(QQuickItem, f"card:{LIGHTS_NEXT}")
+        assert lights is not None and neighbour is not None
+        # The list lost the beta row and is shorter; its neighbour sits where it ended.
+        names = row_names(lights)
+        assert len(names) == 4 and "Light beta" not in names
+        assert len(first_views[LIGHTS].items) == 5
+        assert view_root.proxy(LIGHTS).property("visible") is True
+        rect = view_root.proxy(LIGHTS_NEXT).property("rect")  # a QRectF
+        assert rect.y() < first_views[LIGHTS_NEXT].rect.y
+        origin = neighbour.mapToItem(flick, QPointF(0.0, 0.0))
+        assert abs(origin.y() - rect.y()) <= QUARTER_PX
+        lights_rect = view_root.proxy(LIGHTS).property("rect")
+        assert abs(lights.height() - lights_rect.height()) <= QUARTER_PX
+        assert rect.y() >= lights_rect.y() + lights_rect.height() - QUARTER_PX
+    finally:
+        runtime.stop()
+    assert window.messages == []
+
+
+def _registry_components() -> dict[str, str]:
+    """The registry's key to the file of its component, read from CardRegistry.qml itself."""
+    import re
+
+    text = (QML_DIR / "cards" / "CardRegistry.qml").read_text(encoding="utf-8")
+    components = dict(
+        re.findall(r"readonly property Component (\w+): Component \{\s*(\w+) \{\}", text)
+    )
+    return {key: f"{name}.qml" for key, name in components.items()}
+
+
+def _dummy_view(key: str) -> CardView:
+    return {
+        "tile": _tile_view,
+        "heading": _heading_view,
+        "glance": _glance_view,
+        "entities": lambda: _entities_view((_row("entity", "A", "on"),)),
+        "badges": _badges_view,
+        "placeholder": _placeholder_view,
+    }[key]()
+
+
+def test_the_registry_has_exactly_the_keys_the_tests_know() -> None:
+    assert set(_registry_components()) == set(INSIDE_BY_TYPE)
+
+
+@pytest.mark.parametrize("key", sorted(INSIDE_BY_TYPE))
+def test_every_registry_key_loads_with_a_dummy_view_and_no_qml_warning(
+    card: Any, key: str
+) -> None:
+    made = card(_registry_components()[key], _dummy_view(key))
+    assert made.messages == []
+    assert made.find(INSIDE_BY_TYPE[key]) is not None

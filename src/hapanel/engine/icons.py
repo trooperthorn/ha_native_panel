@@ -12,9 +12,9 @@ the documented icon-translations rule), else the entry default. The special case
 attributes pick calendar, clock or both). Not implemented: the mirror's stateIcon also special-cases
 `device_tracker` (source_type router or bluetooth) and `update` (not "on" draws mdi:package-down;
 here off draws mdi:package from core's table); those two use the core table rows only.
-A domain with no table gets "mdi:bookmark", the frontend's last fallback. A lock that is
-unavailable or unknown draws the closed padlock (core's row): the tile must show the state some
-other way.
+A domain with no table gets "mdi:bookmark", the frontend's last fallback. The lock
+table departs from core on purpose (D41): only "locked" draws the closed padlock, and a lock that
+is unavailable, unknown or missing draws mdi:lock-question, so it never reads as locked.
 
 Sources. DOMAIN_ICONS rows are copied from the `entity_component` blocks of
 homeassistant/components/<domain>/icons.json in Home Assistant core 2026.12.0 (local clone
@@ -457,9 +457,10 @@ DOMAIN_ICONS: Final[Mapping[str, Mapping[str, _Icons]]] = {
     },
     "lock": {
         "_": _E(
-            "mdi:lock",
+            "mdi:lock-question",
             {
                 "jammed": "mdi:lock-alert",
+                "locked": "mdi:lock",
                 "locking": "mdi:lock-clock",
                 "open": "mdi:lock-open-variant",
                 "opening": "mdi:lock-clock",
