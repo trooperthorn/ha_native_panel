@@ -154,6 +154,34 @@ class LoopTick:
         return self._last is not None and now - self._last <= max_age
 
 
+GUI_HEARTBEAT_MAX_AGE_S = 10.0
+GUI_STARTUP_GRACE_S = 30.0
+
+
+class GuiHeartbeat:
+    """The last GUI heartbeat on an injected monotonic clock, with a grace before the first.
+
+    `started` is the clock value at creation. Until the first `beat`, `fresh` holds for
+    `grace` seconds after `started`, so a slow GUI start does not stop the watchdog pings;
+    after the first beat only the beat age counts. Both calls run on the engine loop thread
+    (the GUI thread enters through `PanelRuntime.gui_heartbeat`).
+    """
+
+    def __init__(self, started: float, grace: float = GUI_STARTUP_GRACE_S) -> None:
+        self._started = started
+        self._grace = grace
+        self._last: float | None = None
+
+    def beat(self, now: float) -> None:
+        self._last = now
+
+    def fresh(self, now: float, max_age: float = GUI_HEARTBEAT_MAX_AGE_S) -> bool:
+        """True when the last beat is no more than `max_age` old, or in the startup grace."""
+        if self._last is None:
+            return now - self._started <= self._grace
+        return now - self._last <= max_age
+
+
 async def run_ticker(
     tick: LoopTick,
     clock: Callable[[], float],
@@ -172,11 +200,17 @@ async def run_watchdog(
     period: float,
     clock: Callable[[], float],
     sleep: Callable[[float], Awaitable[None]],
+    gate: Callable[[float], bool] | None = None,
 ) -> None:
-    """Send WATCHDOG=1 every `period` seconds, but only while the loop tick is fresh (12.6)."""
+    """Send WATCHDOG=1 every `period` seconds, but only while the loop tick is fresh (12.6).
+
+    `gate`, when given, is a second freshness check called with the clock value (the panel
+    passes `GuiHeartbeat.fresh`); both must hold. The shadow passes none.
+    """
     while True:
         await sleep(period)
-        if tick.fresh(clock()):
+        now = clock()
+        if tick.fresh(now) and (gate is None or gate(now)):
             notifier.watchdog()
 
 

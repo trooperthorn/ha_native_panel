@@ -404,6 +404,11 @@ def test_input_and_heartbeat_reach_the_loop_from_another_thread(
     assert record.thread_id == runtime.thread_id
     assert record.thread_id not in (caller.ident, threading.get_ident())
     assert runtime.last_heartbeat is not None
+    # The beat also feeds the watchdog gate: fresh now, stale 11 s later, fresh again on a beat.
+    beat = runtime.last_heartbeat
+    assert runtime.gui_freshness.fresh(beat)
+    assert runtime.gui_freshness.fresh(beat + 10.0)
+    assert not runtime.gui_freshness.fresh(beat + 10.5)
     assert runtime.ui_input(message) is False
     assert runtime.gui_heartbeat() is False
 

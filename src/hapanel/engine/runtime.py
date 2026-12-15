@@ -53,6 +53,7 @@ from hapanel.engine.fake import FakeSource, Scenario, read_scenario
 from hapanel.engine.ha.session import ChangeBatcher
 from hapanel.engine.ha.store import Change, EntityStore
 from hapanel.engine.ha.supervisor import ConnState
+from hapanel.engine.health import GuiHeartbeat
 from hapanel.engine.importer.model import PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
 from hapanel.engine.layer import Content, LayerInputs, LayerLoad, LayerStore, resolve_layer
@@ -168,6 +169,7 @@ class PanelRuntime:
         self._stop_event: asyncio.Event | None = None
         self._inputs: collections.deque[InputRecord] = collections.deque(maxlen=INPUT_HISTORY)
         self._heartbeat: float | None = None
+        self._gui_beat = GuiHeartbeat(clock())
         self._thread_id: int | None = None
         # Loop-thread state.
         self._store = EntityStore()
@@ -210,6 +212,11 @@ class PanelRuntime:
     def last_heartbeat(self) -> float | None:
         """The injected clock's value when the loop last handled `gui_heartbeat`."""
         return self._heartbeat
+
+    @property
+    def gui_freshness(self) -> GuiHeartbeat:
+        """The GUI heartbeat record; `run_watchdog` takes its `fresh` as the extra gate (E22)."""
+        return self._gui_beat
 
     def start(self) -> None:
         """Start the loop thread; return once the loop runs. Raises PanelRuntimeError."""
@@ -372,6 +379,7 @@ class PanelRuntime:
 
     def _on_heartbeat(self) -> None:
         self._heartbeat = self._clock()
+        self._gui_beat.beat(self._heartbeat)
 
     def _on_conn_state(self, state: ConnState) -> None:
         self._conn = state
