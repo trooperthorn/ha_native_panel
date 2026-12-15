@@ -6,8 +6,10 @@ state text, feature count); `PlaceholderView` carries every other card in M3.2, 
 taken from the registry key set (else the literal "unsupported type") and the model's fixed
 reason, cleaned and capped, so no free Home Assistant text reaches the GUI through either. The
 `type` of a view (and of the tree) is the component key the GUI loads: "tile", "placeholder",
-"heading" or "glance", never the card's own type, so a card whose tile config is invalid loads
-the placeholder.
+"heading", "glance" or "entities", never the card's own type, so a card whose tile config is
+invalid loads the placeholder.
+`EntitiesView` (M3.4 part 2, entity-rows-engine slice) carries the title, the icon with its glyph
+and the rows from `present.rows.build_rows` as `ItemView`s; the presenter still draws a placeholder.
 A reason can name a config word (a condition kind); the GUI draws it as Text.PlainText only.
 
 `CardView.fields()` flattens a view to the names a delta uses: `rect`, `visible`, `interactive`,
@@ -58,6 +60,7 @@ from hapanel.engine.present.items import (
     entity_name,
     visible_items,
 )
+from hapanel.engine.present.rows import build_rows
 from hapanel.engine.theme import ThemeTokens, card_style
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext, evaluate
@@ -68,6 +71,7 @@ TILE_TYPE: Final = "tile"
 HEADING_TYPE: Final = "heading"
 GLANCE_TYPE: Final = "glance"
 BADGES_TYPE: Final = "badges"
+ENTITIES_TYPE: Final = "entities"
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
 TRANSPARENT: Final = "transparent"
@@ -161,6 +165,14 @@ class GlanceView(CardView):
 @dataclass(frozen=True, slots=True)
 class BadgesView(CardView):
     items: tuple[ItemView, ...]  # the view badges that are visible, in config order
+
+
+@dataclass(frozen=True, slots=True)
+class EntitiesView(CardView):
+    title: str  # cleaned and capped, or "" for none
+    icon: str  # the resolved "mdi:" name, or "" for none
+    icon_glyph: str  # its one-character glyph, or "" when the table has no such name
+    items: tuple[ItemView, ...]  # the drawn rows, in order (see present.rows)
 
 
 @dataclass(frozen=True, slots=True)
@@ -468,4 +480,39 @@ def glance_view(
         title=clean_text(title.strip(), MAX_NAME) if isinstance(title, str) else "",
         columns=glance_columns(fields_.get("columns"), len(items)),
         items=items,
+    )
+
+
+def entities_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    registries: Registries,
+    tokens: ThemeTokens,
+    ctx: EvalContext,
+    translations: Translations | None = None,
+    codepoints: Mapping[str, int] | None = None,
+) -> EntitiesView:
+    """The view of an entities card: title, optional icon and its rows (`rows.build_rows`).
+
+    The card is inert (rows, toggles included, call no service) and uses the card background."""
+    fields_ = node.fields
+    title = fields_.get("title")
+    configured = fields_.get("icon")
+    icon = icon_for(configured if isinstance(configured, str) else None, None, None, "")
+    return EntitiesView(
+        path=node.path,
+        type=ENTITIES_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=False,
+        style=ViewStyle(
+            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+        ),
+        title=clean_text(title.strip(), MAX_NAME) if isinstance(title, str) else "",
+        icon=icon,
+        icon_glyph=glyph_for(icon, codepoints or {}),
+        items=build_rows(fields_.get("entities"), store, registries, tokens, ctx, translations,
+                         codepoints),
     )

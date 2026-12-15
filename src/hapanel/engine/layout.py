@@ -26,7 +26,7 @@ the M3 browser dump.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -484,6 +484,29 @@ def _glance_height(fields: Mapping[str, Any]) -> float:
     return top + rows * (cell + GLANCE_ROW_GAP) + GLANCE_PAD_BOTTOM
 
 
+# Entities card height from its drawn rows. Not checked against the frontend or a browser dump:
+# every number is UNVERIFIED until the M3.13 dump. A card with a title takes the glance header
+# height; without one it takes a top padding. The GUI's measured height still wins (6.3).
+ENTITIES_TITLE_HEIGHT = 72.8  # UNVERIFIED: same card header as the glance
+ENTITIES_PAD_TOP = 16.0  # UNVERIFIED: content padding above the first row without a title
+ENTITIES_PAD_BOTTOM = 16.0  # UNVERIFIED: content padding below the last row
+ENTITIES_ROW_HEIGHT = 40.0  # UNVERIFIED: an entity, toggle, attribute or unsupported row
+ENTITIES_DIVIDER_HEIGHT = 17.0  # UNVERIFIED: a divider row
+ENTITIES_SECTION_HEIGHT = 48.0  # UNVERIFIED: a section row with its label
+_ROW_KIND_HEIGHTS = {"divider": ENTITIES_DIVIDER_HEIGHT, "section": ENTITIES_SECTION_HEIGHT}
+
+
+def rows_height(title: object, kinds: Iterable[str]) -> float:
+    """The height of an entities card with this title and these row kinds (UNVERIFIED).
+
+    A non-blank string `title` adds `ENTITIES_TITLE_HEIGHT`, else `ENTITIES_PAD_TOP`; each row adds
+    its per-kind height (a divider and a section have their own, every other kind
+    `ENTITIES_ROW_HEIGHT`); `ENTITIES_PAD_BOTTOM` closes the card."""
+    top = ENTITIES_TITLE_HEIGHT if isinstance(title, str) and title.strip() else ENTITIES_PAD_TOP
+    body = sum(_ROW_KIND_HEIGHTS.get(kind, ENTITIES_ROW_HEIGHT) for kind in kinds)
+    return _r(top + body + ENTITIES_PAD_BOTTOM)
+
+
 def content_height(node: CardNode, width: float, measured: float | None = None) -> float:
     """The height of an auto-row card at `width`.
 
@@ -491,7 +514,9 @@ def content_height(node: CardNode, width: float, measured: float | None = None) 
     class PLACEHOLDER), a heading and a glance. A glance's height comes from its title, its column
     count, its entity count and its three show flags (`GLANCE_*`, UNVERIFIED). Every other type
     takes the height the GUI measured for it (its `implicitHeight`) when one was reported, else
-    `FALLBACK_HEIGHT`. A measured value that is not a finite number of at least 0 is ignored.
+    `FALLBACK_HEIGHT`; an entities card is one of these (its drawn rows are known only to the
+    presenter, which may use `rows_height`). A measured value that is not a finite number of at
+    least 0 is ignored.
     `width` is part of the contract (the GUI measures for a width) and does not change a fixed
     height."""
     if node.type == "tile" or node.card_class is CardClass.PLACEHOLDER:
