@@ -1005,6 +1005,8 @@ ALL_ROW_KINDS = (
 def test_the_entities_card_loads_with_every_row_kind_and_draws_the_engine_geometry(
     card: Any,
 ) -> None:
+    from PySide6.QtCore import QPointF
+
     from hapanel.engine import layout
 
     entities = card("Entities.qml", _entities_view(ALL_ROW_KINDS))
@@ -1027,11 +1029,11 @@ def test_the_entities_card_loads_with_every_row_kind_and_draws_the_engine_geomet
     assert abs(column.y() - top) <= QUARTER_PX
     for index, (row, view) in enumerate(zip(rows, ALL_ROW_KINDS, strict=True)):
         assert abs(row.height() - heights[view.kind]) <= QUARTER_PX, index
-        assert abs(row.mapToItem(item, row.position()).y() - (top + sum(
+        assert abs(row.mapToItem(item, QPointF(0.0, 0.0)).y() - (top + sum(
             heights[v.kind] for v in ALL_ROW_KINDS[:index]
         ))) <= QUARTER_PX, index
     last = rows[-1]
-    bottom = last.mapToItem(item, last.position()).y() + last.height()
+    bottom = last.mapToItem(item, QPointF(0.0, 0.0)).y() + last.height()
     assert abs(bottom + layout.ENTITIES_PAD_BOTTOM - item.height()) <= QUARTER_PX
     # Markup stays literal in every text item.
     names = sorted(t.property("text") for t in entities.find_all("rowName") if t.property("text"))

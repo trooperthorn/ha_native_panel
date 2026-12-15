@@ -408,7 +408,8 @@ class Presenter:
         old_rects, old_hidden, old_kinds = self._rects, self._hidden, self._kinds
         try:
             hidden = self._evaluate_hidden(self._view_model)
-            kinds = self._row_kinds(self._nodes)
+            # Only the cards that read a changed entity can change their rows; the rest keep theirs.
+            kinds = {**old_kinds, **self._row_kinds({p: self._nodes[p] for p in paths})}
             if hidden != old_hidden or kinds != old_kinds:
                 self._hidden, self._kinds = hidden, kinds
                 self._rects = self._place(self._view_model)

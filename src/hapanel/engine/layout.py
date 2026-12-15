@@ -486,7 +486,8 @@ def _glance_height(fields: Mapping[str, Any]) -> float:
 
 # Entities card height from its drawn rows. Not checked against the frontend or a browser dump:
 # every number is UNVERIFIED until the M3.13 dump. A card with a title takes the glance header
-# height; without one it takes a top padding. The GUI's measured height still wins (6.3).
+# height; without one it takes a top padding. A measured height is ignored for a drawn entities
+# card: its QML rows have these fixed heights (6.3).
 ENTITIES_TITLE_HEIGHT = 72.8  # UNVERIFIED: same card header as the glance
 ENTITIES_PAD_TOP = 16.0  # UNVERIFIED: content padding above the first row without a title
 ENTITIES_PAD_BOTTOM = 16.0  # UNVERIFIED: content padding below the last row

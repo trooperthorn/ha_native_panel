@@ -350,7 +350,7 @@ Every item is new unless marked "change". Each is pure Python, imports no Qt (th
 | E18 | `hapanel.engine.ha.history`: `StatisticsFetcher`, `EnergyPrefs`, `HistoryFetcher` | `recorder/statistics_during_period` (hourly at 20 past), `energy/get_prefs`, `history/history_during_period` every 900 s (PLAN.md 4.6) | M3.8 to M3.10 |
 | E19 | `hapanel.engine.ha.calendar.CalendarSession`, `hapanel.engine.ha.forecast.ForecastSession` | `calendar/event/subscribe`, `weather/subscribe_forecast` | M3.9, M3.11 |
 | E20 | `present.charts` | Series to points in card pixels, non-finite values rejected and every coordinate clamped to the axis box (C56) | M3.8 |
-| E21 | Change: `hapanel.engine.layout` gains `content_height(node, width, measured)` per type | Fixed heights for structural cards; the GUI's measured height for text-flow cards (markdown, calendar list, entities lists), section 6.3 | M3.2 |
+| E21 | Change: `hapanel.engine.layout` gains `content_height(node, width, measured)` per type | Fixed heights for structural cards; the GUI's measured height for text-flow cards (markdown, calendar list), section 6.3; a drawn entities card is as tall as its rows (`rows_height`) and ignores a measured height | M3.2 |
 | E22 | `hapanel.engine.health.GuiHeartbeat` and change: the watchdog ping also requires a GUI heartbeat under 10 s old (PLAN.md 12.6) | A hung GUI with a live engine stops the pings | M3.3 |
 | E23 | Change: `HealthReporter` adds `frames`, `deltas`, `max_batch_ms` and sampled `latency_ms` counters | Bench measurement (section 6) | M3.13 |
 | E24 | Change: `config.toml` `[display]` gains `scale` (a number, default 1.0) | Logical viewport width for geometry, Q2 | M3.2 |

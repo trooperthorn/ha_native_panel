@@ -426,7 +426,8 @@ def _conditional_rig(sections: list[list[dict[str, Any]]], gate: str) -> Rig:
                       "sections": [{"type": "grid", "cards": cards} for cards in sections]}]}
     model, digest = _import(raw, Registries(), {})
     store = EntityStore()
-    store.replace({GATE: {"s": gate, "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}})
+    store.replace({GATE: {"s": gate, "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"},
+                   "binary_sensor.gate2": {"s": "off", "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}})
     return Rig(model, digest, 1000.0, Registries(), store)
 
 
@@ -564,6 +565,8 @@ def test_a_measured_height_report_for_the_row_is_ignored() -> None:
 # --- an entities card follows its drawn rows (M3.4 part 2) ---------------------------------------
 
 ROW_GATE = {"condition": "state", "entity": GATE, "state": "on"}
+GATE2 = "binary_sensor.gate2"
+ROW_GATE_2 = {"condition": "state", "entity": GATE2, "state": "on"}
 ENTITIES_CARD = "views[0].sections[0].cards[0]"
 BELOW_IN_SECTION = "views[0].sections[0].cards[1]"
 SECOND_SECTION_CARD = "views[0].sections[1].cards[0]"
@@ -655,3 +658,43 @@ def test_a_raise_restores_rectangles_hidden_set_and_row_state(
     rig.presenter.on_model(rig.model, rig.full.model_hash)
     assert rig.rects()[ENTITIES_CARD].height > before[ENTITIES_CARD].height
     assert rig.rects()[SECOND_SECTION_CARD].y > before[SECOND_SECTION_CARD].y
+
+
+def test_a_measured_height_report_for_an_entities_card_is_ignored() -> None:
+    rig = _rows_rig("off")
+    before = rig.rects()
+    rig.updates.clear()
+    rig.presenter.report_height(ENTITIES_CARD, 1000.0, before[ENTITIES_CARD].height + 90.0)
+    rig.presenter.relayout()
+    assert rig.rects() == before
+    assert rig.updates == []
+
+
+def test_an_entities_card_under_a_conditional_follows_its_rows() -> None:
+    from hapanel.engine.layout import ENTITIES_ROW_HEIGHT
+    from hapanel.engine.present.views import ENTITIES_TYPE
+
+    wrapper = {
+        "type": "conditional",
+        "conditions": [{"condition": "state", "entity": GATE, "state": "on"}],
+        "card": {
+            "type": "entities",
+            "title": "Kid",
+            "entities": [
+                "light.a",
+                {"type": "conditional", "conditions": [ROW_GATE_2], "row": {"entity": "light.b"}},
+            ],
+        },
+    }
+    rig = _conditional_rig([[wrapper, {"type": "tile", "entity": "light.c"}]], "on")
+    rig.updates.clear()
+    rig.presenter.on_changes(
+        rig.store.apply({"c": {GATE2: {"+": {"s": "on", "lu": 3.0}}}})
+    )
+    tree = rig.presenter.tree
+    child = next(p for p, t in zip(tree.paths, tree.types, strict=True) if t == ENTITIES_TYPE)
+    below = next(p for p in tree.paths if p != child)
+    before = {v.path: v.rect for v in rig.full.views}
+    after = rig.rects()
+    assert after[child].height == before[child].height + ENTITIES_ROW_HEIGHT
+    assert after[below].y == round(before[below].y + ENTITIES_ROW_HEIGHT, 2)
