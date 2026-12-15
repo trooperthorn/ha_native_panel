@@ -101,10 +101,10 @@ def test_a_tile_draws_the_view_fields_as_plain_text(card: Any) -> None:
     assert tile.find("iconArea").property("color").name() == "#ffcc00"
     name = tile.find("nameText")
     assert name.property("text") == "Lamp <b>one</b>"
-    assert int(name.property("textFormat")) == 2  # Text.PlainText
+    assert int(name.property("textFormat")) == 0  # Text.PlainText (Qt::PlainText)
     state = tile.find("stateText")
     assert state.property("text") == "On"
-    assert int(state.property("textFormat")) == 2
+    assert int(state.property("textFormat")) == 0
 
 
 def test_a_tile_has_press_feedback_only_when_interactive(card: Any) -> None:
@@ -130,8 +130,8 @@ def test_a_placeholder_draws_a_frame_with_the_type_and_reason(card: Any) -> None
     assert box.find("typeText").property("text") == "markdown"
     reason = box.find("reasonText")
     assert reason.property("text") == "not drawn in this build"
-    assert int(reason.property("textFormat")) == 2
-    assert int(box.find("typeText").property("textFormat")) == 2
+    assert int(reason.property("textFormat")) == 0
+    assert int(box.find("typeText").property("textFormat")) == 0
     assert box.find("feedbackLoader") is None
 
 
@@ -225,6 +225,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
     loop = QEventLoop()
     engine_rects: dict[str, Rect] = {}
     engine_types: dict[str, str] = {}
+    engine_interactive: dict[str, bool] = {}
 
     class Watcher(QObject):
         @Slot(object)
@@ -236,6 +237,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
                 for view in frame.views:
                     engine_rects[view.path] = view.rect
                     engine_types[view.path] = view.type
+                    engine_interactive[view.path] = view.interactive
             if engine_rects and model.property("screen") == "main" and view_root.paths:
                 loop.quit()
 
@@ -270,16 +272,26 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert tiles >= 1
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
         assert flick.property("contentHeight") >= bottom
-        # Tap the first tile: it has press feedback and no action.
-        first = next(p for p, t in engine_types.items() if t == "tile")
+        # Press the first interactive tile: the feedback overlay must show, proving the click
+        # landed on the tile, and the release must send nothing.
+        first = next(p for p, t in engine_types.items() if t == "tile" and engine_interactive[p])
         item = view.findChild(QQuickItem, f"card:{first}")
+        overlay = item.findChild(QQuickItem, "feedbackLoader").property("item")
+        assert overlay is not None
+        assert overlay.property("opacity") == 0
         spot = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
-        QTest.qWaitForWindowExposed(window.root)
-        QTest.mouseClick(
-            window.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
-            QPoint(round(spot.x()), round(spot.y())),
-        )  # fmt: skip
+        point = QPoint(round(spot.x()), round(spot.y()))
+        assert QTest.qWaitForWindowExposed(window.root)
+        QTest.mousePress(
+            window.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point
+        )
         window.app.processEvents()
+        assert overlay.property("opacity") > 0
+        QTest.mouseRelease(
+            window.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point
+        )
+        window.app.processEvents()
+        assert overlay.property("opacity") == 0
     finally:
         runtime.stop()
     assert window.messages == []
