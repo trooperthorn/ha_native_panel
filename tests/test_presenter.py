@@ -12,6 +12,7 @@ from hapanel.engine.importer.model import Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
 from hapanel.engine.present.presenter import DependencyIndex, Presenter, PresenterUpdate
 from hapanel.engine.present.views import (
+    NO_RECT,
     UNSUPPORTED_TYPE,
     CardDelta,
     PlaceholderView,
@@ -425,3 +426,150 @@ def test_on_model_failure_leaves_presenter_consistent(
     (update,) = rig.updates
     assert update.tree is not None and update.deltas == ()
     assert len(update.views) == len(rig.full.views)
+
+
+# --- visibility (E12, M3.4) ----------------------------------------------------------------------
+
+GATE = "binary_sensor.gate"
+GATE_ON = {"condition": "state", "entity": GATE, "state": "on"}
+
+
+class VisRig:
+    """Three tiles in one section; the first shows only while the gate is on."""
+
+    def __init__(
+        self,
+        conditions: list[Any] | None = None,
+        user_id: str | None = None,
+        gate: str = "on",
+    ) -> None:
+        raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [{"type": "grid",
+            "cards": [
+                {"type": "tile", "entity": "light.a",
+                 "visibility": conditions if conditions is not None else [GATE_ON]},
+                {"type": "tile", "entity": "light.b"},
+                {"type": "tile", "entity": "light.c"},
+            ]}]}]}
+        self.model, self.model_hash = _import(raw, Registries(), {})
+        self.store = EntityStore()
+        self.store.replace({GATE: {"s": gate, "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}})
+        self.updates: list[PresenterUpdate] = []
+        self.presenter = Presenter(
+            self.store, Registries(), TOKENS, 1000.0, self.updates.append, user_id=user_id
+        )
+        self.presenter.on_model(self.model, self.model_hash)
+        self.full = self.updates.pop()
+        self.a, self.b, self.c = (f"views[0].sections[0].cards[{i}]" for i in range(3))
+
+    def view(self, path: str) -> Any:
+        return next(v for v in self.full.views if v.path == path)
+
+    def gate(self, state: str) -> list[Change]:
+        changes = self.store.apply({"c": {GATE: {"+": {"s": state, "lu": 2.0}}}})
+        self.presenter.on_changes(changes)
+        return changes
+
+    def deltas(self) -> dict[str, dict[str, Any]]:
+        return {d.path: dict(d.changes) for u in self.updates for d in u.deltas}
+
+
+def test_a_tile_hides_and_shows_on_a_state_change() -> None:
+    rig = VisRig()
+    old = {p: rig.view(p).rect for p in (rig.a, rig.b, rig.c)}
+    assert all(rig.view(p).visible for p in (rig.a, rig.b, rig.c))
+    rig.gate("off")
+    assert len(rig.updates) == 1  # one update carries the affected and the moved cards
+    assert rig.deltas() == {
+        rig.a: {"visible": False, "rect": NO_RECT},
+        rig.b: {"rect": old[rig.a]},
+        rig.c: {"rect": old[rig.b]},
+    }
+    rig.updates.clear()
+    rig.gate("on")
+    assert rig.deltas() == {
+        rig.a: {"visible": True, "rect": old[rig.a]},
+        rig.b: {"rect": old[rig.b]},
+        rig.c: {"rect": old[rig.c]},
+    }
+
+
+def test_a_change_that_does_not_flip_visibility_sends_no_rect_delta() -> None:
+    rig = VisRig([{"condition": "state", "entity": GATE, "state_not": "off"}])
+    rig.gate("open")  # still not off
+    assert rig.updates == []
+    rig.gate("off")
+    assert rig.deltas()[rig.a]["visible"] is False
+    rig.updates.clear()
+    rig.gate("closed")  # flips back
+    assert rig.deltas()[rig.a]["visible"] is True
+    rig.updates.clear()
+    rig.gate("on")
+    assert rig.updates == []
+
+
+def test_a_change_to_an_unrelated_entity_evaluates_nothing_new() -> None:
+    rig = VisRig()
+    rig.store.apply({"a": {"light.a": {"s": "on", "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}}})
+    rig.presenter.on_changes([Change("light.a", ChangeKind.ADDED)])
+    assert all("rect" not in changes for changes in rig.deltas().values())
+
+
+def test_the_same_hash_again_picks_up_a_flip_missed_while_disconnected() -> None:
+    rig = VisRig()
+    old = rig.view(rig.a).rect
+    rig.store.apply({"c": {GATE: {"+": {"s": "off", "lu": 2.0}}}})  # no on_changes call
+    rig.presenter.on_model(rig.model, rig.model_hash)
+    (update,) = rig.updates
+    assert update.tree is None
+    assert rig.deltas() == {
+        rig.a: {"visible": False, "rect": NO_RECT},
+        rig.b: {"rect": old},
+        rig.c: {"rect": rig.view(rig.b).rect},
+    }
+
+
+def test_an_unsupported_kind_stays_visible() -> None:
+    rig = VisRig([{"condition": "time", "after": "08:00"}])
+    assert rig.view(rig.a).visible and rig.view(rig.a).rect != NO_RECT
+    rig = VisRig([{"condition": "and", "conditions": [GATE_ON, {"condition": "time"}]}], gate="off")
+    assert rig.view(rig.a).visible
+
+
+def test_a_condition_cut_short_by_the_importer_stays_visible() -> None:
+    deep: dict[str, Any] = {"condition": "state", "entity": GATE, "state": "on"}
+    for _ in range(5):
+        deep = {"condition": "and", "conditions": [deep]}
+    rig = VisRig([deep], gate="off")
+    assert rig.model.side_table
+    assert rig.view(rig.a).visible
+
+
+def test_a_user_condition_with_and_without_an_id() -> None:
+    users = [{"condition": "user", "users": ["u-1", "u-2"]}]
+    assert VisRig(users).view("views[0].sections[0].cards[0]").visible is False
+    assert VisRig(users, user_id="u-2").view("views[0].sections[0].cards[0]").visible is True
+    assert VisRig(users, user_id="u-9").view("views[0].sections[0].cards[0]").visible is False
+
+
+def test_a_raise_leaves_the_state_intact(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hapanel.engine.present import presenter as presenter_module
+
+    rig = VisRig()
+    real = presenter_module.tile_view
+    armed = [True]
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        if armed[0]:
+            armed[0] = False
+            raise RuntimeError("view fault")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(presenter_module, "tile_view", failing)
+    changes = rig.store.apply({"c": {GATE: {"+": {"s": "off", "lu": 2.0}}}})
+    with pytest.raises(RuntimeError):
+        rig.presenter.on_changes(changes)
+    assert rig.updates == []
+    snapshot = rig.presenter.snapshot()
+    assert snapshot is not None and snapshot.views == rig.full.views
+    rig.presenter.on_changes(changes)  # the old set was restored, so the flip is found again
+    assert rig.deltas()[rig.a] == {"visible": False, "rect": NO_RECT}

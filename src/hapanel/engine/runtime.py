@@ -253,6 +253,7 @@ class PanelRuntime:
         self._tokens = ThemeTokens()
         self._presenter_registries: Registries | None = None
         self._presenter: Presenter | None = None
+        self._presenter_user_id: str | None = None  # fake mode has none; never logged
         if self._scenario is not None:
             self._tokens = load_fake_tokens(self._scenario.root)
             self._presenter_registries = self._scenario.registries
@@ -273,9 +274,14 @@ class PanelRuntime:
         self._saved_state: str | None = None
         self._save_failed = False
 
-    def _new_presenter(self, registries: Registries) -> Presenter:
+    def _new_presenter(self, registries: Registries, user_id: str | None = None) -> Presenter:
         return Presenter(
-            self._store, registries, self._tokens, self._viewport_width, self._on_present
+            self._store,
+            registries,
+            self._tokens,
+            self._viewport_width,
+            self._on_present,
+            user_id=user_id,
         )
 
     # -- the caller's thread --------------------------------------------------------------
@@ -579,21 +585,24 @@ class PanelRuntime:
         """Build the live presenter from the latest registries and tokens; True if it is new.
 
         The registries exist only after the first fetch, so the presenter does too. A changed
-        registry set or theme replaces it; the next FULL frame then carries a fresh tree.
+        registry set, user id or theme replaces it; the next FULL frame then carries a fresh tree.
         """
         sequence = self._sequence
         registries = sequence.registries if sequence is not None else None
-        if registries is None:
+        if sequence is None or registries is None:
             return False
+        user_id = sequence.user_id
         presenter = self._presenter
         if (
             presenter is not None
             and self._presenter_registries == registries
+            and self._presenter_user_id == user_id
             and presenter.tokens == self._tokens
         ):
             return False
-        self._presenter = self._new_presenter(registries)
+        self._presenter = self._new_presenter(registries, user_id)
         self._presenter_registries = registries
+        self._presenter_user_id = user_id
         self._outbox = None
         self._gui_has_tree = False
         return True

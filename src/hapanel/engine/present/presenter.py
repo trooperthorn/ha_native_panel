@@ -12,15 +12,26 @@ no field emits nothing.
 
 M3.2 draws tiles; every other card is a `PlaceholderView`. Cards nested inside a card (stack
 children, a conditional's card) get no view yet; their rectangles come with the containers
-(M3.5). Visibility is the model's `disabled` flag until the evaluator arrives (M3.4); the index
-already covers the visibility entities. The first view only is presented (the main view).
+(M3.5). The first view only is presented (the main view).
+
+Visibility (E12, M3.4 part 1): the presenter evaluates the `visibility` conditions of every
+top-level card (host = the card's string `entity`) and section with `visibility.evaluate`, the
+viewport width and the optional `user_id`, and keeps the set of hidden card and section paths. A
+section whose own conditions pass but whose cards are all hidden by their conditions is hidden
+too (hui-section.ts); a section with no cards is not. A card or section whose conditions the
+importer cut short (a key path under its `visibility` in the model's side table) stays visible.
+`on_changes`, a same-hash `on_model` and `relayout` evaluate again; when the set differs the cards
+are placed again and the affected and the moved cards are refreshed in one update, and a raise
+restores the old rectangles and hidden set. `set_viewport` makes `relayout` evaluate again, so a
+`screen` condition follows the width. A `conditional` card's own `conditions` and any nested
+card are part 2.
 Geometry uses `place_sections` and `place_cards` at the logical viewport width; the height of an
 auto-row card is `layout.content_height(node, width, measured)` (E21), where `measured` is the
 GUI's last reported height for that card at that width. `CardView.rect` is the section offset plus
 the card offset. `set_viewport` and `report_height` only record the input; `relayout()` then
 places everything once, rebuilds the cards whose rectangle moved and emits deltas for them. A
 reported height within 1 px of the height in use is ignored. A hidden or disabled card takes no
-cell and has no rectangle.
+cell and has no rectangle; the cards after it close the gap.
 
 The presenter runs on the engine thread only and calls `emit` on that thread.
 """
@@ -51,6 +62,7 @@ from hapanel.engine.present.views import (
     tile_view,
 )
 from hapanel.engine.theme import ThemeTokens
+from hapanel.engine.visibility import EvalContext, evaluate
 
 log = logging.getLogger(__name__)
 
@@ -119,8 +131,10 @@ def _valid_ids(raw: Iterable[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
-def _section_height(section: Section, width: float, content_height: ContentHeight) -> float:
-    placed = place_cards(section, width, content_height, lambda _n: True)
+def _section_height(
+    section: Section, width: float, content_height: ContentHeight, hidden: frozenset[str]
+) -> float:
+    placed = place_cards(section, width, content_height, lambda n: n.path not in hidden)
     return max((p.y + p.height for p in placed), default=0.0)
 
 
@@ -133,6 +147,7 @@ class Presenter:
         viewport_width: float,
         emit: Callable[[PresenterUpdate], None],
         content_height_override: ContentHeight | None = None,
+        user_id: str | None = None,
     ) -> None:
         self._store = store
         self._registries = registries
@@ -140,6 +155,9 @@ class Presenter:
         self._viewport_width = viewport_width
         self._emit = emit
         self._height_override = content_height_override
+        self._user_id = user_id  # never logged
+        self._hidden: frozenset[str] = frozenset()  # card and section paths hidden by conditions
+        self._keep: frozenset[str] = frozenset()  # paths whose conditions the importer cut short
         self._view_model: View | None = None
         self._measured: dict[str, tuple[float, float]] = {}  # path -> (width, height)
         self._dirty = False
@@ -201,15 +219,16 @@ class Presenter:
         self._dirty = False
         if self._hash is None:
             return False
-        old = self._rects
+        old, old_hidden = self._rects, self._hidden
         try:
+            self._hidden = self._evaluate_hidden(self._view_model)
             self._rects = self._place(self._view_model)
             moved = tuple(path for path in self._nodes if old.get(path) != self._rects.get(path))
             if moved:
                 self._refresh(moved, self._hash)
         except Exception:
             # `_sent` still holds the old rects, so keep `_rects` in step and try again next time.
-            self._rects = old
+            self._rects, self._hidden = old, old_hidden
             self._dirty = True
             raise
         return bool(moved)
@@ -217,20 +236,21 @@ class Presenter:
     def on_model(self, model: Dashboard, model_hash: str) -> None:
         """Present the model: a full update for a new hash, else only what differs."""
         if model_hash == self._hash and self._nodes:
-            self._refresh(tuple(self._nodes), model_hash)
+            self._reevaluate(tuple(self._nodes), model_hash)
             return
         # Build everything into locals and record it only once every view exists, so a raise
         # leaves the previous model, hash and sent views intact (`snapshot` never misses a path).
         old_measured, old_dirty = self._measured, self._dirty
         self._measured, self._dirty = {}, False
         try:
-            index, nodes, view_model, rects, tree = self._load(model)
+            index, nodes, view_model, rects, tree, hidden, keep = self._load(model)
             views = tuple(self._view(nodes[path], rects) for path in nodes)
         except Exception:
             self._measured, self._dirty = old_measured, old_dirty
             raise
         self._index, self._nodes, self._view_model = index, nodes, view_model
         self._rects, self._tree, self._hash = rects, tree, model_hash
+        self._hidden, self._keep = hidden, keep
         self._sent = {view.path: view for view in views}
         self._emit(PresenterUpdate(model_hash, self._tree, views, ()))
 
@@ -249,8 +269,24 @@ class Presenter:
         for change in changes:
             affected |= self._index.paths_for(change.entity_id)
         paths = tuple(path for path in self._nodes if path in affected)
-        if paths:
-            self._refresh(paths, self._hash)
+        self._reevaluate(paths, self._hash)
+
+    def _reevaluate(self, paths: tuple[str, ...], model_hash: str) -> None:
+        """Evaluate visibility again; place again when the hidden set differs, then refresh the
+        given cards plus the ones that moved. A raise restores the old rectangles and set."""
+        old_rects, old_hidden = self._rects, self._hidden
+        try:
+            hidden = self._evaluate_hidden(self._view_model)
+            if hidden != old_hidden:
+                self._hidden = hidden
+                self._rects = self._place(self._view_model)
+                moved = {p for p in self._nodes if old_rects.get(p) != self._rects.get(p)}
+                paths = tuple(p for p in self._nodes if p in moved or p in paths)
+            if paths:
+                self._refresh(paths, model_hash)
+        except Exception:
+            self._rects, self._hidden = old_rects, old_hidden
+            raise
 
     def _refresh(self, paths: tuple[str, ...], model_hash: str) -> None:
         # Build and diff every view before recording any, so a raise leaves `_sent` unchanged.
@@ -268,7 +304,15 @@ class Presenter:
 
     def _load(
         self, model: Dashboard
-    ) -> tuple[DependencyIndex, dict[str, CardNode], View | None, dict[str, Rect], CardTree]:
+    ) -> tuple[
+        DependencyIndex,
+        dict[str, CardNode],
+        View | None,
+        dict[str, Rect],
+        CardTree,
+        frozenset[str],
+        frozenset[str],
+    ]:
         index = DependencyIndex.build(model)
         nodes: dict[str, CardNode] = {}
         view_model = model.views[0] if model.views else None
@@ -282,19 +326,48 @@ class Presenter:
                     paths.append(node.path)
                     types.append(self._view_type(node))
                     parents.append(section.path)
-        rects = self._place(view_model)
-        return index, nodes, view_model, rects, CardTree(tuple(paths), tuple(types), tuple(parents))
+        keep = _cut_short(model, view_model)
+        hidden = self._evaluate_hidden(view_model, keep)
+        rects = self._place(view_model, hidden)
+        tree = CardTree(tuple(paths), tuple(types), tuple(parents))
+        return index, nodes, view_model, rects, tree, hidden, keep
 
-    def _place(self, view: View | None) -> dict[str, Rect]:
+    def _evaluate_hidden(
+        self, view: View | None, keep: frozenset[str] | None = None
+    ) -> frozenset[str]:
+        """The paths of the cards and sections hidden by their visibility conditions."""
+        if view is None:
+            return frozenset()
+        keep = self._keep if keep is None else keep
+        ctx = EvalContext(self._viewport_width, self._user_id)
+        hidden: set[str] = set()
+        for section in view.sections:
+            shown = [self._card_shown(card, keep, ctx) for card in section.cards]
+            for card, ok in zip(section.cards, shown, strict=True):
+                if not ok:
+                    hidden.add(card.path)
+            own = section.path in keep or evaluate(section.visibility, None, self._store, ctx)
+            if not own or (shown and not any(shown)):
+                hidden.add(section.path)
+        return frozenset(hidden)
+
+    def _card_shown(self, card: CardNode, keep: frozenset[str], ctx: EvalContext) -> bool:
+        if card.path in keep:
+            return True
+        host = card.fields.get("entity")
+        return evaluate(card.visibility, host if isinstance(host, str) else None, self._store, ctx)
+
+    def _place(self, view: View | None, hidden: frozenset[str] | None = None) -> dict[str, Rect]:
         """Absolute rectangles (section offset plus card offset) of the cards that take a cell."""
         rects: dict[str, Rect] = {}
         if view is None:
             return rects
+        hidden = self._hidden if hidden is None else hidden
         grid = place_sections(
             self._viewport_width,
             view,
-            lambda s, w: _section_height(s, w, self._content_height),
-            lambda _s: True,
+            lambda s, w: _section_height(s, w, self._content_height, hidden),
+            lambda s: s.path not in hidden,
         )
         origins = {p.path: p for p in grid.sections}
         for section in view.sections:
@@ -303,7 +376,9 @@ class Presenter:
                 continue
             placed: dict[str, Placement] = {
                 p.path: p
-                for p in place_cards(section, origin.width, self._content_height, lambda _n: True)
+                for p in place_cards(
+                        section, origin.width, self._content_height, lambda n: n.path not in hidden
+                    )
             }
             for node in section.cards:
                 spot = placed.get(node.path)
@@ -330,6 +405,20 @@ class Presenter:
             state = self._store.get(entity) if isinstance(entity, str) else None
             return tile_view(node, rect, visible, state, self._registries, self._tokens)
         return placeholder_view(node, rect, visible, self._tokens)
+
+
+def _cut_short(model: Dashboard, view: View | None) -> frozenset[str]:
+    """Card and section paths with a key path under their `visibility` in the side table: the
+    importer cut their conditions short, so they stay visible (visibility.py)."""
+    if view is None or not model.side_table:
+        return frozenset()
+    owners = [section.path for section in view.sections]
+    owners += [card.path for section in view.sections for card in section.cards]
+    return frozenset(
+        owner
+        for owner in owners
+        if any(entry.startswith(f"{owner}.visibility") for entry in model.side_table)
+    )
 
 
 def _is_tile(node: CardNode) -> bool:

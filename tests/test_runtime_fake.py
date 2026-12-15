@@ -92,6 +92,25 @@ def _scenario(tmp_path: Path, script: list[dict[str, object]]) -> Path:
     return target
 
 
+BETA_CARD = "views[0].sections[1].cards[2]"  # tile, light.fx_beta
+GAMMA_CARD = "views[0].sections[1].cards[3]"  # the tile after it, light.fx_gamma
+
+
+def _hiding_scenario(tmp_path: Path, script: list[dict[str, object]]) -> Path:
+    """A temporary scenario whose beta tile shows only while light.fx_beta is on."""
+    target = _scenario(tmp_path, script)
+    yaml_file = target / "dashboard" / "overview.yaml"
+    text = yaml_file.read_text(encoding="utf-8")
+    old = "          - type: tile\n            entity: light.fx_beta\n"
+    assert text.count(old) >= 1
+    shown_when_on = (
+        "            visibility:\n              - condition: state\n                state: 'on'\n"
+    )
+    new = old + shown_when_on
+    yaml_file.write_text(text.replace(old, new, 1), encoding="utf-8")
+    return target
+
+
 def _switches(scenario: Path, **over: object) -> Switches:
     base: dict[str, object] = {
         "readonly": True,
@@ -222,6 +241,27 @@ def test_the_first_full_frame_carries_the_tree_and_a_change_carries_one_delta(
     }
     assert delta_frames[0].tree is None
     assert sink.frames.index(delta_frames[0]) > sink.frames.index(full)
+
+
+def test_a_scripted_event_hides_a_card_and_closes_the_gap(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    event = {"c": {"light.fx_beta": {"+": {"s": "off", "lu": 1796205601.0}}}}
+    scenario = _hiding_scenario(tmp_path, [{"at": 1.0, "event": event}])
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: bool(f.cards))
+    runtime.stop()
+    (full,) = [f for f in sink.frames if f.tree is not None]
+    before = {v.path: v for v in full.views}
+    assert before[BETA_CARD].visible
+    delta_frames = [f for f in sink.frames if f.cards]
+    assert len(delta_frames) == 1
+    deltas = {d.path: dict(d.changes) for d in delta_frames[0].cards}
+    assert deltas[BETA_CARD]["visible"] is False
+    assert deltas[BETA_CARD]["rect"].width == 0.0
+    assert deltas[GAMMA_CARD] == {"rect": before[BETA_CARD].rect}
 
 
 def _console(state: str, at: float) -> dict[str, object]:
