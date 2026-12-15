@@ -10,13 +10,21 @@ the changed entity ids up in the index, rebuilds only those cards, compares each
 last sent field by field and emits a `CardDelta` of the changed fields only. A change that alters
 no field emits nothing.
 
-M3.2 draws tiles, M3.4 part 2 adds headings and glances; every other card is a
+M3.2 draws tiles, M3.4 part 2 adds headings, glances and the view badges row; every other card is a
 `PlaceholderView`. Cards nested inside a stack get no
 view yet; their rectangles come with the containers (M3.5). A native `conditional` card draws its
 one child instead of itself (`resolve_drawn`, M3.4 part 2): the view, the rectangle and the
 measured height belong to the child's path (`<path>.card`, parent = the wrapper), the wrapper has
 no view, and `place_cards` still runs on the wrapper, so its grid options apply. The first view
 only is presented (the main view).
+
+View badges (M3.4 part 2): a view with any badge gets one `BadgesView` at the synthetic path
+`<view.node_path>.badges` (parent = `<view.node_path>`, first in the tree). Its rectangle spans the
+viewport width at the top; its height, `layout.BADGES_HEIGHT` while at least one badge shows and 0
+otherwise, is the `header_height` of `place_sections`, so every section shifts by it. A badge hides
+by its own `visibility` (host = its entity; cut-short paths keep it) or by being a placeholder, and
+that hidden set decides the height, so a flip closes or reopens the space in one update. The row
+path depends on every badge entity and every entity its visibility names.
 
 Visibility (E12, M3.4 part 1): the presenter evaluates the `visibility` conditions of every
 top-level card (host = the card's string `entity`) and section with `visibility.evaluate`, the
@@ -56,9 +64,16 @@ from hapanel.engine.ha.session import validate_entity_ids
 from hapanel.engine.ha.store import Change, EntityStore
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.entities import extract_visibility
-from hapanel.engine.importer.model import CardNode, Dashboard, Section, View
-from hapanel.engine.layout import Placement, content_height, place_cards, place_sections
+from hapanel.engine.importer.model import CardNode, Dashboard, GridOptions, Section, View
+from hapanel.engine.layout import (
+    BADGES_HEIGHT,
+    Placement,
+    content_height,
+    place_cards,
+    place_sections,
+)
 from hapanel.engine.present.views import (
+    BADGES_TYPE,
     GLANCE_TYPE,
     HEADING_TYPE,
     NO_RECT,
@@ -68,6 +83,8 @@ from hapanel.engine.present.views import (
     CardTree,
     CardView,
     Rect,
+    badge_shown,
+    badges_view,
     diff_fields,
     glance_view,
     heading_view,
@@ -122,6 +139,18 @@ class DependencyIndex:
                 node.path,
             )
         for view in model.views:
+            for badge in view.badges:
+                host = badge.fields.get("entity")
+                row = badges_path(view)
+                add(_valid_ids(badge.entity_refs), row)
+                add(
+                    _valid_ids(
+                        extract_visibility(
+                            badge.visibility, host if isinstance(host, str) else None
+                        ).ids
+                    ),
+                    row,
+                )
             for section in view.sections:
                 ids = _valid_ids(section.entity_refs)
                 for card in section.cards:
@@ -151,6 +180,29 @@ class DependencyIndex:
 
     def entity_ids(self) -> frozenset[str]:
         return frozenset(self._paths)
+
+
+def badges_path(view: View) -> str:
+    """The synthetic path of a view's badges row."""
+    return f"{view.node_path}.badges"
+
+
+def _badges_node(view: View) -> CardNode:
+    """A stand-in node for the badges row: its children are the badge nodes."""
+    return CardNode(
+        path=badges_path(view),
+        type=BADGES_TYPE,
+        grid_options=GridOptions(),
+        fields={},
+        children=view.badges,
+        entity_refs=(),
+        candidate_sets=(),
+        actions=(),
+        visibility=(),
+        disabled=False,
+        card_class=CardClass.NATIVE,
+        reason="",
+    )
 
 
 def resolve_drawn(card: CardNode) -> tuple[CardNode, tuple[CardNode, ...]]:
@@ -267,7 +319,7 @@ class Presenter:
         Unknown paths, non-finite or negative numbers, and a height within 1 px of the one in use
         (the stored measurement at this width, else the engine's own height) are ignored."""
         node = self._nodes.get(path)
-        if node is None:
+        if node is None or node.type == BADGES_TYPE:
             return
         if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height < 0:
             return
@@ -384,6 +436,12 @@ class Presenter:
         types: list[str] = []
         parents: list[str] = []
         if view_model is not None:
+            if view_model.badges:
+                row = _badges_node(view_model)
+                nodes[row.path] = row
+                paths.append(row.path)
+                types.append(BADGES_TYPE)
+                parents.append(view_model.node_path)
             for section in view_model.sections:
                 for card in section.cards:
                     drawn, wrappers = resolve_drawn(card)
@@ -417,6 +475,9 @@ class Presenter:
             own = section.path in keep or evaluate(section.visibility, None, self._store, ctx)
             if not own or (alive and not any(alive)):
                 hidden.add(section.path)
+        for badge in view.badges:
+            if not badge_shown(badge, self._store, ctx, keep):
+                hidden.add(badge.path)
         return frozenset(hidden)
 
     def _card_shown(self, card: CardNode, keep: frozenset[str], ctx: EvalContext) -> bool:
@@ -446,11 +507,15 @@ class Presenter:
         if view is None:
             return rects
         hidden = self._hidden if hidden is None else hidden
+        header = BADGES_HEIGHT if any(b.path not in hidden for b in view.badges) else 0.0
+        if view.badges:
+            rects[badges_path(view)] = Rect(0.0, 0.0, self._viewport_width, header)
         grid = place_sections(
             self._viewport_width,
             view,
             lambda s, w: _section_height(s, w, self._content_height, hidden),
             lambda s: s.path not in hidden,
+            header_height=header,
         )
         origins = {p.path: p for p in grid.sections}
         for section in view.sections:
@@ -488,6 +553,20 @@ class Presenter:
         keep = self._keep if keep is None else keep
         rect = rects.get(path, NO_RECT)
         visible = not node.disabled and path in rects
+        if node.type == BADGES_TYPE and node.card_class is not CardClass.PLACEHOLDER:
+            return badges_view(
+                path,
+                node.children,
+                rect,
+                visible and rect.height > 0,
+                self._store,
+                self._registries,
+                self._tokens,
+                EvalContext(self._viewport_width, self._user_id),
+                self._translations,
+                self._codepoints,
+                keep,
+            )
         if _is_tile(node):
             entity = node.fields.get("entity")
             state = self._store.get(entity) if isinstance(entity, str) else None
@@ -536,6 +615,7 @@ def _cut_short(model: Dashboard, view: View | None) -> frozenset[str]:
     if view is None or not model.side_table:
         return frozenset()
     owners = [section.path for section in view.sections]
+    owners += [badge.path for badge in view.badges]
     markers: list[str] = []
     for section in view.sections:
         for card in section.cards:
@@ -564,7 +644,12 @@ def _cut_short(model: Dashboard, view: View | None) -> frozenset[str]:
 _BADGE_CUT = re.compile(r"(badges|entities)\[(\d{1,4})\]\.visibility")
 
 
-_DRAWN_TYPES = {"tile": TILE_TYPE, "heading": HEADING_TYPE, "glance": GLANCE_TYPE}
+_DRAWN_TYPES = {
+    "tile": TILE_TYPE,
+    "heading": HEADING_TYPE,
+    "glance": GLANCE_TYPE,
+    BADGES_TYPE: BADGES_TYPE,
+}
 
 
 def _is_tile(node: CardNode) -> bool:

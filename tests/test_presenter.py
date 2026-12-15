@@ -14,6 +14,7 @@ from hapanel.engine.present.presenter import DependencyIndex, Presenter, Present
 from hapanel.engine.present.views import (
     NO_RECT,
     UNSUPPORTED_TYPE,
+    BadgesView,
     CardDelta,
     GlanceView,
     HeadingView,
@@ -26,6 +27,7 @@ from hapanel.engine.translations import Translations
 SCENARIO = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
 ALPHA = "views[0].sections[1].cards[1]"  # tile, light.fx_alpha
 BETA = "views[0].sections[1].cards[2]"  # tile, light.fx_beta
+BADGES = "views[0].badges"  # the view badges row
 HEADING = "views[0].sections[0].cards[0]"  # heading "Now"
 GLANCE = "views[0].sections[0].cards[3]"  # glance of the three temperature sensors
 TEMPERATURE = "views[0].sections[4].cards[7]"  # tile, sensor.fx_beta_temperature
@@ -80,6 +82,9 @@ class Rig:
     def deltas(self) -> list[CardDelta]:
         return [d for update in self.updates for d in update.deltas]
 
+    def deltas_for(self, path: str) -> list[CardDelta]:
+        return [d for d in self.deltas() if d.path == path]
+
 
 @pytest.fixture
 def rig() -> Rig:
@@ -111,7 +116,7 @@ def test_tile_golden_on(rig: Rig) -> None:
 
 def test_tile_golden_off(rig: Rig) -> None:
     rig.event("light.fx_alpha", s="off", lu=5.0)
-    (delta,) = rig.deltas()
+    (delta,) = rig.deltas_for(ALPHA)
     assert dict(delta.changes) == {
         "state_text": "Off",
         "background": TOKENS.card_off,
@@ -124,7 +129,7 @@ def test_tile_golden_off(rig: Rig) -> None:
 
 def test_tile_golden_unavailable(rig: Rig) -> None:
     rig.event("light.fx_alpha", s="unavailable", lu=5.0)
-    (delta,) = rig.deltas()
+    (delta,) = rig.deltas_for(ALPHA)
     assert dict(delta.changes) == {
         "state_text": "Unavailable",
         "background": TOKENS.card_unavailable,
@@ -230,7 +235,7 @@ def test_one_light_change_gives_exactly_one_delta_of_six_fields(rig: Rig) -> Non
 
 def test_on_to_off_sends_exactly_the_changed_fields(rig: Rig) -> None:
     rig.event("light.fx_alpha", s="off", lu=5.0)
-    (delta,) = rig.deltas()
+    (delta,) = rig.deltas_for(ALPHA)
     assert dict(delta.changes) == {
         "state_text": "Off",
         "background": TOKENS.card_off,
@@ -243,7 +248,7 @@ def test_on_to_off_sends_exactly_the_changed_fields(rig: Rig) -> None:
 
 def test_on_to_unavailable_sends_exactly_the_changed_fields(rig: Rig) -> None:
     rig.event("light.fx_alpha", s="unavailable", lu=5.0)
-    (delta,) = rig.deltas()
+    (delta,) = rig.deltas_for(ALPHA)
     assert dict(delta.changes) == {
         "state_text": "Unavailable",
         "background": TOKENS.card_unavailable,
@@ -258,7 +263,7 @@ def test_a_change_between_two_other_states_sends_no_colour_fields(rig: Rig) -> N
     rig.event("light.fx_alpha", s="playing", lu=5.0)
     rig.updates.clear()
     rig.event("light.fx_alpha", s="paused", lu=6.0)
-    (delta,) = rig.deltas()
+    (delta,) = rig.deltas_for(ALPHA)
     assert dict(delta.changes) == {"state_text": "paused"}
 
 
@@ -309,12 +314,13 @@ def test_changes_before_a_model_are_ignored() -> None:
 def test_a_new_model_hash_gives_a_full_tree(rig: Rig) -> None:
     full = rig.full
     assert full.tree is not None
-    assert len(full.views) == len(full.tree.paths) == 50
+    assert len(full.views) == len(full.tree.paths) == 51
     assert full.tree.paths == tuple(v.path for v in full.views)
     assert full.tree.types == tuple(v.type for v in full.views)
     # The conditional's tile is drawn in its place and its parent is the wrapper.
     assert set(full.tree.parents) == {f"views[0].sections[{i}]" for i in range(6)} | {
-        "views[0].sections[1].cards[8]"
+        "views[0].sections[1].cards[8]",
+        "views[0]",  # the view badges row
     }
     assert full.deltas == ()
     assert full.model_hash == rig.model_hash
@@ -458,7 +464,7 @@ def test_a_snapshot_carries_the_views_as_last_sent(rig: Rig) -> None:
     rig.event("light.fx_alpha", s="off", lu=5.0)
     snapshot = rig.presenter.snapshot()
     assert snapshot is not None and snapshot.tree == rig.presenter.tree
-    assert len(snapshot.views) == 50 and snapshot.deltas == ()
+    assert len(snapshot.views) == 51 and snapshot.deltas == ()
     alpha = next(v for v in snapshot.views if v.path == ALPHA)
     assert isinstance(alpha, TileView) and alpha.state_text == "Off"
 
@@ -645,7 +651,7 @@ def test_the_tile_glyph_comes_from_the_codepoint_table_and_follows_the_icon() ->
     assert isinstance(view, TileView)
     assert (view.icon, view.icon_glyph) == ("mdi:lightbulb", chr(0xF0335))
     rig.event("light.fx_alpha", s="off", lu=5.0)
-    (delta,) = rig.deltas()
+    (delta,) = rig.deltas_for(ALPHA)
     changes = dict(delta.changes)
     assert changes["icon"] == "mdi:lightbulb-off"
     assert changes["icon_glyph"] == chr(0xF0336)
@@ -990,3 +996,139 @@ def test_an_invalid_heading_or_glance_is_still_a_placeholder(kind: str) -> None:
     (view,) = rig.full.views
     assert isinstance(view, PlaceholderView) and view.type == "placeholder"
     assert rig.full.tree is not None and rig.full.tree.types == ("placeholder",)
+
+
+# --- view badges (M3.4 part 2) ---------------------------------------------------------------
+
+
+def test_the_four_synthetic_badges_come_in_config_order_with_the_default_flags(rig: Rig) -> None:
+    row = rig.view(BADGES)
+    assert isinstance(row, BadgesView)
+    assert (row.type, row.interactive, row.visible) == ("badges", False, True)
+    assert row.style.background == "transparent"
+    assert [i.name for i in row.items] == ["", "", "", ""]  # show_name defaults to false
+    assert row.items[0].state_text == "20 C"  # show_state defaults to true
+    assert row.items[3].state_text == "On"
+    assert all(i.icon for i in row.items)  # show_icon defaults to true
+    assert [i.active for i in row.items] == [True, False, True, True]
+    assert rig.full.tree is not None
+    types = dict(zip(rig.full.tree.paths, rig.full.tree.types, strict=True))
+    parents = dict(zip(rig.full.tree.paths, rig.full.tree.parents, strict=True))
+    assert rig.full.tree.paths[0] == BADGES
+    assert (types[BADGES], parents[BADGES]) == ("badges", "views[0]")
+
+
+def test_the_row_depends_on_every_badge_entity(rig: Rig) -> None:
+    for entity in (
+        "sensor.fx_alpha_temperature",
+        "binary_sensor.fx_alpha_door",
+        "input_select.console_state",
+        "light.fx_alpha",
+    ):
+        assert BADGES in rig.presenter.index.paths_for(entity)
+
+
+def test_one_badge_state_change_gives_one_delta_on_the_row_path(rig: Rig) -> None:
+    rig.event("sensor.fx_alpha_temperature", s="30", lu=9.0)
+    (delta,) = rig.deltas_for(BADGES)
+    assert [name for name, _ in delta.changes] == ["items"]
+    items = delta.changes[0][1]
+    assert items[0].state_text.startswith("30")
+    assert items[1:] == rig.view(BADGES).items[1:]
+
+
+class BadgesRig:
+    """A view with the given badges above one tile section, and a presenter on a 1000 px width."""
+
+    def __init__(self, badges: list[Any], viewport: float = 1000.0) -> None:
+        raw = {"views": [{"type": "sections", "max_columns": 1, "badges": badges, "sections": [
+            {"type": "grid", "cards": [{"type": "tile", "entity": "light.z"}]}]}]}
+        self.model, self.model_hash = _import(raw, Registries(), {})
+        self.store = EntityStore()
+        self.store.replace({"sensor.t": _entity("20"), "light.b": _entity("on"),
+                            "light.gate": _entity("off"), "light.z": _entity("on")})
+        self.updates: list[PresenterUpdate] = []
+        self.presenter = Presenter(
+            self.store, Registries(), TOKENS, viewport, self.updates.append
+        )
+        self.presenter.on_model(self.model, self.model_hash)
+        self.full = self.updates.pop()
+        self.row = "views[0].badges"
+        self.tile = "views[0].sections[0].cards[0]"
+
+    def view(self, path: str) -> Any:
+        return next(v for v in self.full.views if v.path == path)
+
+    def event(self, entity_id: str, **diff: Any) -> None:
+        self.updates.clear()
+        self.presenter.on_changes(self.store.apply({"c": {entity_id: {"+": diff}}}))
+
+    def deltas(self) -> list[CardDelta]:
+        return [d for u in self.updates for d in u.deltas]
+
+
+def test_show_icon_false_and_show_name_true_are_honoured() -> None:
+    rig = BadgesRig([
+        {"type": "entity", "entity": "sensor.t", "show_icon": False},
+        {"type": "entity", "entity": "light.b", "show_name": True, "name": "Lamp"},
+        {"type": "entity", "entity": "light.z", "show_state": False},
+    ])
+    first, second, third = rig.view(rig.row).items
+    assert (first.icon, first.icon_glyph, first.state_text) == ("", "", "20")
+    assert (second.name, second.state_text, bool(second.icon)) == ("Lamp", "On", True)
+    assert (third.state_text, bool(third.icon)) == ("", True)
+
+
+def test_a_string_badge_is_an_entity_badge() -> None:
+    rig = BadgesRig(["sensor.t"])
+    assert [i.state_text for i in rig.view(rig.row).items] == ["20"]
+
+
+def test_a_hidden_badge_is_not_drawn_and_a_flip_changes_only_items() -> None:
+    rig = BadgesRig([
+        {"type": "entity", "entity": "sensor.t"},
+        {"type": "entity", "entity": "light.b", "visibility": [
+            {"condition": "state", "entity": "light.gate", "state": "on"}]},
+    ])
+    assert len(rig.view(rig.row).items) == 1
+    assert rig.presenter.index.paths_for("light.gate") >= {rig.row}
+    rig.event("light.gate", s="on", lu=2.0)
+    (delta,) = rig.deltas()
+    assert (delta.path, [n for n, _ in delta.changes]) == (rig.row, ["items"])
+    assert len(delta.changes[0][1]) == 2
+
+
+def test_a_placeholder_badge_is_skipped_with_one_fixed_line(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from hapanel.engine.present import views
+
+    views._logged.clear()
+    caplog.set_level("WARNING", logger="hapanel.engine.present.views")
+    rig = BadgesRig([
+        {"type": "entity", "entity": "sensor.t"},
+        {"type": "mushroom-entity", "entity": "light.b"},
+        {"type": "entity", "entity": "light.z", "icon": 5},
+    ])
+    assert [i.state_text for i in rig.view(rig.row).items] == ["20"]
+    rig.presenter.on_model(rig.model, "another-hash")
+    lines = [r.getMessage() for r in caplog.records if "view badge" in r.getMessage()]
+    assert lines == ["views: view badge that is not an entity badge is not drawn; skipped"]
+    assert "light.b" not in caplog.text and "mushroom" not in caplog.text
+
+
+def test_a_badge_condition_cut_short_by_the_importer_keeps_the_badge_visible_in_the_row() -> None:
+    rig = BadgesRig([
+        {"type": "entity", "entity": "light.b", "visibility": [
+            {"condition": "not", "conditions": [
+                {"condition": "state", "entity": "light.gate", "state": "off", "bogus": 1}]}]},
+    ])
+    assert rig.model.side_table
+    assert len(rig.view(rig.row).items) == 1
+    assert rig.view(rig.row).rect.height > 0
+
+
+def test_a_view_without_badges_has_no_row() -> None:
+    rig = BadgesRig([])
+    assert rig.full.tree is not None
+    assert rig.row not in rig.full.tree.paths

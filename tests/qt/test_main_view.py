@@ -12,6 +12,7 @@ from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.views import (
+    BadgesView,
     CardTree,
     CardView,
     GlanceView,
@@ -44,6 +45,7 @@ INSIDE_BY_TYPE = {
     "tile": "nameText",
     "heading": "headingText",
     "glance": "glanceGrid",
+    "badges": "badgeRow",
     "placeholder": "typeText",
 }
 
@@ -82,6 +84,14 @@ def _heading_view(items: tuple[ItemView, ...] = (), text: str = "Now <b>x</b>") 
         "h0", "heading", Rect(0.0, 0.0, 400.0, 56.0), True, False,
         ViewStyle("transparent", "#44739e", "#f0f0f0", "#b0b0b0"),
         text, "title", "", "", items,
+    )  # fmt: skip
+
+
+def _badges_view(items: tuple[ItemView, ...] = (), width: float = 400.0) -> BadgesView:
+    return BadgesView(
+        "views[0].badges", "badges", Rect(0.0, 0.0, width, 56.0), True, False,
+        ViewStyle("transparent", "#44739e", "#f0f0f0", "#b0b0b0"),
+        items,
     )  # fmt: skip
 
 
@@ -462,7 +472,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
             bottom = max(bottom, rect.y + rect.height)
         assert tiles >= 1
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
-        assert {"tile", "heading", "glance", "placeholder"} <= seen_types
+        assert {"tile", "heading", "glance", "badges", "placeholder"} <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
         # landed on the tile, and the release must send nothing.
@@ -884,3 +894,45 @@ def test_a_glance_cell_without_a_glyph_draws_no_icon(card: Any) -> None:
     glance = card("Glance.qml", bare)
     assert glance.messages == []
     assert bool(glance.find("cellGlyph").property("visible")) is False
+
+
+# --- BadgesRow (M3.4 part 2, view badges) ------------------------------------------------------
+
+
+def test_a_badges_row_loads_clean_centres_its_badges_and_takes_the_engine_rectangle(
+    card: Any,
+) -> None:
+    row = card(
+        "BadgesRow.qml",
+        _badges_view((_badge("1 <b>x</b>", chr(0xF050F)), _badge("22"), _badge("3", "", "Name"))),
+    )
+    assert row.messages == []
+    assert row.item.objectName() == "card:views[0].badges"
+    assert row.item.property("stale") is False
+    assert (row.item.x(), row.item.y(), row.item.width(), row.item.height()) == (
+        0.0, 0.0, 400.0, 56.0,
+    )  # fmt: skip
+    badges = row.find_all("itemBadge")
+    assert len(badges) == 3
+    inner = row.find("badgeRow")
+    assert abs((inner.x() + inner.width() / 2) - 200.0) <= QUARTER_PX
+    assert abs(inner.width() - (badges[-1].x() + badges[-1].width())) <= QUARTER_PX
+    texts = [b.property("text") for b in row.find_all("badgeText")]
+    assert texts == ["1 <b>x</b>", "22", "3"]
+    names = [n for n in row.find_all("badgeName") if bool(n.property("visible"))]
+    assert [n.property("text") for n in names] == ["Name"]
+    for item in row.items():
+        for child in [item, *item.children()]:
+            assert "Handler" not in child.metaObject().className()
+
+
+def test_a_hidden_badges_row_is_not_visible_and_a_new_item_list_redraws(card: Any) -> None:
+    row = card("BadgesRow.qml", _badges_view((_badge("1"), _badge("2"))))
+    assert row.proxy.apply([("items", (_badge("1"),))]) == ["items"]
+    assert [b.property("text") for b in row.find_all("badgeText")] == ["1"]
+    assert row.proxy.apply([("rect", Rect(0.0, 0.0, 400.0, 0.0)), ("visible", False)]) == [
+        "rect",
+        "visible",
+    ]
+    assert bool(row.item.property("visible")) is False
+    assert row.item.height() == 0.0

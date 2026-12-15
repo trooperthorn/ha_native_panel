@@ -421,6 +421,10 @@ def place_sections(
 
 FALLBACK_HEIGHT = ROW_HEIGHT  # an auto card nobody has measured yet
 HEADING_HEIGHT = 32.0  # UNVERIFIED against a browser dump; a track is at least ROW_HEIGHT anyway
+# The view badges row above the sections (hui-view-badges). Not checked against the frontend or a
+# browser dump (the minified hass_frontend 20260930.5 was not read for it): UNVERIFIED until the
+# M3.13 dump. Used as `place_sections(header_height=...)` when at least one badge shows, else 0.
+BADGES_HEIGHT = 56.0
 
 # Glance height. Checked against the minified hass_frontend 20260930.5 (older than the pinned
 # 20261125.5), not against a browser dump: hui-glance-card styles (.entities padding 0 16px 4px,

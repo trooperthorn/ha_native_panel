@@ -10,7 +10,7 @@ from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.importer.model import Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
-from hapanel.engine.layout import content_height, place_cards, place_sections
+from hapanel.engine.layout import BADGES_HEIGHT, content_height, place_cards, place_sections
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate, resolve_drawn
 from hapanel.engine.present.views import NO_RECT, Rect
 from hapanel.engine.theme import ThemeTokens
@@ -84,8 +84,11 @@ def _direct(
         placed = place_cards(sec, w, height, lambda n: n.path not in hidden)
         return max((p.y + p.height for p in placed), default=0.0)
 
-    grid = place_sections(width, view, section_height, lambda _s: True)
+    header = BADGES_HEIGHT if view.badges else 0.0  # every badge of the fixtures shows
+    grid = place_sections(width, view, section_height, lambda _s: True, header_height=header)
     out: dict[str, Rect] = {}
+    if view.badges:
+        out[f"{view.node_path}.badges"] = Rect(0.0, 0.0, width, header)
     for placed in grid.sections:
         section = next(s for s in view.sections if s.path == placed.path)
         for p in place_cards(section, placed.width, height, lambda n: n.path not in hidden):
@@ -464,3 +467,76 @@ def test_report_height_on_the_child_path_moves_the_cards_below() -> None:
     after = rig.rects()
     assert after[child].height == before[child].height + 20.0
     assert after[below].y == before[below].y + 20.0
+
+
+# --- the view badges row shifts the sections (M3.4 part 2) -----------------------------------
+
+BADGE_ROW = "views[0].badges"
+
+
+def _badged(badges: list[Any]) -> tuple[Dashboard, str]:
+    first = {"type": "grid", "cards": _tiles("a", "b")}
+    second = {"type": "grid", "cards": _tiles("c")}
+    raw = {"views": [{"type": "sections", "max_columns": 2, "badges": badges,
+                      "sections": [first, second]}]}
+    return _import(raw, Registries(), {})
+
+
+def _tile_rects(rig: Rig) -> dict[str, Rect]:
+    return {p: r for p, r in rig.rects().items() if p != BADGE_ROW}
+
+
+def test_all_sections_shift_by_the_header_height_and_the_row_spans_the_viewport() -> None:
+    plain, plain_digest = _badged([])
+    badged, badged_digest = _badged([{"type": "entity", "entity": "light.a"}])
+    base = Rig(plain, plain_digest, 1000.0, Registries(), _switch_store())
+    shifted = Rig(badged, badged_digest, 1000.0, Registries(), _switch_store())
+    before, after = _tile_rects(base), _tile_rects(shifted)
+    assert after.keys() == before.keys() and before
+    for path, rect in before.items():
+        moved = Rect(rect.x, round(rect.y + BADGES_HEIGHT, 2), rect.width, rect.height)
+        assert after[path] == moved
+    assert shifted.rects()[BADGE_ROW] == Rect(0.0, 0.0, 1000.0, BADGES_HEIGHT)
+    assert BADGE_ROW not in base.rects()
+
+
+def test_a_view_without_badges_keeps_the_rectangles_it_had() -> None:
+    plain, digest = _badged([])
+    rig = Rig(plain, digest, 1000.0, Registries(), _switch_store())
+    assert rig.rects() == _direct(plain, 1000.0)
+    first = rig.rects()["views[0].sections[0].cards[0]"]
+    assert first.y == place_sections(
+        1000.0, plain.views[0], lambda _s, _w: 0.0, lambda _s: True
+    ).layout.row_gap
+
+
+def test_hiding_the_last_badge_closes_the_space_and_showing_it_reopens_it() -> None:
+    model, digest = _badged([{"type": "entity", "entity": "light.a", "visibility": [SWITCH_ON]}])
+    rig = Rig(model, digest, 1000.0, Registries(), _switch_store())
+    tile = "views[0].sections[0].cards[0]"
+    open_y = rig.rects()[tile].y
+    assert rig.full.views[0].path == BADGE_ROW and rig.full.views[0].visible
+    _flip(rig, "off")
+    closed = {d.path: dict(d.changes) for u in rig.updates for d in u.deltas}
+    assert closed[BADGE_ROW]["rect"] == Rect(0.0, 0.0, 1000.0, 0.0)
+    assert closed[BADGE_ROW]["visible"] is False
+    assert rig.rects()[tile].y == round(open_y - BADGES_HEIGHT, 2)
+    _flip(rig, "on")
+    assert rig.rects()[tile].y == open_y
+    assert rig.rects()[BADGE_ROW] == Rect(0.0, 0.0, 1000.0, BADGES_HEIGHT)
+
+
+def test_the_row_follows_the_viewport_width() -> None:
+    model, digest = _badged([{"type": "entity", "entity": "light.a"}])
+    rig = Rig(model, digest, 1000.0, Registries(), _switch_store())
+    rig.presenter.set_viewport(1300.0)
+    assert BADGE_ROW in rig.moved()
+    assert rig.rects()[BADGE_ROW].width == 1300.0
+
+
+def test_a_measured_height_report_for_the_row_is_ignored() -> None:
+    model, digest = _badged([{"type": "entity", "entity": "light.a"}])
+    rig = Rig(model, digest, 1000.0, Registries(), _switch_store())
+    rig.presenter.report_height(BADGE_ROW, 1000.0, 300.0)
+    assert rig.moved() == set()
+    assert rig.rects()[BADGE_ROW].height == BADGES_HEIGHT

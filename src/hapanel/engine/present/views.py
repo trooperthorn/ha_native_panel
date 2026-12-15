@@ -29,6 +29,13 @@ logged once as a fixed line. Each badge's own `visibility` is evaluated. A headi
 transparent background (hui-heading-card). `GlanceView` carries the title, the column count and
 one `ItemView` per entity; a malformed element is skipped, never raised. The presenter draws both
 (M3.4 part 3).
+
+`BadgesView` (M3.4 part 2, view-badges slice) is the row of view badges above the sections: one
+per presented view that has any badge, at the synthetic path `<view.node_path>.badges`, with the
+visible entity badges as `ItemView`s in config order. Defaults: show_name false, show_state true,
+show_icon true. Each badge's `CardNode.visibility` is evaluated with its entity as host
+(`badge_shown`); a badge whose visibility the importer cut short stays visible; a placeholder
+badge is skipped and one fixed line is logged. The row is transparent and inert.
 """
 
 import logging
@@ -40,7 +47,7 @@ from hapanel.engine.format import clean_text, state_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.icons import glyph_for, icon_for
-from hapanel.engine.importer.cards import REGISTRY
+from hapanel.engine.importer.cards import REGISTRY, CardClass
 from hapanel.engine.importer.model import CardNode
 from hapanel.engine.layout import glance_columns, glance_elements
 from hapanel.engine.present.items import (
@@ -53,13 +60,14 @@ from hapanel.engine.present.items import (
 )
 from hapanel.engine.theme import ThemeTokens, card_style
 from hapanel.engine.translations import Translations
-from hapanel.engine.visibility import EvalContext
+from hapanel.engine.visibility import EvalContext, evaluate
 
 log = logging.getLogger(__name__)
 
 TILE_TYPE: Final = "tile"
 HEADING_TYPE: Final = "heading"
 GLANCE_TYPE: Final = "glance"
+BADGES_TYPE: Final = "badges"
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
 TRANSPARENT: Final = "transparent"
@@ -148,6 +156,11 @@ class GlanceView(CardView):
     title: str  # cleaned and capped, or "" for none
     columns: int  # at least 1
     items: tuple[ItemView, ...]  # one per valid entity element, in order
+
+
+@dataclass(frozen=True, slots=True)
+class BadgesView(CardView):
+    items: tuple[ItemView, ...]  # the view badges that are visible, in config order
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,8 +261,12 @@ def placeholder_view(
 
 
 def _log_once(kind: str) -> None:
-    if kind not in _logged:
-        _logged.add(kind)
+    if kind in _logged:
+        return
+    _logged.add(kind)
+    if kind == "view":
+        log.warning("views: view badge that is not an entity badge is not drawn; skipped")
+    else:
         log.warning("views: heading badge of a type other than entity is not drawn; skipped")
 
 
@@ -336,6 +353,68 @@ def heading_view(
         icon=icon,
         icon_glyph=glyph_for(icon, codepoints or {}),
         items=items,
+    )
+
+
+def badge_shown(
+    node: CardNode, store: EntityStore, ctx: EvalContext, keep: Collection[str] = ()
+) -> bool:
+    """Whether a view badge is drawn: not a placeholder and its `visibility` holds (host = its
+    entity). A badge named in `keep` (its conditions cut short by the importer) stays visible."""
+    if node.card_class is CardClass.PLACEHOLDER:
+        return False
+    if node.path in keep:
+        return True
+    host = node.fields.get("entity")
+    return evaluate(node.visibility, host if isinstance(host, str) else None, store, ctx)
+
+
+def badges_view(
+    path: str,
+    badges: Collection[CardNode],
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    registries: Registries,
+    tokens: ThemeTokens,
+    ctx: EvalContext,
+    translations: Translations | None = None,
+    codepoints: Mapping[str, int] | None = None,
+    keep: Collection[str] = (),
+) -> BadgesView:
+    """The view of the view-badges row at `path`: the visible entity badges, in config order.
+
+    At most `MAX_ITEMS` badges are considered. A placeholder badge is skipped and one fixed line
+    is logged for the process."""
+    items: list[ItemView] = []
+    for node in list(badges)[:MAX_ITEMS]:
+        if node.card_class is CardClass.PLACEHOLDER:
+            _log_once("view")
+            continue
+        if not badge_shown(node, store, ctx, keep):
+            continue
+        fields_ = node.fields
+        items.append(
+            entity_item(
+                fields_,
+                store,
+                registries,
+                tokens,
+                translations,
+                codepoints,
+                show_name=fields_.get("show_name") is True,
+                show_state=fields_.get("show_state") is not False,
+                show_icon=fields_.get("show_icon") is not False,
+            )
+        )
+    return BadgesView(
+        path=path,
+        type=BADGES_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=False,
+        style=ViewStyle(TRANSPARENT, tokens.state_icon, tokens.primary_text, tokens.secondary_text),
+        items=tuple(items),
     )
 
 

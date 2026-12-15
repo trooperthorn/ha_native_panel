@@ -7,7 +7,12 @@ import pytest
 from hapanel._qmllint import QML_ROOT, lint_tree
 
 CARDS = QML_ROOT / "cards"
-NEW_CARD_FILES = ("cards/Heading.qml", "cards/Glance.qml", "cards/ItemBadge.qml")
+NEW_CARD_FILES = (
+    "cards/Heading.qml",
+    "cards/Glance.qml",
+    "cards/ItemBadge.qml",
+    "cards/BadgesRow.qml",
+)
 FILES = (
     "MainView.qml",
     "cards/Tile.qml",
@@ -46,12 +51,14 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "Tile",
         "Heading",
         "Glance",
+        "BadgesRow",
         "Placeholder",
     ]
     assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
         ("tile", "tile"),
         ("heading", "heading"),
         ("glance", "glance"),
+        ("badges", "badges"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
@@ -97,7 +104,7 @@ def test_the_heading_glance_and_badge_files_take_no_touch_and_one_line_text(name
     assert "Handler" not in text
     assert "MouseArea" not in text
     blocks = _text_blocks(text)
-    assert blocks
+    assert blocks or name == "cards/BadgesRow.qml"  # the row draws no text of its own
     for block in blocks:
         # A glyph is one character and never wraps; every other text is one elided line.
         glyph = 'font.family: "Material Design Icons"' in block
@@ -106,7 +113,7 @@ def test_the_heading_glance_and_badge_files_take_no_touch_and_one_line_text(name
 
 
 def test_the_new_cards_keep_the_card_object_name_and_the_stale_property() -> None:
-    for name in ("cards/Heading.qml", "cards/Glance.qml"):
+    for name in ("cards/Heading.qml", "cards/Glance.qml", "cards/BadgesRow.qml"):
         text = _text(name)
         assert 'objectName: card ? "card:" + card.path : "card"' in text
         assert "property bool stale: false" in text
@@ -123,6 +130,7 @@ def test_the_qml_heights_equal_the_layout_constants() -> None:
 
     heading = _text("cards/Heading.qml")
     assert value(heading, "headingHeight") == layout.HEADING_HEIGHT
+    assert value(_text("cards/BadgesRow.qml"), "badgesHeight") == layout.BADGES_HEIGHT
     glance = _text("cards/Glance.qml")
     for qml, const in (
         ("titleHeight", layout.GLANCE_TITLE_HEIGHT),
@@ -178,3 +186,11 @@ def test_the_tile_icon_glyph_is_plain_text_in_the_icon_colour_and_the_font_famil
     assert "color: root.card ? root.card.iconColor" in block
     assert f'font.family: "{MDI_FONT_FAMILY}"' in block
     assert "root.card.iconGlyph" in block
+
+
+def test_the_badges_row_reuses_the_item_badge_and_is_centred_and_inert() -> None:
+    text = _text("cards/BadgesRow.qml")
+    assert "ItemBadge {" in text
+    assert "anchors.horizontalCenter: parent.horizontalCenter" in text
+    assert "model: root.card ? root.card.items : []" in text
+    assert 'objectName: card ? "card:" + card.path : "card"' in text

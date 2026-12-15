@@ -1,7 +1,9 @@
 import QtQuick
 
-// A heading badge: an optional icon glyph and an optional state text on one line. `entry` is a
-// plain map from the proxy's `items` list (stateText, iconGlyph, iconColor, stateColor). The badge
+// A badge: an optional icon glyph, an optional name and an optional state text on one line. A
+// heading badge never has a name (its `name` is empty); a view badge has one when show_name is
+// true. `entry` is a plain map from the proxy's `items` list (name, stateText, iconGlyph,
+// iconColor, nameColor, stateColor). The badge
 // is inert: it has no touch handler. All text is plain text, single line and elided. The width is
 // the content width, capped by `maxWidth`; `badgeHeight` is set by the card that holds it.
 Item {
@@ -34,6 +36,20 @@ Item {
             font.family: "Material Design Icons"
             font.pixelSize: root.glyphSize
             verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
+        }
+
+        Text {
+            objectName: "badgeName"
+            height: parent.height
+            width: Math.min(implicitWidth, root.maxWidth - x)
+            visible: text !== ""
+            text: root.entry && root.entry.name ? root.entry.name : ""
+            color: root.entry && root.entry.nameColor ? root.entry.nameColor : "transparent"
+            font.pixelSize: root.textSize
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+            maximumLineCount: 1
             textFormat: Text.PlainText
         }
 
