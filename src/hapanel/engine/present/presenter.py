@@ -1,0 +1,336 @@
+"""The presenter: dependency index, card views and per-card diffs (GUI-DESIGN.md 3.2, E2).
+
+`DependencyIndex.build(model)` maps an entity id to the card paths that read it: each live
+node's `entity_refs`, the entities its visibility conditions name, and the entities the visibility
+of the section it sits in names. `Presenter.on_model(model, hash)` builds a `CardView` for every
+card of the first view's sections and emits a full update when the hash is new (the tree and
+every view); the same hash again rebuilds all views and emits only the differences, which is how
+a reconnect refreshes the cards. `Presenter.on_changes(changes)` is the `ChangeSink`: it looks
+the changed entity ids up in the index, rebuilds only those cards, compares each with the view
+last sent field by field and emits a `CardDelta` of the changed fields only. A change that alters
+no field emits nothing.
+
+M3.2 draws tiles; every other card is a `PlaceholderView`. Cards nested inside a card (stack
+children, a conditional's card) get no view yet; their rectangles come with the containers
+(M3.5). Visibility is the model's `disabled` flag until the evaluator arrives (M3.4); the index
+already covers the visibility entities. The first view only is presented (the main view).
+Geometry uses `place_sections` and `place_cards` at the logical viewport width; the height of an
+auto-row card is `layout.content_height(node, width, measured)` (E21), where `measured` is the
+GUI's last reported height for that card at that width. `CardView.rect` is the section offset plus
+the card offset. `set_viewport` and `report_height` only record the input; `relayout()` then
+places everything once, rebuilds the cards whose rectangle moved and emits deltas for them. A
+reported height within 1 px of the height in use is ignored. A hidden or disabled card takes no
+cell and has no rectangle.
+
+The presenter runs on the engine thread only and calls `emit` on that thread.
+"""
+
+import logging
+import math
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.session import validate_entity_ids
+from hapanel.engine.ha.store import Change, EntityStore
+from hapanel.engine.importer.cards import CardClass
+from hapanel.engine.importer.entities import extract_visibility
+from hapanel.engine.importer.model import CardNode, Dashboard, Section, View
+from hapanel.engine.layout import Placement, content_height, place_cards, place_sections
+from hapanel.engine.present.views import (
+    NO_RECT,
+    PLACEHOLDER_TYPE,
+    TILE_TYPE,
+    CardDelta,
+    CardTree,
+    CardView,
+    Rect,
+    diff_fields,
+    placeholder_view,
+    tile_view,
+)
+from hapanel.engine.theme import ThemeTokens
+
+log = logging.getLogger(__name__)
+
+ContentHeight = Callable[[CardNode, float], float]
+
+
+MEASURE_EPSILON = 1.0  # a reported height closer than this to the one in use is ignored
+WIDTH_EPSILON = 0.5  # a measurement counts for a card at this width or within this much of it
+
+
+@dataclass(frozen=True, slots=True)
+class PresenterUpdate:
+    """What the presenter hands on: a full update carries `tree` and every view, else deltas."""
+
+    model_hash: str
+    tree: CardTree | None
+    views: tuple[CardView, ...]
+    deltas: tuple[CardDelta, ...]
+
+
+class DependencyIndex:
+    """Entity id to the card paths that depend on it. Frozen after `build`."""
+
+    def __init__(self, paths_by_entity: dict[str, frozenset[str]]) -> None:
+        self._paths = MappingProxyType(paths_by_entity)
+
+    @classmethod
+    def build(cls, model: Dashboard) -> "DependencyIndex":
+        index: dict[str, set[str]] = {}
+
+        def add(entity_ids: Iterable[str], path: str) -> None:
+            for entity_id in entity_ids:
+                index.setdefault(entity_id, set()).add(path)
+
+        for node in model.live_nodes():
+            host = node.fields.get("entity")
+            add(_valid_ids(node.entity_refs), node.path)
+            add(
+                _valid_ids(
+                    extract_visibility(node.visibility, host if isinstance(host, str) else None).ids
+                ),
+                node.path,
+            )
+        for view in model.views:
+            for section in view.sections:
+                ids = _valid_ids(section.entity_refs)
+                for card in section.cards:
+                    add(ids, card.path)
+        return cls({entity_id: frozenset(paths) for entity_id, paths in index.items()})
+
+    def paths_for(self, entity_id: str) -> frozenset[str]:
+        return self._paths.get(entity_id, frozenset())
+
+    def entity_ids(self) -> frozenset[str]:
+        return frozenset(self._paths)
+
+
+def _valid_ids(raw: Iterable[str]) -> tuple[str, ...]:
+    """The valid ids of `raw`, each checked on its own so one bad id drops only itself."""
+    out: list[str] = []
+    for item in raw:
+        try:
+            out.extend(validate_entity_ids([item]))
+        except ValueError:
+            continue
+    return tuple(out)
+
+
+def _section_height(section: Section, width: float, content_height: ContentHeight) -> float:
+    placed = place_cards(section, width, content_height, lambda _n: True)
+    return max((p.y + p.height for p in placed), default=0.0)
+
+
+class Presenter:
+    def __init__(
+        self,
+        store: EntityStore,
+        registries: Registries,
+        tokens: ThemeTokens,
+        viewport_width: float,
+        emit: Callable[[PresenterUpdate], None],
+        content_height_override: ContentHeight | None = None,
+    ) -> None:
+        self._store = store
+        self._registries = registries
+        self._tokens = tokens
+        self._viewport_width = viewport_width
+        self._emit = emit
+        self._height_override = content_height_override
+        self._view_model: View | None = None
+        self._measured: dict[str, tuple[float, float]] = {}  # path -> (width, height)
+        self._dirty = False
+        self._hash: str | None = None
+        self._index = DependencyIndex({})
+        self._nodes: dict[str, CardNode] = {}
+        self._rects: dict[str, Rect] = {}
+        self._sent: dict[str, CardView] = {}
+        self._tree = CardTree((), (), ())
+
+    @property
+    def index(self) -> DependencyIndex:
+        return self._index
+
+    @property
+    def tokens(self) -> ThemeTokens:
+        return self._tokens
+
+    @property
+    def tree(self) -> CardTree:
+        return self._tree
+
+    def _content_height(self, node: CardNode, width: float) -> float:
+        if self._height_override is not None:
+            return self._height_override(node, width)
+        return content_height(node, width, self._measured_for(node.path, width))
+
+    def _measured_for(self, path: str, width: float) -> float | None:
+        entry = self._measured.get(path)
+        if entry is None or abs(entry[0] - width) > WIDTH_EPSILON:
+            return None
+        return entry[1]
+
+    def set_viewport(self, logical_width: float) -> None:
+        """Record a new logical viewport width; `relayout` applies it."""
+        if logical_width != self._viewport_width:
+            self._viewport_width = logical_width
+            self._dirty = True
+
+    def report_height(self, path: str, width: float, height: float) -> None:
+        """Record the GUI's measured height of a card at `width`; `relayout` applies it.
+
+        Unknown paths, non-finite or negative numbers, and a height within 1 px of the one in use
+        (the stored measurement at this width, else the engine's own height) are ignored."""
+        node = self._nodes.get(path)
+        if node is None:
+            return
+        if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height < 0:
+            return
+        if abs(self._content_height(node, width) - max(height, 0.0)) < MEASURE_EPSILON:
+            return
+        self._measured[path] = (width, height)
+        self._dirty = True
+
+    def relayout(self) -> bool:
+        """Place everything again if an input changed; emit rectangle deltas for moved cards."""
+        if not self._dirty:
+            return False
+        self._dirty = False
+        if self._hash is None:
+            return False
+        old = self._rects
+        try:
+            self._rects = self._place(self._view_model)
+            moved = tuple(path for path in self._nodes if old.get(path) != self._rects.get(path))
+            if moved:
+                self._refresh(moved, self._hash)
+        except Exception:
+            # `_sent` still holds the old rects, so keep `_rects` in step and try again next time.
+            self._rects = old
+            self._dirty = True
+            raise
+        return bool(moved)
+
+    def on_model(self, model: Dashboard, model_hash: str) -> None:
+        """Present the model: a full update for a new hash, else only what differs."""
+        if model_hash == self._hash and self._nodes:
+            self._refresh(tuple(self._nodes), model_hash)
+            return
+        # Build everything into locals and record it only once every view exists, so a raise
+        # leaves the previous model, hash and sent views intact (`snapshot` never misses a path).
+        old_measured, old_dirty = self._measured, self._dirty
+        self._measured, self._dirty = {}, False
+        try:
+            index, nodes, view_model, rects, tree = self._load(model)
+            views = tuple(self._view(nodes[path], rects) for path in nodes)
+        except Exception:
+            self._measured, self._dirty = old_measured, old_dirty
+            raise
+        self._index, self._nodes, self._view_model = index, nodes, view_model
+        self._rects, self._tree, self._hash = rects, tree, model_hash
+        self._sent = {view.path: view for view in views}
+        self._emit(PresenterUpdate(model_hash, self._tree, views, ()))
+
+    def snapshot(self) -> PresenterUpdate | None:
+        """The tree and every view as last sent, for a GUI that has none; None before a model."""
+        if self._hash is None:
+            return None
+        views = tuple(self._sent[path] for path in self._tree.paths)
+        return PresenterUpdate(self._hash, self._tree, views, ())
+
+    def on_changes(self, changes: list[Change]) -> None:
+        """ChangeSink: rebuild the cards that read a changed entity and emit changed fields."""
+        if self._hash is None:
+            return
+        affected: set[str] = set()
+        for change in changes:
+            affected |= self._index.paths_for(change.entity_id)
+        paths = tuple(path for path in self._nodes if path in affected)
+        if paths:
+            self._refresh(paths, self._hash)
+
+    def _refresh(self, paths: tuple[str, ...], model_hash: str) -> None:
+        # Build and diff every view before recording any, so a raise leaves `_sent` unchanged.
+        deltas: list[CardDelta] = []
+        fresh: dict[str, CardView] = {}
+        for path in paths:
+            new = self._view(self._nodes[path], self._rects)
+            changed = diff_fields(self._sent[path], new)
+            if changed:
+                fresh[path] = new
+                deltas.append(CardDelta(path, changed))
+        self._sent.update(fresh)
+        if deltas:
+            self._emit(PresenterUpdate(model_hash, None, (), tuple(deltas)))
+
+    def _load(
+        self, model: Dashboard
+    ) -> tuple[DependencyIndex, dict[str, CardNode], View | None, dict[str, Rect], CardTree]:
+        index = DependencyIndex.build(model)
+        nodes: dict[str, CardNode] = {}
+        view_model = model.views[0] if model.views else None
+        paths: list[str] = []
+        types: list[str] = []
+        parents: list[str] = []
+        if view_model is not None:
+            for section in view_model.sections:
+                for node in section.cards:
+                    nodes[node.path] = node
+                    paths.append(node.path)
+                    types.append(self._view_type(node))
+                    parents.append(section.path)
+        rects = self._place(view_model)
+        return index, nodes, view_model, rects, CardTree(tuple(paths), tuple(types), tuple(parents))
+
+    def _place(self, view: View | None) -> dict[str, Rect]:
+        """Absolute rectangles (section offset plus card offset) of the cards that take a cell."""
+        rects: dict[str, Rect] = {}
+        if view is None:
+            return rects
+        grid = place_sections(
+            self._viewport_width,
+            view,
+            lambda s, w: _section_height(s, w, self._content_height),
+            lambda _s: True,
+        )
+        origins = {p.path: p for p in grid.sections}
+        for section in view.sections:
+            origin = origins.get(section.path)
+            if origin is None:
+                continue
+            placed: dict[str, Placement] = {
+                p.path: p
+                for p in place_cards(section, origin.width, self._content_height, lambda _n: True)
+            }
+            for node in section.cards:
+                spot = placed.get(node.path)
+                if spot is not None:
+                    rects[node.path] = Rect(
+                        round(origin.x + spot.x, 2),
+                        round(origin.y + spot.y, 2),
+                        spot.width,
+                        spot.height,
+                    )
+        return rects
+
+    @staticmethod
+    def _view_type(node: CardNode) -> str:
+        """The component key: "tile" for a drawn tile, else "placeholder"."""
+        return TILE_TYPE if _is_tile(node) else PLACEHOLDER_TYPE
+
+    def _view(self, node: CardNode, rects: dict[str, Rect]) -> CardView:
+        path = node.path
+        rect = rects.get(path, NO_RECT)
+        visible = not node.disabled and path in rects
+        if _is_tile(node):
+            entity = node.fields.get("entity")
+            state = self._store.get(entity) if isinstance(entity, str) else None
+            return tile_view(node, rect, visible, state, self._registries, self._tokens)
+        return placeholder_view(node, rect, visible, self._tokens)
+
+
+def _is_tile(node: CardNode) -> bool:
+    return node.type == "tile" and node.card_class is not CardClass.PLACEHOLDER

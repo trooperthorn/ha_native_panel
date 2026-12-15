@@ -39,6 +39,7 @@ class EntityEntry:
     name: str | None = None
     original_name: str | None = None
     platform: str | None = None
+    display_precision: int | None = None  # sensor display or suggested precision
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,15 +105,40 @@ def _labels(raw: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(value)
 
 
+def _precision_value(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 9:
+        return None
+    return value
+
+
+def _display_precision(raw: Mapping[str, Any], entity_id: str) -> int | None:
+    """Sensors only: options.sensor.display_precision, else suggested_display_precision.
+
+    Each is validated on its own; any other shape is ignored (cosmetic, never fatal).
+    """
+    if entity_id.partition(".")[0] != "sensor":
+        return None
+    options = raw.get("options")
+    sensor = options.get("sensor") if isinstance(options, Mapping) else None
+    if not isinstance(sensor, Mapping):
+        return None
+    value = _precision_value(sensor.get("display_precision"))
+    if value is None:
+        value = _precision_value(sensor.get("suggested_display_precision"))
+    return value
+
+
 def _entity(raw: Mapping[str, Any]) -> EntityEntry:
+    entity_id = _req_id(raw, "entity_id")
     return EntityEntry(
-        entity_id=_req_id(raw, "entity_id"),
+        entity_id=entity_id,
         area_id=_opt_str(raw, "area_id"),
         device_id=_opt_str(raw, "device_id"),
         labels=_labels(raw),
         name=_opt_str(raw, "name"),
         original_name=_opt_str(raw, "original_name"),
         platform=_opt_str(raw, "platform"),
+        display_precision=_display_precision(raw, entity_id),
     )
 
 

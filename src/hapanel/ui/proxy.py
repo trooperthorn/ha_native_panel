@@ -1,0 +1,114 @@
+"""CardProxy: one QObject per live card, with one Property and notify Signal per field.
+
+`CardProxy.apply(changes)` sets a field and fires its notify signal only when the value really
+differs, so a delta the engine sent for one field wakes only the bindings that read that field
+(GUI-DESIGN.md 3.2). Values come from the engine's frozen `CardView`: plain strings, numbers and
+flags, and the card rectangle as a `QRectF`. A field name the proxy does not know is ignored.
+"""
+
+from collections.abc import Callable, Iterable
+from typing import Any
+
+from PySide6.QtCore import Property, QObject, QRectF, Signal
+
+from hapanel.engine.present.views import CardView, Rect
+
+# CardView field name -> (property name, notify signal name). The order is the property order.
+FIELDS: dict[str, tuple[str, str]] = {
+    "rect": ("rect", "rectChanged"),
+    "visible": ("visible", "visibleChanged"),
+    "interactive": ("interactive", "interactiveChanged"),
+    "background": ("background", "backgroundChanged"),
+    "icon_color": ("iconColor", "iconColorChanged"),
+    "name_color": ("nameColor", "nameColorChanged"),
+    "state_color": ("stateColor", "stateColorChanged"),
+    "icon": ("icon", "iconChanged"),
+    "name": ("name", "nameChanged"),
+    "state_text": ("stateText", "stateTextChanged"),
+    "feature_count": ("featureCount", "featureCountChanged"),
+    "type_name": ("typeName", "typeNameChanged"),
+    "reason": ("reason", "reasonChanged"),
+}
+_DEFAULTS: dict[str, Any] = {
+    "rect": Rect(0.0, 0.0, 0.0, 0.0),
+    "visible": False,
+    "interactive": False,
+    "background": "",
+    "icon_color": "",
+    "name_color": "",
+    "state_color": "",
+    "icon": "",
+    "name": "",
+    "state_text": "",
+    "feature_count": 0,
+    "type_name": "",
+    "reason": "",
+}
+
+
+def _getter(field: str) -> Callable[["CardProxy"], Any]:
+    if field == "rect":
+        return lambda self: QRectF(
+            self._values["rect"].x,
+            self._values["rect"].y,
+            self._values["rect"].width,
+            self._values["rect"].height,
+        )
+    return lambda self: self._values[field]
+
+
+class CardProxy(QObject):
+    rectChanged = Signal()  # noqa: N815
+    visibleChanged = Signal()  # noqa: N815
+    interactiveChanged = Signal()  # noqa: N815
+    backgroundChanged = Signal()  # noqa: N815
+    iconColorChanged = Signal()  # noqa: N815
+    nameColorChanged = Signal()  # noqa: N815
+    stateColorChanged = Signal()  # noqa: N815
+    iconChanged = Signal()  # noqa: N815
+    nameChanged = Signal()  # noqa: N815
+    stateTextChanged = Signal()  # noqa: N815
+    featureCountChanged = Signal()  # noqa: N815
+    typeNameChanged = Signal()  # noqa: N815
+    reasonChanged = Signal()  # noqa: N815
+
+    def __init__(self, view: CardView, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._path = view.path
+        self._card_type = view.type
+        self._values: dict[str, Any] = dict(_DEFAULTS)
+        self._values.update(view.fields())
+
+    def _get_path(self) -> str:
+        return self._path
+
+    def _get_card_type(self) -> str:
+        return self._card_type
+
+    path = Property(str, _get_path, constant=True)
+    cardType = Property(str, _get_card_type, constant=True)  # noqa: N815
+    rect = Property(QRectF, _getter("rect"), notify=rectChanged)
+    visible = Property(bool, _getter("visible"), notify=visibleChanged)
+    interactive = Property(bool, _getter("interactive"), notify=interactiveChanged)
+    background = Property(str, _getter("background"), notify=backgroundChanged)
+    iconColor = Property(str, _getter("icon_color"), notify=iconColorChanged)  # noqa: N815
+    nameColor = Property(str, _getter("name_color"), notify=nameColorChanged)  # noqa: N815
+    stateColor = Property(str, _getter("state_color"), notify=stateColorChanged)  # noqa: N815
+    icon = Property(str, _getter("icon"), notify=iconChanged)
+    name = Property(str, _getter("name"), notify=nameChanged)
+    stateText = Property(str, _getter("state_text"), notify=stateTextChanged)  # noqa: N815
+    featureCount = Property(int, _getter("feature_count"), notify=featureCountChanged)  # noqa: N815
+    typeName = Property(str, _getter("type_name"), notify=typeNameChanged)  # noqa: N815
+    reason = Property(str, _getter("reason"), notify=reasonChanged)
+
+    def apply(self, changes: Iterable[tuple[str, Any]]) -> list[str]:
+        """Set the changed fields and notify each once; return the property names that fired."""
+        fired: list[str] = []
+        for field, value in changes:
+            names = FIELDS.get(field)
+            if names is None or self._values.get(field) == value:
+                continue
+            self._values[field] = value
+            getattr(self, names[1]).emit()
+            fired.append(names[0])
+        return fired

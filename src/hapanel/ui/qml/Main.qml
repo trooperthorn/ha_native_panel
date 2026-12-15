@@ -1,0 +1,63 @@
+import QtQuick
+
+// The root window. One Loader per screen kind, each with a literal sourceComponent; exactly one
+// is active, chosen by layerModel.screen, which comes from the engine's layer and never from QML.
+// The main Loader is active only in FULL; leaving FULL destroys the main view and every card.
+Window {
+    id: root
+
+    visible: true
+    width: 1280
+    height: 800
+    color: "black"
+    title: "hapanel"
+
+    Loader {
+        objectName: "mainLoader"
+        anchors.fill: parent
+        active: layerModel.screen === "main"
+        sourceComponent: Component {
+            MainView {
+                cards: viewRoot
+                reporter: viewportReporter
+            }
+        }
+    }
+
+    Loader {
+        objectName: "limitedLoader"
+        anchors.fill: parent
+        active: layerModel.screen === "limited"
+        sourceComponent: Component {
+            LimitedScreen {
+                clockText: layerModel.clockText
+                dateText: layerModel.dateText
+                connText: layerModel.connText
+                consoleText: layerModel.consoleText
+            }
+        }
+    }
+
+    Loader {
+        objectName: "lockedLoader"
+        anchors.fill: parent
+        active: layerModel.screen === "locked"
+        sourceComponent: Component {
+            LockedScreen {
+                threat: layerModel.lockedKind === "threat"
+                threatTest: layerModel.threatTest
+            }
+        }
+    }
+
+    Loader {
+        objectName: "nodataLoader"
+        anchors.fill: parent
+        active: layerModel.screen === "nodata"
+        sourceComponent: Component {
+            NoDataScreen {
+                kind: layerModel.noDataKind
+            }
+        }
+    }
+}

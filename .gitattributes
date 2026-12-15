@@ -7,3 +7,5 @@ data/sysusers.d/* text eol=lf
 data/config.toml text eol=lf
 debian/* text eol=lf
 debian/source/* text eol=lf
+.github/** text eol=lf
+tests/fixtures/** text eol=lf

@@ -1,0 +1,243 @@
+"""Card placement inside the presenter: viewport, measured heights, deltas (E21, GUI-DESIGN 6.3)."""
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from hapanel.engine.fake import read_scenario
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.store import EntityStore
+from hapanel.engine.importer.model import Dashboard, PolicyInputs
+from hapanel.engine.importer.pipeline import import_dashboard
+from hapanel.engine.layout import content_height, place_cards, place_sections
+from hapanel.engine.present.presenter import Presenter, PresenterUpdate
+from hapanel.engine.present.views import Rect
+from hapanel.engine.theme import ThemeTokens
+
+SCENARIO = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
+TOKENS = ThemeTokens()
+
+
+class _NoActions:
+    confirm_entities: tuple[str, ...] = ()
+    pin_entities: tuple[str, ...] = ()
+
+
+def _import(raw: Any, registries: Registries, states: Any) -> tuple[Dashboard, str]:
+    result = import_dashboard(raw, registries, states, PolicyInputs(_NoActions()))
+    assert result.model is not None
+    return result.model, result.model_hash
+
+
+class Rig:
+    def __init__(self, model: Dashboard, digest: str, width: float, registries: Registries) -> None:
+        self.model = model
+        self.updates: list[PresenterUpdate] = []
+        self.presenter = Presenter(EntityStore(), registries, TOKENS, width, self.updates.append)
+        self.presenter.on_model(model, digest)
+        self.full = self.updates.pop()
+
+    def rects(self) -> dict[str, Rect]:
+        out = {v.path: v.rect for v in self.full.views}
+        for update in self.updates:
+            for delta in update.deltas:
+                for name, value in delta.changes:
+                    if name == "rect":
+                        out[delta.path] = value
+        return out
+
+    def moved(self) -> set[str]:
+        self.updates.clear()
+        self.presenter.relayout()
+        return {d.path for u in self.updates for d in u.deltas}
+
+
+def _scenario_rig(width: float) -> Rig:
+    scenario = read_scenario(SCENARIO)
+    model, digest = _import(scenario.dashboard, scenario.registries, scenario.states)
+    return Rig(model, digest, width, scenario.registries)
+
+
+def _direct(model: Dashboard, width: float) -> dict[str, Rect]:
+    """The rectangles place_sections and place_cards give when called directly."""
+    view = model.views[0]
+
+    def height(node: Any, w: float) -> float:
+        return content_height(node, w, None)
+
+    def section_height(sec: Any, w: float) -> float:
+        return max((p.y + p.height for p in place_cards(sec, w, height, lambda _n: True)),
+                   default=0.0)
+
+    grid = place_sections(width, view, section_height, lambda _s: True)
+    out: dict[str, Rect] = {}
+    for placed in grid.sections:
+        section = next(s for s in view.sections if s.path == placed.path)
+        for p in place_cards(section, placed.width, height, lambda _n: True):
+            out[p.path] = Rect(round(placed.x + p.x, 2), round(placed.y + p.y, 2),
+                               p.width, p.height)
+    return out
+
+
+def test_rects_equal_direct_geometry_at_three_columns() -> None:
+    rig = _scenario_rig(1000.0)
+    layout = place_sections(1000.0, rig.model.views[0], lambda _s, _w: 0.0, lambda _s: True)
+    assert layout.layout.columns == 3
+    shown = {v.path: v.rect for v in rig.full.views if v.visible}
+    assert shown == _direct(rig.model, 1000.0)
+    assert shown
+
+
+def test_viewport_change_moves_only_affected_cards() -> None:
+    rig = _scenario_rig(1000.0)
+    before = rig.rects()
+    rig.presenter.set_viewport(1000.0)  # same width: nothing to do
+    assert rig.moved() == set()
+    rig.presenter.set_viewport(1300.0)
+    moved = rig.moved()
+    after = rig.rects()
+    assert moved == {p for p in before if before[p] != after[p]}
+    assert moved
+    assert after == {**before, **_direct(rig.model, 1300.0)}
+
+
+def _sectioned(extra: list[dict[str, Any]]) -> tuple[Dashboard, str]:
+    other = {"type": "grid", "cards": [{"type": "tile", "entity": "light.z"}]}
+    first = {"type": "grid", "cards": [
+        {"type": "tile", "entity": "light.a"},
+        {"type": "markdown", "content": "x"},
+        *extra,
+    ]}
+    raw = {"views": [{"type": "sections", "max_columns": 2, "sections": [first, other]}]}
+    return _import(raw, Registries(), {})
+
+
+def test_measured_height_moves_only_cards_below_in_the_section() -> None:
+    model, digest = _sectioned([{"type": "tile", "entity": "light.b"}])
+    rig = Rig(model, digest, 1000.0, Registries())
+    tile_a, md, tile_b = (c.path for c in model.views[0].sections[0].cards)
+    other = model.views[0].sections[1].cards[0].path
+    width = rig.rects()[md].width
+    before = rig.rects()
+    rig.presenter.report_height(md, width, 56.5)  # 0.5 px from the height in use
+    assert rig.moved() == set()
+    rig.presenter.report_height(md, width, 76.0)  # 20 px taller
+    assert rig.moved() == {md, tile_b}
+    after = rig.rects()
+    assert after[md].height == 76.0
+    assert after[tile_b].y == before[tile_b].y + 20.0
+    assert after[tile_a] == before[tile_a]
+    assert after[other] == before[other]
+    rig.presenter.report_height(md, width, 76.4)  # under 1 px from the stored height
+    assert rig.moved() == set()
+
+
+def test_relayout_runs_once_for_a_batch() -> None:
+    model, digest = _sectioned([{"type": "tile", "entity": "light.b"}])
+    rig = Rig(model, digest, 1000.0, Registries())
+    md = model.views[0].sections[0].cards[1].path
+    width = rig.rects()[md].width
+    rig.updates.clear()
+    rig.presenter.report_height(md, width, 100.0)
+    rig.presenter.report_height(md, width, 120.0)
+    rig.presenter.set_viewport(900.0)
+    assert rig.presenter.relayout() is True
+    assert len(rig.updates) == 1
+    assert rig.presenter.relayout() is False
+
+
+def test_hidden_and_disabled_cards_take_no_cell() -> None:
+    model, digest = _sectioned([{"type": "tile", "entity": "light.b", "disabled": True}])
+    rig = Rig(model, digest, 1000.0, Registries())
+    disabled = model.views[0].sections[0].cards[2]
+    view = next(v for v in rig.full.views if v.path == disabled.path)
+    assert not view.visible
+    assert disabled.path not in _direct(model, 1000.0)
+    assert {v.path: v.rect for v in rig.full.views if v.visible} == _direct(model, 1000.0)
+
+
+def test_scale_two_halves_the_logical_width() -> None:
+    from hapanel.engine.config import logical_width
+
+    assert logical_width(1920.0, 2.0) == 960.0
+    physical = _scenario_rig(logical_width(1920.0, 2.0))
+    assert {v.path: v.rect for v in physical.full.views if v.visible} == _direct(
+        physical.model, 960.0
+    )
+
+
+def test_runtime_viewport_message_places_at_the_scaled_width(tmp_path: Path) -> None:
+    import threading
+
+    from hapanel.engine.config import Config
+    from hapanel.engine.layer import Content
+    from hapanel.engine.present.frame import UiFrame
+    from hapanel.engine.runtime import PanelRuntime, Viewport
+    from hapanel.engine.switches import Switches
+
+    class Sink:
+        def __init__(self) -> None:
+            self.frames: list[UiFrame] = []
+            self.changed = threading.Condition()
+
+        def on_frame(self, frame: UiFrame) -> None:
+            with self.changed:
+                self.frames.append(frame)
+                self.changed.notify_all()
+
+        def wait(self, predicate: Any) -> bool:
+            with self.changed:
+                return self.changed.wait_for(lambda: predicate(list(self.frames)), 10.0)
+
+    sink = Sink()
+    switches = Switches(readonly=True, actions_off=True, bridge_off=True, media_off=True,
+                        ha_url=None, fake=SCENARIO)
+    runtime = PanelRuntime(Config(display_scale=2.0), switches, tmp_path / "state", sink)
+    try:
+        runtime.start()
+        assert sink.wait(lambda fs: any(f.layer.content is Content.FULL and f.views for f in fs))
+        assert runtime.ui_input(Viewport(0.0, 0.0))  # unusable: ignored
+        assert runtime.ui_input(Viewport(2000.0, 800.0))  # 1000 logical at scale 2.0
+        assert sink.wait(
+            lambda fs: any(n == "rect" for f in fs for d in f.cards for n, _v in d.changes)
+        )
+    finally:
+        runtime.stop()
+    rects: dict[str, Rect] = {}
+    for frame in sink.frames:
+        for view in frame.views:
+            rects[view.path] = view.rect
+        for delta in frame.cards:
+            for name, value in delta.changes:
+                if name == "rect":
+                    rects[delta.path] = value
+    scenario = read_scenario(SCENARIO)
+    model, _digest = _import(scenario.dashboard, scenario.registries, scenario.states)
+    expected = _direct(model, 1000.0)
+    assert {p: r for p, r in rects.items() if p in expected} == expected
+
+
+def test_relayout_failure_keeps_rects_consistent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hapanel.engine.present import presenter as presenter_module
+
+    rig = _scenario_rig(1000.0)
+    before = rig.rects()
+    real = presenter_module.tile_view
+    armed = [True]
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        if armed[0]:
+            armed[0] = False
+            raise RuntimeError("view fault")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(presenter_module, "tile_view", failing)
+    rig.presenter.set_viewport(1300.0)  # a new column count: cards move
+    with pytest.raises(RuntimeError):
+        rig.presenter.relayout()
+    assert rig.updates == []
+    assert rig.presenter.relayout() is True  # the failed pass left the work pending
+    after = rig.rects()
+    assert after != before
+    assert after == {**before, **_direct(rig.model, 1300.0)}

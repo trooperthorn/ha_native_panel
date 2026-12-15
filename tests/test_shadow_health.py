@@ -54,7 +54,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     creds = tmp_path / "creds"
     creds.mkdir()
     (creds / "hapanel-ha-token").write_text(TOKEN + "\n", encoding="ascii")
-    for name in (*SWITCH_VARS, "HAPANEL_HA_URL", "STATE_DIRECTORY"):
+    for name in (*SWITCH_VARS, "HAPANEL_HA_URL", "HAPANEL_FAKE", "STATE_DIRECTORY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(creds))
     return {"CREDENTIALS_DIRECTORY": str(creds)}

@@ -1,0 +1,42 @@
+"""ViewportReporter: the main view's size on its way to the engine (GUI-DESIGN.md 1.3, E21).
+
+A QObject on the main thread. The Flickable in `MainView.qml` calls `report(width, height)` when
+its size changes; the reporter hands a `Viewport` message to `send`, which is
+`PanelRuntime.ui_input` (it crosses to the engine thread with `call_soon_threadsafe`). A size that
+is not a finite positive number is dropped here, so the engine never sees it. The owner keeps the
+reporter alive: QML does not.
+
+The reported size is in physical pixels (the Flickable's own size). The reporter also carries the
+`[display] scale` as the constant `displayScale` property: `MainView.qml` scales the card layer
+by it, so the engine's logical rectangles (physical width / scale) are drawn at physical size.
+"""
+
+import math
+from collections.abc import Callable
+
+from PySide6.QtCore import Property, QObject, Slot
+
+from hapanel.engine.runtime import Viewport
+
+
+class ViewportReporter(QObject):
+    def __init__(
+        self,
+        send: Callable[[Viewport], object],
+        display_scale: float = 1.0,
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._send = send
+        self._scale = float(display_scale)
+
+    def _get_display_scale(self) -> float:
+        return self._scale
+
+    displayScale = Property(float, _get_display_scale, constant=True)  # noqa: N815
+
+    @Slot(float, float)
+    def report(self, width: float, height: float) -> None:
+        if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height <= 0:
+            return
+        self._send(Viewport(float(width), float(height)))

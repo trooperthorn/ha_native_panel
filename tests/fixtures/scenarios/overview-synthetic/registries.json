@@ -1,0 +1,216 @@
+{
+  "areas": [
+    {
+      "area_id": "fx_alpha",
+      "name": "Alpha",
+      "floor_id": "fx_ground",
+      "labels": []
+    },
+    {
+      "area_id": "fx_beta",
+      "name": "Beta",
+      "floor_id": "fx_ground",
+      "labels": []
+    },
+    {
+      "area_id": "fx_gamma",
+      "name": "Gamma",
+      "floor_id": "fx_ground",
+      "labels": []
+    },
+    {
+      "area_id": "fx_delta",
+      "name": "Delta",
+      "floor_id": "fx_ground",
+      "labels": []
+    },
+    {
+      "area_id": "fx_epsilon",
+      "name": "Epsilon",
+      "floor_id": "fx_ground",
+      "labels": []
+    },
+    {
+      "area_id": "fx_zeta",
+      "name": "Zeta",
+      "floor_id": "fx_ground",
+      "labels": []
+    }
+  ],
+  "floors": [
+    {
+      "floor_id": "fx_ground",
+      "name": "Ground"
+    }
+  ],
+  "labels": [],
+  "devices": [
+    {
+      "id": "fx_dev_alpha",
+      "area_id": "fx_alpha",
+      "name": "Device alpha",
+      "labels": []
+    },
+    {
+      "id": "fx_dev_beta",
+      "area_id": "fx_beta",
+      "name": "Device beta",
+      "labels": []
+    },
+    {
+      "id": "fx_dev_gamma",
+      "area_id": "fx_gamma",
+      "name": "Device gamma",
+      "labels": []
+    },
+    {
+      "id": "fx_dev_delta",
+      "area_id": "fx_delta",
+      "name": "Device delta",
+      "labels": []
+    },
+    {
+      "id": "fx_dev_epsilon",
+      "area_id": "fx_epsilon",
+      "name": "Device epsilon",
+      "labels": []
+    },
+    {
+      "id": "fx_dev_zeta",
+      "area_id": "fx_zeta",
+      "name": "Device zeta",
+      "labels": []
+    }
+  ],
+  "entities": [
+    {
+      "entity_id": "light.fx_alpha",
+      "platform": "fixture",
+      "area_id": "fx_alpha",
+      "device_id": "fx_dev_alpha",
+      "labels": [],
+      "name": null,
+      "original_name": "Light alpha"
+    },
+    {
+      "entity_id": "light.fx_beta",
+      "platform": "fixture",
+      "area_id": "fx_beta",
+      "device_id": "fx_dev_beta",
+      "labels": [],
+      "name": null,
+      "original_name": "Light beta"
+    },
+    {
+      "entity_id": "light.fx_gamma",
+      "platform": "fixture",
+      "area_id": "fx_gamma",
+      "device_id": "fx_dev_gamma",
+      "labels": [],
+      "name": null,
+      "original_name": "Light gamma"
+    },
+    {
+      "entity_id": "light.fx_delta",
+      "platform": "fixture",
+      "area_id": "fx_delta",
+      "device_id": "fx_dev_delta",
+      "labels": [],
+      "name": null,
+      "original_name": "Light delta"
+    },
+    {
+      "entity_id": "light.fx_epsilon",
+      "platform": "fixture",
+      "area_id": "fx_epsilon",
+      "device_id": "fx_dev_epsilon",
+      "labels": [],
+      "name": null,
+      "original_name": "Light epsilon"
+    },
+    {
+      "entity_id": "light.fx_zeta",
+      "platform": "fixture",
+      "area_id": "fx_zeta",
+      "device_id": "fx_dev_zeta",
+      "labels": [],
+      "name": null,
+      "original_name": "Light zeta"
+    },
+    {
+      "entity_id": "switch.fx_alpha_plug",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "switch.fx_beta_plug",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "switch.fx_gamma_plug",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "sensor.fx_alpha_temperature",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "sensor.fx_beta_temperature",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "sensor.fx_gamma_temperature",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "sensor.fx_delta_temperature",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "binary_sensor.fx_alpha_door",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "binary_sensor.fx_beta_door",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "binary_sensor.fx_gamma_door",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "input_select.console_state",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "weather.fx_home",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "alarm_control_panel.fx_panel",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "camera.fx_porch",
+      "platform": "fixture",
+      "labels": []
+    },
+    {
+      "entity_id": "cover.fx_garage",
+      "platform": "fixture",
+      "labels": []
+    }
+  ]
+}

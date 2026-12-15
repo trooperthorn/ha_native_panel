@@ -242,3 +242,22 @@ def test_none_payload_is_empty_without_a_warning(caplog: pytest.LogCaptureFixtur
 def test_bundle_skips_malformed_and_keeps_rest() -> None:
     regs = Registries.from_payloads(entities=[{"entity_id": 1}, {"entity_id": "a.b"}])
     assert list(regs.entities) == ["a.b"]
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "sensor", "expected"),
+    [
+        ("sensor.a", {"suggested_display_precision": 1}, 1),
+        ("sensor.a", {"display_precision": 0, "suggested_display_precision": 2}, 0),
+        ("light.a", {"suggested_display_precision": 1}, None),
+        ("light.a", {"display_precision": 1}, None),
+        ("sensor.a", {"suggested_display_precision": True}, None),
+        ("sensor.a", {"suggested_display_precision": 10}, None),
+        ("sensor.a", {"display_precision": 10, "suggested_display_precision": 3}, 3),
+    ],
+)
+def test_display_precision_fallback(
+    entity_id: str, sensor: dict[str, Any], expected: int | None
+) -> None:
+    payload = [{"entity_id": entity_id, "options": {"sensor": sensor}}]
+    assert parse_entities(payload)[0].display_precision == expected

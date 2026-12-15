@@ -56,7 +56,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     creds = tmp_path / "creds"
     creds.mkdir()
     (creds / "hapanel-ha-token").write_text(TOKEN + "\n", encoding="ascii")
-    for name in (*SWITCH_VARS, "HAPANEL_HA_URL"):
+    for name in (*SWITCH_VARS, "HAPANEL_HA_URL", "HAPANEL_FAKE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(creds))
     return {"CREDENTIALS_DIRECTORY": str(creds)}
@@ -215,3 +215,16 @@ async def test_stop_event_ends_a_continuous_run_cleanly(
     async with asyncio.timeout(TIMEOUT):
         assert await task == EXIT_OK
 
+
+async def test_fake_switch_refuses(
+    fake: FakeHA, tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    scenario = tmp_path / "scenario"
+    scenario.mkdir()
+    monkeypatch.setenv("HAPANEL_FAKE", str(scenario))
+    assert await shadow(tmp_path, write_config(tmp_path, fake.url), "--once") == EXIT_REFUSED
+    err = capsys.readouterr().err
+    assert "HAPANEL_FAKE" in err
+    assert str(scenario) not in err
+    assert fake.connections == 0

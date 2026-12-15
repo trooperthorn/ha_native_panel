@@ -44,6 +44,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 hapanel = ["py.typed"]
+"hapanel.ui" = ["qml/**/*.qml", "qtquickcontrols2.conf"]
 
 [tool.ruff]
 target-version = "py313"
@@ -62,6 +63,17 @@ select = ["E", "F", "I", "B", "UP", "S"]
 python_version = "3.13"
 strict = true
 files = ["src"]
+
+[[tool.mypy.overrides]]
+# Qt comes from Debian (python3-pyside6) and is installed only in the CI qt job.
+module = ["PySide6.*", "shiboken6.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# PySide6 resolves to Any here, so subclassing QObject and using Slot are deliberate.
+module = ["hapanel.ui.*"]
+disallow_subclassing_any = false
+disallow_untyped_decorators = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,8 +1,10 @@
 """Isolation switches: defaults, accepted values, refused values, HA URL rules."""
 
+from pathlib import Path
+
 import pytest
 
-from hapanel.engine.switches import Switches
+from hapanel.engine.switches import Switches, check_fake_switches
 
 SAFE = Switches(readonly=True, actions_off=True, bridge_off=True, media_off=True, ha_url=None)
 
@@ -147,3 +149,49 @@ def test_url_refused_without_echo(url: str) -> None:
     assert url not in str(info.value)
     assert url.strip() not in str(info.value)
     assert "192.0.2" not in str(info.value)
+
+
+def test_fake_unset_is_none() -> None:
+    assert Switches.from_env({}).fake is None
+
+
+def test_fake_accepts_an_absolute_directory(tmp_path: Path) -> None:
+    assert Switches.from_env({"HAPANEL_FAKE": str(tmp_path)}).fake == tmp_path
+
+
+@pytest.mark.parametrize("kind", ["relative", "missing", "file", "empty"])
+def test_fake_refused_without_echo(tmp_path: Path, kind: str) -> None:
+    file = tmp_path / "secret-name.txt"
+    file.write_text("x", encoding="ascii")
+    value = {
+        "relative": "secret-rel/dir",
+        "missing": str(tmp_path / "secret-missing"),
+        "file": str(file),
+        "empty": "",
+    }[kind]
+    with pytest.raises(ValueError, match="HAPANEL_FAKE") as info:
+        Switches.from_env({"HAPANEL_FAKE": value})
+    assert "secret" not in str(info.value)
+    assert str(tmp_path) not in str(info.value)
+
+
+def test_fake_with_ha_url_refused(tmp_path: Path) -> None:
+    env = {"HAPANEL_FAKE": str(tmp_path), "HAPANEL_HA_URL": "ws://192.0.2.10:8123/api/websocket"}
+    with pytest.raises(ValueError, match="HAPANEL_FAKE") as info:
+        Switches.from_env(env)
+    assert "HAPANEL_HA_URL" in str(info.value)
+    assert "192.0.2.10" not in str(info.value)
+
+
+def test_check_fake_switches_accepts_safe(tmp_path: Path) -> None:
+    check_fake_switches(Switches.from_env({"HAPANEL_FAKE": str(tmp_path)}))
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("HAPANEL_READONLY", "0"), ("HAPANEL_ACTIONS", "on"), ("HAPANEL_BRIDGE", "on")],
+)
+def test_check_fake_switches_refuses_unsafe(tmp_path: Path, name: str, value: str) -> None:
+    switches = Switches.from_env({"HAPANEL_FAKE": str(tmp_path), name: value})
+    with pytest.raises(ValueError, match=name):
+        check_fake_switches(switches)

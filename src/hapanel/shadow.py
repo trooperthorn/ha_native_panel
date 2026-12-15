@@ -167,6 +167,8 @@ def _check_switches(switches: Switches) -> None:
         )
         if not safe
     ]
+    if switches.fake is not None:
+        wrong.append("HAPANEL_FAKE must be unset")
     if wrong:
         raise ShadowError("refusing to start: " + "; ".join(wrong))
 

@@ -38,8 +38,16 @@ state callback. After the handshake (`supported_features` is id 1, `auth/current
 A CommandError from `get_config`, a registry list or `get_states`, or a `get_states` result that
 is not a list, ends the session and the supervisor reconnects. Home Assistant text that is logged
 (`time_zone`, `unit_system`, `version`, `state`) is escaped by `logtext.escape_log_text`.
-`frontend/get_translations`, `frontend/get_themes` and `themes_updated` are deferred to M3:
-nothing in M1 consumes them.
+7. themes (M3.2): after `lovelace/config` it sends `frontend/get_themes` once and builds
+   `ThemeTokens` from the dark default theme; `themes_updated` is subscribed with the other
+   change events and the watcher re-fetches the themes once per burst. The tokens go to the
+   injected `theme_sink` only when they differ from the last published ones. A CommandError
+   from `frontend/get_themes` is logged by code and keeps the last tokens (themes are cosmetic,
+   so the session stays up). Unknown theme variables are logged as key paths, never values.
+   Without a `theme_sink` (the M2 shadow) none of this happens: no `themes_updated`
+   subscription and no `frontend/get_themes` command, so the shadow's wire traffic is unchanged.
+
+`frontend/get_translations` is deferred to M3.4: nothing consumes it yet.
 
 `on_state` fans out to `EntitySession.on_state` and an injected state logger; without it
 `EntitySession.is_stale` never turns false. `startup_complete` is set once the first import has
@@ -71,6 +79,7 @@ from hapanel.engine.importer.pipeline import (
     model_hash,
     save_model,
 )
+from hapanel.engine.theme import ThemeTokens, select_theme
 
 log = logging.getLogger(__name__)
 
@@ -93,12 +102,19 @@ _REGISTRY_EVENTS = (
 )
 _COMMAND_FOR = dict(_REGISTRY_COMMANDS)
 _LOVELACE = "lovelace"
+_THEMES = "themes"
 DEBOUNCE_SECONDS = 1.0
 RETRY_SECONDS = 60.0
 
 
 class StartupError(Exception):
     """Home Assistant answered a startup command with something that is not the documented shape."""
+
+
+class ThemeSink(Protocol):
+    """Receives the tokens whenever they differ from the last ones published."""
+
+    def on_theme(self, tokens: ThemeTokens) -> None: ...
 
 
 class ModelSink(Protocol):
@@ -136,6 +152,7 @@ class StartupSequence:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         debounce: float = DEBOUNCE_SECONDS,
         retry_interval: float = RETRY_SECONDS,
+        theme_sink: ThemeSink | None = None,
     ) -> None:
         self._config = config
         self._entities = entities
@@ -153,6 +170,8 @@ class StartupSequence:
         self._sleep = sleep
         self._debounce = debounce
         self._retry_interval = retry_interval
+        self._theme_sink = theme_sink
+        self._theme: ThemeTokens | None = None
         self._pending: set[str] = set()
         self._wake = asyncio.Event()
         self._payloads: dict[str, Any] = {}
@@ -168,6 +187,11 @@ class StartupSequence:
     def registries(self) -> Registries | None:
         """The registries of the latest fetch; None before the first one."""
         return self._registries
+
+    @property
+    def theme(self) -> ThemeTokens | None:
+        """The tokens of the latest `frontend/get_themes`; None before the first one."""
+        return self._theme
 
     @property
     def model_unreadable(self) -> bool:
@@ -205,11 +229,17 @@ class StartupSequence:
             await conn.subscribe(
                 "subscribe_events", self._registry_handler(name), event_type=event_type
             )
+        if self._theme_sink is not None:
+            await conn.subscribe(
+                "subscribe_events", self._registry_handler(_THEMES), event_type="themes_updated"
+            )
         if not await self._wait_running(conn, changed):
             return
         self._registries, self._states = await self._fetch(conn)
         self._raw = await self._fetch_dashboard(conn)
         self._dashboard_failed = self._raw is None
+        if self._theme_sink is not None:
+            await self._fetch_themes(conn)
         if self._raw is not None:
             self._import(self._raw, self._registries, self._states)
         model = self._last_good
@@ -290,6 +320,30 @@ class StartupSequence:
         except CommandError as exc:
             log.warning("lovelace/config failed (%s); keeping last good model", _error_code(exc))
             return None
+
+    async def _fetch_themes(self, conn: HAConnection) -> None:
+        """Fetch the themes and publish the tokens when they changed; an error keeps the last."""
+        try:
+            payload = await conn.send_command("frontend/get_themes")
+        except CommandError as exc:
+            log.warning("frontend/get_themes failed (%s); keeping the last theme", _error_code(exc))
+            return
+        tokens = ThemeTokens.from_theme(select_theme(payload))
+        if tokens.unknown_count:
+            log.info(
+                "theme: %d unknown variables: %s",
+                tokens.unknown_count,
+                ",".join(escape_log_text(k, 64) for k in tokens.unknown_keys[:16]),
+            )
+        if tokens == self._theme:
+            return
+        self._theme = tokens
+        if self._theme_sink is None:
+            return
+        try:
+            self._theme_sink.on_theme(tokens)
+        except Exception as exc:
+            log.error("theme sink raised %s", type(exc).__name__)
 
     def _import(self, raw: Any, registries: Registries, states: Mapping[str, Any]) -> None:
         result = import_dashboard(raw, registries, states, self._policy)
@@ -414,6 +468,8 @@ class StartupSequence:
         if not await self._wait_running(conn, changed):
             return
         dirty = False
+        if _THEMES in taken:
+            await self._fetch_themes(conn)
         for name, _event_type in _REGISTRY_EVENTS:
             if name in taken:
                 self._payloads[name] = await conn.send_command(_COMMAND_FOR[name])
