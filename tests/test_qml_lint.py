@@ -401,3 +401,36 @@ def test_identifier_named_of_is_division(tmp_path: Path) -> None:
 def test_regex_after_of_yield_await(tmp_path: Path, kw: str) -> None:
     body = "Item { function f(s) { " + kw + " } Text { text: model.name } }\n"
     assert _rules(_lint(tmp_path, body)) == ["text-format"]
+
+
+def test_bracket_source_assignment(tmp_path: Path) -> None:
+    body = 'Item { Component.onCompleted: loader["source"] = u }\n'
+    assert "dynamic-source" in _rules(_lint(tmp_path, body))
+    body = "Item { Component.onCompleted: t['textFormat'] = 1 }\n"
+    assert _rules(_lint(tmp_path, body)) == ["dynamic-source"]
+
+
+def test_binding_computed_property(tmp_path: Path) -> None:
+    body = 'Item { Binding { target: t; property: "text" + "Format"; value: 0 } }\n'
+    assert _rules(_lint(tmp_path, body)) == ["dynamic-source"]
+    assert _lint(tmp_path, 'Item { Binding { target: t; property: "width"; value: 1 } }\n') == []
+
+
+_ON = "Item { Component.onCompleted: %s }"
+_LOAD_CASES = [
+    (_ON % "Qt.createComponent(u)", _ON % 'Qt.createComponent("A.qml")'),
+    (_ON % "Qt.include(u)", _ON % 'Qt.include("a.js")'),
+    (_ON % "stack.push(u)", _ON % 'stack.push("A.qml")'),
+    (_ON % "stack.replace(u)", _ON % 'stack.replace("A.qml")'),
+    ("Item { StackView {} }", None),
+    ("Button { icon.source: model.u }", 'Button { icon.source: "a.png" }'),
+    ("Item { FontLoader { source: u } }", 'Item { FontLoader { source: "a.ttf" } }'),
+]
+
+
+@pytest.mark.parametrize(("bad", "good"), _LOAD_CASES)
+def test_dynamic_load_paths(tmp_path: Path, bad: str, good: str | None) -> None:
+    assert _lint(tmp_path, bad + "\n") != []
+    if good is not None:
+        found = _lint(tmp_path, good + "\n")
+        assert found == []

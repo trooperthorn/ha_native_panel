@@ -7,8 +7,10 @@ The scan reports file, line and rule, never file text.
 Rules: ``text-format`` (a Text, Label, TextEdit or TextArea
 without ``textFormat: Text.PlainText``; any ``textFormat`` on TextInput or TextField, which
 have no such property and are plain text by type), ``rich-text`` (RichText, StyledText,
-MarkdownText), ``create-qml-object``, ``loader-source`` and ``image-source`` (a
-source that is not a literal or a fixed lookup), ``dynamic-source`` (a source
+MarkdownText), ``create-qml-object`` (also ``Qt.createComponent`` and ``Qt.include`` with a
+non-literal argument), ``loader-source`` (also ``StackView`` and a ``push`` or ``replace`` call
+with a non-literal argument) and ``image-source`` (a source that is not a literal or a
+fixed lookup), ``dynamic-source`` (a source
 assigned from script), ``network-helper`` (XMLHttpRequest, Qt.openUrlExternally),
 ``path-svg``, ``vector-image``, ``import`` (not on the allowlist), ``non-ascii`` and
 ``controls-text``.
@@ -29,7 +31,9 @@ An image source is such a literal, or an
 ``image://stills/`` literal, optionally followed by ``+`` and an identifier or member
 chain (or ``encodeURIComponent`` of one). Script assignment of ``textFormat`` or a
 source (qualified or not), ``Binding`` (``property:`` or ``Binding on``), an alias to
-them, and ``PropertyChanges`` of them (also id-qualified) are flagged too.
+them, bracket assignment (``x["source"] = u``), a ``Binding`` whose ``property:`` is not a
+string literal, a data-bound ``icon.source``, and ``PropertyChanges`` of them (also
+id-qualified) are flagged too.
 """
 
 from __future__ import annotations
@@ -81,6 +85,8 @@ _WORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:RichText|StyledText|MarkdownText)\b"), "rich-text"),
     (re.compile(r"\bText\s*\.\s*AutoText\b"), "text-format"),
     (re.compile(r"\bcreateQmlObject\b"), "create-qml-object"),
+    (re.compile(r"\bStackView\b"), "loader-source"),
+    (re.compile(r"""\[\s*["'](?:source(?:Component)?|textFormat)["']\s*\]"""), "dynamic-source"),
     (re.compile(r"\bXMLHttpRequest\b|\bQt\s*\.\s*openUrlExternally\b"), "network-helper"),
     (re.compile(r"\bPathSvg\b"), "path-svg"),
     (re.compile(_ASSIGN.format("source(?:Component)?")), "dynamic-source"),
@@ -94,6 +100,10 @@ _WORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"""\bproperty\s*:\s*["']textFormat["']"""), "text-format"),
 )
 _PROPERTY = re.compile(r"(?<![\w.])(textFormat|sourceComponent|source)[ \t]*:[ \t]*")
+_ICON_SOURCE = re.compile(r"(?<![\w.])icon\s*\.\s*source[ \t]*:[ \t]*")
+_BINDING_PROPERTY = re.compile(r"(?<![\w.])property[ \t]*:[ \t]*")
+_QT_LOAD = re.compile(r"\bQt\s*\.\s*(?:createComponent|include)\s*\(")
+_STACK_CALL = re.compile(r"\.\s*(?:push|replace)\s*\(")
 _PROP_ANY = re.compile(r"\b(textFormat|sourceComponent|source)[ \t]*:")
 _IMPORT = re.compile(r"(?:^|;)\s*import\s+([^\s;]+)", re.MULTILINE)
 _PLAIN = re.compile(r"(?:Text|TextEdit)\.PlainText")
@@ -341,6 +351,13 @@ def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> N
                 out.append((at, "loader-source"))
         elif name == "source" and not _valid_source(value, image=True, component=False):
             out.append((at, "image-source"))
+    for m in _ICON_SOURCE.finditer(skel_d):
+        if not _valid_source(_value(clean_d, skel_d, m.end()), image=True, component=False):
+            out.append((base + m.start(), "image-source"))
+    if kind == "Binding":
+        for m in _BINDING_PROPERTY.finditer(skel_d):
+            if not _TEXT_LITERAL.match(_value(clean_d, skel_d, m.end())):
+                out.append((base + m.start(), "dynamic-source"))
     if kind in _TEXT_TYPES and not found_plain:
         out.append((block.header, "text-format"))
     if kind in _PLACEHOLDER_TYPES:
@@ -380,6 +397,12 @@ def lint_source(text: str, path: Path) -> list[Finding]:
     for m in _ATTACHED_TIP.finditer(skel):
         if not _literal_text(_value(clean, skel, m.end())):
             hits.append((m.start(), "controls-text"))
+    for m in _STACK_CALL.finditer(skel):
+        if not _LITERAL.match(_first_argument(clean, skel, m.end())):
+            hits.append((m.start(), "loader-source"))
+    for m in _QT_LOAD.finditer(skel):
+        if not _LITERAL.match(_first_argument(clean, skel, m.end())):
+            hits.append((m.start(), "create-qml-object"))
     for m in _TIP_SHOW.finditer(skel):
         if not _literal_text(_first_argument(clean, skel, m.end())):
             hits.append((m.start(), "controls-text"))
