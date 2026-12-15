@@ -4,8 +4,9 @@ GUI-DESIGN.md section 8.1: text that comes from Home Assistant must never be
 interpreted as markup, and the QML must never load code or pictures from data.
 The scan reports file, line and rule, never file text.
 
-Rules: ``text-format`` (a Text, Label, TextEdit, TextInput, TextField or TextArea
-without ``textFormat: Text.PlainText``), ``rich-text`` (RichText, StyledText,
+Rules: ``text-format`` (a Text, Label, TextEdit or TextArea
+without ``textFormat: Text.PlainText``; any ``textFormat`` on TextInput or TextField, which
+have no such property and are plain text by type), ``rich-text`` (RichText, StyledText,
 MarkdownText), ``create-qml-object``, ``loader-source`` and ``image-source`` (a
 source that is not a literal or a fixed lookup), ``dynamic-source`` (a source
 assigned from script), ``network-helper`` (XMLHttpRequest, Qt.openUrlExternally),
@@ -14,7 +15,8 @@ assigned from script), ``network-helper`` (XMLHttpRequest, Qt.openUrlExternally)
 
 ``controls-text``: a non-literal ``text`` or ``title`` on a Qt Quick Controls type whose
 built-in contentItem is a Text at AutoText (Button, CheckBox, RadioButton, Switch, MenuItem,
-TabButton, the delegates, GroupBox, Dialog, ToolTip), a non-literal ``ToolTip.text`` or
+TabButton, the delegates, GroupBox, Dialog, ToolTip), a non-literal ``placeholderText`` on a
+TextField or TextArea (its placeholder is an AutoText Text), a non-literal ``ToolTip.text`` or
 ``ToolTip.show(...)`` argument. A Controls type is accepted when it overrides ``contentItem``
 with a Text subtree (each Text then needs ``textFormat: Text.PlainText`` itself). A literal
 string or ``qsTr("literal")`` is always accepted. The tokenizer skips JS regex literals.
@@ -52,8 +54,8 @@ _KEYWORDS = frozenset({"else", "try", "finally", "do"})
 _REGEX_AFTER = frozenset("(,=:[!&|?{};+-*%<>~^")
 _REGEX_KEYWORDS = frozenset(
     {
-        "return", "case", "typeof", "void", "delete", "in", "of", "instanceof", "new", "throw",
-        "yield", "await", "else", "do",
+        "return", "case", "typeof", "void", "delete", "in", "instanceof", "new", "throw",
+        "else", "do",
     }
 )
 # Qt Quick Controls whose built-in contentItem is a Text left at AutoText.
@@ -64,6 +66,9 @@ _CONTROL_TYPES = frozenset(
         "GroupBox", "Dialog", "ToolTip",
     }
 )
+# TextField and TextArea draw placeholderText in a Text left at AutoText.
+_PLACEHOLDER_TYPES = frozenset({"TextField", "TextArea"})
+_PLACEHOLDER = re.compile(r"(?<![\w.])placeholderText[ \t]*:[ \t]*")
 _CONTROL_TEXT = re.compile(r"(?<![\w.])(?:text|title)[ \t]*:[ \t]*")
 _ATTACHED_TIP = re.compile(r"(?<![\w.])ToolTip\s*\.\s*text\s*(?::|=(?!=))\s*")
 _TIP_SHOW = re.compile(r"(?<![\w.])ToolTip\s*\.\s*show\s*\(")
@@ -338,6 +343,10 @@ def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> N
             out.append((at, "image-source"))
     if kind in _TEXT_TYPES and not found_plain:
         out.append((block.header, "text-format"))
+    if kind in _PLACEHOLDER_TYPES:
+        for m in _PLACEHOLDER.finditer(skel_d):
+            if not _literal_text(_value(clean_d, skel_d, m.end())):
+                out.append((base + m.start(), "controls-text"))
     if kind in _CONTROL_TYPES:
         clean_d, skel_d, base = _direct(block, clean, skel)
         if not _plain_content_item(block, skel_d):

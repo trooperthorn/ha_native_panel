@@ -368,10 +368,29 @@ def test_wrapper_image_source_flagged(tmp_path: Path) -> None:
 @pytest.mark.parametrize("body", ["TextInput { text: model.name }\n", "TextField { text: x }\n"])
 def test_textinput_textfield_plain_by_type(tmp_path: Path, body: str) -> None:
     assert _lint(tmp_path, body) == []
-    flagged = _lint(tmp_path, body.replace("}", "textFormat: Text.PlainText }"))
+    flagged = _lint(tmp_path, body.split(" {")[0] + " { textFormat: Text.PlainText }\n")
     assert _rules(flagged) == ["text-format"]
+
+
+@pytest.mark.parametrize("kind", ["TextField", "TextArea"])
+def test_placeholder_text_must_be_literal(tmp_path: Path, kind: str) -> None:
+    pt = "textFormat: Text.PlainText; " if kind == "TextArea" else ""
+    assert _rules(_lint(tmp_path, kind + " { " + pt + "placeholderText: model.name }\n")) == [
+        "controls-text"
+    ]
+    assert _lint(tmp_path, kind + " { " + pt + 'placeholderText: qsTr("Name") }\n') == []
 
 
 def test_regex_after_keyword(tmp_path: Path) -> None:
     body = 'Item { function f(x) { return /"/.test(x) } Text { text: model.name } }\n'
+    assert _rules(_lint(tmp_path, body)) == ["text-format"]
+
+
+def test_division_chain_is_not_a_regex(tmp_path: Path) -> None:
+    body = "Item { width: a / b / c; Text { text: model.name } }\n"
+    assert _rules(_lint(tmp_path, body)) == ["text-format"]
+
+
+def test_identifier_named_of_is_division(tmp_path: Path) -> None:
+    body = "Item { property real of: 1; width: of / 2; Text { text: model.name } height: 1 / 2 }\n"
     assert _rules(_lint(tmp_path, body)) == ["text-format"]
