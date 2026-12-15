@@ -23,6 +23,7 @@ from hapanel.engine.layout import (
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.rows import (
     MAX_DEPTH,
+    TOGGLE_DOMAINS,
     UNSUPPORTED_TEXT,
     build_rows,
 )
@@ -49,6 +50,9 @@ def make_store() -> EntityStore:
         "switch.gone": ("unavailable", {"friendly_name": "Gone"}),
         "sensor.temp": ("21.5", {"friendly_name": "Temp", "unit_of_measurement": "C"}),
         "sensor.plain": ("7", {"friendly_name": "Plain"}),
+        "light.u": ("unknown", {"friendly_name": "U"}),
+        "group.g": ("home", {"friendly_name": "G"}),
+        "group.on": ("on", {"friendly_name": "G on"}),
     }
     for entity_id, (state, attributes) in states.items():
         store._set(EntityState(entity_id, state, attributes))
@@ -108,6 +112,30 @@ def test_toggle_unavailable_and_missing() -> None:
     assert (missing.kind, missing.active, missing.state_text) == ("toggle", False, "Unavailable")
 
 
+def test_toggle_unknown_is_not_on() -> None:
+    row = one("light.u")
+    assert (row.kind, row.active) == ("toggle", False)
+
+
+def test_toggle_domain_with_other_state_is_text() -> None:
+    assert one("group.g").kind == "entity"
+    assert one("group.on").kind == "entity"
+
+
+@pytest.mark.parametrize("domain", sorted(TOGGLE_DOMAINS))
+def test_toggle_domains(domain: str) -> None:
+    store = EntityStore()
+    store._set(EntityState(f"{domain}.x", "on", {}))
+    row = rows([f"{domain}.x"], store)[0]
+    assert (row.kind, row.active) == ("toggle", True)
+
+
+def test_toggle_domain_set_follows_the_row_map() -> None:
+    assert TOGGLE_DOMAINS == {
+        "alert", "automation", "input_boolean", "light", "remote", "siren", "switch", "vacuum"
+    }
+
+
 def test_non_toggle_domain_is_text_only() -> None:
     assert one("sensor.temp").kind == "entity"
     assert one({"entity": "binary_sensor.door"}).kind == "entity"
@@ -125,14 +153,14 @@ def test_map_without_entity_is_unsupported() -> None:
         ({"type": "attribute", "entity": "light.lamp", "attribute": "mode"}, "warm"),
         (
             {"type": "attribute", "entity": "light.lamp", "attribute": "brightness",
-             "prefix": "B=", "suffix": " lm"},
-            "B=200 lm",
+             "prefix": "B=", "suffix": "lm"},
+            "B= 200 lm",
         ),
         ({"type": "attribute", "entity": "light.lamp", "attribute": "nope"}, "-"),
         (
             {"type": "attribute", "entity": "light.lamp", "attribute": "nope", "prefix": "B=",
              "suffix": "!"},
-            "-",
+            "B= - !",
         ),
         ({"type": "attribute", "entity": "light.lamp"}, "-"),
         ({"type": "attribute", "entity": "light.nothing", "attribute": "x"}, "-"),

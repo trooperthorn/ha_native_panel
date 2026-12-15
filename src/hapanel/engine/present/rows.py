@@ -4,12 +4,14 @@
 order, at most `MAX_ITEMS` elements considered. Row kinds (the `ItemView.kind` field):
 
 - "entity": an entity id or a map with `entity` (and `name`, `icon`), drawn as `items.entity_item`
-  does (name, state text, icon, D40 colours). A domain in `TOGGLE_DOMAINS` is drawn with an on/off
-  control instead: kind "toggle", with `active` set from the state (inert, read only). Every other
-  domain stays text only. The toggle domain list follows the frontend's DOMAINS_TOGGLE from memory;
-  it was not checked against the pinned frontend (UNVERIFIED).
+  does (name, state text, icon, D40 colours). A domain in `TOGGLE_DOMAINS` whose state is on, off,
+  unavailable or unknown (or missing) is drawn with an on/off control instead: kind "toggle", with
+  `active` true only for "on" (inert, read only); any other state of such a domain stays text.
+  Every other domain stays text only. The domain list and the state rule come from hass_frontend
+  20260930.5 (older than the pinned build; not checked against the pinned one).
 - "attribute": `type: attribute` with `entity` and `attribute`; name plus the attribute value
-  between `prefix` and `suffix`, or a dash when the attribute is missing or not a scalar.
+  between `prefix` and `suffix` (a dash replaces the value when the attribute is missing or not a
+  scalar; prefix and suffix stay, joined by single spaces as the frontend does).
 - "divider": `type: divider`, no text. "section": `type: section` with an optional `label`.
 - `type: conditional`: `conditions` go through `visibility.evaluate` with host None (a state
   condition on no host reads unknown; a condition that cannot be evaluated keeps the row), then
@@ -51,10 +53,14 @@ KIND_UNSUPPORTED: Final = "unsupported"
 UNSUPPORTED_TEXT: Final = "Not supported"
 MISSING_ATTRIBUTE: Final = "-"
 MAX_DEPTH: Final = 4
-# UNVERIFIED: the frontend's DOMAINS_TOGGLE, written from memory.
+# The entities-row type map of hass_frontend 20260930.5 (older than the pinned 20261125.5; read in
+# frontend_latest/58992.*.js) sends these domains to the "toggle" row. fan, group, humidifier and
+# valve have their own row elements and stay text only here. Not checked against the pinned build.
 TOGGLE_DOMAINS: Final = frozenset(
-    {"automation", "fan", "group", "humidifier", "input_boolean", "light", "switch"}
+    {"alert", "automation", "input_boolean", "light", "remote", "siren", "switch", "vacuum"}
 )
+# hui-toggle-entity-row (same build) draws the control only in these states, text otherwise.
+_TOGGLE_STATES: Final = frozenset({"on", "off", "unavailable", "unknown"})
 
 
 def _unsupported(tokens: ThemeTokens) -> ItemView:
@@ -111,15 +117,16 @@ def _attribute_row(
     if state is not None and isinstance(attribute, str):
         value = _attribute_text(state.attributes.get(attribute))
     if value is None:
-        text = MISSING_ATTRIBUTE
-    else:
-        prefix = config.get("prefix")
-        suffix = config.get("suffix")
-        text = clean_text(
-            f"{prefix if isinstance(prefix, str) else ''}{value}"
-            f"{suffix if isinstance(suffix, str) else ''}",
-            MAX_TEXT,
-        )
+        value = MISSING_ATTRIBUTE
+    prefix = config.get("prefix")
+    suffix = config.get("suffix")
+    # hui-attribute-row: prefix, value (or a dash) and suffix, separated by whitespace.
+    parts = (
+        prefix if isinstance(prefix, str) else "",
+        value,
+        suffix if isinstance(suffix, str) else "",
+    )
+    text = clean_text(" ".join(" ".join(parts).split()), MAX_TEXT)
     style = card_style(state if state is not None else "unavailable", tokens)
     configured = config.get("icon")
     icon = icon_for(
@@ -152,7 +159,11 @@ def _entity_row(
     item = entity_item(config, store, registries, tokens, translations, codepoints)
     domain = _entity_id(config).partition(".")[0]
     if domain in TOGGLE_DOMAINS and "." in _entity_id(config):
-        return replace(item, kind=KIND_TOGGLE)
+        state = store.get(_entity_id(config))
+        raw = state.state if state is not None else "unavailable"
+        if raw not in _TOGGLE_STATES:
+            return item
+        return replace(item, kind=KIND_TOGGLE, active=raw == "on")
     return item
 
 
