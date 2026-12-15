@@ -4,11 +4,15 @@ import QtQuick
 // handler. Each card item sits at its engine rectangle. `cards` is the ViewRoot (one CardProxy
 // per card), `reporter` the ViewportReporter that tells the engine the viewport size. Cards are
 // created from the fixed registry with Component.createObject and destroyed on every rebuild.
+// `reconnectText` is the fixed status line ("reconnecting since HH:MM", empty when not drawn) and
+// `dataStale` marks every card: the values stay on screen while the socket is down.
 Item {
     id: root
 
     property QtObject cards: null
     property QtObject reporter: null
+    property string reconnectText: ""
+    property bool dataStale: false
     property var items: []
     property real contentBottom: 0
     readonly property real bottomPadding: 8
@@ -24,6 +28,12 @@ Item {
         })
         items = []
         contentBottom = 0
+    }
+
+    onDataStaleChanged: {
+        items.forEach(function(item) {
+            item.stale = dataStale
+        })
     }
 
     function updateBottom() {
@@ -52,6 +62,7 @@ Item {
             if (!item) {
                 return
             }
+            item.stale = root.dataStale
             item.yChanged.connect(updateBottom)
             item.heightChanged.connect(updateBottom)
             item.visibleChanged.connect(updateBottom)
@@ -109,6 +120,19 @@ Item {
 
         onWidthChanged: root.report()
         onHeightChanged: root.report()
+    }
+
+    Text {
+        objectName: "reconnectLine"
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.margins: 6
+        visible: root.reconnectText !== ""
+        text: root.reconnectText
+        color: "#ffcc00"
+        font.pixelSize: 14
+        textFormat: Text.PlainText
+        z: 10
     }
 
     Component.onCompleted: {

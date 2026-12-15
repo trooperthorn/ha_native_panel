@@ -265,3 +265,51 @@ def test_scripted_frames_switch_the_screens_one_loader_at_a_time(
     ]
     assert _text(window, "nodataLoader", "message") == TOKEN_TEXT
     assert window.messages == []
+
+
+def _timeline_frame(
+    content: Content, reconnecting: bool, stale: bool, last_fresh: float | None
+) -> UiFrame:
+    layer = LayerView(
+        content, reconnecting, False, "normal", False, None, "reconnecting", last_fresh
+    )
+    return UiFrame(1, 0.0, layer, ConnView("reconnecting", stale, last_fresh))
+
+
+def test_the_model_turns_last_fresh_into_a_wall_clock_since_time() -> None:
+    from hapanel.ui.layer_model import LayerModel
+
+    # Engine time 1000 s is now 14:41:30 wall time; the data was fresh at 14:02:00 (2370 s ago).
+    model = LayerModel(lambda: datetime(2026, 12, 14, 14, 41, 30), monotonic=lambda: 3370.0)
+    model.apply(_timeline_frame(Content.FULL, True, True, 1000.0))
+    assert model.property("reconnectText") == "reconnecting since 14:02"
+    assert model.property("stale") is True
+    model.apply(_timeline_frame(Content.FULL, True, True, None))
+    assert model.property("reconnectText") == "reconnecting"
+    model.apply(_timeline_frame(Content.FULL, False, False, 3370.0))
+    assert model.property("reconnectText") == ""
+    assert model.property("stale") is False
+    model.apply(_timeline_frame(Content.LIMITED, True, True, 1000.0))
+    assert model.property("reconnectText") == ""  # LIMITED draws its own lines
+
+
+def test_the_reconnect_line_shows_and_hides_on_a_scripted_timeline(loaded: Any) -> None:
+    from hapanel.ui.layer_model import LayerModel
+
+    model = LayerModel(lambda: datetime(2026, 12, 14, 14, 41, 30), monotonic=lambda: 3370.0)
+    window = loaded("Main.qml", model, main_context())
+    steps = [
+        (_timeline_frame(Content.FULL, False, False, 3370.0), False, ""),
+        (_timeline_frame(Content.FULL, True, True, 1000.0), True, "reconnecting since 14:02"),
+        (_timeline_frame(Content.FULL, True, True, 1000.0), True, "reconnecting since 14:02"),
+        (_timeline_frame(Content.FULL, False, False, 3370.0), False, ""),
+    ]
+    for frame, shown, text in steps:
+        model.apply(frame)
+        assert _active(window) == ["mainLoader"]
+        view = window.find("mainLoader").property("item")
+        line = window.find("reconnectLine", view)
+        assert bool(line.property("visible")) is shown
+        assert line.property("text") == text
+        assert bool(view.property("dataStale")) is frame.conn.stale
+    assert window.messages == []

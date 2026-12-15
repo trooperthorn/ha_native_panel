@@ -342,6 +342,8 @@ async def test_reconnect_marker_then_fresh_data_clears_it(
         marked = next(f for f in live.frames.frames if f.layer.reconnecting)
         assert marked.layer.content is Content.FULL  # the values stay
         assert marked.layer.last_fresh is not None  # "reconnecting since" has its time
+        assert marked.conn.stale is True
+        assert marked.conn.last_fresh == marked.layer.last_fresh
         fake.upgrade_status = None
         await live.advance_until(lambda: len(fake.of_type("subscribe_entities")) >= 2)
         await live.push_snapshot("normal")
