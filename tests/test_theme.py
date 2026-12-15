@@ -250,6 +250,8 @@ TOKENS = ThemeTokens.from_theme(
         "card-off": "#222222",
         "card-unavailable": "#330000",
         "error-color": "#ff0000",
+        "primary-text-color": "#fefefe",
+        "secondary-text-color": "#bcbcbc",
     }
 )
 
@@ -258,38 +260,51 @@ def state(value: str) -> EntityState:
     return EntityState("light.kitchen", value)
 
 
+OFF = CardStyle(
+    "#222222", "#808080", "#707070", dimmed=True, interactive=True,
+    name_text="#808080", state_text="#808080",
+)  # fmt: skip
+ON = CardStyle(
+    "#111111", "#0000ff", "#0000ff", dimmed=False, interactive=True,
+    name_text="#fefefe", state_text="#bcbcbc",
+)  # fmt: skip
+OTHER = CardStyle(
+    "#111111", "#0000ff", "#707070", dimmed=False, interactive=True,
+    name_text="#fefefe", state_text="#bcbcbc",
+)  # fmt: skip
+# D40: unavailable draws disabled text and the state icon colour, never the error red.
+UNAVAILABLE = CardStyle(
+    "#330000", "#808080", "#707070", dimmed=True, interactive=False,
+    name_text="#808080", state_text="#808080",
+)  # fmt: skip
+
+
 @pytest.mark.parametrize(
     ("entity_state", "expected"),
     [
-        (state("off"), CardStyle("#222222", "#808080", "#707070", dimmed=True, interactive=True)),
-        (state("on"), CardStyle("#111111", "#0000ff", "#0000ff", dimmed=False, interactive=True)),
-        (
-            state("unavailable"),
-            CardStyle("#330000", "#ff0000", "#ff0000", dimmed=True, interactive=False),
-        ),
-        (
-            state("unknown"),
-            CardStyle("#111111", "#0000ff", "#707070", dimmed=False, interactive=True),
-        ),
-        (
-            state("21.5"),
-            CardStyle("#111111", "#0000ff", "#707070", dimmed=False, interactive=True),
-        ),
-        (
-            state("playing"),
-            CardStyle("#111111", "#0000ff", "#707070", dimmed=False, interactive=True),
-        ),
-        (state("open"), CardStyle("#111111", "#0000ff", "#707070", dimmed=False, interactive=True)),
-        ("off", CardStyle("#222222", "#808080", "#707070", dimmed=True, interactive=True)),
-        (None, CardStyle("#111111", "#0000ff", "#707070", dimmed=False, interactive=True)),
+        (state("off"), OFF),
+        (state("on"), ON),
+        (state("unavailable"), UNAVAILABLE),
+        (state("unknown"), OTHER),
+        (state("21.5"), OTHER),
+        (state("playing"), OTHER),
+        (state("open"), OTHER),
+        ("off", OFF),
+        (None, OTHER),
         # The rule compares exact lower-case states, as the card-mod template does.
-        (state("Off"), CardStyle("#111111", "#0000ff", "#707070", dimmed=False, interactive=True)),
-        (state("ON"), CardStyle("#111111", "#0000ff", "#707070", dimmed=False, interactive=True)),
-        (state(""), CardStyle("#111111", "#0000ff", "#707070", dimmed=False, interactive=True)),
+        (state("Off"), OTHER),
+        (state("ON"), OTHER),
+        (state(""), OTHER),
     ],
 )
 def test_card_style_goldens(entity_state: Any, expected: CardStyle) -> None:
     assert card_style(entity_state, TOKENS) == expected
+
+
+def test_unavailable_style_is_not_the_error_red() -> None:
+    style = card_style(state("unavailable"), TOKENS)
+    assert TOKENS.error not in (style.text, style.icon, style.name_text, style.state_text)
+    assert (style.text, style.icon) == (TOKENS.disabled_text, TOKENS.state_icon)
 
 
 def test_card_style_with_default_tokens_uses_the_theme_colours() -> None:

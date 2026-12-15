@@ -10,15 +10,15 @@ never the card's own type, so a card whose tile config is invalid loads the plac
 A reason can name a config word (a condition kind); the GUI draws it as Text.PlainText only.
 
 `CardView.fields()` flattens a view to the names a delta uses: `rect`, `visible`, `interactive`,
-`background`, `icon_color` and the subclass's own fields. `diff_fields(old, new)` returns the
-changed names with their new values, in a fixed order. `CardDelta(path, changes)` holds those as
-a tuple of (name, value) pairs so the frame stays immutable all the way down. `CardTree` lists
-every card of a frame as three parallel tuples: paths, types and parent paths (a section path
-for a top-level card).
+`background`, `icon_color`, `name_color`, `state_color` and the subclass's own fields.
+`diff_fields(old, new)` returns the changed names with their new values, in a fixed order.
+`CardDelta(path, changes)` holds those as a tuple of (name, value) pairs so the frame stays
+immutable all the way down. `CardTree` lists every card of a frame as three parallel tuples:
+paths, types and parent paths (a section path for a top-level card).
 
-The card-mod text colour and the `dimmed` flag of `CardStyle` are not view fields in M3.2: a
-light turning off changes the state text, the background and the icon colour, and nothing else.
-This departs from GUI-DESIGN 2.4 (grey text for off, red for unavailable) and is an open decision.
+The `dimmed` flag and the card-mod `text` colour of `CardStyle` are not view fields. The tile's
+name and state colours are (D40): off and unavailable draw both in disabled-text-color, other
+states use primary-text-color and secondary-text-color, all from the theme.
 """
 
 import re
@@ -56,10 +56,12 @@ NO_RECT: Final = Rect(0.0, 0.0, 0.0, 0.0)
 
 @dataclass(frozen=True, slots=True)
 class ViewStyle:
-    """The two colours that change with an entity state; the rest comes from the theme."""
+    """The colours that change with an entity state; the rest comes from the theme."""
 
     background: str
     icon_color: str
+    name_color: str
+    state_color: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,6 +83,8 @@ class CardView:
             if isinstance(value, ViewStyle):
                 out["background"] = value.background
                 out["icon_color"] = value.icon_color
+                out["name_color"] = value.name_color
+                out["state_color"] = value.state_color
             else:
                 out[item.name] = value
         return out
@@ -170,7 +174,7 @@ def tile_view(
         rect=rect,
         visible=visible,
         interactive=style.interactive,
-        style=ViewStyle(style.background, style.icon),
+        style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
         icon=icon if isinstance(icon, str) and _ICON.fullmatch(icon) else "",
         name=_tile_name(node, store_state, entity_id),
         state_text=text,
@@ -190,7 +194,9 @@ def placeholder_view(
         rect=rect,
         visible=visible,
         interactive=False,
-        style=ViewStyle(tokens.card_background, tokens.state_icon),
+        style=ViewStyle(
+            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+        ),
         type_name=name,
         reason=clean_text(reason, MAX_REASON),
     )

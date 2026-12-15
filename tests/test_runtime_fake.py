@@ -217,6 +217,7 @@ def test_the_first_full_frame_carries_the_tree_and_a_change_carries_one_delta(
     assert delta.path == "views[0].sections[1].cards[2]"
     assert dict(delta.changes) == {
         "state_text": "Off", "background": "#121212", "icon_color": "#666666",
+        "name_color": "#727272", "state_color": "#727272",
     }
     assert delta_frames[0].tree is None
     assert sink.frames.index(delta_frames[0]) > sink.frames.index(full)

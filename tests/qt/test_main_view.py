@@ -28,14 +28,16 @@ def _drain() -> None:
 def _tile_view(interactive: bool = True) -> TileView:
     return TileView(
         "p0", "tile", Rect(10.0, 20.0, 180.0, 56.0), True, interactive,
-        ViewStyle("#242424", "#ffcc00"), "mdi:lightbulb", "Lamp <b>one</b>", "On", 2,
+        ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
+        "mdi:lightbulb", "Lamp <b>one</b>", "On", 2,
     )  # fmt: skip
 
 
 def _placeholder_view() -> PlaceholderView:
     return PlaceholderView(
         "p1", "placeholder", Rect(5.0, 6.0, 120.0, 80.0), True, False,
-        ViewStyle("#1a1a1a", "#666666"), "markdown", "not drawn in this build",
+        ViewStyle("#1a1a1a", "#666666", "#f0f0f0", "#b0b0b0"),
+        "markdown", "not drawn in this build",
     )  # fmt: skip
 
 
@@ -113,9 +115,11 @@ def test_a_tile_draws_the_view_fields_as_plain_text(card: Any) -> None:
     assert tile.find("iconArea").property("color").name() == "#ffcc00"
     name = tile.find("nameText")
     assert name.property("text") == "Lamp <b>one</b>"
+    assert name.property("color").name() == "#f0f0f0"
     assert _qml_true(name, "textFormat === Text.PlainText")
     state = tile.find("stateText")
     assert state.property("text") == "On"
+    assert state.property("color").name() == "#b0b0b0"
     assert _qml_true(state, "textFormat === Text.PlainText")
 
 
@@ -133,6 +137,24 @@ def test_a_tile_follows_a_delta_on_its_proxy(card: Any) -> None:
     assert tile.find("stateText").property("text") == "Off"
     assert tile.item.property("color").name() == "#1a1a1a"
     assert tile.find("nameText").property("text") == "Lamp <b>one</b>"
+    assert tile.messages == []
+
+
+def test_a_tile_text_colours_follow_the_proxy_and_change_once_on_a_delta(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    tile = card("Tile.qml", _tile_view())
+    name, state = tile.find("nameText"), tile.find("stateText")
+    name_spy = QSignalSpy(name.colorChanged)
+    state_spy = QSignalSpy(state.colorChanged)
+    fired = tile.proxy.apply([("name_color", "#727272"), ("state_color", "#727272")])
+    assert fired == ["nameColor", "stateColor"]
+    assert name.property("color").name() == "#727272"
+    assert state.property("color").name() == "#727272"
+    assert (name_spy.count(), state_spy.count()) == (1, 1)
+    # The same colours again change nothing.
+    assert tile.proxy.apply([("name_color", "#727272"), ("state_color", "#727272")]) == []
+    assert (name_spy.count(), state_spy.count()) == (1, 1)
     assert tile.messages == []
 
 

@@ -40,7 +40,7 @@ Rectangle {
             objectName: "nameText"
             width: parent.width
             text: root.card ? root.card.name : ""
-            color: "#ffffff"
+            color: root.card ? root.card.nameColor : "transparent"
             font.pixelSize: 14
             elide: Text.ElideRight
             maximumLineCount: 1
@@ -51,7 +51,7 @@ Rectangle {
             objectName: "stateText"
             width: parent.width
             text: root.card ? root.card.stateText : ""
-            color: "#b0b0b0"
+            color: root.card ? root.card.stateColor : "transparent"
             font.pixelSize: 12
             elide: Text.ElideRight
             maximumLineCount: 1

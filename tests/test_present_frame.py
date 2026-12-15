@@ -261,7 +261,8 @@ def test_tree_frame_carries_later_deltas() -> None:
     throttle.offer(lv(), conn, "a")
     clock.now += 0.001
     tree = CardTree(("p",), ("tile",), ("s",))
-    view = CardView("p", "tile", NO_RECT, True, False, ViewStyle("#000000", "#ffffff"))
+    style = ViewStyle("#000000", "#ffffff", "#fefefe", "#bcbcbc")
+    view = CardView("p", "tile", NO_RECT, True, False, style)
     throttle.offer(lv(), conn, "a", tree, (view,), ())
     clock.now += 0.001
     throttle.offer(lv(), conn, "a", cards=(CardDelta("p", (("x", 1), ("y", 1))),))

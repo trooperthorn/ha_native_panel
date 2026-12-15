@@ -86,6 +86,8 @@ def test_tile_golden_on(rig: Rig) -> None:
         "interactive": True,
         "background": TOKENS.card_on,
         "icon_color": TOKENS.primary_color,
+        "name_color": TOKENS.primary_text,
+        "state_color": TOKENS.secondary_text,
         "icon": "",
         "name": "Light alpha",
         "state_text": "On",
@@ -101,6 +103,8 @@ def test_tile_golden_off(rig: Rig) -> None:
         "state_text": "Off",
         "background": TOKENS.card_off,
         "icon_color": TOKENS.state_icon,
+        "name_color": TOKENS.disabled_text,
+        "state_color": TOKENS.disabled_text,
     }
 
 
@@ -110,7 +114,9 @@ def test_tile_golden_unavailable(rig: Rig) -> None:
     assert dict(delta.changes) == {
         "state_text": "Unavailable",
         "background": TOKENS.card_unavailable,
-        "icon_color": TOKENS.error,
+        "icon_color": TOKENS.state_icon,
+        "name_color": TOKENS.disabled_text,
+        "state_color": TOKENS.disabled_text,
         "interactive": False,
     }
 
@@ -124,6 +130,8 @@ def test_tile_golden_numeric_with_unit(rig: Rig) -> None:
         "interactive": True,
         "background": TOKENS.card_on,
         "icon_color": TOKENS.state_icon,  # the icon is the state colour only when on
+        "name_color": TOKENS.primary_text,
+        "state_color": TOKENS.secondary_text,
         "icon": "",
         "name": "fx_beta_temperature",
         "state_text": "21 C",
@@ -150,16 +158,51 @@ def test_tile_for_a_missing_entity_reads_unavailable_and_inert() -> None:
 # --- diffs --------------------------------------------------------------------------------------
 
 
-def test_one_light_change_gives_exactly_one_delta_of_three_fields(rig: Rig) -> None:
+def test_one_light_change_gives_exactly_one_delta_of_five_fields(rig: Rig) -> None:
     rig.event("light.fx_beta", s="off", lu=5.0)
     assert len(rig.updates) == 1
     update = rig.updates[0]
     assert (update.tree, update.views) == (None, ())
     (delta,) = update.deltas
     assert delta.path == BETA
-    assert [name for name, _ in delta.changes] == ["background", "icon_color", "state_text"]
+    assert [name for name, _ in delta.changes] == [
+        "background", "icon_color", "name_color", "state_color", "state_text",
+    ]  # fmt: skip
     # light.fx_beta is also read by bubble-card placeholders and stack children; none of them moved.
     assert rig.presenter.index.paths_for("light.fx_beta") > {BETA}
+
+
+def test_on_to_off_sends_exactly_the_changed_fields(rig: Rig) -> None:
+    rig.event("light.fx_alpha", s="off", lu=5.0)
+    (delta,) = rig.deltas()
+    assert dict(delta.changes) == {
+        "state_text": "Off",
+        "background": TOKENS.card_off,
+        "icon_color": TOKENS.state_icon,
+        "name_color": TOKENS.disabled_text,
+        "state_color": TOKENS.disabled_text,
+    }
+
+
+def test_on_to_unavailable_sends_exactly_the_changed_fields(rig: Rig) -> None:
+    rig.event("light.fx_alpha", s="unavailable", lu=5.0)
+    (delta,) = rig.deltas()
+    assert dict(delta.changes) == {
+        "state_text": "Unavailable",
+        "background": TOKENS.card_unavailable,
+        "icon_color": TOKENS.state_icon,
+        "name_color": TOKENS.disabled_text,
+        "state_color": TOKENS.disabled_text,
+        "interactive": False,
+    }
+
+
+def test_a_change_between_two_other_states_sends_no_colour_fields(rig: Rig) -> None:
+    rig.event("light.fx_alpha", s="playing", lu=5.0)
+    rig.updates.clear()
+    rig.event("light.fx_alpha", s="paused", lu=6.0)
+    (delta,) = rig.deltas()
+    assert dict(delta.changes) == {"state_text": "paused"}
 
 
 def test_a_last_updated_only_change_gives_no_delta(rig: Rig) -> None:

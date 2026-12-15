@@ -286,6 +286,8 @@ class CardStyle:
     icon: str
     dimmed: bool
     interactive: bool
+    name_text: str  # the tile name colour
+    state_text: str  # the tile state line colour
 
 
 def card_style(entity_state: Any, tokens: ThemeTokens) -> CardStyle:
@@ -294,15 +296,33 @@ def card_style(entity_state: Any, tokens: ThemeTokens) -> CardStyle:
     state = raw if isinstance(raw, str) else "unknown"
     if state == "off":
         return CardStyle(
-            tokens.card_off, tokens.disabled_text, tokens.state_icon, dimmed=True, interactive=True
+            tokens.card_off,
+            tokens.disabled_text,
+            tokens.state_icon,
+            dimmed=True,
+            interactive=True,
+            name_text=tokens.disabled_text,
+            state_text=tokens.disabled_text,
         )
     if state == "unavailable":
         return CardStyle(
-            tokens.card_unavailable, tokens.error, tokens.error, dimmed=True, interactive=False
+            tokens.card_unavailable,
+            tokens.disabled_text,
+            tokens.state_icon,
+            dimmed=True,
+            interactive=False,
+            name_text=tokens.disabled_text,
+            state_text=tokens.disabled_text,
         )
     icon = tokens.primary_color if state == "on" else tokens.state_icon
     return CardStyle(
-        tokens.card_on, tokens.primary_color, icon, dimmed=False, interactive=True
+        tokens.card_on,
+        tokens.primary_color,
+        icon,
+        dimmed=False,
+        interactive=True,
+        name_text=tokens.primary_text,
+        state_text=tokens.secondary_text,
     )
 
 
