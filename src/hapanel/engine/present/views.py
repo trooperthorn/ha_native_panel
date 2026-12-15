@@ -31,6 +31,7 @@ from hapanel.engine.ha.store import EntityState
 from hapanel.engine.icons import glyph_for, icon_for
 from hapanel.engine.importer.cards import REGISTRY
 from hapanel.engine.importer.model import CardNode
+from hapanel.engine.present.items import entity_name
 from hapanel.engine.theme import ThemeTokens, card_style
 from hapanel.engine.translations import Translations
 
@@ -39,7 +40,6 @@ PLACEHOLDER_TYPE: Final = "placeholder"
 UNSUPPORTED_TYPE: Final = "unsupported type"
 REASON_NOT_DRAWN: Final = "not drawn in this build"
 UNAVAILABLE: Final = "unavailable"
-MAX_NAME: Final = 64
 MAX_REASON: Final = 120
 _BASE_FIELDS: Final = frozenset({"path", "type"})
 
@@ -141,16 +141,6 @@ def merge_deltas(
     return tuple(CardDelta(path, tuple(changes.items())) for path, changes in merged.items())
 
 
-def _tile_name(node: CardNode, state: EntityState | None, entity_id: str) -> str:
-    configured = node.fields.get("name")
-    if isinstance(configured, str) and configured.strip():
-        return clean_text(configured.strip(), MAX_NAME)
-    friendly = state.attributes.get("friendly_name") if state is not None else None
-    if isinstance(friendly, str) and friendly.strip():
-        return clean_text(friendly.strip(), MAX_NAME)
-    return clean_text(entity_id, MAX_NAME)
-
-
 def tile_view(
     node: CardNode,
     rect: Rect,
@@ -187,7 +177,7 @@ def tile_view(
         style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
         icon=icon,
         icon_glyph=glyph_for(icon, codepoints or {}),
-        name=_tile_name(node, store_state, entity_id),
+        name=entity_name(node.fields.get("name"), store_state, entity_id),
         state_text=text,
         feature_count=len(features) if isinstance(features, list | tuple) else 0,
     )
