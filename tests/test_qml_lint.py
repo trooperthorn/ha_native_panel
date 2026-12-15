@@ -22,7 +22,7 @@ def _rules(findings: list[Finding]) -> list[str]:
     return [f.rule for f in findings]
 
 
-_TEXT_KINDS = ["Text", "Label", "TextEdit", "TextInput", "TextField", "TextArea"]
+_TEXT_KINDS = ["Text", "Label", "TextEdit", "TextArea"]
 
 
 @pytest.mark.parametrize("kind", _TEXT_KINDS)
@@ -346,4 +346,32 @@ def test_a_regex_literal_with_a_quote_does_not_blank_the_line(tmp_path: Path) ->
 
 def test_a_division_is_not_a_regex(tmp_path: Path) -> None:
     body = "Item {\n  width: parent.width / 2; Text { text: 'a / b' }\n}\n"
+    assert _rules(_lint(tmp_path, body)) == ["text-format"]
+
+
+_WRAPPER_FORMATS = [
+    "Item { Title { textFormat: Text.AutoText } }\n",
+    "Title { textFormat: 1 }\n",
+    "component P: Text { textFormat: Text.PlainText }\nP { textFormat: Text.AutoText }\n",
+]
+
+
+@pytest.mark.parametrize("body", _WRAPPER_FORMATS)
+def test_wrapper_textformat_flagged(tmp_path: Path, body: str) -> None:
+    assert "text-format" in _rules(_lint(tmp_path, body))
+
+
+def test_wrapper_image_source_flagged(tmp_path: Path) -> None:
+    assert _rules(_lint(tmp_path, "Still { source: model.url }\n")) == ["image-source"]
+
+
+@pytest.mark.parametrize("body", ["TextInput { text: model.name }\n", "TextField { text: x }\n"])
+def test_textinput_textfield_plain_by_type(tmp_path: Path, body: str) -> None:
+    assert _lint(tmp_path, body) == []
+    flagged = _lint(tmp_path, body.replace("}", "textFormat: Text.PlainText }"))
+    assert _rules(flagged) == ["text-format"]
+
+
+def test_regex_after_keyword(tmp_path: Path) -> None:
+    body = 'Item { function f(x) { return /"/.test(x) } Text { text: model.name } }\n'
     assert _rules(_lint(tmp_path, body)) == ["text-format"]

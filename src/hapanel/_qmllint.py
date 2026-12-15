@@ -44,10 +44,18 @@ ALLOWED_IMPORTS: frozenset[str] = frozenset(
 OWN_MODULE = "HaPanel"
 QML_ROOT = Path(__file__).parent / "ui" / "qml"
 
-_TEXT_TYPES = frozenset({"Text", "Label", "TextEdit", "TextInput", "TextField", "TextArea"})
+_TEXT_TYPES = frozenset({"Text", "Label", "TextEdit", "TextArea"})
+# No textFormat property at all: plain text by type, so exempt, and any textFormat is flagged.
+_PLAIN_BY_TYPE = frozenset({"TextInput", "TextField"})
 _IMAGE_TYPES = frozenset({"Image", "AnimatedImage", "BorderImage"})
 _KEYWORDS = frozenset({"else", "try", "finally", "do"})
 _REGEX_AFTER = frozenset("(,=:[!&|?{};+-*%<>~^")
+_REGEX_KEYWORDS = frozenset(
+    {
+        "return", "case", "typeof", "void", "delete", "in", "of", "instanceof", "new", "throw",
+        "yield", "await", "else", "do",
+    }
+)
 # Qt Quick Controls whose built-in contentItem is a Text left at AutoText.
 _CONTROL_TYPES = frozenset(
     {
@@ -66,6 +74,7 @@ _QSTR_LITERAL = re.compile(r"""^qsTr\(\s*(?:"[^"\\]*"|'[^'\\]*')\s*\)$""")
 _ASSIGN = r"(?<!\w)(?<!var )(?<!let )(?<!const )(?:{})\s*[-+*/]?=(?!=)"
 _WORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:RichText|StyledText|MarkdownText)\b"), "rich-text"),
+    (re.compile(r"\bText\s*\.\s*AutoText\b"), "text-format"),
     (re.compile(r"\bcreateQmlObject\b"), "create-qml-object"),
     (re.compile(r"\bXMLHttpRequest\b|\bQt\s*\.\s*openUrlExternally\b"), "network-helper"),
     (re.compile(r"\bPathSvg\b"), "path-svg"),
@@ -142,6 +151,8 @@ def _strip(text: str) -> tuple[str, str]:
     skel: list[str] = []
     i, n = 0, len(text)
     last = ""  # the last non-space character emitted, to tell a regex literal from a division
+    word = ""  # the identifier token that ends at last, or empty
+    in_ident = False
 
     def blank(chunk: str) -> str:
         return "".join(ch if ch == "\n" else " " for ch in chunk)
@@ -159,8 +170,13 @@ def _strip(text: str) -> tuple[str, str]:
             clean.append(blank(text[i:end]))
             skel.append(blank(text[i:end]))
             i = end
-        elif c == "/" and (last == "" or last in _REGEX_AFTER) and _regex_end(text, i) > 0:
+        elif (
+            c == "/"
+            and (last == "" or last in _REGEX_AFTER or word in _REGEX_KEYWORDS)
+            and _regex_end(text, i) > 0
+        ):
             end = _regex_end(text, i)
+            word, in_ident = "", False
             clean.append(text[i:end])
             skel.append("/" + "x" * (end - i - 2) + "/")
             last = "/"
@@ -176,10 +192,18 @@ def _strip(text: str) -> tuple[str, str]:
             masked = "".join("\n" if ch == "\n" else "x" for ch in inner)
             skel.append(c + masked + (c if closed else ""))
             last = c
+            word, in_ident = "", False
             i = end
         else:
             clean.append(c)
             skel.append(c)
+            if c.isalnum() or c in "_$":
+                word = word + c if in_ident else c
+                in_ident = True
+            else:
+                in_ident = False
+                if not c.isspace():
+                    word = ""
             if not c.isspace():
                 last = c
             i += 1
@@ -296,24 +320,24 @@ def _first_argument(clean: str, skel: str, start: int) -> str:
 
 def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> None:
     kind = block.type
-    if kind in _TEXT_TYPES or kind in _IMAGE_TYPES or kind == "Loader":
-        clean_d, skel_d, base = _direct(block, clean, skel)
-        found_plain = False
-        for m in _PROPERTY.finditer(skel_d):
-            name = m.group(1)
-            value = _value(clean_d, skel_d, m.end())
-            at = base + m.start()
-            if name == "textFormat":
-                found_plain = found_plain or bool(_PLAIN.fullmatch(value))
-            elif kind in _IMAGE_TYPES:
-                if name == "source" and not _valid_source(value, image=True, component=False):
-                    out.append((at, "image-source"))
-            elif kind == "Loader" and not _valid_source(
-                value, image=False, component=name == "sourceComponent"
-            ):
+    clean_d, skel_d, base = _direct(block, clean, skel)
+    found_plain = False
+    for m in _PROPERTY.finditer(skel_d):
+        name = m.group(1)
+        value = _value(clean_d, skel_d, m.end())
+        at = base + m.start()
+        if name == "textFormat":
+            if _PLAIN.fullmatch(value) and kind not in _PLAIN_BY_TYPE:
+                found_plain = True
+            elif kind not in _TEXT_TYPES:
+                out.append((at, "text-format"))
+        elif kind == "Loader":
+            if not _valid_source(value, image=False, component=name == "sourceComponent"):
                 out.append((at, "loader-source"))
-        if kind in _TEXT_TYPES and not found_plain:
-            out.append((block.header, "text-format"))
+        elif name == "source" and not _valid_source(value, image=True, component=False):
+            out.append((at, "image-source"))
+    if kind in _TEXT_TYPES and not found_plain:
+        out.append((block.header, "text-format"))
     if kind in _CONTROL_TYPES:
         clean_d, skel_d, base = _direct(block, clean, skel)
         if not _plain_content_item(block, skel_d):
