@@ -71,7 +71,7 @@ def test_non_string_icons_rejected() -> None:
 def test_no_entity_and_no_icon_is_empty() -> None:
     assert icon_for(None, None, None) == ""
     assert icon_for(None, None, None, "switch.x") == "mdi:toggle-switch-variant"
-    assert icon_for(None, None, EntityEntry("lock.x")) == "mdi:lock-open"
+    assert icon_for(None, None, EntityEntry("lock.x")) == "mdi:lock"
 
 
 @pytest.mark.parametrize(
@@ -86,7 +86,17 @@ def test_no_entity_and_no_icon_is_empty() -> None:
         ("binary_sensor.d", "off", {"device_class": "nonsense"}, "mdi:radiobox-blank"),
         ("binary_sensor.d", "on", {"device_class": ["door"]}, "mdi:checkbox-marked-circle"),
         ("lock.f", "locked", {}, "mdi:lock"),
-        ("lock.f", "unlocked", {}, "mdi:lock-open"),
+        ("lock.f", "unavailable", {}, "mdi:lock"),
+        ("lock.f", "unknown", {}, "mdi:lock"),
+        ("lock.f", "unlocked", {}, "mdi:lock-open-variant"),
+        ("input_boolean.b", "on", {}, "mdi:check-circle-outline"),
+        ("input_boolean.b", "off", {}, "mdi:close-circle-outline"),
+        ("person.p", "home", {}, "mdi:account"),
+        ("person.p", "not_home", {}, "mdi:account-arrow-right"),
+        ("timer.console_override", "active", {}, "mdi:timer-outline"),
+        ("siren.s", "on", {}, "mdi:bullhorn"),
+        ("valve.v", "closed", {}, "mdi:valve-closed"),
+        ("todo.t", "1", {}, "mdi:clipboard-list"),
         ("lock.f", "jammed", {}, "mdi:lock-alert"),
         ("cover.g", "open", {"device_class": "garage"}, "mdi:garage-open"),
         ("cover.g", "closed", {"device_class": "garage"}, "mdi:garage"),
@@ -113,7 +123,8 @@ def test_default_icons(entity_id: str, state: str, attrs: dict[str, object], exp
     ("value", "expected"),
     [
         ("0", "mdi:battery-alert"),
-        ("-5", "mdi:battery-alert"),
+        ("-0.01", "mdi:battery-unknown"),
+        ("-5", "mdi:battery-unknown"),
         ("9.99", "mdi:battery-alert"),
         ("10", "mdi:battery-10"),
         ("19", "mdi:battery-10"),
@@ -137,6 +148,7 @@ def test_battery_range_boundaries(value: str, expected: str) -> None:
 def test_sun() -> None:
     assert icon_for(None, st("sun.sun", "above_horizon"), None) == "mdi:white-balance-sunny"
     assert icon_for(None, st("sun.sun", "below_horizon"), None) == "mdi:weather-night"
+    assert icon_for(None, st("sun.sun", "unavailable"), None) == "mdi:weather-night"
 
 
 def test_input_datetime() -> None:
@@ -169,8 +181,10 @@ def test_every_domain_has_a_default_row() -> None:
         assert "_" in by_class or domain == "sensor", domain
 
 
-def test_real_vendored_file() -> None:
-    table = load_codepoints()
+def test_real_vendored_file(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger=icons.log.name):
+        table = load_codepoints()
+    assert caplog.records == []
     assert len(table) == 7447
     assert table["abacus"] == 0xF16E0
     missing = sorted(n for n in _all_default_icons() if glyph_for(n, table) == "")
@@ -238,9 +252,15 @@ def test_loader_rejects_bad_line(
     assert "abacus" not in caplog.text
 
 
-def test_loader_keeps_good_lines_around_bad(tmp_path: Path) -> None:
+def test_loader_keeps_good_lines_around_bad(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     path = _scss(tmp_path, '  "a": F0001,', '  "b": D800,', "  oops", '  "c": F0003,')
-    assert dict(load_codepoints(path)) == {"a": 0xF0001, "c": 0xF0003}
+    with caplog.at_level(logging.WARNING, logger=icons.log.name):
+        assert dict(load_codepoints(path)) == {"a": 0xF0001, "c": 0xF0003}
+    assert len(caplog.records) == 1
+    assert "2 unusable" in caplog.text
+    assert "oops" not in caplog.text
 
 
 def test_loader_ignores_lines_outside_the_map(tmp_path: Path) -> None:
@@ -249,13 +269,20 @@ def test_loader_ignores_lines_outside_the_map(tmp_path: Path) -> None:
     assert dict(load_codepoints(path)) == {"in": 0xF0002}
 
 
-def test_loader_binary_and_oversized_files(tmp_path: Path) -> None:
+def test_loader_binary_and_oversized_files(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     binary = tmp_path / "b.scss"
     binary.write_bytes(b"\xff\xfe\x00")
-    assert load_codepoints(binary) == {}
+    with caplog.at_level(logging.WARNING, logger=icons.log.name):
+        assert load_codepoints(binary) == {}
+    assert "UnicodeDecodeError" in caplog.text
+    caplog.clear()
     big = tmp_path / "big.scss"
     big.write_text("x" * (icons._MAX_FILE_BYTES + 1))
-    assert load_codepoints(big) == {}
+    with caplog.at_level(logging.WARNING, logger=icons.log.name):
+        assert load_codepoints(big) == {}
+    assert "ValueError" in caplog.text
 
 
 def test_glyph_for() -> None:

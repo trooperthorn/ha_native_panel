@@ -6,19 +6,23 @@ Only names that match ICON_PATTERN pass; any other icon set ("phu:", "hue:") is 
 next source is tried. The defaults follow the frontend (src/data/icons.ts getIconFromTranslations
 and getIconFromRange): for the entity's domain pick the entry for its device class, else "_";
 then the entry for the current state, else a numeric state in the range table (the highest key
-at or below the value, the lowest key for a smaller value), else the entry default. The two
-special cases of src/common/entity/state_icon.ts are `sun` (below the horizon draws a moon) and
-`input_datetime` (date and time attributes pick calendar, clock or both). A domain with no
-table gets "mdi:bookmark", the frontend's last fallback.
+at or below the value; a value below the lowest key, or no number, gives the entry default, as in
+the documented icon-translations rule), else the entry default. The special cases are `sun`
+(`above_horizon` draws the sun, any other state a moon) and `input_datetime` (date and time
+attributes pick calendar, clock or both). A domain with no table gets "mdi:bookmark", the
+frontend's last fallback.
 
-Sources. DOMAIN_ICONS rows for light, switch, cover, binary_sensor, sensor (device classes the
-panel shows), climate, media_player, alarm_control_panel, automation, script, button, weather,
-device_tracker, update, select, vacuum, calendar, event, text and water_heater are copied from
-the `entity_component` blocks of homeassistant/components/<domain>/icons.json in Home Assistant
-core 2026.12.0 (local clone ha-core-reference). That clone is sparse: it has no lock, fan,
-camera, scene, timer, input_*, person, zone, counter, group, humidifier or sun component, and no
-frontend source (src/data/icons.ts, state_icon.ts), so those rows and the two special cases
-are written from memory of the frontend and core and are UNVERIFIED against a clone.
+Sources. DOMAIN_ICONS rows are copied from the `entity_component` blocks of
+homeassistant/components/<domain>/icons.json in Home Assistant core 2026.12.0 (local clone
+ha-core-reference, read with `git show`, as its working tree is sparse). The range rule is from
+ha-developers-docs core/integration-quality-scale/rules/icon-translations.md. FALLBACK_DOMAIN_ICONS
+takes the core value where core has an entity_component and otherwise the DOMAIN_FALLBACK_ICONS
+table of the ha_card_bubble mirror of the frontend (commit f909d51), as is the `sun` and
+`input_datetime` logic (its stateIcon); the frontend's own src/data/icons.ts and state_icon.ts are
+not available locally, so those rest on the mirror. Left out on purpose: domains the panel does not
+draw (for example ai_task, conversation, tts, stt, wake_word, proximity, plant, template) fall to
+"mdi:bookmark". The humidifier device classes and timer states are not in core, so the panel draws
+one icon for each.
 
 Not resolved: icons that a platform names through its own translation key (entity translations
 in `icons`, for example a sensor whose integration ships a per-key icon). The panel does not
@@ -345,44 +349,46 @@ DOMAIN_ICONS: Final[Mapping[str, Mapping[str, _Icons]]] = {
     "water_heater": {
         "_": _E("mdi:water-boiler", {"off": "mdi:water-boiler-off"}),
     },
-    # UNVERIFIED: not in the local core clone (see the module docstring).
     "lock": {
         "_": _E(
-            "mdi:lock-open",
+            "mdi:lock",
             {
                 "jammed": "mdi:lock-alert",
-                "locked": "mdi:lock",
                 "locking": "mdi:lock-clock",
-                "unlocked": "mdi:lock-open",
-                "unlocking": "mdi:lock-clock",
                 "open": "mdi:lock-open-variant",
                 "opening": "mdi:lock-clock",
+                "unlocked": "mdi:lock-open-variant",
+                "unlocking": "mdi:lock-clock",
             },
         )
     },
     "fan": {"_": _E("mdi:fan", {"off": "mdi:fan-off"})},
     "camera": {"_": _E("mdi:video", {"off": "mdi:video-off"})},
-    "humidifier": {
-        "_": _E("mdi:air-humidifier", {"off": "mdi:air-humidifier-off"}),
-        "dehumidifier": _E("mdi:air-humidifier", {"off": "mdi:air-humidifier-off"}),
-        "humidifier": _E("mdi:air-humidifier", {"off": "mdi:air-humidifier-off"}),
-    },
-    "timer": {
+    "humidifier": {"_": _E("mdi:air-humidifier", {"off": "mdi:air-humidifier-off"})},
+    "input_boolean": {"_": _E("mdi:check-circle-outline", {"off": "mdi:close-circle-outline"})},
+    "person": {"_": _E("mdi:account", {"not_home": "mdi:account-arrow-right"})},
+    "valve": {
         "_": _E(
-            "mdi:timer-outline",
-            {"active": "mdi:timer-play-outline", "paused": "mdi:timer-pause-outline"},
-        )
+            "mdi:valve-open",
+            {"closed": "mdi:valve-closed", "closing": "mdi:valve", "opening": "mdi:valve"},
+        ),
+        "gas": _E("mdi:meter-gas"),
+        "water": _E(
+            "mdi:valve-open",
+            {"closed": "mdi:valve-closed", "closing": "mdi:valve", "opening": "mdi:valve"},
+        ),
     },
-    "input_boolean": {
-        "_": _E("mdi:toggle-switch-variant", {"off": "mdi:toggle-switch-variant-off"})
-    },
+    "remote": {"_": _E("mdi:remote", {"off": "mdi:remote-off"})},
 }
 
-# Domains whose icon does not depend on state or device class (UNVERIFIED, see the docstring).
+# Domains whose icon does not depend on state or device class. Core 2026.12.0 icons.json:
+# scene, siren, todo, image, notify, date, time, datetime, lawn_mower. The rest are from the
+# DOMAIN_FALLBACK_ICONS table of the ha_card_bubble mirror of the frontend (commit f909d51), the
+# frontend source itself being absent locally. timer: that mirror (core's timer has no
+# entity_component, so the panel draws the one icon whatever the state).
 FALLBACK_DOMAIN_ICONS: Final[Mapping[str, str]] = MappingProxyType(
     {
         "scene": "mdi:palette",
-        "person": "mdi:account",
         "zone": "mdi:map-marker-radius",
         "counter": "mdi:counter",
         "group": "mdi:google-circles-communities",
@@ -393,6 +399,17 @@ FALLBACK_DOMAIN_ICONS: Final[Mapping[str, str]] = MappingProxyType(
         "input_datetime": "mdi:calendar-clock",
         "number": "mdi:ray-vertex",
         "sun": "mdi:white-balance-sunny",
+        "timer": "mdi:timer-outline",
+        "siren": "mdi:bullhorn",
+        "todo": "mdi:clipboard-list",
+        "image": "mdi:image",
+        "notify": "mdi:message",
+        "date": "mdi:calendar",
+        "time": "mdi:clock",
+        "datetime": "mdi:calendar-clock",
+        "lawn_mower": "mdi:robot-mower",
+        "schedule": "mdi:calendar-clock",
+        "alert": "mdi:alert",
     }
 )
 
@@ -416,7 +433,7 @@ def _number(text: str) -> float | None:
 
 
 def _from_range(value: float, ranges: tuple[tuple[float, str], ...]) -> str:
-    chosen = ranges[0][1]
+    chosen = ""
     for key, icon in ranges:
         if value >= key:
             chosen = icon
@@ -430,7 +447,7 @@ def _from_entry(icons: _Icons, state: str) -> str:
     if icons.range:
         value = _number(state)
         if value is not None:
-            return _from_range(value, icons.range)
+            return _from_range(value, icons.range) or icons.default
     return icons.default
 
 
@@ -443,7 +460,7 @@ def _default_icon(entity_id: str, state: EntityState | None) -> str:
     raw = state.state if state is not None else ""
     attributes: Mapping[str, object] = state.attributes if state is not None else {}
     if domain == "sun":
-        return _SUN_BELOW if raw == "below_horizon" else FALLBACK_DOMAIN_ICONS["sun"]
+        return FALLBACK_DOMAIN_ICONS["sun"] if raw == "above_horizon" else _SUN_BELOW
     if domain == "input_datetime":
         has_date = _truthy(attributes.get("has_date"))
         has_time = _truthy(attributes.get("has_time"))
@@ -503,10 +520,11 @@ def load_codepoints(path: Path = MDI_NAMES_PATH) -> Mapping[str, int]:
         if path.stat().st_size > _MAX_FILE_BYTES:
             raise ValueError
         text = path.read_text(encoding="ascii")
-    except (OSError, ValueError):
-        log.warning("icon name list unreadable (%s)", "OSError")
+    except (OSError, ValueError) as err:
+        log.warning("icon name list unreadable (%s)", type(err).__name__)
         return MappingProxyType({})
     table: dict[str, int] = {}
+    skipped = 0
     inside = False
     for line in text.splitlines():
         if line.startswith("$mdi-icons:"):
@@ -517,14 +535,22 @@ def load_codepoints(path: Path = MDI_NAMES_PATH) -> Mapping[str, int]:
         if line.startswith(")"):
             break
         match = _ENTRY_LINE.fullmatch(line)
-        if match is None or len(match.group(1)) > _MAX_NAME_LEN:
-            continue
-        code = int(match.group(2), 16)
-        if code > _MAX_CODEPOINT or 0xD800 <= code <= 0xDFFF or code < 0x20:
+        code = int(match.group(2), 16) if match is not None else -1
+        if (
+            match is None
+            or len(match.group(1)) > _MAX_NAME_LEN
+            or code > _MAX_CODEPOINT
+            or 0xD800 <= code <= 0xDFFF
+            or code < 0x20
+        ):
+            if line.strip():
+                skipped += 1
             continue
         table[match.group(1)] = code
     if not table:
         log.warning("icon name list has no valid entry (%s)", "ValueError")
+    elif skipped:
+        log.warning("icon name list: %d unusable lines skipped", skipped)
     return MappingProxyType(table)
 
 
