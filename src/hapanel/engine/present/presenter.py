@@ -10,7 +10,8 @@ the changed entity ids up in the index, rebuilds only those cards, compares each
 last sent field by field and emits a `CardDelta` of the changed fields only. A change that alters
 no field emits nothing.
 
-M3.2 draws tiles; every other card is a `PlaceholderView`. Cards nested inside a stack get no
+M3.2 draws tiles, M3.4 part 2 adds headings and glances; every other card is a
+`PlaceholderView`. Cards nested inside a stack get no
 view yet; their rectangles come with the containers (M3.5). A native `conditional` card draws its
 one child instead of itself (`resolve_drawn`, M3.4 part 2): the view, the rectangle and the
 measured height belong to the child's path (`<path>.card`, parent = the wrapper), the wrapper has
@@ -57,6 +58,8 @@ from hapanel.engine.importer.entities import extract_visibility
 from hapanel.engine.importer.model import CardNode, Dashboard, Section, View
 from hapanel.engine.layout import Placement, content_height, place_cards, place_sections
 from hapanel.engine.present.views import (
+    GLANCE_TYPE,
+    HEADING_TYPE,
     NO_RECT,
     PLACEHOLDER_TYPE,
     TILE_TYPE,
@@ -65,6 +68,8 @@ from hapanel.engine.present.views import (
     CardView,
     Rect,
     diff_fields,
+    glance_view,
+    heading_view,
     placeholder_view,
     tile_view,
 )
@@ -470,8 +475,10 @@ class Presenter:
 
     @staticmethod
     def _view_type(node: CardNode) -> str:
-        """The component key: "tile" for a drawn tile, else "placeholder"."""
-        return TILE_TYPE if _is_tile(node) else PLACEHOLDER_TYPE
+        """The component key: "tile", "heading" or "glance" for a drawn card, else "placeholder"."""
+        if node.card_class is CardClass.PLACEHOLDER:
+            return PLACEHOLDER_TYPE
+        return _DRAWN_TYPES.get(node.type, PLACEHOLDER_TYPE)
 
     def _view(self, node: CardNode, rects: dict[str, Rect]) -> CardView:
         path = node.path
@@ -485,6 +492,29 @@ class Presenter:
                 rect,
                 visible,
                 state,
+                self._registries,
+                self._tokens,
+                self._translations,
+                self._codepoints,
+            )
+        if self._view_type(node) == HEADING_TYPE:
+            return heading_view(
+                node,
+                rect,
+                visible,
+                self._store,
+                self._registries,
+                self._tokens,
+                EvalContext(self._viewport_width, self._user_id),
+                self._translations,
+                self._codepoints,
+            )
+        if self._view_type(node) == GLANCE_TYPE:
+            return glance_view(
+                node,
+                rect,
+                visible,
+                self._store,
                 self._registries,
                 self._tokens,
                 self._translations,
@@ -511,6 +541,9 @@ def _cut_short(model: Dashboard, view: View | None) -> frozenset[str]:
         [o for o in owners if any(e.startswith(f"{o}.visibility") for e in model.side_table)]
         + [m for m in markers if any(e.startswith(m) for e in model.side_table)]
     )
+
+
+_DRAWN_TYPES = {"tile": TILE_TYPE, "heading": HEADING_TYPE, "glance": GLANCE_TYPE}
 
 
 def _is_tile(node: CardNode) -> bool:

@@ -1,5 +1,6 @@
-"""The main view: Tile and Placeholder, placement from engine rectangles, inert touch."""
+"""The main view: Tile, Heading, Glance, Placeholder; placement from engine rectangles; inert."""
 
+import dataclasses
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,17 @@ from test_layer_screens import QML_DIR, Loaded, _frame
 
 from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
-from hapanel.engine.present.views import CardTree, PlaceholderView, Rect, TileView, ViewStyle
+from hapanel.engine.present.items import ItemView
+from hapanel.engine.present.views import (
+    CardTree,
+    CardView,
+    GlanceView,
+    HeadingView,
+    PlaceholderView,
+    Rect,
+    TileView,
+    ViewStyle,
+)
 from hapanel.engine.runtime import PanelRuntime, Viewport
 from test_runtime_fake import (
     BETA_CARD,
@@ -27,6 +38,14 @@ WAIT_MS = 10000
 LOGICAL_WIDTH = 1920  # the fake runtime's viewport, so the report changes nothing
 WINDOW_HEIGHT = 3000
 QUARTER_PX = 0.5
+# The view type (component key) to the objectName of a child that only its component has. Each
+# slice that adds a card component adds its row here.
+INSIDE_BY_TYPE = {
+    "tile": "nameText",
+    "heading": "headingText",
+    "glance": "glanceGrid",
+    "placeholder": "typeText",
+}
 
 
 def _drain() -> None:
@@ -51,10 +70,36 @@ def _placeholder_view() -> PlaceholderView:
     )  # fmt: skip
 
 
+def _badge(state: str, glyph: str = "", name: str = "") -> ItemView:
+    return ItemView(
+        "entity", name, state, "mdi:x" if glyph else "", glyph,
+        "#44739e", "#f0f0f0", "#b0b0b0", True,
+    )  # fmt: skip
+
+
+def _heading_view(items: tuple[ItemView, ...] = (), text: str = "Now <b>x</b>") -> HeadingView:
+    return HeadingView(
+        "h0", "heading", Rect(0.0, 0.0, 400.0, 32.0), True, False,
+        ViewStyle("transparent", "#44739e", "#f0f0f0", "#b0b0b0"),
+        text, "title", "", "", items,
+    )  # fmt: skip
+
+
+def _glance_view(count: int = 3, columns: int = 2, title: str = "") -> GlanceView:
+    items = tuple(
+        _badge(f"{20 + i} <i>C</i>", chr(0xF050F), f"Sensor {i} <b>b</b>") for i in range(count)
+    )
+    return GlanceView(
+        "g0", "glance", Rect(0.0, 0.0, 400.0, 300.0), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        title, columns, items,
+    )  # fmt: skip
+
+
 class Card:
     """One card component created from its file with a dummy CardProxy, warnings captured."""
 
-    def __init__(self, name: str, view: TileView | PlaceholderView) -> None:
+    def __init__(self, name: str, view: CardView) -> None:
         from PySide6.QtCore import QObject, QUrl, qInstallMessageHandler
         from PySide6.QtGui import QGuiApplication
         from PySide6.QtQml import QQmlComponent, QQmlEngine
@@ -105,7 +150,7 @@ class Card:
 def card() -> Iterator[Any]:
     cards: list[Card] = []
 
-    def make(name: str, view: TileView | PlaceholderView) -> Card:
+    def make(name: str, view: CardView) -> Card:
         item = Card(name, view)
         cards.append(item)
         return item
@@ -375,6 +420,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert flick.property("contentWidth") == flick.width()
         tiles = 0
         bottom = 0.0
+        seen_types: set[str] = set()
         for path, rect in engine_rects.items():
             item = view.findChild(QQuickItem, f"card:{path}")
             assert item is not None, path
@@ -383,13 +429,15 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
             assert abs(origin.y() - rect.y) <= QUARTER_PX, path
             assert abs(item.width() - rect.width) <= QUARTER_PX, path
             assert abs(item.height() - rect.height) <= QUARTER_PX, path
-            # The registry: a tile view makes a Tile, any other view a Placeholder.
-            inside = "nameText" if engine_types[path] == "tile" else "typeText"
+            # The registry: each view type makes its own component (later slices add rows).
+            inside = INSIDE_BY_TYPE[engine_types[path]]
             assert item.findChild(QObject, inside) is not None, path
+            seen_types.add(engine_types[path])
             tiles += engine_types[path] == "tile"
             bottom = max(bottom, rect.y + rect.height)
         assert tiles >= 1
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
+        assert {"tile", "heading", "glance", "placeholder"} <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
         # landed on the tile, and the release must send nothing.
@@ -691,3 +739,86 @@ def test_a_door_event_alone_opens_the_conditional_child_and_pushes_its_neighbour
         runtime.stop()
     assert window.messages == []
 
+
+
+# --- Heading, Glance and ItemBadge (M3.4 part 2) ----------------------------------------------
+
+
+def test_a_heading_draws_literal_text_and_only_the_visible_badges(card: Any) -> None:
+    heading = card("Heading.qml", _heading_view((_badge("21 <i>C</i>", chr(0xF050F)),)))
+    assert heading.messages == []
+    text = heading.find("headingText")
+    assert text.property("text") == "Now <b>x</b>"
+    assert _qml_true(text, "textFormat === Text.PlainText")
+    assert _qml_true(text, "maximumLineCount === 1")
+    assert heading.item.objectName() == "card:h0"
+    assert heading.item.property("stale") is False
+    badges = heading.item.findChildren(heading._qobject, "itemBadge")
+    assert len(badges) == 1
+    assert heading.find("badgeText").property("text") == "21 <i>C</i>"
+    assert bool(heading.find("headingGlyph").property("visible")) is False
+    assert heading.item.height() == 32.0
+
+
+def test_a_heading_without_badges_has_none_and_a_badge_without_a_glyph_draws_no_icon(
+    card: Any,
+) -> None:
+    none = card("Heading.qml", _heading_view())
+    assert none.item.findChildren(none._qobject, "itemBadge") == []
+    plain = card("Heading.qml", _heading_view((_badge("on"),)))
+    assert bool(plain.find("badgeGlyph").property("visible")) is False
+    assert bool(plain.find("badgeText").property("visible")) is True
+
+
+def test_a_badge_change_fires_items_changed_exactly_once(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    heading = card("Heading.qml", _heading_view((_badge("1"), _badge("2"))))
+    spy = QSignalSpy(heading.proxy.itemsChanged)
+    changed = (_badge("1"), _badge("3"))
+    assert heading.proxy.apply([("items", changed)]) == ["items"]
+    assert heading.proxy.apply([("items", changed)]) == []
+    assert spy.count() == 1
+    badge = heading.item.findChildren(heading._qobject, "badgeText")
+    assert sorted(b.property("text") for b in badge) == ["1", "3"]
+
+
+def test_a_heading_and_a_glance_have_no_touch_handler(card: Any) -> None:
+    from PySide6.QtCore import QObject
+
+    views = (("Heading.qml", _heading_view((_badge("1"),))), ("Glance.qml", _glance_view()))
+    for name, view in views:
+        built = card(name, view)
+        for child in built.item.findChildren(QObject):
+            assert "Handler" not in child.metaObject().className(), name
+
+
+def test_a_glance_draws_literal_cells_at_the_engine_geometry(card: Any) -> None:
+    from hapanel.engine import layout
+
+    glance = card("Glance.qml", _glance_view(count=3, columns=2, title="Title <b>t</b>"))
+    assert glance.messages == []
+    assert glance.find("glanceTitle").property("text") == "Title <b>t</b>"
+    names = glance.item.findChildren(glance._qobject, "cellName")
+    assert sorted(n.property("text") for n in names) == [
+        "Sensor 0 <b>b</b>", "Sensor 1 <b>b</b>", "Sensor 2 <b>b</b>",
+    ]
+    for item in names + glance.item.findChildren(glance._qobject, "cellState"):
+        assert _qml_true(item, "textFormat === Text.PlainText")
+    cell = glance.find("glanceCell0")
+    expected_cell = (
+        layout.GLANCE_NAME_HEIGHT + layout.GLANCE_ICON_HEIGHT + layout.GLANCE_STATE_HEIGHT
+    )
+    assert abs(cell.height() - expected_cell) <= QUARTER_PX
+    second_row = glance.find("glanceCell2")
+    assert abs(second_row.y() - (expected_cell + layout.GLANCE_ROW_GAP)) <= QUARTER_PX
+    grid = glance.find("glanceGrid")
+    assert abs(grid.y() - layout.GLANCE_TITLE_HEIGHT) <= QUARTER_PX
+
+
+def test_a_glance_cell_without_a_glyph_draws_no_icon(card: Any) -> None:
+    view = _glance_view(count=1, columns=1)
+    bare = dataclasses.replace(view, title="", columns=1, items=(_badge("5", "", "Name"),))
+    glance = card("Glance.qml", bare)
+    assert glance.messages == []
+    assert bool(glance.find("cellGlyph").property("visible")) is False

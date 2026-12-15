@@ -15,6 +15,8 @@ from hapanel.engine.present.views import (
     NO_RECT,
     UNSUPPORTED_TYPE,
     CardDelta,
+    GlanceView,
+    HeadingView,
     PlaceholderView,
     TileView,
 )
@@ -24,6 +26,8 @@ from hapanel.engine.translations import Translations
 SCENARIO = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
 ALPHA = "views[0].sections[1].cards[1]"  # tile, light.fx_alpha
 BETA = "views[0].sections[1].cards[2]"  # tile, light.fx_beta
+HEADING = "views[0].sections[0].cards[0]"  # heading "Now"
+GLANCE = "views[0].sections[0].cards[3]"  # glance of the three temperature sensors
 TEMPERATURE = "views[0].sections[4].cards[7]"  # tile, sensor.fx_beta_temperature
 TOKENS = ThemeTokens()
 GLYPHS = {"lightbulb": 0xF0335, "lightbulb-off": 0xF0336, "thermometer": 0xF050F}  # synthetic
@@ -272,8 +276,9 @@ def test_an_attribute_the_card_does_not_read_gives_no_delta(rig: Rig) -> None:
 
 def test_a_read_attribute_does_change_the_card(rig: Rig) -> None:
     rig.event("sensor.fx_beta_temperature", a={"unit_of_measurement": "K"}, lu=9.0)
-    (delta,) = rig.deltas()
-    assert dict(delta.changes) == {"state_text": "21 K"}
+    by_path = {d.path: dict(d.changes) for d in rig.deltas()}
+    assert by_path[TEMPERATURE] == {"state_text": "21 K"}
+    assert list(by_path[GLANCE]) == ["items"]  # the glance reads the same entity
 
 
 def test_a_second_identical_change_is_silent(rig: Rig) -> None:
@@ -879,3 +884,96 @@ def test_a_chain_of_wrappers_is_followed_to_the_bound_and_no_further() -> None:
     assert deep.full.tree.types[1] != "tile"
     assert deep.full.tree.paths[1] == deep.wrapper + ".card" * MAX_CONDITIONAL_DEPTH
     assert isinstance(deep.view(deep.full.tree.paths[1]), PlaceholderView)
+
+
+# --- heading and glance views (M3.4 part 2) --------------------------------------------------
+
+
+def test_heading_and_glance_views_in_the_synthetic_scenario(rig: Rig) -> None:
+    heading, glance = rig.view(HEADING), rig.view(GLANCE)
+    assert isinstance(heading, HeadingView) and isinstance(glance, GlanceView)
+    assert (heading.type, heading.heading, heading.items) == ("heading", "Now", ())
+    assert (glance.type, glance.columns, len(glance.items)) == ("glance", 3, 3)
+    assert rig.full.tree is not None
+    types = dict(zip(rig.full.tree.paths, rig.full.tree.types, strict=True))
+    assert (types[HEADING], types[GLANCE]) == ("heading", "glance")
+    assert heading.visible and glance.visible and glance.rect != NO_RECT
+
+
+def test_a_glance_state_change_gives_exactly_one_delta_with_only_items(rig: Rig) -> None:
+    rig.event("sensor.fx_alpha_temperature", s="30", lu=9.0)
+    by_path = {d.path: dict(d.changes) for d in rig.deltas()}
+    assert list(by_path[GLANCE]) == ["items"]
+    assert len([d for d in rig.deltas() if d.path == GLANCE]) == 1
+    new = by_path[GLANCE]["items"]
+    assert [i.state_text for i in new][0].startswith("30")
+    assert [i.state_text for i in new][1:] == [i.state_text for i in rig.view(GLANCE).items][1:]
+
+
+def test_an_unread_attribute_gives_the_glance_no_delta(rig: Rig) -> None:
+    rig.event("sensor.fx_alpha_temperature", a={"unread_thing": 1}, lu=9.0)
+    assert [d for d in rig.deltas() if d.path == GLANCE] == []
+
+
+class BadgeRig:
+    """One heading with two entity badges, one of them only visible while a switch is on."""
+
+    def __init__(self, card: dict[str, Any] | None = None) -> None:
+        heading = card if card is not None else {
+            "type": "heading",
+            "heading": "Room",
+            "badges": [
+                {"type": "entity", "entity": "sensor.t"},
+                {"type": "entity", "entity": "light.b", "visibility": [
+                    {"condition": "state", "entity": "light.gate", "state": "on"}]},
+            ],
+        }
+        raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+            {"type": "grid", "cards": [heading]}]}]}
+        self.model, self.model_hash = _import(raw, Registries(), {})
+        self.store = EntityStore()
+        self.store.replace({"sensor.t": _entity("20"), "light.b": _entity("on"),
+                            "light.gate": _entity("off")})
+        self.updates: list[PresenterUpdate] = []
+        self.presenter = Presenter(self.store, Registries(), TOKENS, 1000.0, self.updates.append)
+        self.presenter.on_model(self.model, self.model_hash)
+        self.full = self.updates.pop()
+        self.path = "views[0].sections[0].cards[0]"
+
+    def event(self, entity_id: str, **diff: Any) -> None:
+        self.presenter.on_changes(self.store.apply({"c": {entity_id: {"+": diff}}}))
+
+    def deltas(self) -> list[CardDelta]:
+        return [d for u in self.updates for d in u.deltas]
+
+
+def test_a_badge_state_change_gives_exactly_one_delta_with_only_items() -> None:
+    rig = BadgeRig()
+    assert len(rig.full.views[0].items) == 1  # the gated badge is hidden
+    rig.event("sensor.t", s="25", lu=2.0)
+    (delta,) = rig.deltas()
+    assert [name for name, _ in delta.changes] == ["items"]
+    assert delta.changes[0][1][0].state_text.startswith("25")
+
+
+def test_a_badge_visibility_flip_changes_only_items() -> None:
+    rig = BadgeRig()
+    rig.event("light.gate", s="on", lu=2.0)
+    (delta,) = rig.deltas()
+    assert [name for name, _ in delta.changes] == ["items"]
+    assert len(delta.changes[0][1]) == 2
+
+
+def test_an_unread_attribute_gives_a_badge_no_delta() -> None:
+    rig = BadgeRig()
+    rig.event("sensor.t", a={"other": 1}, lu=2.0)
+    assert rig.deltas() == []
+
+
+@pytest.mark.parametrize("kind", ["heading", "glance"])
+def test_an_invalid_heading_or_glance_is_still_a_placeholder(kind: str) -> None:
+    field = "heading" if kind == "heading" else "title"
+    rig = BadgeRig({"type": kind, field: 5})
+    (view,) = rig.full.views
+    assert isinstance(view, PlaceholderView) and view.type == "placeholder"
+    assert rig.full.tree is not None and rig.full.tree.types == ("placeholder",)

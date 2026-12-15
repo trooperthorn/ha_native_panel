@@ -11,6 +11,7 @@ from typing import Any
 
 from PySide6.QtCore import Property, QObject, QRectF, Signal
 
+from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.views import CardView, Rect
 
 # CardView field name -> (property name, notify signal name). The order is the property order.
@@ -29,6 +30,11 @@ FIELDS: dict[str, tuple[str, str]] = {
     "feature_count": ("featureCount", "featureCountChanged"),
     "type_name": ("typeName", "typeNameChanged"),
     "reason": ("reason", "reasonChanged"),
+    "heading": ("heading", "headingChanged"),
+    "heading_style": ("headingStyle", "headingStyleChanged"),
+    "title": ("title", "titleChanged"),
+    "columns": ("columns", "columnsChanged"),
+    "items": ("items", "itemsChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -45,7 +51,27 @@ _DEFAULTS: dict[str, Any] = {
     "feature_count": 0,
     "type_name": "",
     "reason": "",
+    "heading": "",
+    "heading_style": "title",
+    "title": "",
+    "columns": 1,
+    "items": (),
 }
+
+
+def _item_map(item: ItemView) -> dict[str, Any]:
+    """One heading badge or glance cell as the plain map QML reads."""
+    return {
+        "kind": item.kind,
+        "name": item.name,
+        "stateText": item.state_text,
+        "icon": item.icon,
+        "iconGlyph": item.icon_glyph,
+        "iconColor": item.icon_color,
+        "nameColor": item.name_color,
+        "stateColor": item.state_color,
+        "active": item.active,
+    }
 
 
 def _getter(field: str) -> Callable[["CardProxy"], Any]:
@@ -56,6 +82,8 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
             self._values["rect"].width,
             self._values["rect"].height,
         )
+    if field == "items":
+        return lambda self: [_item_map(item) for item in self._values["items"]]
     return lambda self: self._values[field]
 
 
@@ -74,6 +102,11 @@ class CardProxy(QObject):
     featureCountChanged = Signal()  # noqa: N815
     typeNameChanged = Signal()  # noqa: N815
     reasonChanged = Signal()  # noqa: N815
+    headingChanged = Signal()  # noqa: N815
+    headingStyleChanged = Signal()  # noqa: N815
+    titleChanged = Signal()  # noqa: N815
+    columnsChanged = Signal()  # noqa: N815
+    itemsChanged = Signal()  # noqa: N815
 
     def __init__(self, view: CardView, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -104,6 +137,13 @@ class CardProxy(QObject):
     featureCount = Property(int, _getter("feature_count"), notify=featureCountChanged)  # noqa: N815
     typeName = Property(str, _getter("type_name"), notify=typeNameChanged)  # noqa: N815
     reason = Property(str, _getter("reason"), notify=reasonChanged)
+    heading = Property(str, _getter("heading"), notify=headingChanged)
+    headingStyle = Property(  # noqa: N815
+        str, _getter("heading_style"), notify=headingStyleChanged
+    )
+    title = Property(str, _getter("title"), notify=titleChanged)
+    columns = Property(int, _getter("columns"), notify=columnsChanged)
+    items = Property(list, _getter("items"), notify=itemsChanged)
 
     def apply(self, changes: Iterable[tuple[str, Any]]) -> list[str]:
         """Set the changed fields and notify each once; return the property names that fired."""
