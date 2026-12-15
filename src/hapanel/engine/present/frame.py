@@ -3,9 +3,11 @@
 The engine's only call into the GUI is `UiSink.on_frame(frame)` with a frozen frame (GUI-DESIGN.md
 1.3, 1.4). `LayerView` carries fixed words only: the console text is normalised to a known value
 or "unknown", so no free Home Assistant text reaches the GUI through it. A frame with a `tree`
-also carries every `CardView` in `views`; every other frame carries `cards`, the `CardDelta`s of
-the changed fields only. A frame with a `tree` also carries the `ThemeTokens` in `theme`, which
-the GUI applies once.
+also carries every `CardView` in `views`. A tree is sent on a new model hash or on a resync
+(entering FULL, or after a sink or presenter error). A tree frame carries every view and may also
+carry `cards` deltas newer than those views, so a receiver applies the views first and then the
+cards. A frame without a tree carries `cards`, the `CardDelta`s of the changed fields only. A
+frame with a `tree` also carries the `ThemeTokens` in `theme`, which the GUI applies once.
 `stills` is typed for M3.7 and is empty before.
 
 `FrameThrottle` emits at most one frame per 16 ms on an injected clock and drops a frame that
@@ -61,7 +63,7 @@ class UiFrame:
     layer: LayerView
     conn: ConnView
     model_hash: str | None = None
-    tree: CardTree | None = None  # only when model_hash changed
+    tree: CardTree | None = None  # on a new model hash or a resync; views first, then cards
     cards: tuple[CardDelta, ...] = ()
     stills: tuple[()] = ()  # StillRef tuple in M3.7
     views: tuple[CardView, ...] = ()  # every CardView in full, with `tree`
@@ -179,5 +181,9 @@ class FrameThrottle:
         self._pending = None
         self._tree, self._views, self._cards, self._theme = None, (), (), None
         self._last_emit = now
-        self._sink.on_frame(frame)
+        try:
+            self._sink.on_frame(frame)
+        except BaseException:
+            self._last = None  # not delivered: an identical offer must be emitted again
+            raise
         return True

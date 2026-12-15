@@ -9,6 +9,7 @@ from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.layer import Content, LayerResult
 from hapanel.engine.present.frame import (
     CONSOLE_STATE_ENTITY,
+    FRAME_INTERVAL,
     THREAT_TEST_ENTITY,
     ConnView,
     FrameThrottle,
@@ -229,3 +230,43 @@ def test_throttle_carries_the_theme_with_the_tree_only() -> None:
     clock.now += 0.02
     assert throttle.offer(lv(), conn, "a", tree, (), (), tokens) is True
     assert [f.theme for f in sink.frames] == [tokens, None, None, tokens]
+
+
+def test_sink_error_frame_is_resent() -> None:
+    class Flaky(Recorder):
+        def __init__(self) -> None:
+            super().__init__()
+            self.failed = False
+
+        def on_frame(self, frame: UiFrame) -> None:
+            if not self.failed:
+                self.failed = True
+                raise RuntimeError("sink down")
+            super().on_frame(frame)
+
+    sink, clock = Flaky(), Clock()
+    throttle = FrameThrottle(sink, clock)
+    conn = ConnView("connected", False, 1.0)
+    with pytest.raises(RuntimeError):
+        throttle.offer(lv(Content.LOCKED), conn)
+    clock.now += FRAME_INTERVAL + 0.001
+    assert throttle.offer(lv(Content.LOCKED), conn) is True
+    assert [f.layer.content for f in sink.frames] == [Content.LOCKED]
+
+
+def test_tree_frame_carries_later_deltas() -> None:
+    sink, clock = Recorder(), Clock()
+    throttle = FrameThrottle(sink, clock)
+    conn = ConnView("connected", False, 1.0)
+    throttle.offer(lv(), conn, "a")
+    clock.now += 0.001
+    tree = CardTree(("p",), ("tile",), ("s",))
+    throttle.offer(lv(), conn, "a", tree, (), ())
+    clock.now += 0.001
+    throttle.offer(lv(), conn, "a", cards=(CardDelta("p", (("x", 1), ("y", 1))),))
+    throttle.offer(lv(), conn, "a", cards=(CardDelta("p", (("x", 2),)),))
+    clock.now += 0.02
+    assert throttle.poll() is True
+    frame = sink.frames[1]
+    assert frame.tree == tree
+    assert frame.cards == (CardDelta("p", (("x", 2), ("y", 1))),)

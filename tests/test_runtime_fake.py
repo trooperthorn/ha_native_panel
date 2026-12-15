@@ -471,3 +471,28 @@ def test_switch_rules_refuse_before_anything_runs(
     with pytest.raises(ValueError, match=needle):
         PanelRuntime(Config(), switches, None, Recorder(), clock)
     assert not [p for p in tmp_path.iterdir()]
+
+
+def test_locked_frame_resent_after_sink_error(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    class FailsOnFirstLocked(Recorder):
+        def __init__(self) -> None:
+            super().__init__()
+            self.failed = False
+
+        def on_frame(self, frame: UiFrame) -> None:
+            if frame.layer.content is Content.LOCKED and not self.failed:
+                self.failed = True
+                raise RuntimeError("sink down")
+            super().on_frame(frame)
+
+    beta = {"c": {"light.fx_beta": {"+": {"s": "off", "lu": 1796205602.0}}}}
+    scenario = _scenario(tmp_path, [_console("away_locked", 1.0), {"at": 2.0, "event": beta}])
+    sink = FailsOnFirstLocked()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_for(Content.LOCKED)  # the identical LOCKED layer is offered again later
+    runtime.stop()
+    assert sink.failed
+    assert sink.frames[-1].layer.content is Content.LOCKED
