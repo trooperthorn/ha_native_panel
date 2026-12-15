@@ -9,24 +9,24 @@ Item {
 
     property QtObject cards: null
     property QtObject reporter: null
-    property var items: ({})
+    property var items: []
     property real contentBottom: 0
     readonly property real bottomPadding: 8
 
     objectName: "mainView"
 
     function clearCards() {
-        for (var path in items) {
-            items[path].destroy()
+        for (var n = 0; n < items.length; n++) {
+            items[n].destroy()
         }
-        items = ({})
+        items = []
         contentBottom = 0
     }
 
     function updateBottom() {
         var low = 0
-        for (var path in items) {
-            var item = items[path]
+        for (var n = 0; n < items.length; n++) {
+            var item = items[n]
             if (item.visible) {
                 low = Math.max(low, item.y + item.height)
             }
@@ -40,7 +40,7 @@ Item {
             return
         }
         var paths = cards.paths
-        var made = {}
+        var made = []
         for (var i = 0; i < paths.length; i++) {
             var proxy = cards.proxy(paths[i])
             if (!proxy) {
@@ -54,7 +54,7 @@ Item {
             item.yChanged.connect(updateBottom)
             item.heightChanged.connect(updateBottom)
             item.visibleChanged.connect(updateBottom)
-            made[paths[i]] = item
+            made = made.concat([item])
         }
         items = made
         updateBottom()

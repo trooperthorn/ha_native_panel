@@ -484,3 +484,46 @@ def test_dynamic_load_paths(tmp_path: Path, bad: str, good: str | None, rule: st
 def test_string_replace_regex_is_fine(tmp_path: Path) -> None:
     body = _ON % 'x = s.replace(/a/g, "b")'
     assert _lint(tmp_path, body + "\n") == []
+
+
+@pytest.mark.parametrize(
+    "stmt",
+    [
+        "loader[keys[0]] = u",
+        "loader[k[i]] = u",
+        "loader[a[0]] += u",
+        "Object.assign(loader, model.cfg)",
+        'Object.defineProperty(loader, "source", {value: u})',
+        "comp.createObject(root, model.props)",
+        'comp.createObject(root, {"source": u})',
+        "comp.createObject(root, {[k]: u})",
+        "stack.push(/x/.source + u)",
+        "stack.replace(/a/ + u)",
+        "stack.push(/a/g)",
+        "var q = Qt; q.createComponent(u)",
+        "const {createComponent: c} = Qt; c(u)",
+        "var c = Qt.createComponent; c(u)",
+    ],
+)
+def test_script_assignment_bypasses(tmp_path: Path, stmt: str) -> None:
+    body = _ON % stmt
+    assert _rules(_lint(tmp_path, body + "\n")) != []
+
+
+@pytest.mark.parametrize(
+    "stmt",
+    [
+        "comp.createObject(root)",
+        'comp.createObject(root, {"card": proxy})',
+        "arr[i] == 1",
+        "arr[0] = 1",
+        'x = s.replace(/a/g, "b")',
+    ],
+)
+def test_script_forms_that_are_fine(tmp_path: Path, stmt: str) -> None:
+    assert _lint(tmp_path, (_ON % stmt) + "\n") == []
+
+
+def test_bracket_text_inside_a_string_is_not_code(tmp_path: Path) -> None:
+    body = 'Item { Text { textFormat: Text.PlainText; text: "a[b] = c" } }\n'
+    assert _lint(tmp_path, body) == []

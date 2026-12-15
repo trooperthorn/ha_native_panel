@@ -32,8 +32,11 @@ An image source is such a literal, or an
 chain (or ``encodeURIComponent`` of one). Script assignment of ``textFormat`` or a
 source (qualified or not), ``Binding`` (``property:`` or ``Binding on``), an alias to
 them, bracket assignment (``x["source"] = u``), a ``Binding`` whose ``property:`` is not a
-string literal, a data-bound ``icon.source``, and ``PropertyChanges`` of them (also
-id-qualified) are flagged too.
+string literal (``property:`` or ``properties:`` in any block), any bracket assignment with a
+non-integer key (found over the string-masked skeleton, so nested keys count), ``Object.assign``,
+``Object.defineProperty``, a ``createObject`` whose second argument is not a literal map, any
+use of ``Qt`` that is not ``Qt.member``, a data-bound ``icon.source``, and
+``PropertyChanges`` of them (also id-qualified) are flagged too.
 """
 
 from __future__ import annotations
@@ -87,9 +90,8 @@ _WORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bcreateQmlObject\b"), "create-qml-object"),
     (re.compile(r"\bStackView\b"), "loader-source"),
     (re.compile(r"""\[\s*["'`](?:source(?:Component)?|textFormat)["'`]\s*\]"""), "dynamic-source"),
-    # Any bracket assignment whose key is not a plain integer can name source or textFormat.
-    (re.compile(r"\[\s*(?!\d+\s*\])[^\]\[]+\]\s*[-+*/]?=(?!=)"), "dynamic-source"),
     (re.compile(r"\bReflect\b"), "dynamic-source"),
+    (re.compile(r"\bObject\s*\.\s*(?:assign|defineProperty|defineProperties)\b"), "dynamic-source"),
     (re.compile(r"\bQt\s*\["), "create-qml-object"),
     (
         re.compile(r"""\bproperties\s*:\s*["'][^"']*\b(?:source(?:Component)?|textFormat)\b"""),
@@ -112,8 +114,13 @@ _PROPERTY = re.compile(
 )
 _ICON_SOURCE = re.compile(r"(?<![\w.])icon\s*\.\s*source[ \t]*:[ \t]*")
 _BINDING_PROPERTY = re.compile(r"(?<![\w.])propert(?:y|ies)[ \t]*:[ \t]*")
-_QT_LOAD = re.compile(r"\bQt\s*\.\s*(?:createComponent|include)\s*\(")
-_STACK_CALL = re.compile(r"\.\s*(?:push|replace)\s*\(")
+_QT_LOAD = re.compile(r"\bQt\s*\.\s*(?:createComponent|include)\b(\s*\()?")
+_QT_ALONE = re.compile(r"\bQt\b(?!\s*\.)")
+_STACK_CALL = re.compile(r"\.\s*(?P<name>push|replace)\s*\(")
+_CREATE_OBJECT = re.compile(r"\.\s*(?:createObject|incubateObject)\s*\(")
+_REGEX_ARG = re.compile(r"^/x*/\w*$")
+_MAP_KEY = re.compile(r"""["'`]\s*(?:source|sourceComponent|textFormat)\s*["'`]\s*:""")
+_ASSIGN_OP = re.compile(r"\s*[-+*/]?=(?![=>])")
 _PROP_ANY = re.compile(r"\b(textFormat|sourceComponent|source)[ \t]*:")
 _IMPORT = re.compile(r"(?:^|;)\s*import\s+([^\s;]+)", re.MULTILINE)
 _PLAIN = re.compile(r"(?:Text|TextEdit)\.PlainText")
@@ -328,19 +335,50 @@ def _plain_content_item(block: _Block, skel_d: str) -> bool:
     return False
 
 
-def _first_argument(clean: str, skel: str, start: int) -> str:
+def _argument(clean: str, skel: str, start: int, index: int = 0) -> str | None:
+    """The index-th argument of the call whose ``(`` ends at start, or None if absent."""
     depth = 0
+    seen = 0
+    first = start
     for i in range(start, len(skel)):
         c = skel[i]
         if c in "([{":
             depth += 1
         elif c in ")]}":
             if depth == 0:
-                return clean[start:i].strip()
+                text = clean[first:i].strip()
+                return text if seen == index and text else None
             depth -= 1
         elif c == "," and depth == 0:
-            return clean[start:i].strip()
-    return clean[start:].strip()
+            if seen == index:
+                return clean[first:i].strip()
+            seen += 1
+            first = i + 1
+    return clean[first:].strip() if seen == index else None
+
+
+def _first_argument(clean: str, skel: str, start: int) -> str:
+    return _argument(clean, skel, start) or ""
+
+
+def _bracket_assignments(skel: str) -> list[int]:
+    """Offsets of ``x[key] = ...`` whose key is not a plain integer (any key may name source)."""
+    hits: list[int] = []
+    for m in re.finditer(r"\]", skel):
+        if not _ASSIGN_OP.match(skel, m.end()):
+            continue
+        depth, i = 0, m.start()
+        while i >= 0:
+            if skel[i] == "]":
+                depth += 1
+            elif skel[i] == "[":
+                depth -= 1
+                if depth == 0:
+                    break
+            i -= 1
+        if i >= 0 and not re.fullmatch(r"\s*\d+\s*", skel[i + 1 : m.start()]):
+            hits.append(i)
+    return hits
 
 
 def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> None:
@@ -409,11 +447,28 @@ def lint_source(text: str, path: Path) -> list[Finding]:
             hits.append((m.start(), "controls-text"))
     for m in _STACK_CALL.finditer(skel):
         arg = _first_argument(clean, skel, m.end())
-        if not arg.startswith("/") and not _LITERAL.match(arg):  # "/" is a regex: String.replace
+        skel_arg = _first_argument(skel, skel, m.end())
+        # String.replace with a regex literal is the only exempt call: the whole argument.
+        regex = m.group("name") == "replace" and _REGEX_ARG.match(skel_arg)
+        if not regex and not _LITERAL.match(arg):
             hits.append((m.start(), "loader-source"))
     for m in _QT_LOAD.finditer(skel):
-        if not _LITERAL.match(_first_argument(clean, skel, m.end())):
+        if not m.group(1) or not _LITERAL.match(_first_argument(clean, skel, m.end())):
             hits.append((m.start(), "create-qml-object"))
+    for m in _QT_ALONE.finditer(skel):
+        hits.append((m.start(), "create-qml-object"))
+    for m in _CREATE_OBJECT.finditer(skel):
+        props = _argument(clean, skel, m.end(), 1)
+        skel_props = _argument(skel, skel, m.end(), 1)
+        # The initial properties must be a literal map with fixed keys.
+        if props is not None and not (
+            skel_props is not None
+            and skel_props.startswith("{")
+            and "[" not in skel_props
+            and not _MAP_KEY.search(props)
+        ):
+            hits.append((m.start(), "create-qml-object"))
+    hits.extend((off, "dynamic-source") for off in _bracket_assignments(skel))
     for m in _TIP_SHOW.finditer(skel):
         if not _literal_text(_first_argument(clean, skel, m.end())):
             hits.append((m.start(), "controls-text"))
