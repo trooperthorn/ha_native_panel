@@ -9,7 +9,7 @@ from test_layer_screens import QML_DIR, Loaded, _frame
 
 from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
-from hapanel.engine.present.views import PlaceholderView, Rect, TileView, ViewStyle
+from hapanel.engine.present.views import CardTree, PlaceholderView, Rect, TileView, ViewStyle
 from hapanel.engine.runtime import PanelRuntime, Viewport
 from test_runtime_fake import ManualClock, _scenario, _switches
 
@@ -328,3 +328,108 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
     assert messages
     assert all(isinstance(m, Viewport) for m in messages)
     assert Viewport(float(LOGICAL_WIDTH), float(WINDOW_HEIGHT)) in messages
+
+
+def test_display_scale_two(tmp_path: Path, loaded: Any) -> None:
+    from PySide6.QtCore import QEventLoop, QObject, QPointF, Qt, QTimer, Slot
+    from PySide6.QtQuick import QQuickItem
+
+    from hapanel.engine.present.frame import UiFrame
+    from hapanel.ui.bridge import BridgeSink, UiBridge
+    from hapanel.ui.layer_model import LayerModel
+    from hapanel.ui.view_root import ViewRoot
+    from hapanel.ui.viewport import ViewportReporter
+
+    scenario = _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}])
+    clock = ManualClock()
+    bridge = UiBridge()
+    runtime = PanelRuntime(
+        Config(display_scale=2.0), _switches(scenario), tmp_path / "state", BridgeSink(bridge),
+        clock, sleep=clock.sleep,
+    )  # fmt: skip
+    model = LayerModel()
+    view_root = ViewRoot()
+    reporter = ViewportReporter(runtime.ui_input, 2.0)
+    bridge.route(model, None, view_root)
+    window = loaded("Main.qml", model, {"viewRoot": view_root, "viewportReporter": reporter})
+    window.root.setWidth(LOGICAL_WIDTH)
+    window.root.setHeight(WINDOW_HEIGHT)
+    window.app.processEvents()
+    loop = QEventLoop()
+
+    class Watcher(QObject):
+        @Slot(object)
+        def got(self, frame: object) -> None:
+            if isinstance(frame, UiFrame) and frame.layer.content is Content.FULL:
+                if model.property("screen") == "main" and view_root.paths:
+                    loop.quit()
+
+    watcher = Watcher()
+    bridge.frame.connect(watcher.got, Qt.ConnectionType.QueuedConnection)
+    try:
+        runtime.start()
+        QTimer.singleShot(WAIT_MS, loop.quit)
+        loop.exec()
+        window.app.processEvents()
+        assert view_root.paths
+        flick = _flick(window)
+        view = window.find("mainLoader").property("item")
+        tiles = 0
+        for path in view_root.paths:
+            proxy = view_root.proxy(path)
+            rect = proxy.property("rect")
+            item = view.findChild(QQuickItem, f"card:{path}")
+            assert item is not None, path
+            origin = item.mapToScene(QPointF(0.0, 0.0))
+            far = item.mapToScene(QPointF(item.width(), item.height()))
+            flick_origin = flick.mapToScene(QPointF(0.0, 0.0))
+            assert abs(origin.x() - flick_origin.x() - 2 * rect.x()) <= QUARTER_PX, path
+            assert abs((far.x() - origin.x()) - 2 * rect.width()) <= QUARTER_PX, path
+            tiles += proxy.property("cardType") == "tile"
+        assert tiles >= 1
+    finally:
+        runtime.stop()
+    assert window.messages == []
+    messages = [record.message for record in runtime.inputs]
+    assert Viewport(float(LOGICAL_WIDTH), float(WINDOW_HEIGHT)) in messages
+
+
+def test_cards_built_after_registry_loads(tmp_path: Path) -> None:
+    from PySide6.QtCore import QObject, QUrl, qInstallMessageHandler
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQuick import QQuickItem
+
+    from hapanel.engine.present.frame import ConnView, LayerView, UiFrame
+    from hapanel.ui.view_root import ViewRoot
+
+    messages: list[str] = []
+    qInstallMessageHandler(lambda _mode, _ctx, message: messages.append(message))
+    app = QGuiApplication.instance() or QGuiApplication([])
+    view_root = ViewRoot()
+    view = _tile_view()
+    layer = LayerView(Content.FULL, False, False, "normal", False, None, "connected", None)
+    tree = CardTree((view.path,), (view.type,), ("s",))
+    view_root.apply(
+        UiFrame(1, 0.0, layer, ConnView("connected", False, None), "h1", tree, (), (), (view,))
+    )
+    assert view_root.paths == [view.path]  # the proxies exist before the view does
+    engine = QQmlEngine()
+    engine.warnings.connect(lambda ws: messages.extend(w.toString() for w in ws))
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(QML_DIR / "MainView.qml")))
+    try:
+        assert component.status() == QQmlComponent.Status.Ready, component.errorString()
+        made = component.createWithInitialProperties({"cards": view_root})
+        assert made is not None, component.errorString()
+        QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
+        app.processEvents()
+        card = made.findChild(QQuickItem, f"card:{view.path}")
+        assert card is not None
+        assert made.findChild(QObject, "nameText") is not None
+        assert messages == []
+        made.deleteLater()
+        _drain()
+    finally:
+        qInstallMessageHandler(None)
+        engine.deleteLater()
+        _drain()

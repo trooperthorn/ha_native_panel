@@ -62,3 +62,18 @@ def test_the_main_loader_is_active_only_in_full_and_builds_the_main_view() -> No
     text = _text("Main.qml")
     assert 'active: layerModel.screen === "main"' in text
     assert "MainView {" in text
+
+
+def test_registry_loader_has_onloaded() -> None:
+    text = _text("MainView.qml")
+    block = text[text.index("id: registry") :]
+    block = block[: block.index("\n    }\n")]
+    assert "onLoaded: root.rebuild()" in block
+
+
+def test_the_card_layer_is_scaled_by_the_display_scale() -> None:
+    text = _text("MainView.qml")
+    assert "contentItem.transform: Scale {" in text
+    assert text.count("xScale: root.displayScale") == 1
+    assert text.count("yScale: root.displayScale") == 1
+    assert "reporter.displayScale" in text

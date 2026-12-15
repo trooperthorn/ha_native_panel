@@ -5,22 +5,35 @@ its size changes; the reporter hands a `Viewport` message to `send`, which is
 `PanelRuntime.ui_input` (it crosses to the engine thread with `call_soon_threadsafe`). A size that
 is not a finite positive number is dropped here, so the engine never sees it. The owner keeps the
 reporter alive: QML does not.
+
+The reported size is in physical pixels (the Flickable's own size). The reporter also carries the
+`[display] scale` as the constant `displayScale` property: `MainView.qml` scales the card layer
+by it, so the engine's logical rectangles (physical width / scale) are drawn at physical size.
 """
 
 import math
 from collections.abc import Callable
 
-from PySide6.QtCore import QObject, Slot
+from PySide6.QtCore import Property, QObject, Slot
 
 from hapanel.engine.runtime import Viewport
 
 
 class ViewportReporter(QObject):
     def __init__(
-        self, send: Callable[[Viewport], object], parent: QObject | None = None
+        self,
+        send: Callable[[Viewport], object],
+        display_scale: float = 1.0,
+        parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._send = send
+        self._scale = float(display_scale)
+
+    def _get_display_scale(self) -> float:
+        return self._scale
+
+    displayScale = Property(float, _get_display_scale, constant=True)  # noqa: N815
 
     @Slot(float, float)
     def report(self, width: float, height: float) -> None:

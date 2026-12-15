@@ -12,6 +12,9 @@ Item {
     property var items: []
     property real contentBottom: 0
     readonly property real bottomPadding: 8
+    // [display] scale, from the reporter (1.0 without one). The card layer is scaled by it, so
+    // the engine's logical rectangles are drawn at physical size.
+    readonly property real displayScale: reporter ? reporter.displayScale : 1.0
 
     objectName: "mainView"
 
@@ -69,6 +72,8 @@ Item {
 
         objectName: "cardRegistry"
         source: "cards/CardRegistry.qml"
+
+        onLoaded: root.rebuild()
     }
 
     Connections {
@@ -92,7 +97,15 @@ Item {
         flickableDirection: Flickable.VerticalFlick
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
-        contentHeight: root.contentBottom + root.bottomPadding
+        contentHeight: (root.contentBottom + root.bottomPadding) * root.displayScale
+
+        // Cards sit at logical rectangles; the width and height reported below stay physical.
+        contentItem.transform: Scale {
+            origin.x: 0
+            origin.y: 0
+            xScale: root.displayScale
+            yScale: root.displayScale
+        }
 
         onWidthChanged: root.report()
         onHeightChanged: root.report()

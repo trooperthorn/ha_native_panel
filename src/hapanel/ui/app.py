@@ -6,7 +6,8 @@ network request, starts the PanelRuntime with a sink that emits `UiBridge.frame`
 Qt event loop on the main thread. The root QML binds to the `layerModel` context property (a
 `LayerModel` fed by the bridge); the bridge also feeds the `theme` and `viewRoot` context
 properties (`viewRoot` is a `ViewRoot` holding one `CardProxy` per live card); the
-`viewportReporter` context property sends the main view's size to `PanelRuntime.ui_input`.
+`viewportReporter` context property sends the main view's physical size to
+`PanelRuntime.ui_input` and carries `[display] scale` for the main view to draw by.
 The runtime is stopped and joined on every way out.
 """
 
@@ -77,7 +78,7 @@ def run(
     # The owners below stay local variables of `run`: QML does not keep them alive.
     theme = Theme()
     view_root = ViewRoot()
-    reporter = ViewportReporter(runtime.ui_input)
+    reporter = ViewportReporter(runtime.ui_input, config.display_scale)
     bridge.route(layer_model, theme, view_root)
     clock_timer = QTimer()
     clock_timer.setInterval(CLOCK_MS)
