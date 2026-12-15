@@ -450,15 +450,21 @@ def test_template_is_set_but_never_saved(tmp_path: Path) -> None:
     assert all(n.auto_template is None for n in _auto_nodes(loaded.model))
 
 
-def test_a_file_written_by_the_old_code_loads(tmp_path: Path) -> None:
-    # The old encoder wrote exactly the fields the dataclass had before; the new one writes the
-    # same, so the file text of the recorded fixture is what the old code produced.
+def test_a_file_with_the_recorded_old_bytes_loads(tmp_path: Path) -> None:
+    # The old encoder (dba6dc8) wrote no auto_template; its file for this input has the recorded
+    # digest, so a file with exactly those bytes is what the old code left on disk. The old code
+    # itself cannot run here, so the bytes are produced by the current encoder and checked
+    # against the digest recorded from the old one before they are loaded.
+    import hashlib
+
     result = run(load())
     assert result.model is not None
     path = tmp_path / "model.json"
     save_model(result.model, path)
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == RECORDED["model_fixture"][1]
     document = json.loads(path.read_text(encoding="ascii"))
     assert document["model_hash"] == RECORDED["model_fixture"][0]
     loaded = load_model(path)
     assert loaded.status is LoadStatus.OK
     assert model_hash(loaded.model) == RECORDED["model_fixture"][0]  # type: ignore[arg-type]
+    assert all(n.auto_template is None for n in _auto_nodes(loaded.model))  # type: ignore[arg-type]

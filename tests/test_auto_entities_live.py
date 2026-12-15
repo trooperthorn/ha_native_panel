@@ -122,6 +122,9 @@ def test_unique_true_and_entity() -> None:
     includes = [{"domain": "light"}, {"entity_id": "light.a", "options": {"name": "x"}}]
     base = build(ae(includes))
     assert entity_ids(live(base)) == ["light.a", "light.b", "light.c", "light.a"]
+    same = [{"domain": "light"}, {"entity_id": "light.a"}]
+    assert entity_ids(live(build(ae(same)))) == ["light.a", "light.b", "light.c", "light.a"]
+    assert entity_ids(live(build(ae(same, unique=True)))) == ["light.a", "light.b", "light.c"]
     assert entity_ids(live(build(ae(includes, unique=True)))) == [
         "light.a", "light.b", "light.c", "light.a",
     ]
@@ -146,8 +149,11 @@ def test_card_param_entities_cards_and_badges() -> None:
     )
     child = live(node)
     assert child is not None and child.type == "grid"
-    # nested cards are not rebuilt live
-    assert child.children == () and "cards" not in child.fields
+    assert [c.type for c in child.children] == ["tile"] * 3
+    assert [c.fields["entity"] for c in child.children] == ["light.a", "light.b", "light.c"]
+    assert all(c.actions == () for c in child.children)
+    imported = node.children[0]
+    assert [c.fields["entity"] for c in imported.children] == ["light.a", "light.b", "light.c"]
     node = build(ae([{"domain": "light"}], card_param="entities", card={"type": "entities"}))
     assert entity_ids(live(node)) == ["light.a", "light.b", "light.c"]
     node = build(ae([{"domain": "light"}], card_param="badges", card={"type": "heading"}))
@@ -214,9 +220,28 @@ def test_no_template_keeps_the_imported_child() -> None:
 
 
 def test_unknown_template_keys_are_dropped_and_codes_removed() -> None:
-    node = build(ae([{"domain": "light"}], card={"type": "entities", "x_unknown": 1}))
+    card = {
+        "type": "entities", "x_unknown": 1, "title": "T",
+        "grid_options": {"columns": 2, "x_nested": 2},
+        "entities": [{"entity": "light.a", "tap_action": {"action": "perform_action",
+                      "perform_action": "x.y", "data": {"code": "1234"}}}],
+    }
+    node = build(ae([{"domain": "light"}], card=card))
     assert node.auto_template is not None and "x_unknown" not in node.auto_template
     assert node.auto_template["type"] == "entities"
+    assert "1234" not in repr(node.auto_template)
+    assert "x_nested" not in repr(node.auto_template)
+
+
+def test_card_without_a_type_keeps_its_valid_fields() -> None:
+    node = build(ae([{"domain": "light"}], card={"title": "Lights"}))
+    assert node.auto_template is not None and node.auto_template["title"] == "Lights"
+    assert "type" not in node.auto_template
+    child = live(node)
+    assert child is not None and child.type == "entities"
+    assert child.fields["title"] == "Lights"
+    assert entity_ids(child) == ["light.a", "light.b", "light.c"]
+    assert child.fields == node.children[0].fields
 
 
 def test_inputs_are_not_mutated() -> None:

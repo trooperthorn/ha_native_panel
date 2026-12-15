@@ -35,13 +35,13 @@ its entity id and options both equal an earlier item;
 model validates against the registry like any other card (C17).
 
 Live evaluation: `template_fields(card)` is the part of the configured `card` the model keeps on
-`CardNode.auto_template` (transient, never saved or hashed): the keys the card schema knows, plus
+`CardNode.auto_template` (transient, never saved or hashed): the keys the card schema knows
+(validated, with the type `entities` assumed when the card names none, as `evaluate` does), plus
 any key with a wrong type so the child is still a placeholder. `live_child(node, registries,
 store)` re-runs `evaluate` over the candidate ids that are in the store, in `matched` order, and
-builds the child node the importer would have built, with no actions. Its fields come from
-`classify_card`, its entity references from `extract_entities`; a stack or conditional template
-gets no children (nested cards are not rebuilt live). A node with no template (loaded from
-model.json) or a placeholder node keeps its imported child.
+builds the child through the importer's own card builder, so nested cards of a stack, grid or
+conditional template are rebuilt too; every node it returns has no actions. A node with no
+template (loaded from model.json) or a placeholder node keeps its imported child.
 
 Subscription rule (PLAN.md 4.2 step 8): `candidate_ids` are the entities in `states` that pass
 every rule that does not read state (domain, integration, entity_id, attributes.device_class,
@@ -66,15 +66,13 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.store import EntityState, _freeze
+from hapanel.engine.ha.store import EntityState
 from hapanel.engine.importer.cards import (
     AE_MAX_NOT_DEPTH,
     CardClass,
     _first_unsupported_auto_entities_key,
-    classify_card,
     validate_card,
 )
-from hapanel.engine.importer.entities import extract_entities
 from hapanel.engine.importer.for_each import collation_key
 
 if TYPE_CHECKING:
@@ -377,16 +375,23 @@ def _candidates(
 
 
 def template_fields(card: Any) -> dict[str, Any]:
-    """The schema-known keys of a configured `card` (plus wrongly typed ones); {} when absent."""
+    """The schema-known keys of a configured `card`, validated (a nested unknown key is pruned),
+    plus any key with a wrong type so the child is still a placeholder; {} when absent.
+
+    `evaluate` gives a card with no `type` the type `entities`, so the card is validated with
+    that default, and `type` is kept only when the card names it."""
     if not isinstance(card, Mapping):
         return {}
-    validation = validate_card(card)
+    validation = validate_card({"type": "entities", **card})
     bad = {error.partition(":")[0] for error in validation.errors}
-    return {
-        str(key): copy.deepcopy(value)
-        for key, value in card.items()
-        if str(key) in validation.fields or str(key) in bad
-    }
+    out: dict[str, Any] = {}
+    for key, value in card.items():
+        name = str(key)
+        if name in bad:
+            out[name] = copy.deepcopy(value)
+        elif name in validation.fields:
+            out[name] = copy.deepcopy(validation.fields[name])
+    return out
 
 
 def _thaw(value: Any) -> Any:
@@ -397,18 +402,38 @@ def _thaw(value: Any) -> Any:
     return value
 
 
+class _NoActions:
+    confirm_entities: tuple[str, ...] = ()
+    pin_entities: tuple[str, ...] = ()
+
+
+def _without_actions(node: "CardNode") -> "CardNode":
+    for_each = node.for_each
+    if for_each is not None:
+        for_each = dataclasses.replace(for_each, groups=tuple(
+            dataclasses.replace(g, cards=tuple(_without_actions(c) for c in g.cards))
+            for g in for_each.groups
+        ))
+    return dataclasses.replace(
+        node, actions=(), for_each=for_each,
+        children=tuple(_without_actions(c) for c in node.children),
+    )
+
+
 def live_child(
     node: "CardNode", registries: Registries, store: "EntityStore"
 ) -> "CardNode | None":
-    """The child of an auto-entities node from the live state; None when it has no card now."""
-    from hapanel.engine.importer.model import (  # model imports this module
-        _STACKS,
-        GridOptions,
-        Provenance,
-        _grid_options,
-        _without_codes,
-    )
+    """The child of an auto-entities node from the live state; None when it has no card now.
+
+    The child, nested cards included, is built by the importer's own card builder, so a stack,
+    grid or conditional template keeps its generated member cards. No node has actions."""
     from hapanel.engine.importer.model import CardNode as Node
+    from hapanel.engine.importer.model import (  # model imports this module
+        GridOptions,
+        PolicyInputs,
+        Provenance,
+        _Builder,
+    )
 
     if node.auto_template is None or node.card_class is CardClass.PLACEHOLDER:
         return node.children[0] if node.children else None
@@ -435,34 +460,8 @@ def live_child(
         )
     if result.card is None:
         return None
-    classification = classify_card(result.card)
-    validation = classification.validation
-    card_type = result.card.get("type")
-    type_name = card_type if isinstance(card_type, str) else ""
-    card_fields = dict(validation.fields)
-    refs = extract_entities(type_name, card_fields)
-    card_class, reason = classification.card_class, classification.reason
-    if refs.placeholder_reason and card_class is not CardClass.PLACEHOLDER:
-        card_class, reason = CardClass.PLACEHOLDER, refs.placeholder_reason
-    if type_name in _STACKS or type_name == "conditional":
-        card_fields.pop("cards", None)
-        card_fields.pop("card", None)
-    card_fields = _without_codes(card_fields)
-    visibility = card_fields.get("visibility", ())
-    return Node(
-        path=path,
-        type=type_name,
-        grid_options=_grid_options(card_fields, path, []),
-        fields=_freeze(card_fields),
-        children=(),
-        entity_refs=tuple(dict.fromkeys(refs.ids)),
-        candidate_sets=tuple(
-            dataclasses.replace(c, selector=_freeze(c.selector)) for c in refs.candidate_sets
-        ),
-        actions=(),
-        visibility=_freeze(visibility) if isinstance(visibility, list) else (),
-        disabled=card_fields.get("disabled") is True,
-        card_class=card_class,
-        reason=reason,
-        provenance=provenance,
+    builder = _Builder(
+        registries, states, PolicyInputs(_NoActions()), frozenset(), {}, frozenset()
     )
+    built = builder.cards([(result.card, path, provenance)], 1, ())
+    return _without_actions(built[0]) if built else None
