@@ -105,6 +105,23 @@ def test_no_entity_and_no_icon_is_empty() -> None:
         ("sensor.t", "21.5", {"device_class": "temperature"}, "mdi:thermometer"),
         ("sensor.t", "x", {"device_class": "humidity"}, "mdi:water-percent"),
         ("sensor.t", "1", {}, "mdi:eye"),
+        ("sensor.w", "3", {"device_class": "water"}, "mdi:water"),
+        ("sensor.w", "3", {"device_class": "volume_flow_rate"}, "mdi:pipe-valve"),
+        ("sensor.w", "3", {"device_class": "volume_storage"}, "mdi:storage-tank"),
+        ("sensor.w", "3", {"device_class": "gas"}, "mdi:meter-gas"),
+        ("sensor.w", "3", {"device_class": "carbon_monoxide"}, "mdi:molecule-co"),
+        ("sensor.w", "3", {"device_class": "atmospheric_pressure"}, "mdi:thermometer-lines"),
+        ("sensor.w", "3", {"device_class": "frequency"}, "mdi:sine-wave"),
+        ("sensor.w", "3", {"device_class": "power_factor"}, "mdi:angle-acute"),
+        ("sensor.w", "3", {"device_class": "data_rate"}, "mdi:transmission-tower"),
+        ("sensor.w", "3", {"device_class": "aqi"}, "mdi:air-filter"),
+        ("sensor.w", "3", {"device_class": "pm25"}, "mdi:molecule"),
+        ("number.n", "4", {}, "mdi:ray-vertex"),
+        ("number.n", "4", {"device_class": "temperature"}, "mdi:thermometer"),
+        ("number.n", "4", {"device_class": "humidity"}, "mdi:water-percent"),
+        ("number.n", "4", {"device_class": "battery"}, "mdi:battery"),
+        ("number.n", "4", {"device_class": "sulfur_dioxide"}, "mdi:molecule"),
+        ("number.n", "4", {"device_class": "nonsense"}, "mdi:ray-vertex"),
         ("switch.s", "on", {"device_class": "outlet"}, "mdi:power-plug"),
         ("switch.s", "off", {"device_class": "outlet"}, "mdi:power-plug-off"),
         ("media_player.m", "playing", {"device_class": "tv"}, "mdi:television-play"),
@@ -143,6 +160,24 @@ def test_default_icons(entity_id: str, state: str, attrs: dict[str, object], exp
 )
 def test_battery_range_boundaries(value: str, expected: str) -> None:
     assert icon_for(None, st("sensor.b", value, device_class="battery"), None) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("0", "mdi:arrow-down"),
+        ("22.4", "mdi:arrow-down"),
+        ("22.5", "mdi:arrow-bottom-left"),
+        ("180", "mdi:arrow-up"),
+        ("270", "mdi:arrow-right"),
+        ("337.5", "mdi:arrow-down"),
+        ("359", "mdi:arrow-down"),
+        ("-1", "mdi:compass-rose"),
+        ("unknown", "mdi:compass-rose"),
+    ],
+)
+def test_wind_direction_range(value: str, expected: str) -> None:
+    assert icon_for(None, st("sensor.w", value, device_class="wind_direction"), None) == expected
 
 
 def test_sun() -> None:

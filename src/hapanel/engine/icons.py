@@ -9,8 +9,12 @@ then the entry for the current state, else a numeric state in the range table (t
 at or below the value; a value below the lowest key, or no number, gives the entry default, as in
 the documented icon-translations rule), else the entry default. The special cases are `sun`
 (`above_horizon` draws the sun, any other state a moon) and `input_datetime` (date and time
-attributes pick calendar, clock or both). A domain with no table gets "mdi:bookmark", the
-frontend's last fallback.
+attributes pick calendar, clock or both). Not implemented: the mirror's stateIcon also special-cases
+`device_tracker` (source_type router or bluetooth) and `update` (not "on" draws mdi:package-down;
+here off draws mdi:package from core's table); those two use the core table rows only.
+A domain with no table gets "mdi:bookmark", the frontend's last fallback. A lock that is
+unavailable or unknown draws the closed padlock (core's row): the tile must show the state some
+other way.
 
 Sources. DOMAIN_ICONS rows are copied from the `entity_component` blocks of
 homeassistant/components/<domain>/icons.json in Home Assistant core 2026.12.0 (local clone
@@ -19,8 +23,9 @@ ha-developers-docs core/integration-quality-scale/rules/icon-translations.md. FA
 takes the core value where core has an entity_component and otherwise the DOMAIN_FALLBACK_ICONS
 table of the ha_card_bubble mirror of the frontend (commit f909d51), as is the `sun` and
 `input_datetime` logic (its stateIcon); the frontend's own src/data/icons.ts and state_icon.ts are
-not available locally, so those rest on the mirror. Left out on purpose: domains the panel does not
-draw (for example ai_task, conversation, tts, stt, wake_word, proximity, plant, template) fall to
+not available locally, so those rest on the mirror. Every sensor and number device class of
+core's table is present. Left out on purpose: domains the panel does not draw (for example ai_task,
+conversation, tts, stt, wake_word, proximity, plant, template) fall to
 "mdi:bookmark". The humidifier device classes and timer states are not in core, so the panel draws
 one icon for each.
 
@@ -242,6 +247,107 @@ DOMAIN_ICONS: Final[Mapping[str, Mapping[str, _Icons]]] = {
             ),
         ),
         "wind_speed": _E("mdi:weather-windy"),
+        "absolute_humidity": _E("mdi:water-opacity"),
+        "apparent_power": _E("mdi:flash"),
+        "aqi": _E("mdi:air-filter"),
+        "area": _E("mdi:texture-box"),
+        "atmospheric_pressure": _E("mdi:thermometer-lines"),
+        "blood_glucose_concentration": _E("mdi:spoon-sugar"),
+        "carbon_monoxide": _E("mdi:molecule-co"),
+        "conductivity": _E("mdi:sprout-outline"),
+        "data_rate": _E("mdi:transmission-tower"),
+        "data_size": _E("mdi:database"),
+        "date": _E("mdi:calendar"),
+        "energy_storage": _E("mdi:car-battery"),
+        "enum": _E("mdi:eye"),
+        "frequency": _E("mdi:sine-wave"),
+        "gas": _E("mdi:meter-gas"),
+        "irradiance": _E("mdi:sun-wireless"),
+        "monetary": _E("mdi:cash"),
+        "nitrogen_dioxide": _E("mdi:molecule"),
+        "nitrogen_monoxide": _E("mdi:molecule"),
+        "nitrous_oxide": _E("mdi:molecule"),
+        "ozone": _E("mdi:molecule"),
+        "ph": _E("mdi:ph"),
+        "pm1": _E("mdi:molecule"),
+        "pm10": _E("mdi:molecule"),
+        "pm25": _E("mdi:molecule"),
+        "pm4": _E("mdi:molecule"),
+        "power_factor": _E("mdi:angle-acute"),
+        "precipitation_intensity": _E("mdi:weather-pouring"),
+        "radon": _E("mdi:radioactive"),
+        "reactive_energy": _E("mdi:lightning-bolt"),
+        "reactive_power": _E("mdi:flash"),
+        "sound_pressure": _E("mdi:ear-hearing"),
+        "sulphur_dioxide": _E("mdi:molecule"),
+        "temperature_delta": _E("mdi:thermometer"),
+        "uptime": _E("mdi:clock-start"),
+        "volatile_organic_compounds": _E("mdi:molecule"),
+        "volatile_organic_compounds_parts": _E("mdi:molecule"),
+        "volume": _E("mdi:car-coolant-level"),
+        "volume_flow_rate": _E("mdi:pipe-valve"),
+        "volume_storage": _E("mdi:storage-tank"),
+        "water": _E("mdi:water"),
+        "weight": _E("mdi:weight"),
+    },
+    "number": {
+        "_": _E("mdi:ray-vertex"),
+        "absolute_humidity": _E("mdi:water-opacity"),
+        "apparent_power": _E("mdi:flash"),
+        "aqi": _E("mdi:air-filter"),
+        "area": _E("mdi:texture-box"),
+        "atmospheric_pressure": _E("mdi:thermometer-lines"),
+        "battery": _E("mdi:battery"),
+        "blood_glucose_concentration": _E("mdi:spoon-sugar"),
+        "carbon_dioxide": _E("mdi:molecule-co2"),
+        "carbon_monoxide": _E("mdi:molecule-co"),
+        "conductivity": _E("mdi:sprout-outline"),
+        "current": _E("mdi:current-ac"),
+        "data_rate": _E("mdi:transmission-tower"),
+        "data_size": _E("mdi:database"),
+        "distance": _E("mdi:arrow-left-right"),
+        "duration": _E("mdi:progress-clock"),
+        "energy": _E("mdi:lightning-bolt"),
+        "energy_storage": _E("mdi:car-battery"),
+        "frequency": _E("mdi:sine-wave"),
+        "gas": _E("mdi:meter-gas"),
+        "humidity": _E("mdi:water-percent"),
+        "illuminance": _E("mdi:brightness-5"),
+        "irradiance": _E("mdi:sun-wireless"),
+        "moisture": _E("mdi:water-percent"),
+        "monetary": _E("mdi:cash"),
+        "nitrogen_dioxide": _E("mdi:molecule"),
+        "nitrogen_monoxide": _E("mdi:molecule"),
+        "nitrous_oxide": _E("mdi:molecule"),
+        "ozone": _E("mdi:molecule"),
+        "ph": _E("mdi:ph"),
+        "pm1": _E("mdi:molecule"),
+        "pm10": _E("mdi:molecule"),
+        "pm25": _E("mdi:molecule"),
+        "power": _E("mdi:flash"),
+        "power_factor": _E("mdi:angle-acute"),
+        "precipitation": _E("mdi:weather-rainy"),
+        "precipitation_intensity": _E("mdi:weather-pouring"),
+        "pressure": _E("mdi:gauge"),
+        "radon": _E("mdi:radioactive"),
+        "reactive_energy": _E("mdi:lightning-bolt"),
+        "reactive_power": _E("mdi:flash"),
+        "signal_strength": _E("mdi:wifi"),
+        "sound_pressure": _E("mdi:ear-hearing"),
+        "speed": _E("mdi:speedometer"),
+        "sulfur_dioxide": _E("mdi:molecule"),
+        "temperature": _E("mdi:thermometer"),
+        "temperature_delta": _E("mdi:thermometer"),
+        "volatile_organic_compounds": _E("mdi:molecule"),
+        "volatile_organic_compounds_parts": _E("mdi:molecule"),
+        "voltage": _E("mdi:sine-wave"),
+        "volume": _E("mdi:car-coolant-level"),
+        "volume_flow_rate": _E("mdi:pipe-valve"),
+        "volume_storage": _E("mdi:storage-tank"),
+        "water": _E("mdi:water"),
+        "weight": _E("mdi:weight"),
+        "wind_direction": _E("mdi:compass-rose"),
+        "wind_speed": _E("mdi:weather-windy"),
     },
     "climate": {
         "_": _E("mdi:thermostat"),
@@ -381,7 +487,8 @@ DOMAIN_ICONS: Final[Mapping[str, Mapping[str, _Icons]]] = {
     "remote": {"_": _E("mdi:remote", {"off": "mdi:remote-off"})},
 }
 
-# Domains whose icon does not depend on state or device class. Core 2026.12.0 icons.json:
+# Domains whose icon does not depend on state or device class (number has its device-class rows in
+# DOMAIN_ICONS). Core 2026.12.0 icons.json:
 # scene, siren, todo, image, notify, date, time, datetime, lawn_mower. The rest are from the
 # DOMAIN_FALLBACK_ICONS table of the ha_card_bubble mirror of the frontend (commit f909d51), the
 # frontend source itself being absent locally. timer: that mirror (core's timer has no
@@ -397,7 +504,6 @@ FALLBACK_DOMAIN_ICONS: Final[Mapping[str, str]] = MappingProxyType(
         "input_select": "mdi:format-list-bulleted",
         "input_text": "mdi:form-textbox",
         "input_datetime": "mdi:calendar-clock",
-        "number": "mdi:ray-vertex",
         "sun": "mdi:white-balance-sunny",
         "timer": "mdi:timer-outline",
         "siren": "mdi:bullhorn",
@@ -548,7 +654,7 @@ def load_codepoints(path: Path = MDI_NAMES_PATH) -> Mapping[str, int]:
             continue
         table[match.group(1)] = code
     if not table:
-        log.warning("icon name list has no valid entry (%s)", "ValueError")
+        log.warning("icon name list has no valid entry")
     elif skipped:
         log.warning("icon name list: %d unusable lines skipped", skipped)
     return MappingProxyType(table)
