@@ -184,7 +184,7 @@ def _variable_name(key: object) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class ThemeTokens:
-    """The theme the QML singleton shows: colour strings, two fixed numbers and a key-path list."""
+    """What the `theme` context property shows: colours, two fixed numbers, a key-path list."""
 
     primary_color: str = "#1a80e6"
     accent_color: str = "#1a80e6"

@@ -10,7 +10,7 @@ Item {
     property QtObject cards: null
     property QtObject reporter: null
     property var items: ({})
-    property real bottom: 0
+    property real contentBottom: 0
     readonly property real bottomPadding: 8
 
     objectName: "mainView"
@@ -20,7 +20,7 @@ Item {
             items[path].destroy()
         }
         items = ({})
-        bottom = 0
+        contentBottom = 0
     }
 
     function updateBottom() {
@@ -31,7 +31,7 @@ Item {
                 low = Math.max(low, item.y + item.height)
             }
         }
-        bottom = low
+        contentBottom = low
     }
 
     function rebuild() {
@@ -94,7 +94,7 @@ Item {
         flickableDirection: Flickable.VerticalFlick
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
-        contentHeight: root.bottom + root.bottomPadding
+        contentHeight: root.contentBottom + root.bottomPadding
 
         onWidthChanged: root.report()
         onHeightChanged: root.report()

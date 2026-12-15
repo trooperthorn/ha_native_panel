@@ -1,4 +1,8 @@
-"""Theme: the QML singleton that exposes the engine's ThemeTokens (GUI-DESIGN.md 2.4).
+"""Theme: the `theme` QML context property exposing the engine's ThemeTokens (GUI-DESIGN 2.4).
+
+It is a context property, not a registered singleton: under Debian's PySide6 6.8.2,
+`qmlRegisterSingletonInstance` makes every component compiled afterwards in the process fail
+with "Cannot assign object to list property \"data\"" (seen in the CI qt job).
 
 One object, one `changed` signal. `apply(tokens)` notifies once, and only when the tokens differ
 from the ones shown, so a frame that repeats the theme costs nothing. The tokens are colour
@@ -12,10 +16,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from hapanel.engine.theme import ThemeTokens
 
-MODULE = "HaPanel"
-MAJOR = 1
-MINOR = 0
-NAME = "Theme"
+NAME = "theme"
 
 
 def _getter(field: str) -> Callable[["Theme"], Any]:
@@ -61,9 +62,3 @@ class Theme(QObject):
     gap = Property(float, _getter("gap"), notify=changed)
     cornerRadius = Property(float, _getter("corner_radius"), notify=changed)  # noqa: N815
 
-
-def register(theme: Theme) -> None:
-    """Register `theme` as the `HaPanel.Theme` singleton. The caller keeps `theme` alive."""
-    from PySide6.QtQml import qmlRegisterSingletonInstance
-
-    qmlRegisterSingletonInstance(Theme, MODULE, MAJOR, MINOR, NAME, theme)

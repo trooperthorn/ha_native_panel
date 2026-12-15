@@ -4,7 +4,7 @@
 engine calls; its `on_frame` emits `UiBridge.frame` from the engine thread. A receiver must
 connect with `Qt.QueuedConnection`, so its slot runs on the main thread. The bridge's own
 connection does the same, keeps the newest frame in `latest` and routes it on the main thread: the
-layer to the LayerModel, the theme to the Theme singleton, then the tree and cards to the
+layer to the LayerModel, the theme to the `theme` context property, then the tree and cards to the
 ViewRoot, in that order (the layer first, so a screen's Loader is gone before its proxies). The
 payload is a frozen dataclass tree, so it is shared across threads without a copy. A QTimer on
 the main thread calls `runtime.gui_heartbeat` every 5 s.

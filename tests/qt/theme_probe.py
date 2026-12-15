@@ -1,22 +1,22 @@
-"""Register the Theme singleton and read it from QML; print the colour QML saw."""
+"""Publish the Theme as the `theme` context property and read it from QML; print what QML saw."""
 
 from PySide6.QtCore import QByteArray, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 
 from hapanel.ui import app
-from hapanel.ui.theme import Theme, register
+from hapanel.ui.theme import NAME, Theme
 
 app.configure_environment()
 gui = QGuiApplication([])
 theme = Theme()
-register(theme)
 engine = QQmlEngine()
+engine.rootContext().setContextProperty(NAME, theme)
 component = QQmlComponent(engine)
 component.setData(
     QByteArray(
-        b"import QtQuick\nimport HaPanel 1.0\n"
-        b"QtObject { property string seen: Theme.primaryColor }\n"
+        b"import QtQuick\n"
+        b"Item { property string seen: theme.primaryColor\n Rectangle {} }\n"
     ),
     QUrl("p.qml"),
 )

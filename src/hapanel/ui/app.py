@@ -4,9 +4,9 @@ Imported only by the `panel` command, because it imports PySide6. `run` sets
 QT_QUICK_CONTROLS_CONF (Style=Basic) before the QGuiApplication exists, refuses every QML
 network request, starts the PanelRuntime with a sink that emits `UiBridge.frame`, and runs the
 Qt event loop on the main thread. The root QML binds to the `layerModel` context property (a
-`LayerModel` fed by the bridge); the bridge also feeds the `Theme` singleton and the `viewRoot`
-context property (a `ViewRoot` holding one `CardProxy` per live card); the `viewportReporter`
-context property sends the main view's size to `PanelRuntime.ui_input`.
+`LayerModel` fed by the bridge); the bridge also feeds the `theme` and `viewRoot` context
+properties (`viewRoot` is a `ViewRoot` holding one `CardProxy` per live card); the
+`viewportReporter` context property sends the main view's size to `PanelRuntime.ui_input`.
 The runtime is stopped and joined on every way out.
 """
 
@@ -26,7 +26,8 @@ from hapanel.engine.runtime import PanelRuntime
 from hapanel.engine.switches import Switches
 from hapanel.ui.bridge import BridgeSink, UiBridge
 from hapanel.ui.layer_model import LayerModel
-from hapanel.ui.theme import Theme, register
+from hapanel.ui.theme import NAME as THEME_NAME
+from hapanel.ui.theme import Theme
 from hapanel.ui.view_root import ViewRoot
 from hapanel.ui.viewport import ViewportReporter
 
@@ -77,7 +78,6 @@ def run(
     theme = Theme()
     view_root = ViewRoot()
     reporter = ViewportReporter(runtime.ui_input)
-    register(theme)
     bridge.route(layer_model, theme, view_root)
     clock_timer = QTimer()
     clock_timer.setInterval(CLOCK_MS)
@@ -85,6 +85,7 @@ def run(
     factory = RefusingNamFactory()
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty(LAYER_MODEL_NAME, layer_model)
+    engine.rootContext().setContextProperty(THEME_NAME, theme)
     engine.rootContext().setContextProperty(VIEW_ROOT_NAME, view_root)
     engine.rootContext().setContextProperty(REPORTER_NAME, reporter)
     engine.setNetworkAccessManagerFactory(factory)

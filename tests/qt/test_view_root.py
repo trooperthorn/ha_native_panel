@@ -368,7 +368,7 @@ def test_leaving_full_through_the_runtime_destroys_every_proxy(tmp_path: Path) -
     assert layer_model.property("screen") == "locked"
 
 
-def test_register_publishes_the_theme_singleton_to_qml() -> None:
+def test_the_theme_context_property_reaches_qml_and_children_still_compile() -> None:
     probe = Path(__file__).parent / "theme_probe.py"
     result = subprocess.run(  # noqa: S603
         [sys.executable, str(probe)], capture_output=True, text=True, timeout=120, check=False
