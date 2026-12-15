@@ -1,9 +1,9 @@
 """CardProxy, ViewRoot, Theme and the bridge routing (GUI-DESIGN.md 3.2, 8, C30)."""
 
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
-
-import pytest
 
 from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
@@ -130,6 +130,34 @@ def test_view_root_builds_proxies_and_applies_deltas() -> None:
     )
     assert root.proxy("p0").property("stateText") == "Off"
     assert root.proxy("zz") is None
+
+
+def test_a_tree_frame_also_applies_the_deltas_it_carries() -> None:
+    from hapanel.ui.view_root import ViewRoot
+
+    _app()
+    root = ViewRoot()
+    base = _tree_frame(_tile("p0"), _tile("p2"))
+    deltas = (CardDelta("p0", (("state_text", "Off"),)),)
+    frame = UiFrame(3, 0.0, base.layer, base.conn, "h2", base.tree, deltas, (), base.views)
+    root.apply(frame)
+    assert root.proxy("p0").property("stateText") == "Off"
+    assert root.proxy("p2").property("stateText") == "On"
+
+
+def test_a_tree_path_without_a_view_makes_no_proxy_and_logs(caplog: Any) -> None:
+    from hapanel.ui.view_root import ViewRoot
+
+    _app()
+    root = ViewRoot()
+    full = _tree_frame(_tile("p0"), _tile("p2"))
+    frame = UiFrame(
+        1, 0.0, full.layer, full.conn, "h1", full.tree, (), (), (_tile("p0"),)
+    )  # fmt: skip
+    with caplog.at_level("WARNING", logger="hapanel.ui.view_root"):
+        root.apply(frame)
+    assert list(root.proxies) == ["p0"]
+    assert "p2" in caplog.text
 
 
 def test_a_new_tree_destroys_and_recreates_the_proxies() -> None:
@@ -340,8 +368,38 @@ def test_leaving_full_through_the_runtime_destroys_every_proxy(tmp_path: Path) -
     assert layer_model.property("screen") == "locked"
 
 
-@pytest.mark.parametrize("name", ["viewRoot"])
-def test_app_publishes_the_view_root_name(name: str) -> None:
+def test_register_publishes_the_theme_singleton_to_qml() -> None:
+    probe = Path(__file__).parent / "theme_probe.py"
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, str(probe)], capture_output=True, text=True, timeout=120, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert "SEEN #1a80e6" in result.stdout.splitlines(), result.stdout + result.stderr
+
+
+def test_run_builds_one_view_root_under_the_published_name() -> None:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QGuiApplication
+
+    from hapanel.engine.switches import Switches
     from hapanel.ui import app
 
-    assert app.VIEW_ROOT_NAME == name
+    assert app.VIEW_ROOT_NAME == "viewRoot"
+    gui = QGuiApplication.instance() or QGuiApplication([])
+    scenario = Path(__file__).parent.parent / "fixtures" / "scenarios" / "overview-synthetic"
+    switches = Switches(True, True, True, True, None, scenario)
+    seen: list[Any] = []
+    real = app.ViewRoot
+
+    class Spy(real):  # type: ignore[misc, valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            seen.append(self)
+
+    app.ViewRoot = Spy
+    try:
+        QTimer.singleShot(0, gui.quit)
+        assert app.run(Config(), switches, None) == 0
+    finally:
+        app.ViewRoot = real
+    assert len(seen) == 1

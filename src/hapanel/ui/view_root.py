@@ -1,17 +1,22 @@
 """ViewRoot: the CardProxy objects of the main view, kept by card path (GUI-DESIGN.md 1.4, 3.2).
 
-A frame with a tree destroys every proxy and creates new ones from the tree and its views;
+A frame with a tree destroys every proxy and creates new ones from the tree and its views,
+then applies any deltas the same frame carries;
 a frame with deltas sets the changed fields of the proxies they name; a frame whose layer is
 not FULL destroys every proxy (C30). Proxies are parented to the ViewRoot, which holds them, so
 the Python side owns their whole life; QML never owns one. Destruction is `deleteLater`, so an
 item still bound to a proxy is gone before the proxy is.
 """
 
+import logging
+
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from hapanel.engine.layer import Content
 from hapanel.engine.present.frame import UiFrame
 from hapanel.ui.proxy import CardProxy
+
+log = logging.getLogger(__name__)
 
 
 class ViewRoot(QObject):
@@ -54,10 +59,13 @@ class ViewRoot(QObject):
         elif frame.tree is not None:
             self._rebuild(frame)
         else:
-            for delta in frame.cards:
-                proxy = self._proxies.get(delta.path)
-                if proxy is not None:
-                    proxy.apply(delta.changes)
+            self._apply_deltas(frame)
+
+    def _apply_deltas(self, frame: UiFrame) -> None:
+        for delta in frame.cards:
+            proxy = self._proxies.get(delta.path)
+            if proxy is not None:
+                proxy.apply(delta.changes)
 
     def clear(self) -> None:
         """Destroy every proxy. Does nothing, and emits nothing, when there are none."""
@@ -82,8 +90,12 @@ class ViewRoot(QObject):
         by_path = {view.path: view for view in frame.views}
         for path, parent in zip(tree.paths, tree.parents, strict=True):
             view = by_path.get(path)
-            if view is not None:
-                self._proxies[path] = CardProxy(view, self)
-                self._parents[path] = parent
+            if view is None:
+                log.warning("tree path has no view, no proxy created: %s", path)
+                continue
+            self._proxies[path] = CardProxy(view, self)
+            self._parents[path] = parent
+        # A tree frame can carry deltas newer than its views (held and merged frames).
+        self._apply_deltas(frame)
         self._hash = frame.model_hash
         self.rebuilt.emit()
