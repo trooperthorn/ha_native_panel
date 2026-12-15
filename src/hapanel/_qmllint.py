@@ -33,12 +33,17 @@ not need, rather than trying to spot every dangerous form:
   with a second argument that is an object literal whose keys are all the quoted literal
   ``"card"``.
 
-``controls-text``: a non-literal ``text`` or ``title`` on a Qt Quick Controls type whose
-built-in contentItem is a Text at AutoText (Button, CheckBox, RadioButton, Switch, MenuItem,
-TabButton, the delegates, GroupBox, Dialog, ToolTip), a non-literal ``placeholderText`` on a
+``controls-text``: a non-literal ``text``, ``title`` or ``displayText`` on a Qt Quick Controls
+type whose built-in contentItem is a Text at AutoText (Button, RoundButton, CheckBox,
+RadioButton, Switch, MenuItem, MenuBarItem, TabButton, the delegates, ComboBox, GroupBox,
+Dialog, Page, Popup, Menu, Action, ToolTip), a ComboBox or Tumbler that does not override
+``delegate:`` with a Text or ItemDelegate subtree, a non-literal ``placeholderText`` on a
 TextField or TextArea (its placeholder is an AutoText Text), a non-literal ``ToolTip.text`` or
-``ToolTip.show(...)`` argument. A Controls type is accepted when it overrides ``contentItem``
-with a Text subtree (each Text then needs ``textFormat: Text.PlainText`` itself). A literal
+``ToolTip.show(...)`` argument. ``text`` is accepted when the type binds ``contentItem:`` (in
+binding position) to a block whose own subtree holds a Text (each Text then needs
+``textFormat: Text.PlainText`` itself). ``title`` is accepted only when the type binds
+``header:`` (Dialog) or ``label:`` (GroupBox) to a Text subtree that sets PlainText; a
+contentItem never exempts a title. A literal
 string or ``qsTr("literal")`` is always accepted. The tokenizer skips JS regex literals.
 
 A Loader source is a relative or ``qrc:/`` literal or ``Qt.resolvedUrl`` of such a
@@ -83,13 +88,18 @@ _CONTROL_TYPES = frozenset(
     {
         "Button", "ToolButton", "CheckBox", "RadioButton", "Switch", "DelayButton", "MenuItem",
         "TabButton", "ItemDelegate", "CheckDelegate", "RadioDelegate", "SwitchDelegate",
-        "GroupBox", "Dialog", "ToolTip",
+        "SwipeDelegate", "RoundButton", "MenuBarItem", "Action", "ComboBox",
+        "GroupBox", "Dialog", "Menu", "Page", "Popup", "ToolTip",
     }
 )
+# Controls that draw items from a delegate: it must be overridden with a plain Text or an
+# ItemDelegate (which is checked on its own), since the built-in delegate is an AutoText Text.
+_DELEGATE_TYPES = frozenset({"ComboBox", "Tumbler"})
+_DELEGATE_OK = frozenset({"ItemDelegate"}) | _TEXT_TYPES
 # TextField and TextArea draw placeholderText in a Text left at AutoText.
 _PLACEHOLDER_TYPES = frozenset({"TextField", "TextArea"})
 _PLACEHOLDER = re.compile(r"(?<![\w.])placeholderText[ \t]*:[ \t]*")
-_CONTROL_TEXT = re.compile(r"(?<![\w.])(?:text|title)[ \t]*:[ \t]*")
+_CONTROL_TEXT = re.compile(r"(?<![\w.])(text|title|displayText)[ \t]*:[ \t]*")
 _ATTACHED_TIP = re.compile(r"(?<![\w.])ToolTip\s*\.\s*text\s*(?::|=(?!=))\s*")
 _TIP_SHOW = re.compile(r"(?<![\w.])ToolTip\s*\.\s*show\s*\(")
 _TEXT_LITERAL = re.compile(r"""^(?:"[^"\\]*"|'[^'\\]*')$""")
@@ -340,17 +350,49 @@ def _literal_text(value: str) -> bool:
     return bool(_TEXT_LITERAL.match(value) or _QSTR_LITERAL.match(value))
 
 
-def _plain_content_item(block: _Block, skel_d: str) -> bool:
-    """A contentItem override whose subtree holds a Text (each Text needs PlainText itself)."""
-    if not re.search(r"(?<![\w.])contentItem[ \t]*:", skel_d):
-        return False
-    pending = list(block.children)
+def _override_child(block: _Block, skel_d: str, names: tuple[str, ...]) -> list[_Block]:
+    """The child blocks bound directly to one of ``names`` (``name: Type { ... }``).
+
+    The name must be in binding position, not inside an expression. ``skel_d`` is the block's
+    own text with each child body collapsed to ``{}``, so the number of ``{`` before a
+    collapsed body is the index of that child.
+    """
+    found: list[_Block] = []
+    pattern = re.compile(
+        r"(?:^|[{};\n])[ \t]*(?:" + "|".join(names) + r")[ \t]*:\s*[\w.]+\s*(\{\})", re.MULTILINE
+    )
+    for m in pattern.finditer(skel_d):
+        index = skel_d.count("{", 0, m.start(1))
+        if index < len(block.children):
+            found.append(block.children[index])
+    return found
+
+
+def _has_type(roots: list[_Block], types: frozenset[str]) -> bool:
+    pending = list(roots)
     while pending:
         child = pending.pop()
-        if child.type in _TEXT_TYPES:
+        if child.type in types:
             return True
         pending.extend(child.children)
     return False
+
+
+def _plain_content_item(block: _Block, skel_d: str) -> bool:
+    """A contentItem override whose own subtree holds a Text (each Text needs PlainText itself)."""
+    return _has_type(_override_child(block, skel_d, ("contentItem",)), _TEXT_TYPES)
+
+
+def _plain_header(block: _Block, skel_d: str, skel: str) -> bool:
+    """A ``header:`` (Dialog) or ``label:`` (GroupBox) override with a Text that sets PlainText."""
+    for child in _override_child(block, skel_d, ("header", "label")):
+        if _has_type([child], _TEXT_TYPES) and _PLAIN.search(skel[child.open : child.close]):
+            return True
+    return False
+
+
+def _plain_delegate(block: _Block, skel_d: str) -> bool:
+    return _has_type(_override_child(block, skel_d, ("delegate",)), _DELEGATE_OK)
 
 
 def _argument(clean: str, skel: str, start: int, index: int = 0) -> str | None:
@@ -452,11 +494,15 @@ def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> N
             if not _literal_text(_value(clean_d, skel_d, m.end())):
                 out.append((base + m.start(), "controls-text"))
     if kind in _CONTROL_TYPES:
-        clean_d, skel_d, base = _direct(block, clean, skel)
-        if not _plain_content_item(block, skel_d):
-            for m in _CONTROL_TEXT.finditer(skel_d):
-                if not _literal_text(_value(clean_d, skel_d, m.end())):
-                    out.append((base + m.start(), "controls-text"))
+        content_ok = _plain_content_item(block, skel_d)
+        header_ok = _plain_header(block, skel_d, skel)
+        for m in _CONTROL_TEXT.finditer(skel_d):
+            if (header_ok if m.group(1) == "title" else content_ok):
+                continue
+            if not _literal_text(_value(clean_d, skel_d, m.end())):
+                out.append((base + m.start(), "controls-text"))
+    if kind in _DELEGATE_TYPES and not _plain_delegate(block, skel_d):
+        out.append((block.header, "controls-text"))
     if kind == "PropertyChanges":
         clean_d, skel_d, base = _direct(block, clean, skel)
         for m in _PROP_ANY.finditer(skel_d):

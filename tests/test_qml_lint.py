@@ -306,13 +306,75 @@ def test_controls_literal_text_passes(tmp_path: Path, kind: str) -> None:
     assert _lint(tmp_path, body) == []
 
 
-@pytest.mark.parametrize("kind", [*_CONTROLS, "GroupBox", "Dialog", "ToolTip"])
+@pytest.mark.parametrize("kind", [*_CONTROLS, "ToolTip"])
 def test_controls_with_a_plain_text_content_item_pass(tmp_path: Path, kind: str) -> None:
     body = (
-        f"Item {{ {kind} {{\n  text: model.name; title: model.name\n"
+        f"Item {{ {kind} {{\n  text: model.name\n"
         f"  contentItem: Text {{ text: parent.text; {PLAIN} }}\n}} }}\n"
     )
     assert _lint(tmp_path, body) == []
+
+
+@pytest.mark.parametrize("kind", ["GroupBox", "Dialog"])
+def test_a_content_item_does_not_exempt_a_title(tmp_path: Path, kind: str) -> None:
+    body = f"Item {{ {kind} {{ title: model.name; contentItem: Text {{ {PLAIN} }} }} }}\n"
+    assert _rules(_lint(tmp_path, body)) == ["controls-text"]
+
+
+@pytest.mark.parametrize(
+    ("kind", "slot"), [("Dialog", "header"), ("GroupBox", "label")]
+)
+def test_a_plain_header_or_label_exempts_a_title(tmp_path: Path, kind: str, slot: str) -> None:
+    body = f"Item {{ {kind} {{ title: model.name; {slot}: Text {{ {PLAIN} }} }} }}\n"
+    assert _lint(tmp_path, body) == []
+    unplain = f"Item {{ {kind} {{ title: model.name; {slot}: Item {{}} }} }}\n"
+    assert _rules(_lint(tmp_path, unplain)) == ["controls-text"]
+
+
+def test_content_item_binding_position(tmp_path: Path) -> None:
+    expr = (
+        "Button { text: model.name; enabled: c ? contentItem : null;"
+        f" background: Text {{ {PLAIN} }} }}\n"
+    )
+    assert _rules(_lint(tmp_path, expr)) == ["controls-text"]
+    other = (
+        "Button { text: model.name; contentItem: Item {};"
+        f" background: Text {{ {PLAIN} }} }}\n"
+    )
+    assert _rules(_lint(tmp_path, other)) == ["controls-text"]
+    ok = f"Button {{ text: model.name; contentItem: Text {{ {PLAIN} }} }}\n"
+    assert _lint(tmp_path, ok) == []
+
+
+@pytest.mark.parametrize(
+    ("bad", "good"),
+    [
+        ("RoundButton { text: model.name }", "RoundButton { text: 'Go' }"),
+        ("SwipeDelegate { text: model.name }", "SwipeDelegate { text: 'Go' }"),
+        ("MenuBarItem { text: model.name }", "MenuBarItem { text: qsTr('Go') }"),
+        ("Menu { title: model.name }", "Menu { title: 'Go' }"),
+        ("Action { text: model.name }", "Action { text: 'Go' }"),
+        (
+            "ComboBox { model: m }",
+            "ComboBox { model: m; delegate: ItemDelegate { text: 'a' } }",
+        ),
+        ("Tumbler { model: m }", f"Tumbler {{ model: m; delegate: Text {{ {PLAIN} }} }}"),
+        ("Page { title: model.name }", "Page { title: 'Go' }"),
+        ("Popup { title: model.name }", "Popup { title: 'Go' }"),
+        ("ComboBox { displayText: model.name; delegate: Text { " + PLAIN + " } }",
+         "ComboBox { displayText: 'x'; delegate: Text { " + PLAIN + " } }"),
+    ],
+)
+def test_more_control_types(tmp_path: Path, bad: str, good: str) -> None:
+    assert _rules(_lint(tmp_path, f"Item {{ {bad} }}\n")) == ["controls-text"]
+    assert _lint(tmp_path, f"Item {{ {good} }}\n") == []
+
+
+def test_a_delegate_that_is_not_plain_is_refused(tmp_path: Path) -> None:
+    body = "Item { ComboBox { model: m; delegate: ItemDelegate { text: model.name } } }\n"
+    assert _rules(_lint(tmp_path, body)) == ["controls-text"]
+    unplain = "Item { Tumbler { model: m; delegate: Text { text: modelData } } }\n"
+    assert _rules(_lint(tmp_path, unplain)) == ["text-format"]
 
 
 def test_a_content_item_without_a_text_does_not_help(tmp_path: Path) -> None:
