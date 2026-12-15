@@ -111,11 +111,12 @@ _CONDITION_SCHEMA = _condition_schema(3)
 
 
 def clean_visibility(items: list[Any], path: str) -> tuple[tuple[Any, ...], list[str]]:
-    """Known-key visibility conditions (frozen) and the key paths of the unknown keys."""
+    """Known-key visibility conditions (frozen) and the key paths of everything dropped from them
+    (unknown keys and wrong types), so the caller can tell that a condition is not whole."""
     unknown: list[str] = []
     errors: list[str] = []
     kept = _check_items(items, _CONDITION_SCHEMA, path, unknown, errors)
-    return _freeze(kept), unknown
+    return _freeze(kept), unknown + [error.partition(": ")[0] for error in errors]
 
 
 GRID_OPTIONS = FieldSpec(

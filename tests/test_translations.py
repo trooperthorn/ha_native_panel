@@ -149,3 +149,8 @@ def test_hostile_state_and_class_names_find_nothing() -> None:
     assert table().state("binary_sensor.g", None, "door.state", "tripped") is None
     assert table().state("binary_sensor.g", None, None, "on.x") is None
     assert table().state("nodomain", None, None, "on") is None
+
+
+def test_the_ignored_count_does_not_make_two_tables_differ() -> None:
+    assert Translations({"a": "b"}, 1) == Translations({"a": "b"}, 2)
+    assert Translations({"a": "b"}) != Translations({"a": "c"})

@@ -363,3 +363,20 @@ def test_a_viewport_change_flips_a_screen_condition() -> None:
     rig.presenter.set_viewport(1000.0)
     assert rig.moved() == {a, b}
     assert rig.rects()[a] == old[a] and rig.rects()[b] == old[b]
+
+
+@pytest.mark.parametrize("condition", [
+    {"condition": 5, "entity": "light.a", "state": "on"},
+    {"condition": "state", "entity": "light.a", "attribute": 5, "state": "on"},
+    "not a map",
+])
+def test_a_section_with_a_malformed_condition_stays_visible(condition: Any) -> None:
+    raw = {"views": [{"type": "sections", "sections": [{
+        "type": "grid",
+        "visibility": [condition],
+        "cards": [{"type": "tile", "entity": "light.a"}],
+    }]}]}
+    model, digest = _import(raw, Registries(), {})
+    assert any(p.startswith("views[0].sections[0].visibility[0]") for p in model.side_table)
+    rig = Rig(model, digest, 1000.0, Registries())
+    assert [v.visible for v in rig.full.views] == [True]

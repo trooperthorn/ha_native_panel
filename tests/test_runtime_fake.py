@@ -734,3 +734,20 @@ def test_presenter_error_does_not_kill_source(
     assert "the presenter raised RuntimeError" in caplog.text
     assert "the fake source failed" not in caplog.text
     assert runtime._error is None  # noqa: SLF001
+
+
+def test_the_codepoint_table_reaches_the_tiles(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    sink = Recorder()
+    runtime = PanelRuntime(
+        Config(), _switches(_scenario(tmp_path, [])), tmp_path / "state", sink, clock,
+        sleep=clock.sleep, codepoints={"lightbulb": 0xF0335},
+    )
+    made.append(runtime)
+    runtime.start()
+    assert sink.wait_frame(lambda f: f.tree is not None)
+    runtime.stop()
+    full = next(f for f in sink.frames if f.tree is not None)
+    glyphs = {getattr(v, "icon_glyph", "") for v in full.views}
+    assert chr(0xF0335) in glyphs

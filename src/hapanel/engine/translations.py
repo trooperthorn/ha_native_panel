@@ -41,7 +41,8 @@ def _kept(key: Any, value: Any, category: str) -> bool:
 @dataclass(frozen=True, slots=True)
 class Translations:
     table: Mapping[str, str] = field(default_factory=dict)
-    ignored: int = 0  # entries dropped as malformed, foreign or over the caps
+    # entries dropped as malformed, foreign or over the caps; not part of equality
+    ignored: int = field(default=0, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.table, MappingProxyType):

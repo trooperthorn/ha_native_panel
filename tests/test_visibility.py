@@ -458,3 +458,10 @@ def test_supported_evaluation_logs_nothing(caplog: pytest.LogCaptureFixture) -> 
         evaluate([T, num("sensor.t", above=1), scr("(min-width: 1px)"), usr("u1")],
                  None, STORE, CTX)
     assert caplog.records == []
+
+
+def test_the_decimal_pattern_has_one_way_to_match_a_digit_run() -> None:
+    # Two adjacent digit runs around an optional dot made a long attribute value quadratic.
+    assert "[0-9]+\\.?[0-9]*" not in visibility._DECIMAL.pattern
+    assert js_number("1" * 100_000 + "x") is None
+    assert [js_number(t) for t in ("1.", "1.5", ".5", "-2e3", "12")] == [1.0, 1.5, 0.5, -2e3, 12.0]
