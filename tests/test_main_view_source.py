@@ -10,6 +10,7 @@ CARDS = QML_ROOT / "cards"
 NEW_CARD_FILES = (
     "cards/Heading.qml",
     "cards/Glance.qml",
+    "cards/Entities.qml",
     "cards/ItemBadge.qml",
     "cards/BadgesRow.qml",
 )
@@ -51,6 +52,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "Tile",
         "Heading",
         "Glance",
+        "Entities",
         "BadgesRow",
         "Placeholder",
     ]
@@ -58,6 +60,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("tile", "tile"),
         ("heading", "heading"),
         ("glance", "glance"),
+        ("entities", "entities"),
         ("badges", "badges"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
@@ -112,8 +115,22 @@ def test_the_heading_glance_and_badge_files_take_no_touch_and_one_line_text(name
     assert "wrapMode" not in text
 
 
+def test_the_entities_card_draws_the_toggle_as_plain_shapes_and_has_no_touch() -> None:
+    text = _text("cards/Entities.qml")
+    assert "TapHandler" not in text and "Handler" not in text and "MouseArea" not in text
+    assert "Switch" not in text and "CheckBox" not in text and "import QtQuick." not in text
+    assert 'objectName: "toggleTrack"' in text and 'objectName: "toggleKnob"' in text
+    # Fixed row heights: the card measures nothing and reports nothing.
+    assert "implicitHeight" not in text
+
+
 def test_the_new_cards_keep_the_card_object_name_and_the_stale_property() -> None:
-    for name in ("cards/Heading.qml", "cards/Glance.qml", "cards/BadgesRow.qml"):
+    for name in (
+        "cards/Heading.qml",
+        "cards/Glance.qml",
+        "cards/Entities.qml",
+        "cards/BadgesRow.qml",
+    ):
         text = _text(name)
         assert 'objectName: card ? "card:" + card.path : "card"' in text
         assert "property bool stale: false" in text
@@ -142,6 +159,16 @@ def test_the_qml_heights_equal_the_layout_constants() -> None:
         ("stateHeight", layout.GLANCE_STATE_HEIGHT),
     ):
         assert value(glance, qml) == const, qml
+    entities = _text("cards/Entities.qml")
+    for qml, const in (
+        ("titleHeight", layout.ENTITIES_TITLE_HEIGHT),
+        ("padTop", layout.ENTITIES_PAD_TOP),
+        ("padBottom", layout.ENTITIES_PAD_BOTTOM),
+        ("rowHeight", layout.ENTITIES_ROW_HEIGHT),
+        ("dividerHeight", layout.ENTITIES_DIVIDER_HEIGHT),
+        ("sectionHeight", layout.ENTITIES_SECTION_HEIGHT),
+    ):
+        assert value(entities, qml) == const, qml
 
 
 def test_the_main_loader_is_active_only_in_full_and_builds_the_main_view() -> None:

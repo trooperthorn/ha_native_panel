@@ -10,10 +10,18 @@ from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.importer.model import Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
-from hapanel.engine.layout import BADGES_HEIGHT, content_height, place_cards, place_sections
+from hapanel.engine.layout import (
+    BADGES_HEIGHT,
+    content_height,
+    place_cards,
+    place_sections,
+    rows_height,
+)
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate, resolve_drawn
+from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.views import NO_RECT, Rect
 from hapanel.engine.theme import ThemeTokens
+from hapanel.engine.visibility import EvalContext
 
 SCENARIO = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
 TOKENS = ThemeTokens()
@@ -77,8 +85,19 @@ def _direct(
     section cards that take no cell (the synthetic conditional, its door being off)."""
     view = model.views[0]
 
+    scenario = read_scenario(SCENARIO)
+    store = EntityStore()
+    store.replace(scenario.snapshot())
+
     def height(node: Any, w: float) -> float:
-        return content_height(resolve_drawn(node)[0], w, None)
+        drawn = resolve_drawn(node)[0]
+        if drawn.type == "entities":  # as tall as its drawn rows (the scenario's one card)
+            rows = build_rows(
+                drawn.fields.get("entities"), store, scenario.registries, TOKENS,
+                EvalContext(width, None),
+            )
+            return rows_height(drawn.fields.get("title"), [row.kind for row in rows])
+        return content_height(drawn, w, None)
 
     def section_height(sec: Any, w: float) -> float:
         placed = place_cards(sec, w, height, lambda n: n.path not in hidden)
@@ -540,3 +559,99 @@ def test_a_measured_height_report_for_the_row_is_ignored() -> None:
     rig.presenter.report_height(BADGE_ROW, 1000.0, 300.0)
     assert rig.moved() == set()
     assert rig.rects()[BADGE_ROW].height == BADGES_HEIGHT
+
+
+# --- an entities card follows its drawn rows (M3.4 part 2) ---------------------------------------
+
+ROW_GATE = {"condition": "state", "entity": GATE, "state": "on"}
+ENTITIES_CARD = "views[0].sections[0].cards[0]"
+BELOW_IN_SECTION = "views[0].sections[0].cards[1]"
+SECOND_SECTION_CARD = "views[0].sections[1].cards[0]"
+
+
+def _rows_rig(gate: str) -> Rig:
+    entities = {
+        "type": "entities",
+        "title": "Rows",
+        "entities": [
+            "light.a",
+            {"type": "conditional", "conditions": [ROW_GATE], "row": {"entity": "light.b"}},
+            {"type": "divider"},
+        ],
+        "grid_options": {"columns": "full"},
+    }
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+        {"type": "grid", "cards": [entities, {"type": "tile", "entity": "light.c"}]},
+        {"type": "grid", "cards": [{"type": "tile", "entity": "light.d"}]},
+    ]}]}
+    model, digest = _import(raw, Registries(), {})
+    store = EntityStore()
+    store.replace({GATE: {"s": gate, "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}})
+    return Rig(model, digest, 1000.0, Registries(), store)
+
+
+def test_a_conditional_row_flip_moves_only_the_cards_and_sections_below() -> None:
+    from hapanel.engine.layout import ENTITIES_ROW_HEIGHT
+
+    rig = _rows_rig("off")
+    closed = rig.rects()
+    _gate(rig, "on")
+    opened = rig.rects()
+    assert opened[ENTITIES_CARD].height == closed[ENTITIES_CARD].height + ENTITIES_ROW_HEIGHT
+    assert opened[ENTITIES_CARD].y == closed[ENTITIES_CARD].y
+    for below in (BELOW_IN_SECTION, SECOND_SECTION_CARD):
+        assert opened[below].y == round(closed[below].y + ENTITIES_ROW_HEIGHT, 2)
+        assert opened[below].height == closed[below].height
+    moved = {
+        d.path for u in rig.updates for d in u.deltas if any(n == "rect" for n, _ in d.changes)
+    }
+    assert moved == {ENTITIES_CARD, BELOW_IN_SECTION, SECOND_SECTION_CARD}
+    # The flip is one update: the rows and the moved rectangles arrive together.
+    assert len(rig.updates) == 1
+    _gate(rig, "off")
+    assert rig.rects() == closed
+
+
+def test_no_flip_gives_no_rect_delta() -> None:
+    rig = _rows_rig("off")
+    rig.updates.clear()
+    # The gate changes but still reads off, and a drawn row changes its state: items only.
+    rig.presenter.on_changes(rig.store.apply({"c": {GATE: {"+": {"s": "off", "lu": 2.0}}}}))
+    changes = rig.store.apply({"c": {"light.a": {"+": {"s": "on", "lu": 2.0}}}})
+    rig.presenter.on_changes(changes)
+    rect_deltas = [
+        d.path for u in rig.updates for d in u.deltas if any(n == "rect" for n, _ in d.changes)
+    ]
+    assert rect_deltas == []
+    assert rig.moved() == set()
+
+
+def test_a_raise_restores_rectangles_hidden_set_and_row_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hapanel.engine.present import presenter as presenter_module
+
+    rig = _rows_rig("off")
+    before = rig.rects()
+    old = (rig.presenter._rects, rig.presenter._hidden, rig.presenter._kinds)
+    real = presenter_module.entities_view
+    armed = [True]
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        if armed[0]:
+            armed[0] = False
+            raise RuntimeError("view fault")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(presenter_module, "entities_view", failing)
+    rig.updates.clear()
+    changes = rig.store.apply({"c": {GATE: {"+": {"s": "on", "lu": 2.0}}}})
+    with pytest.raises(RuntimeError):
+        rig.presenter.on_changes(changes)
+    assert rig.updates == []
+    assert (rig.presenter._rects, rig.presenter._hidden, rig.presenter._kinds) == old
+    assert rig.rects() == before
+    # The next pass sees the row again and places everything once.
+    rig.presenter.on_model(rig.model, rig.full.model_hash)
+    assert rig.rects()[ENTITIES_CARD].height > before[ENTITIES_CARD].height
+    assert rig.rects()[SECOND_SECTION_CARD].y > before[SECOND_SECTION_CARD].y

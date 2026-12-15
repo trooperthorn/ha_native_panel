@@ -8,8 +8,8 @@ reason, cleaned and capped, so no free Home Assistant text reaches the GUI throu
 `type` of a view (and of the tree) is the component key the GUI loads: "tile", "placeholder",
 "heading", "glance" or "entities", never the card's own type, so a card whose tile config is
 invalid loads the placeholder.
-`EntitiesView` (M3.4 part 2, entity-rows-engine slice) carries the title, the icon with its glyph
-and the rows from `present.rows.build_rows` as `ItemView`s; the presenter still draws a placeholder.
+`EntitiesView` (M3.4 part 2) carries the title, the icon with its glyph and the rows from
+`present.rows.build_rows` as `ItemView`s; the presenter draws a native `entities` card with it.
 A reason can name a config word (a condition kind); the GUI draws it as Text.PlainText only.
 
 `CardView.fields()` flattens a view to the names a delta uses: `rect`, `visible`, `interactive`,

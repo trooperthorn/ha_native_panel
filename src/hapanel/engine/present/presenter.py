@@ -10,8 +10,8 @@ the changed entity ids up in the index, rebuilds only those cards, compares each
 last sent field by field and emits a `CardDelta` of the changed fields only. A change that alters
 no field emits nothing.
 
-M3.2 draws tiles, M3.4 part 2 adds headings, glances and the view badges row; every other card is a
-`PlaceholderView`. Cards nested inside a stack get no
+M3.2 draws tiles, M3.4 part 2 adds headings, glances, entities cards and the view badges row; every
+other card is a `PlaceholderView`. Cards nested inside a stack get no
 view yet; their rectangles come with the containers (M3.5). A native `conditional` card draws its
 one child instead of itself (`resolve_drawn`, M3.4 part 2): the view, the rectangle and the
 measured height belong to the child's path (`<path>.card`, parent = the wrapper), the wrapper has
@@ -46,8 +46,12 @@ auto-row card is `layout.content_height(node, width, measured)` (E21), where `me
 GUI's last reported height for that card at that width. `CardView.rect` is the section offset plus
 the card offset. `set_viewport` and `report_height` only record the input; `relayout()` then
 places everything once, rebuilds the cards whose rectangle moved and emits deltas for them. A
-reported height within 1 px of the height in use is ignored. A hidden or disabled card takes no
-cell and has no rectangle; the cards after it close the gap.
+reported height within 1 px of the height in use is ignored. An entities card is as tall as its
+drawn rows (`layout.rows_height` over the row kinds `rows.build_rows` gives now); those kinds are
+the engine's height input next to the hidden set, so `_reevaluate` and `relayout` place again when
+either differs, and a conditional row that appears or goes moves the cards below in the same
+update. A raise restores the rectangles, the hidden set and the row kinds. A hidden or disabled
+card takes no cell and has no rectangle; the cards after it close the gap.
 
 The presenter runs on the engine thread only and calls `emit` on that thread.
 """
@@ -71,9 +75,12 @@ from hapanel.engine.layout import (
     content_height,
     place_cards,
     place_sections,
+    rows_height,
 )
+from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.views import (
     BADGES_TYPE,
+    ENTITIES_TYPE,
     GLANCE_TYPE,
     HEADING_TYPE,
     NO_RECT,
@@ -86,6 +93,7 @@ from hapanel.engine.present.views import (
     badge_shown,
     badges_view,
     diff_fields,
+    entities_view,
     glance_view,
     heading_view,
     placeholder_view,
@@ -98,6 +106,7 @@ from hapanel.engine.visibility import EvalContext, evaluate
 log = logging.getLogger(__name__)
 
 ContentHeight = Callable[[CardNode, float], float]
+RowKinds = Mapping[str, tuple[str, ...]]  # entities card path -> the kinds of its drawn rows
 
 
 MAX_CONDITIONAL_DEPTH = 8  # wrappers followed down to the drawn card; a deeper one is a placeholder
@@ -269,6 +278,7 @@ class Presenter:
         self._view_model: View | None = None
         self._measured: dict[str, tuple[float, float]] = {}  # path -> (width, height)
         self._dirty = False
+        self._kinds: RowKinds = {}  # the engine height inputs: drawn row kinds per entities card
         self._hash: str | None = None
         self._index = DependencyIndex({})
         self._nodes: dict[str, CardNode] = {}
@@ -292,13 +302,15 @@ class Presenter:
     def tree(self) -> CardTree:
         return self._tree
 
-    def _content_height(self, node: CardNode, width: float) -> float:
-        """The height of a section card: that of the node drawn for it."""
-        return self._drawn_height(resolve_drawn(node)[0], width)
-
-    def _drawn_height(self, drawn: CardNode, width: float) -> float:
+    def _drawn_height(self, drawn: CardNode, width: float, kinds: RowKinds | None = None) -> float:
+        """The height of a drawn card. An entities card is as tall as its drawn rows
+        (`layout.rows_height`; the QML rows have those fixed heights, so a measured height does
+        not apply to it); the others follow `layout.content_height`."""
         if self._height_override is not None:
             return self._height_override(drawn, width)
+        rows = (self._kinds if kinds is None else kinds).get(drawn.path)
+        if rows is not None:
+            return rows_height(drawn.fields.get("title"), rows)
         return content_height(drawn, width, self._measured_for(drawn.path, width))
 
     def _measured_for(self, path: str, width: float) -> float | None:
@@ -335,16 +347,17 @@ class Presenter:
         self._dirty = False
         if self._hash is None:
             return False
-        old, old_hidden = self._rects, self._hidden
+        old, old_hidden, old_kinds = self._rects, self._hidden, self._kinds
         try:
             self._hidden = self._evaluate_hidden(self._view_model)
+            self._kinds = self._row_kinds(self._nodes)
             self._rects = self._place(self._view_model)
             moved = tuple(path for path in self._nodes if old.get(path) != self._rects.get(path))
             if moved:
                 self._refresh(moved, self._hash)
         except Exception:
             # `_sent` still holds the old rects, so keep `_rects` in step and try again next time.
-            self._rects, self._hidden = old, old_hidden
+            self._rects, self._hidden, self._kinds = old, old_hidden, old_kinds
             self._dirty = True
             raise
         return bool(moved)
@@ -359,14 +372,14 @@ class Presenter:
         old_measured, old_dirty = self._measured, self._dirty
         self._measured, self._dirty = {}, False
         try:
-            index, nodes, view_model, rects, tree, hidden, keep = self._load(model)
+            index, nodes, view_model, rects, tree, hidden, keep, kinds = self._load(model)
             views = tuple(self._view(nodes[path], rects, keep) for path in nodes)
         except Exception:
             self._measured, self._dirty = old_measured, old_dirty
             raise
         self._index, self._nodes, self._view_model = index, nodes, view_model
         self._rects, self._tree, self._hash = rects, tree, model_hash
-        self._hidden, self._keep = hidden, keep
+        self._hidden, self._keep, self._kinds = hidden, keep, kinds
         self._sent = {view.path: view for view in views}
         self._emit(PresenterUpdate(model_hash, self._tree, views, ()))
 
@@ -388,20 +401,23 @@ class Presenter:
         self._reevaluate(paths, self._hash)
 
     def _reevaluate(self, paths: tuple[str, ...], model_hash: str) -> None:
-        """Evaluate visibility again; place again when the hidden set differs, then refresh the
-        given cards plus the ones that moved. A raise restores the old rectangles and set."""
-        old_rects, old_hidden = self._rects, self._hidden
+        """Evaluate visibility and the drawn row kinds again; place again when the hidden set or
+        a height input differs (a conditional row that appears or goes changes its card's height),
+        then refresh the given cards plus the ones that moved. A raise restores the old
+        rectangles, hidden set and row kinds."""
+        old_rects, old_hidden, old_kinds = self._rects, self._hidden, self._kinds
         try:
             hidden = self._evaluate_hidden(self._view_model)
-            if hidden != old_hidden:
-                self._hidden = hidden
+            kinds = self._row_kinds(self._nodes)
+            if hidden != old_hidden or kinds != old_kinds:
+                self._hidden, self._kinds = hidden, kinds
                 self._rects = self._place(self._view_model)
                 moved = {p for p in self._nodes if old_rects.get(p) != self._rects.get(p)}
                 paths = tuple(p for p in self._nodes if p in moved or p in paths)
             if paths:
                 self._refresh(paths, model_hash)
         except Exception:
-            self._rects, self._hidden = old_rects, old_hidden
+            self._rects, self._hidden, self._kinds = old_rects, old_hidden, old_kinds
             raise
 
     def _refresh(self, paths: tuple[str, ...], model_hash: str) -> None:
@@ -428,6 +444,7 @@ class Presenter:
         CardTree,
         frozenset[str],
         frozenset[str],
+        RowKinds,
     ]:
         index = DependencyIndex.build(model)
         nodes: dict[str, CardNode] = {}
@@ -451,9 +468,30 @@ class Presenter:
                     parents.append(wrappers[-1].path if wrappers else section.path)
         keep = _cut_short(model, view_model)
         hidden = self._evaluate_hidden(view_model, keep)
-        rects = self._place(view_model, hidden)
+        kinds = self._row_kinds(nodes)
+        rects = self._place(view_model, hidden, kinds)
         tree = CardTree(tuple(paths), tuple(types), tuple(parents))
-        return index, nodes, view_model, rects, tree, hidden, keep
+        return index, nodes, view_model, rects, tree, hidden, keep, kinds
+
+    def _row_kinds(self, nodes: Mapping[str, CardNode]) -> RowKinds:
+        """The kinds of the rows each drawn entities card shows now: the engine's height input."""
+        ctx = EvalContext(self._viewport_width, self._user_id)
+        return {
+            path: tuple(
+                row.kind
+                for row in build_rows(
+                    node.fields.get("entities"),
+                    self._store,
+                    self._registries,
+                    self._tokens,
+                    ctx,
+                    self._translations,
+                    self._codepoints,
+                )
+            )
+            for path, node in nodes.items()
+            if self._view_type(node) == ENTITIES_TYPE
+        }
 
     def _evaluate_hidden(
         self, view: View | None, keep: frozenset[str] | None = None
@@ -501,19 +539,28 @@ class Presenter:
             for wrapper in wrappers
         )
 
-    def _place(self, view: View | None, hidden: frozenset[str] | None = None) -> dict[str, Rect]:
+    def _place(
+        self,
+        view: View | None,
+        hidden: frozenset[str] | None = None,
+        kinds: RowKinds | None = None,
+    ) -> dict[str, Rect]:
         """Absolute rectangles (section offset plus card offset) of the cards that take a cell."""
         rects: dict[str, Rect] = {}
         if view is None:
             return rects
         hidden = self._hidden if hidden is None else hidden
+
+        def height(node: CardNode, width: float) -> float:
+            return self._drawn_height(resolve_drawn(node)[0], width, kinds)
+
         header = BADGES_HEIGHT if any(b.path not in hidden for b in view.badges) else 0.0
         if view.badges:
             rects[badges_path(view)] = Rect(0.0, 0.0, self._viewport_width, header)
         grid = place_sections(
             self._viewport_width,
             view,
-            lambda s, w: _section_height(s, w, self._content_height, hidden),
+            lambda s, w: _section_height(s, w, height, hidden),
             lambda s: s.path not in hidden,
             header_height=header,
         )
@@ -524,9 +571,7 @@ class Presenter:
                 continue
             placed: dict[str, Placement] = {
                 p.path: p
-                for p in place_cards(
-                        section, origin.width, self._content_height, lambda n: n.path not in hidden
-                    )
+                for p in place_cards(section, origin.width, height, lambda n: n.path not in hidden)
             }
             for node in section.cards:
                 spot = placed.get(node.path)
@@ -541,7 +586,8 @@ class Presenter:
 
     @staticmethod
     def _view_type(node: CardNode) -> str:
-        """The component key: "tile", "heading" or "glance" for a drawn card, else "placeholder"."""
+        """The component key: "tile", "heading", "glance" or "entities" for a drawn card, else
+        "placeholder"."""
         if node.card_class is CardClass.PLACEHOLDER:
             return PLACEHOLDER_TYPE
         return _DRAWN_TYPES.get(node.type, PLACEHOLDER_TYPE)
@@ -604,6 +650,18 @@ class Presenter:
                 self._translations,
                 self._codepoints,
             )
+        if self._view_type(node) == ENTITIES_TYPE:
+            return entities_view(
+                node,
+                rect,
+                visible,
+                self._store,
+                self._registries,
+                self._tokens,
+                EvalContext(self._viewport_width, self._user_id),
+                self._translations,
+                self._codepoints,
+            )
         return placeholder_view(node, rect, visible, self._tokens)
 
 
@@ -648,6 +706,7 @@ _DRAWN_TYPES = {
     "tile": TILE_TYPE,
     "heading": HEADING_TYPE,
     "glance": GLANCE_TYPE,
+    "entities": ENTITIES_TYPE,
     BADGES_TYPE: BADGES_TYPE,
 }
 

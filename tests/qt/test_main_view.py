@@ -1,4 +1,4 @@
-"""The main view: Tile, Heading, Glance, Placeholder; placement from engine rectangles; inert."""
+"""The main view: Tile, Heading, Glance, Entities, Placeholder; engine rectangles; inert."""
 
 import dataclasses
 from collections.abc import Iterator
@@ -15,6 +15,7 @@ from hapanel.engine.present.views import (
     BadgesView,
     CardTree,
     CardView,
+    EntitiesView,
     GlanceView,
     HeadingView,
     PlaceholderView,
@@ -45,6 +46,7 @@ INSIDE_BY_TYPE = {
     "tile": "nameText",
     "heading": "headingText",
     "glance": "glanceGrid",
+    "entities": "entitiesRows",
     "badges": "badgeRow",
     "placeholder": "typeText",
 }
@@ -110,6 +112,38 @@ def _glance_view(count: int = 3, columns: int = 2, title: str = "") -> GlanceVie
         ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
         title, columns, items,
     )  # fmt: skip
+
+
+def _entities_view(items: tuple[ItemView, ...], title: str = "Plugs <b>x</b>") -> EntitiesView:
+    from hapanel.engine import layout
+
+    # The card height is the engine's: the title or the top padding, the rows and the bottom one.
+    height = layout.rows_height(title, [item.kind for item in items])
+    return EntitiesView(
+        "e0", "entities", Rect(0.0, 0.0, 400.0, height), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        title, "mdi:x", chr(0xF0335), items,
+    )  # fmt: skip
+
+
+def _row(
+    kind: str, name: str = "", state: str = "", glyph: str = "", active: bool = False
+) -> ItemView:
+    return ItemView(
+        kind, name, state, "mdi:x" if glyph else "", glyph,
+        "#44739e", "#f0f0f0", "#b0b0b0", active,
+    )  # fmt: skip
+
+
+def _walk(root: Any) -> list[Any]:
+    """`root` and every item below it, Repeater delegates included."""
+    found: list[Any] = []
+    stack = [root]
+    while stack:
+        item = stack.pop()
+        found.append(item)
+        stack.extend(reversed(item.childItems()))
+    return found
 
 
 class Card:
@@ -475,7 +509,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
             bottom = max(bottom, rect.y + rect.height)
         assert tiles >= 1
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
-        assert {"tile", "heading", "glance", "badges", "placeholder"} <= seen_types
+        assert {"tile", "heading", "glance", "entities", "badges", "placeholder"} <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
         # landed on the tile, and the release must send nothing.
@@ -497,6 +531,23 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         )
         window.app.processEvents()
         assert overlay.property("opacity") == 0
+        # Click a toggle of the entities card: it is drawn only, so it moves nothing and sends
+        # nothing (the check on `runtime.inputs` below allows the viewport report only).
+        entities = next(p for p, t in engine_types.items() if t == "entities")
+        card_item = view.findChild(QQuickItem, f"card:{entities}")
+        toggles = [
+            i for i in _walk(card_item) if i.objectName() == "rowToggle" and i.isVisible()
+        ]
+        assert toggles
+        knob = next(i for i in _walk(toggles[0]) if i.objectName() == "toggleKnob")
+        knob_x = knob.x()
+        spot = toggles[0].mapToScene(QPointF(toggles[0].width() / 2, toggles[0].height() / 2))
+        point = QPoint(round(spot.x()), round(spot.y()))
+        QTest.mouseClick(
+            window.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point
+        )
+        window.app.processEvents()
+        assert knob.x() == knob_x
     finally:
         runtime.stop()
     assert window.messages == []
@@ -938,3 +989,85 @@ def test_a_hidden_badges_row_is_not_visible_and_a_new_item_list_redraws(card: An
     ]
     assert bool(row.item.property("visible")) is False
     assert row.item.height() == 0.0
+
+
+ALL_ROW_KINDS = (
+    _row("entity", "Lamp <b>one</b>", "On <i>now</i>", chr(0xF0335)),
+    _row("attribute", "Attr", "5 W"),
+    _row("toggle", "Plug <u>a</u>", "On", chr(0xF0335), True),
+    _row("toggle", "Plug b", "Off", chr(0xF0335), False),
+    _row("divider"),
+    _row("section", "Section <b>s</b>"),
+    _row("unsupported", "Not supported"),
+)
+
+
+def test_the_entities_card_loads_with_every_row_kind_and_draws_the_engine_geometry(
+    card: Any,
+) -> None:
+    from hapanel.engine import layout
+
+    entities = card("Entities.qml", _entities_view(ALL_ROW_KINDS))
+    assert entities.messages == []
+    item = entities.item
+    expected = layout.rows_height("Plugs <b>x</b>", [row.kind for row in ALL_ROW_KINDS])
+    assert abs(item.height() - expected) <= QUARTER_PX
+    assert entities.find("entitiesTitle").property("text") == "Plugs <b>x</b>"
+    heights = {
+        "entity": layout.ENTITIES_ROW_HEIGHT,
+        "attribute": layout.ENTITIES_ROW_HEIGHT,
+        "toggle": layout.ENTITIES_ROW_HEIGHT,
+        "unsupported": layout.ENTITIES_ROW_HEIGHT,
+        "divider": layout.ENTITIES_DIVIDER_HEIGHT,
+        "section": layout.ENTITIES_SECTION_HEIGHT,
+    }
+    top = layout.ENTITIES_TITLE_HEIGHT
+    rows = [entities.find(f"entitiesRow{i}") for i in range(len(ALL_ROW_KINDS))]
+    column = entities.find("entitiesRows")
+    assert abs(column.y() - top) <= QUARTER_PX
+    for index, (row, view) in enumerate(zip(rows, ALL_ROW_KINDS, strict=True)):
+        assert abs(row.height() - heights[view.kind]) <= QUARTER_PX, index
+        assert abs(row.mapToItem(item, row.position()).y() - (top + sum(
+            heights[v.kind] for v in ALL_ROW_KINDS[:index]
+        ))) <= QUARTER_PX, index
+    last = rows[-1]
+    bottom = last.mapToItem(item, last.position()).y() + last.height()
+    assert abs(bottom + layout.ENTITIES_PAD_BOTTOM - item.height()) <= QUARTER_PX
+    # Markup stays literal in every text item.
+    names = sorted(t.property("text") for t in entities.find_all("rowName") if t.property("text"))
+    assert "Lamp <b>one</b>" in names and "Plug <u>a</u>" in names
+    assert [t.property("text") for t in entities.find_all("rowSection") if t.property("text")] == [
+        "Section <b>s</b>"
+    ]
+    for name in ("entitiesTitle", "rowName", "rowState", "rowSection", "rowGlyph"):
+        for text in entities.find_all(name):
+            assert _qml_true(text, "textFormat === Text.PlainText"), name
+    # Four rows with a glyph or a state: the toggles draw a control and no state text.
+    toggles = [t for t in entities.find_all("rowToggle") if t.isVisible()]
+    assert len(toggles) == 2
+    assert len([d for d in entities.find_all("rowDivider") if d.isVisible()]) == 1
+    states = [t.property("text") for t in entities.find_all("rowState") if t.isVisible()]
+    assert states == ["On <i>now</i>", "5 W"]
+
+
+def test_an_entities_toggle_is_drawn_as_shapes_and_follows_the_active_flag(card: Any) -> None:
+    on = _row("toggle", "A", "On", "", True)
+    off = _row("toggle", "B", "Off", "", False)
+    entities = card("Entities.qml", _entities_view((on, off), title=""))
+    assert entities.messages == []
+    knobs = entities.find_all("toggleKnob")
+    assert len(knobs) == 2
+    assert knobs[0].x() > knobs[1].x()  # the active knob sits at the right end of the track
+    entities.proxy.apply([("items", (off, on))])
+    knobs = entities.find_all("toggleKnob")
+    assert knobs[0].x() < knobs[1].x()
+    assert entities.messages == []
+
+
+def test_an_entities_card_has_no_touch_handler(card: Any) -> None:
+    entities = card("Entities.qml", _entities_view(ALL_ROW_KINDS))
+    visited = entities.items()
+    assert any(i.objectName() == "rowToggle" for i in visited)  # the walk reaches the delegates
+    for item in visited:
+        for child in [item, *item.children()]:
+            assert "Handler" not in child.metaObject().className()

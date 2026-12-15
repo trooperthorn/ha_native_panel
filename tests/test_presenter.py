@@ -16,6 +16,7 @@ from hapanel.engine.present.views import (
     UNSUPPORTED_TYPE,
     BadgesView,
     CardDelta,
+    EntitiesView,
     GlanceView,
     HeadingView,
     PlaceholderView,
@@ -30,6 +31,7 @@ BETA = "views[0].sections[1].cards[2]"  # tile, light.fx_beta
 BADGES = "views[0].badges"  # the view badges row
 HEADING = "views[0].sections[0].cards[0]"  # heading "Now"
 GLANCE = "views[0].sections[0].cards[3]"  # glance of the three temperature sensors
+PLUGS = "views[0].sections[2].cards[2]"  # entities "Plugs": three switches, all off
 TEMPERATURE = "views[0].sections[4].cards[7]"  # tile, sensor.fx_beta_temperature
 TOKENS = ThemeTokens()
 GLYPHS = {"lightbulb": 0xF0335, "lightbulb-off": 0xF0336, "thermometer": 0xF050F}  # synthetic
@@ -919,6 +921,40 @@ def test_a_glance_state_change_gives_exactly_one_delta_with_only_items(rig: Rig)
 def test_an_unread_attribute_gives_the_glance_no_delta(rig: Rig) -> None:
     rig.event("sensor.fx_alpha_temperature", a={"unread_thing": 1}, lu=9.0)
     assert [d for d in rig.deltas() if d.path == GLANCE] == []
+
+
+# --- entities view (M3.4 part 2) ---------------------------------------------------------------
+
+
+def test_the_plugs_card_golden(rig: Rig) -> None:
+    view = rig.view(PLUGS)
+    assert isinstance(view, EntitiesView)
+    assert (view.path, view.type, view.title, view.icon) == (PLUGS, "entities", "Plugs", "")
+    assert view.visible and not view.interactive and view.rect.height == 208.8
+    assert view.style.background == TOKENS.card_background
+    assert [(i.kind, i.name, i.state_text, i.active) for i in view.items] == [
+        ("toggle", "fx_alpha_plug", "Off", False),
+        ("toggle", "fx_beta_plug", "Off", False),
+        ("toggle", "fx_gamma_plug", "Off", False),
+    ]
+    assert all(i.icon_color == TOKENS.state_icon for i in view.items)  # D40: off is never red
+    assert rig.full.tree is not None
+    types = dict(zip(rig.full.tree.paths, rig.full.tree.types, strict=True))
+    assert types[PLUGS] == "entities"
+
+
+def test_one_switch_change_gives_the_plugs_card_one_delta_with_only_items(rig: Rig) -> None:
+    rig.event("switch.fx_beta_plug", s="on", lu=9.0)
+    (delta,) = rig.deltas_for(PLUGS)
+    assert [name for name, _ in delta.changes] == ["items"]
+    items = dict(delta.changes)["items"]
+    assert [i.active for i in items] == [False, True, False]
+    assert items[1].state_text == "On"
+
+
+def test_an_unread_attribute_gives_the_plugs_card_no_delta(rig: Rig) -> None:
+    rig.event("switch.fx_beta_plug", a={"unread_thing": 1}, lu=9.0)
+    assert rig.deltas_for(PLUGS) == []
 
 
 class BadgeRig:
