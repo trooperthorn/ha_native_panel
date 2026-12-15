@@ -374,3 +374,91 @@ def test_nonfinite_and_huge_rows_import(rows: float, placeholder: bool) -> None:
     node = result.model.views[0].sections[0].cards[-1]
     assert (node.card_class.name == "PLACEHOLDER") is placeholder
     assert node.grid_options.rows is None
+
+
+# --- the transient auto-entities template (M3.4) ---------------------------------------------
+
+# Recorded with the importer at dba6dc8, before CardNode gained `auto_template`.
+RECORDED = {
+    "synthetic": (
+        "a17d04348ff53f4b5e1e3d13eb880cd65d448ca486f764fbb61b7cbf577e4ef5",
+        "2ce3014f4d975bc664aa7e17005540a1ba6da3e405f2fb63bed0e01339d8d910",
+    ),
+    "model_fixture": (
+        "fd06098f99692fe396eb1fb48b5b15ee99f9363793f98e1a1a7e288bddc7af70",
+        "9c265ffe4553f2081a30cc82a568cba8140b1be92551a87caf404cf8afc770b3",
+    ),
+    "dashboards_overview": (
+        "4ff8314571e6f5fab4346bd422cedaf56847614d7e35c811bc3254c0c300be03",
+        "4444b18e082a99444d3f6d256146cef0978a5abe5f681a52b46737d80eeeb080",
+    ),
+}
+
+
+def _recorded_inputs() -> dict[str, tuple[Any, Registries, Any, PolicyInputs]]:
+    from hapanel.engine.fake import read_scenario
+    from hapanel.engine.importer.yaml_loader import load_dashboard
+
+    root = Path(__file__).parent / "fixtures"
+    scenario = read_scenario(root / "scenarios" / "overview-synthetic")
+    plain = PolicyInputs(_Actions())
+    return {
+        "synthetic": (scenario.dashboard, scenario.registries, scenario.states, plain),
+        "model_fixture": (load(), REGS, STATES, INPUTS),
+        "dashboards_overview": (
+            load_dashboard(root / "dashboards", "overview.yaml"),
+            scenario.registries,
+            scenario.states,
+            plain,
+        ),
+    }
+
+
+@pytest.mark.parametrize("name", sorted(RECORDED))
+def test_hash_and_file_bytes_match_the_recorded_values(name: str) -> None:
+    from hapanel.engine.importer.pipeline import model_file_text
+
+    raw, registries, states, inputs = _recorded_inputs()[name]
+    result = import_dashboard(raw, registries, states, inputs)
+    assert result.model is not None
+    text, digest = model_file_text(result.model)
+    import hashlib
+
+    assert (result.model_hash, hashlib.sha256(text.encode("ascii")).hexdigest()) == RECORDED[name]
+    assert digest == result.model_hash
+
+
+def _auto_nodes(model: Any) -> list[Any]:
+    from hapanel.engine.importer.model import _view_nodes, iter_nodes
+
+    return [
+        n for top in _view_nodes(model.views) for n in iter_nodes(top)
+        if n.type == "custom:auto-entities"
+    ]
+
+
+def test_template_is_set_but_never_saved(tmp_path: Path) -> None:
+    result = run(load())
+    assert result.model is not None
+    nodes = _auto_nodes(result.model)
+    assert nodes and all(n.auto_template is not None for n in nodes)
+    path = tmp_path / "model.json"
+    save_model(result.model, path)
+    assert "auto_template" not in path.read_text(encoding="ascii")
+    loaded = load_model(path)
+    assert loaded.status is LoadStatus.OK and loaded.model is not None
+    assert all(n.auto_template is None for n in _auto_nodes(loaded.model))
+
+
+def test_a_file_written_by_the_old_code_loads(tmp_path: Path) -> None:
+    # The old encoder wrote exactly the fields the dataclass had before; the new one writes the
+    # same, so the file text of the recorded fixture is what the old code produced.
+    result = run(load())
+    assert result.model is not None
+    path = tmp_path / "model.json"
+    save_model(result.model, path)
+    document = json.loads(path.read_text(encoding="ascii"))
+    assert document["model_hash"] == RECORDED["model_fixture"][0]
+    loaded = load_model(path)
+    assert loaded.status is LoadStatus.OK
+    assert model_hash(loaded.model) == RECORDED["model_fixture"][0]  # type: ignore[arg-type]

@@ -191,6 +191,9 @@ class GridOptions:
     max_rows: int | float | None = None
 
 
+TRANSIENT = "transient"  # field metadata key: the pipeline neither saves nor hashes the field
+
+
 @dataclass(frozen=True)
 class Provenance:
     """Where a node came from. The decluttering and for_each facts belong to the wrapper card
@@ -218,6 +221,12 @@ class CardNode:
     reason: str
     provenance: Provenance | None = None
     for_each: ForEachNode | None = None
+    # Transient, never saved or hashed: the configured `card` of a native auto-entities card,
+    # frozen, so the panel can re-evaluate the list from live state (auto_entities.live_child).
+    # None after a load from model.json.
+    auto_template: Mapping[str, Any] | None = field(
+        default=None, repr=False, compare=False, metadata={TRANSIENT: True}
+    )
 
 
 @dataclass(frozen=True)
@@ -689,6 +698,7 @@ class _Builder:
 
         grid_override: GridOptions | None = None
         for_each_node: ForEachNode | None = None
+        auto_template: Mapping[str, Any] | None = None
         prebuilt: tuple[CardNode, ...] | None = None
         candidate_sets = tuple(
             dataclasses.replace(c, selector=_freeze(c.selector)) for c in refs.candidate_sets
@@ -727,6 +737,9 @@ class _Builder:
         elif type_name == "custom:auto-entities":
             template_card = fields.pop("card", None)
             if card_class is not CardClass.PLACEHOLDER:
+                auto_template = _freeze(
+                    _without_codes(auto_entities.template_fields(template_card))
+                )
                 evaluated = fields if template_card is None else {**fields, "card": template_card}
                 result = auto_entities.evaluate(evaluated, self.registries, self.states)
                 candidate_sets = tuple(
@@ -772,6 +785,7 @@ class _Builder:
             reason=reason,
             provenance=provenance,
             for_each=for_each_node,
+            auto_template=auto_template,
         )
 
     def badge(self, badge: Any, path: str) -> CardNode:

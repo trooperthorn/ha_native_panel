@@ -34,6 +34,15 @@ its entity id and options both equal an earlier item;
 `show_empty: false` with no member gives no card. The result card is plain config the
 model validates against the registry like any other card (C17).
 
+Live evaluation: `template_fields(card)` is the part of the configured `card` the model keeps on
+`CardNode.auto_template` (transient, never saved or hashed): the keys the card schema knows, plus
+any key with a wrong type so the child is still a placeholder. `live_child(node, registries,
+store)` re-runs `evaluate` over the candidate ids that are in the store, in `matched` order, and
+builds the child node the importer would have built, with no actions. Its fields come from
+`classify_card`, its entity references from `extract_entities`; a stack or conditional template
+gets no children (nested cards are not rebuilt live). A node with no template (loaded from
+model.json) or a placeholder node keeps its imported child.
+
 Subscription rule (PLAN.md 4.2 step 8): `candidate_ids` are the entities in `states` that pass
 every rule that does not read state (domain, integration, entity_id, attributes.device_class,
 including inside `not`), after dropping those that a state-free `exclude` entry removes in any
@@ -48,20 +57,29 @@ subset of them. State comparisons stay live: a change of state moves an entity i
 """
 
 import copy
+import dataclasses
 import functools
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any
 
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.store import EntityState
+from hapanel.engine.ha.store import EntityState, _freeze
 from hapanel.engine.importer.cards import (
     AE_MAX_NOT_DEPTH,
     CardClass,
     _first_unsupported_auto_entities_key,
+    classify_card,
+    validate_card,
 )
+from hapanel.engine.importer.entities import extract_entities
 from hapanel.engine.importer.for_each import collation_key
+
+if TYPE_CHECKING:
+    from hapanel.engine.ha.store import EntityStore
+    from hapanel.engine.importer.model import CardNode
 
 SOURCE = "auto-entities"
 _GLOB_SPECIAL = frozenset(".+^${}()|[]\\?")
@@ -355,4 +373,96 @@ def _candidates(
             _entry_matches(ex, entity_id, states[entity_id], registries, ignore_state=False)
             for ex in state_free
         )
+    )
+
+
+def template_fields(card: Any) -> dict[str, Any]:
+    """The schema-known keys of a configured `card` (plus wrongly typed ones); {} when absent."""
+    if not isinstance(card, Mapping):
+        return {}
+    validation = validate_card(card)
+    bad = {error.partition(":")[0] for error in validation.errors}
+    return {
+        str(key): copy.deepcopy(value)
+        for key, value in card.items()
+        if str(key) in validation.fields or str(key) in bad
+    }
+
+
+def _thaw(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _thaw(v) for k, v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_thaw(v) for v in value]
+    return value
+
+
+def live_child(
+    node: "CardNode", registries: Registries, store: "EntityStore"
+) -> "CardNode | None":
+    """The child of an auto-entities node from the live state; None when it has no card now."""
+    from hapanel.engine.importer.model import (  # model imports this module
+        _STACKS,
+        GridOptions,
+        Provenance,
+        _grid_options,
+        _without_codes,
+    )
+    from hapanel.engine.importer.model import CardNode as Node
+
+    if node.auto_template is None or node.card_class is CardClass.PLACEHOLDER:
+        return node.children[0] if node.children else None
+    matched: tuple[str, ...] = ()
+    for candidate in node.candidate_sets:
+        if candidate.source == SOURCE:
+            matched = candidate.matched
+    states: dict[str, EntityState] = {}
+    for entity_id in matched:
+        state = store.get(entity_id)
+        if state is not None:
+            states[entity_id] = state
+    fields = _thaw(dict(node.fields))
+    template = _thaw(node.auto_template)
+    result = evaluate({**fields, "card": template}, registries, states)
+    path = f"{node.path}.card"
+    provenance = Provenance(wrapper_path=node.path, auto_entities=True)
+    if result.card_class is CardClass.PLACEHOLDER:
+        return Node(
+            path=path, type="", grid_options=GridOptions(), fields=MappingProxyType({}),
+            children=(), entity_refs=(), candidate_sets=(), actions=(), visibility=(),
+            disabled=False, card_class=CardClass.PLACEHOLDER, reason=result.reason,
+            provenance=provenance,
+        )
+    if result.card is None:
+        return None
+    classification = classify_card(result.card)
+    validation = classification.validation
+    card_type = result.card.get("type")
+    type_name = card_type if isinstance(card_type, str) else ""
+    card_fields = dict(validation.fields)
+    refs = extract_entities(type_name, card_fields)
+    card_class, reason = classification.card_class, classification.reason
+    if refs.placeholder_reason and card_class is not CardClass.PLACEHOLDER:
+        card_class, reason = CardClass.PLACEHOLDER, refs.placeholder_reason
+    if type_name in _STACKS or type_name == "conditional":
+        card_fields.pop("cards", None)
+        card_fields.pop("card", None)
+    card_fields = _without_codes(card_fields)
+    visibility = card_fields.get("visibility", ())
+    return Node(
+        path=path,
+        type=type_name,
+        grid_options=_grid_options(card_fields, path, []),
+        fields=_freeze(card_fields),
+        children=(),
+        entity_refs=tuple(dict.fromkeys(refs.ids)),
+        candidate_sets=tuple(
+            dataclasses.replace(c, selector=_freeze(c.selector)) for c in refs.candidate_sets
+        ),
+        actions=(),
+        visibility=_freeze(visibility) if isinstance(visibility, list) else (),
+        disabled=card_fields.get("disabled") is True,
+        card_class=card_class,
+        reason=reason,
+        provenance=provenance,
     )

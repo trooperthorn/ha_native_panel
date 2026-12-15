@@ -39,7 +39,7 @@ from hapanel.engine.actions.policy import GateClass
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, _freeze
 from hapanel.engine.importer.decluttering import expand_dashboard, reason_code
-from hapanel.engine.importer.model import Dashboard, PolicyInputs, build_model
+from hapanel.engine.importer.model import TRANSIENT, Dashboard, PolicyInputs, build_model
 
 _LOG = logging.getLogger(__name__)
 
@@ -84,7 +84,11 @@ class LoadResult:
 
 def _encode(value: Any) -> Any:
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return {f.name: _encode(getattr(value, f.name)) for f in dataclasses.fields(value)}
+        return {
+            f.name: _encode(getattr(value, f.name))
+            for f in dataclasses.fields(value)
+            if not f.metadata.get(TRANSIENT)
+        }
     if isinstance(value, enum.Enum):
         return value.value
     if isinstance(value, Mapping):
@@ -165,6 +169,8 @@ def _decode_dataclass(value: Any, cls: type) -> Any:
     hints = typing.get_type_hints(cls)
     kwargs: dict[str, Any] = {}
     for f in dataclasses.fields(cls):
+        if f.metadata.get(TRANSIENT):
+            continue  # never saved; the dataclass default (None) applies
         if f.name not in value:
             raise _Undecodable
         raw = value[f.name]
