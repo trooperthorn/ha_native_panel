@@ -176,6 +176,11 @@ def test_glance_default_columns() -> None:
     assert got == [1, 4, 5, 5]
 
 
+def test_glance_huge_columns_are_capped() -> None:
+    view = glance({"entities": ["sensor.a", "sensor.b"], "columns": 10**9})
+    assert view.columns == 200
+
+
 def test_glance_configured_columns() -> None:
     assert glance({"entities": ["sensor.a", "sensor.b"], "columns": 3}).columns == 3
 

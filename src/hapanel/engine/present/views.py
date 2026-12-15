@@ -5,8 +5,9 @@ inert, its colours and the plain text of its fields. `TileView` carries a tile (
 state text, feature count); `PlaceholderView` carries every other card in M3.2, with a type name
 taken from the registry key set (else the literal "unsupported type") and the model's fixed
 reason, cleaned and capped, so no free Home Assistant text reaches the GUI through either. The
-`type` of a view (and of the tree) is the component key the GUI loads: "tile" or "placeholder",
-never the card's own type, so a card whose tile config is invalid loads the placeholder.
+`type` of a view (and of the tree) is the component key the GUI loads: "tile", "placeholder",
+"heading" or "glance", never the card's own type, so a card whose tile config is invalid loads
+the placeholder.
 A reason can name a config word (a condition kind); the GUI draws it as Text.PlainText only.
 
 `CardView.fields()` flattens a view to the names a delta uses: `rect`, `visible`, `interactive`,
@@ -95,7 +96,7 @@ class ViewStyle:
 @dataclass(frozen=True, slots=True)
 class CardView:
     path: str
-    type: str  # the component key: "tile" or "placeholder"
+    type: str  # the component key: tile, placeholder, heading, glance
     rect: Rect
     visible: bool
     interactive: bool

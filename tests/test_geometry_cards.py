@@ -306,28 +306,30 @@ ENTITIES_2 = ["sensor.a", "sensor.b"]
 
 
 def test_glance_height_one_row_no_title() -> None:
-    # 16 top + (20 name + 40 icon + 20 state + 12 gap) + 4 bottom
-    assert _glance_height(entities=ENTITIES_2) == 16.0 + 92.0 + 4.0
+    # 16 top + (22.4 name + 56 icon (40 badge + 2 x 8 margin) + 20 state + 12 gap) + 4 bottom
+    assert _glance_height(entities=ENTITIES_2) == pytest.approx(16.0 + 110.4 + 4.0)
 
 
 def test_glance_height_title_replaces_top_padding() -> None:
-    assert _glance_height(title="T", entities=ENTITIES_2) == 72.0 + 92.0 + 4.0
+    assert _glance_height(title="T", entities=ENTITIES_2) == pytest.approx(72.8 + 110.4 + 4.0)
     assert _glance_height(title="  ", entities=ENTITIES_2) == _glance_height(entities=ENTITIES_2)
 
 
 def test_glance_height_two_rows() -> None:
     three = ["sensor.a", "sensor.b", "sensor.c"]
-    assert _glance_height(entities=three, columns=2) == 16.0 + 2 * 92.0 + 4.0
-    assert _glance_height(entities=three * 2, columns=3) == 16.0 + 2 * 92.0 + 4.0
-    assert _glance_height(entities=three * 2, columns=0) == 16.0 + 2 * 92.0 + 4.0  # default 5
+    assert _glance_height(entities=three, columns=2) == pytest.approx(16.0 + 2 * 110.4 + 4.0)
+    two_rows = pytest.approx(16.0 + 2 * 110.4 + 4.0)
+    assert _glance_height(entities=three * 2, columns=3) == two_rows
+    assert _glance_height(entities=three * 2, columns=0) == two_rows  # default 5
 
 
 @pytest.mark.parametrize(
     ("flag", "cell"),
-    [("show_name", 60.0), ("show_icon", 40.0), ("show_state", 60.0)],
+    [("show_name", 76.0), ("show_icon", 42.4), ("show_state", 78.4)],
 )
 def test_glance_height_each_show_flag_off(flag: str, cell: float) -> None:
-    assert _glance_height(entities=ENTITIES_2, **{flag: False}) == 16.0 + cell + 12.0 + 4.0
+    height = _glance_height(entities=ENTITIES_2, **{flag: False})
+    assert height == pytest.approx(16.0 + cell + 12.0 + 4.0)
 
 
 def test_glance_height_all_flags_off_leaves_row_gap_only() -> None:
@@ -335,6 +337,13 @@ def test_glance_height_all_flags_off_leaves_row_gap_only() -> None:
         entities=ENTITIES_2, show_name=False, show_icon=False, show_state=False
     )
     assert height == 16.0 + 12.0 + 4.0
+
+
+def test_glance_height_huge_columns_are_capped() -> None:
+    four = ["sensor.a", "sensor.b", "sensor.c", "sensor.d"]
+    huge = _glance_height(entities=four, columns=10**400)
+    assert huge == _glance_height(entities=four, columns=4)
+    assert huge > 20.0
 
 
 def test_glance_height_without_entities_is_padding_only() -> None:

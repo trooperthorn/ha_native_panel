@@ -422,16 +422,20 @@ def place_sections(
 FALLBACK_HEIGHT = ROW_HEIGHT  # an auto card nobody has measured yet
 HEADING_HEIGHT = 32.0  # UNVERIFIED against a browser dump; a track is at least ROW_HEIGHT anyway
 
-# Glance height (hui-glance-card.ts, read only in the minified hass_frontend 20260930.5, older than
-# the pinned 20261125.5; every number below is UNVERIFIED until the M3.13 browser dump).
+# Glance height. Checked against the minified hass_frontend 20260930.5 (older than the pinned
+# 20261125.5), not against a browser dump: hui-glance-card styles (.entities padding 0 16px 4px,
+# .no-header padding-top 16px, .entity margin-bottom 12px, state-badge margin 8px 0, .name
+# min-height ha-line-height-normal 1.6), state-badge 40 x 40, card-header padding space-5 above
+# and space-6 below (20 and 24 px) with a 24 px font at line height 1.2. The state line height and
+# the font scale are NOT checked. Every number is UNVERIFIED until the M3.13 browser dump.
 GLANCE_MAX_ENTITIES = 200  # equals present.items.MAX_ITEMS (a test keeps them equal)
 GLANCE_MAX_COLUMNS = 5  # the default column count never exceeds this
-GLANCE_TITLE_HEIGHT = 72.0  # card header: 24 above, 32 line, 16 below (UNVERIFIED)
+GLANCE_TITLE_HEIGHT = 72.8  # card header: 20 above, 28.8 line (24 px x 1.2), 24 below (UNVERIFIED)
 GLANCE_PAD_TOP = 16.0  # content padding above the first row when there is no title (UNVERIFIED)
 GLANCE_PAD_BOTTOM = 4.0  # content padding below the last row (UNVERIFIED)
 GLANCE_ROW_GAP = 12.0  # margin below each row of cells (UNVERIFIED)
-GLANCE_NAME_HEIGHT = 20.0  # one name line (UNVERIFIED)
-GLANCE_ICON_HEIGHT = 40.0  # the state badge (UNVERIFIED)
+GLANCE_NAME_HEIGHT = 22.4  # one name line: 14 px x line height 1.6 (UNVERIFIED)
+GLANCE_ICON_HEIGHT = 56.0  # 40 px state badge plus 8 px margin above and below (UNVERIFIED)
 GLANCE_STATE_HEIGHT = 20.0  # one state line (UNVERIFIED)
 
 
@@ -453,10 +457,10 @@ def glance_elements(fields: Mapping[str, Any]) -> tuple[Any, ...]:
 
 
 def glance_columns(configured: Any, count: int) -> int:
-    """The configured column count when it is a whole number of at least 1, else
-    min(count, 5), at least 1."""
+    """The configured column count when it is a whole number of at least 1 (capped at
+    `GLANCE_MAX_ENTITIES`), else min(count, 5), at least 1."""
     if isinstance(configured, int) and not isinstance(configured, bool) and configured >= 1:
-        return configured
+        return min(configured, GLANCE_MAX_ENTITIES)
     return max(1, min(count, GLANCE_MAX_COLUMNS))
 
 
