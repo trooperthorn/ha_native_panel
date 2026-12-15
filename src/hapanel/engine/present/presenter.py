@@ -155,6 +155,10 @@ class Presenter:
         return self._index
 
     @property
+    def tokens(self) -> ThemeTokens:
+        return self._tokens
+
+    @property
     def tree(self) -> CardTree:
         return self._tree
 

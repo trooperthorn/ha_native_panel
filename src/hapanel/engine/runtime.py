@@ -445,6 +445,7 @@ class PanelRuntime:
                 update.tree if update is not None else None,
                 update.views if update is not None else (),
                 update.deltas if update is not None else (),
+                self._presenter.tokens if update is not None and update.tree is not None else None,
             )
         except Exception as error:
             self._gui_has_tree = False

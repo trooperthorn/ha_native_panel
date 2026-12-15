@@ -4,7 +4,9 @@ The engine's only call into the GUI is `UiSink.on_frame(frame)` with a frozen fr
 1.3, 1.4). `LayerView` carries fixed words only: the console text is normalised to a known value
 or "unknown", so no free Home Assistant text reaches the GUI through it. A frame with a `tree`
 also carries every `CardView` in `views`; every other frame carries `cards`, the `CardDelta`s of
-the changed fields only. `stills` is typed for M3.7 and is empty before.
+the changed fields only. A frame with a `tree` also carries the `ThemeTokens` in `theme`, which
+the GUI applies once.
+`stills` is typed for M3.7 and is empty before.
 
 `FrameThrottle` emits at most one frame per 16 ms on an injected clock and drops a frame that
 would change nothing. A tree or deltas offered while a frame is held are kept: deltas merge by
@@ -19,6 +21,7 @@ from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.layer import Content, LayerResult
 from hapanel.engine.present.views import CardDelta, CardTree, CardView, merge_deltas
+from hapanel.engine.theme import ThemeTokens
 
 CONSOLE_STATE_ENTITY = "input_select.console_state"
 THREAT_TEST_ENTITY = "input_boolean.console_threat_test"
@@ -62,6 +65,7 @@ class UiFrame:
     cards: tuple[CardDelta, ...] = ()
     stills: tuple[()] = ()  # StillRef tuple in M3.7
     views: tuple[CardView, ...] = ()  # every CardView in full, with `tree`
+    theme: ThemeTokens | None = None  # the tokens, with `tree`; None when unchanged
 
 
 class UiSink(Protocol):
@@ -121,6 +125,7 @@ class FrameThrottle:
         self._tree: CardTree | None = None
         self._views: tuple[CardView, ...] = ()
         self._cards: tuple[CardDelta, ...] = ()
+        self._theme: ThemeTokens | None = None
 
     @property
     def has_pending(self) -> bool:
@@ -135,6 +140,7 @@ class FrameThrottle:
         tree: CardTree | None = None,
         views: tuple[CardView, ...] = (),
         cards: tuple[CardDelta, ...] = (),
+        theme: ThemeTokens | None = None,
     ) -> bool:
         """Record the newest content; return True if a frame was emitted.
 
@@ -143,9 +149,9 @@ class FrameThrottle:
         """
         content = (layer, conn, model_hash)
         if layer.content is not Content.FULL:
-            self._tree, self._views, self._cards = None, (), ()
+            self._tree, self._views, self._cards, self._theme = None, (), (), None
         elif tree is not None:
-            self._tree, self._views, self._cards = tree, views, cards
+            self._tree, self._views, self._cards, self._theme = tree, views, cards, theme
         elif cards:
             self._cards = merge_deltas(self._cards, cards)
         if content == self._last and self._tree is None and not self._cards:
@@ -167,11 +173,11 @@ class FrameThrottle:
         self._seq += 1
         frame = UiFrame(
             self._seq, self._pending_since, layer, conn, model_hash,
-            self._tree, self._cards, (), self._views,
+            self._tree, self._cards, (), self._views, self._theme,
         )
         self._last = self._pending
         self._pending = None
-        self._tree, self._views, self._cards = None, (), ()
+        self._tree, self._views, self._cards, self._theme = None, (), (), None
         self._last_emit = now
         self._sink.on_frame(frame)
         return True

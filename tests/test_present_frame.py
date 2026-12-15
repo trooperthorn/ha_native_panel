@@ -19,6 +19,7 @@ from hapanel.engine.present.frame import (
     layer_view,
 )
 from hapanel.engine.present.views import CardDelta, CardTree
+from hapanel.engine.theme import ThemeTokens
 
 
 def make_store(console: str | None = None, threat: str | None = None) -> EntityStore:
@@ -212,3 +213,19 @@ def test_throttle_keeps_a_held_tree_through_a_layer_only_offer_and_a_newer_tree_
     clock.now += 0.02
     assert throttle.offer(lv(), conn, "a") is False  # nothing is carried into the next frame
     assert len(sink.frames) == 2
+
+
+def test_throttle_carries_the_theme_with_the_tree_only() -> None:
+    sink, clock = Recorder(), Clock()
+    throttle = FrameThrottle(sink, clock)
+    conn = ConnView("connected", False, 1.0)
+    tree = CardTree(("p",), ("tile",), ("s",))
+    tokens = ThemeTokens(primary_color="#112233")
+    assert throttle.offer(lv(), conn, "a", tree, (), (), tokens) is True
+    clock.now += 0.02
+    assert throttle.offer(lv(), conn, "a", cards=(CardDelta("p", (("x", 1),)),)) is True
+    clock.now += 0.02
+    assert throttle.offer(lv(Content.LIMITED), conn, "a", tree, (), (), tokens) is True
+    clock.now += 0.02
+    assert throttle.offer(lv(), conn, "a", tree, (), (), tokens) is True
+    assert [f.theme for f in sink.frames] == [tokens, None, None, tokens]

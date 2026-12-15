@@ -202,6 +202,8 @@ def test_the_first_full_frame_carries_the_tree_and_a_change_carries_one_delta(
     assert full.tree is not None
     assert len(full.views) == len(full.tree.paths) == 50
     assert full.cards == ()
+    assert full.theme is not None
+    assert [f.theme for f in sink.frames if f.theme is not None] == [full.theme]
     delta_frames = [f for f in sink.frames if f.cards]
     assert len(delta_frames) == 1
     (delta,) = delta_frames[0].cards
