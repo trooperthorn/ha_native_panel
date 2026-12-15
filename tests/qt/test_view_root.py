@@ -320,7 +320,7 @@ def test_one_entity_change_notifies_exactly_one_property_set(tmp_path: Path) -> 
     finally:
         runtime.stop()
     assert state["deltas"] == 1
-    assert len(root.proxies) == 50
+    assert len(root.proxies) == 51  # 50 cards and the badges row
     fired = sorted((path, name) for path, name, spy in spies if spy.count())
     assert fired == sorted(
         [
@@ -370,7 +370,7 @@ def test_leaving_full_through_the_runtime_destroys_every_proxy(tmp_path: Path) -
     finally:
         runtime.stop()
     _drain()
-    assert len(gone) == 50
+    assert len(gone) == 51
     assert all(spy.count() == 1 for spy in gone)
     assert root.proxies == {}
     assert layer_model.property("screen") == "locked"

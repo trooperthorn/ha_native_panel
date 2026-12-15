@@ -118,6 +118,9 @@ class Card:
     def __init__(
         self, name: str, view: CardView, properties: dict[str, Any] | None = None
     ) -> None:
+        # Without QtQuick imported, PySide6 wraps the made item as a plain QObject, which has no
+        # childItems().
+        import PySide6.QtQuick  # noqa: F401
         from PySide6.QtCore import QObject, QUrl, qInstallMessageHandler
         from PySide6.QtGui import QGuiApplication
         from PySide6.QtQml import QQmlComponent, QQmlEngine
@@ -773,7 +776,6 @@ def test_a_door_event_alone_opens_the_conditional_child_and_pushes_its_neighbour
     finally:
         runtime.stop()
     assert window.messages == []
-
 
 
 # --- Heading, Glance and ItemBadge (M3.4 part 2) ----------------------------------------------
