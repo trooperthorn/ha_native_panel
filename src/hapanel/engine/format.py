@@ -1,10 +1,11 @@
 """Minimal state text (GUI-DESIGN.md E13, M3.2).
 
-state_text(state, registry_entry) gives the text a card shows for an entity state: a numeric
-state with the registry's display_precision and the unit_of_measurement attribute, "On" and
-"Off", "Unavailable", "Unknown", and any other state verbatim. Translations, timestamps and
-device-class wording wait for M3.4. The result is plain text for a Text.PlainText item: control
-characters become spaces and the length is capped, so a hostile state cannot flood a card.
+state_text(state, registry_entry, translations) gives the text a card shows for an entity state:
+a numeric state with the registry's display_precision and the unit_of_measurement attribute,
+"On" and "Off", "Unavailable", "Unknown", and any other state verbatim. With a Translations
+table (E9) a non-numeric state shows its translated name first. Timestamps, durations and
+currency wait. The result is plain text for a Text.PlainText item: control characters become
+spaces and the length is capped, so a hostile state cannot flood a card.
 Non-finite numbers ("nan", "inf") are not numbers here; they are shown as text, capped.
 """
 
@@ -13,6 +14,7 @@ import re
 
 from hapanel.engine.ha.registries import EntityEntry
 from hapanel.engine.ha.store import EntityState
+from hapanel.engine.translations import Translations
 
 MAX_TEXT = 64
 MAX_UNIT = 16
@@ -43,16 +45,30 @@ def _number(text: str, precision: int | None) -> str | None:
     return shown
 
 
-def state_text(state: EntityState, registry_entry: EntityEntry | None = None) -> str:
-    """The display text for state; registry_entry may be None."""
+def state_text(
+    state: EntityState,
+    registry_entry: EntityEntry | None = None,
+    translations: Translations | None = None,
+) -> str:
+    """The display text for state; registry_entry and translations may be None."""
     raw = state.state
-    word = _WORDS.get(raw)
-    if word is not None:
-        return word
+    if raw in ("unavailable", "unknown"):
+        return _WORDS[raw]
     precision = registry_entry.display_precision if registry_entry is not None else None
     number = _number(raw.strip(), precision)
     if number is None:
-        return clean_text(raw, MAX_TEXT)
+        if translations is not None:
+            device_class = state.attributes.get("device_class")
+            translated = translations.state(
+                state.entity_id,
+                registry_entry,
+                device_class if isinstance(device_class, str) else None,
+                raw,
+            )
+            if translated is not None:
+                return clean_text(translated, MAX_TEXT)
+        word = _WORDS.get(raw)
+        return word if word is not None else clean_text(raw, MAX_TEXT)
     unit = state.attributes.get("unit_of_measurement")
     if not isinstance(unit, str) or not unit.strip():
         return number

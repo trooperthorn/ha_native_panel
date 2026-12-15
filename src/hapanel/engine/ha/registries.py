@@ -40,6 +40,8 @@ class EntityEntry:
     original_name: str | None = None
     platform: str | None = None
     display_precision: int | None = None  # sensor display or suggested precision
+    icon: str | None = None  # the registry icon, e.g. mdi:door
+    translation_key: str | None = None  # the platform's key into the entity translations
 
 
 @dataclass(frozen=True, slots=True)
@@ -128,6 +130,14 @@ def _display_precision(raw: Mapping[str, Any], entity_id: str) -> int | None:
     return value
 
 
+def _cosmetic_str(raw: Mapping[str, Any], key: str) -> str | None:
+    """A cosmetic string field: a wrong shape is None, never fatal."""
+    value = raw.get(key)
+    if not isinstance(value, str) or not value or len(value) > _MAX_ID_LEN:
+        return None
+    return value
+
+
 def _entity(raw: Mapping[str, Any]) -> EntityEntry:
     entity_id = _req_id(raw, "entity_id")
     return EntityEntry(
@@ -139,6 +149,8 @@ def _entity(raw: Mapping[str, Any]) -> EntityEntry:
         original_name=_opt_str(raw, "original_name"),
         platform=_opt_str(raw, "platform"),
         display_precision=_display_precision(raw, entity_id),
+        icon=_cosmetic_str(raw, "icon"),
+        translation_key=_cosmetic_str(raw, "translation_key"),
     )
 
 
