@@ -12,6 +12,8 @@ from hapanel.engine.ha.store import EntityState, EntityStore, _freeze
 from hapanel.engine.importer.cards import clean_visibility
 from hapanel.engine.visibility import EvalContext, evaluate, js_number
 
+BIG = 10**400
+
 CTX = EvalContext(viewport_width=800, user_id="u1")
 
 
@@ -123,6 +125,11 @@ LEGACY_CASES = [
     ({"entity": "light.a", "state_not": "on"}, False),
     ({"entity": "light.missing", "state": "unknown"}, True),
     ({"entity": "light.a", "state": "on", "state_not": "on"}, True),
+    ({"entity": "light.a"}, False),  # neither key is false
+    ({"entity": "light.a", "state": None}, False),
+    ({}, False),
+    ({"state": "unknown"}, True),  # no entity, no host: unknown
+    ({"state": "on"}, False),
 ]
 
 
@@ -131,9 +138,10 @@ def test_legacy(cond: dict[str, Any], expected: bool) -> None:
     check([cond], expected)
 
 
-def test_legacy_without_state_is_not_evaluated() -> None:
-    # No state and no state_not and no condition key: malformed, so unsupported, so visible.
-    check([{"entity": "light.a"}], True)
+def test_legacy_without_entity_reads_host() -> None:
+    check([{"state": "on"}], True, host="light.a")
+    check([{"state_not": "on"}], True, host="light.b")
+    check([{"entity": "light.a"}, F], False)  # false, not visible-by-fallback
 
 
 def num(entity: str, **kw: Any) -> dict[str, Any]:
@@ -306,7 +314,8 @@ def test_screen_other_features_stay_visible(query: Any) -> None:
     cond = {"condition": "screen"}
     if query is not None:
         cond["media_query"] = query
-    for form in ([cond], _freeze([cond])):
+    frozen, _ = clean_visibility([cond], "visibility")
+    for form in ([cond], frozen):
         assert evaluate(form, None, STORE, EvalContext(1, None)) is True
 
 
@@ -347,7 +356,8 @@ UNSUPPORTED_CASES = [
 
 @pytest.mark.parametrize("cond", UNSUPPORTED_CASES)
 def test_unsupported_keeps_card_visible(cond: dict[str, Any]) -> None:
-    for form in ([cond], _freeze([cond])):
+    frozen, _ = clean_visibility([cond], "visibility")  # may drop unlisted keys
+    for form in ([cond], frozen):
         assert evaluate(form, None, STORE, CTX) is True
         # The whole list is visible, even next to a condition that is false.
         assert evaluate([F, *_as_list(form)], None, STORE, CTX) is True
@@ -371,8 +381,39 @@ def test_unsupported_inside_logic_stays_visible() -> None:
 
 
 def test_malformed_conditions_stay_visible() -> None:
-    for bad in ("text", 5, None, {"condition": 5}, {"entity": "light.a"}, {}):
+    for bad in ("text", 5, None, {"condition": 5}, {}.get("x")):
         assert evaluate([F, bad], None, STORE, CTX) is True
+
+
+def test_repr_hides_user_id() -> None:
+    ctx = EvalContext(800, "made-up-id")
+    assert "made-up-id" not in repr(ctx)
+    assert "made-up-id" not in str(ctx)
+
+
+def test_state_true_does_not_match_one() -> None:
+    store = EntityStore()
+    store._set(EntityState("light.n", "on", {"flag": 1, "ok": True}))
+    for cond, expected in (
+        (st("light.n", attribute="flag", state=True), False),
+        (st("light.n", attribute="flag", state=1), True),
+        (st("light.n", attribute="ok", state=True), True),
+        (st("light.n", attribute="ok", state=1), False),
+        (st("light.n", attribute="flag", state_not=True), True),
+    ):
+        for form in forms([cond]):
+            assert evaluate(form, None, store, CTX) is expected, cond
+
+
+def test_huge_int_is_infinity_not_an_error() -> None:
+    assert js_number(BIG) == float("inf")
+    assert js_number(-BIG) == float("-inf")
+    check([num("sensor.t", below=BIG)], True)
+    check([num("sensor.t", above=BIG)], False)
+    store = EntityStore()
+    store._set(EntityState("sensor.h", "1", {"big": BIG}))
+    cond = num("sensor.h", attribute="big", above=5)
+    assert evaluate([cond], None, store, CTX) is True
 
 
 def nest(depth: int) -> dict[str, Any]:

@@ -26,7 +26,7 @@ import logging
 import math
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from hapanel.engine.ha.session import validate_entity_ids
@@ -46,7 +46,7 @@ _logged: set[str] = set()
 @dataclass(frozen=True)
 class EvalContext:
     viewport_width: float
-    user_id: str | None = None
+    user_id: str | None = field(default=None, repr=False)  # never in a repr or log
 
 
 class Unsupported(Exception):
@@ -80,7 +80,10 @@ def js_number(value: Any) -> float | None:
     if isinstance(value, bool):
         return 1.0 if value else 0.0
     if isinstance(value, (int, float)):
-        number = float(value)
+        try:
+            number = float(value)
+        except OverflowError:  # an int beyond a double: JavaScript gives Infinity
+            return math.inf if value > 0 else -math.inf
         return None if math.isnan(number) else number
     if not isinstance(value, str):
         return None
@@ -116,6 +119,13 @@ def _entity_ref(value: Any) -> str | None:
     return entity_id
 
 
+def _same(left: Any, right: Any) -> bool:
+    """JavaScript includes(): a boolean never equals a number (Python has True == 1)."""
+    if isinstance(left, bool) != isinstance(right, bool):
+        return False
+    return bool(left == right)
+
+
 def _condition_entity(cond: Mapping[str, Any], host: str | None) -> str | None:
     entity = cond.get("entity", cond.get("entity_id"))
     if entity is None:
@@ -140,11 +150,11 @@ def _state_condition(cond: Mapping[str, Any], host: str | None, store: EntitySto
             current = UNKNOWN
     matched = False
     for item in _as_list(wanted):
-        if item == current:
+        if _same(item, current):
             matched = True
         ref = _entity_ref(item)
         other = store.get(ref) if ref is not None else None
-        if other is not None and other.state == current:
+        if other is not None and _same(other.state, current):
             matched = True
     return not matched if negate else matched
 
@@ -226,9 +236,7 @@ def _one(cond: Any, host: str | None, store: EntityStore, ctx: EvalContext, dept
         raise Unsupported("malformed")
     kind = cond.get("condition")
     if kind is None:
-        if "entity" in cond and ("state" in cond or "state_not" in cond):
-            return _state_condition(cond, host, store)
-        raise Unsupported("malformed")
+        return _state_condition(cond, host, store)  # legacy form: neither key is false
     if not isinstance(kind, str):
         raise Unsupported("malformed")
     if kind == "state":
