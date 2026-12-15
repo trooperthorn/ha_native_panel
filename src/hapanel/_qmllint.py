@@ -55,7 +55,7 @@ _REGEX_AFTER = frozenset("(,=:[!&|?{};+-*%<>~^")
 _REGEX_KEYWORDS = frozenset(
     {
         "return", "case", "typeof", "void", "delete", "in", "instanceof", "new", "throw",
-        "else", "do",
+        "else", "do", "of", "yield", "await",
     }
 )
 # Qt Quick Controls whose built-in contentItem is a Text left at AutoText.

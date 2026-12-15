@@ -392,5 +392,12 @@ def test_division_chain_is_not_a_regex(tmp_path: Path) -> None:
 
 
 def test_identifier_named_of_is_division(tmp_path: Path) -> None:
-    body = "Item { property real of: 1; width: of / 2; Text { text: model.name } height: 1 / 2 }\n"
+    # A lone '/' with no closing '/' on its line is not a regex even after "of".
+    body = "Item {\n property real of: 1\n width: of / 2\n Text { text: model.name }\n}\n"
+    assert _rules(_lint(tmp_path, body)) == ["text-format"]
+
+
+@pytest.mark.parametrize("kw", ["for (var c of /\"/.exec(s)) {}", "yield /\"/", "await /\"/"])
+def test_regex_after_of_yield_await(tmp_path: Path, kw: str) -> None:
+    body = "Item { function f(s) { " + kw + " } Text { text: model.name } }\n"
     assert _rules(_lint(tmp_path, body)) == ["text-format"]
