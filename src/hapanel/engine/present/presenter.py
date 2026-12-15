@@ -18,8 +18,10 @@ Visibility (E12, M3.4 part 1): the presenter evaluates the `visibility` conditio
 top-level card (host = the card's string `entity`) and section with `visibility.evaluate`, the
 viewport width and the optional `user_id`, and keeps the set of hidden card and section paths. A
 section whose own conditions pass but whose cards are all hidden by their conditions is hidden
-too (hui-section.ts); a section with no cards is not. A card or section whose conditions the
-importer cut short (a key path under its `visibility` in the model's side table) stays visible.
+too (hui-section.ts), and a disabled card counts as hidden for that rule (hui-card.ts); a
+section with no cards is not hidden by it. A card or section with any key path under its
+`visibility` in the model's side table (conditions cut short, an unknown key, a bad entity)
+stays visible, as docs/ARCHITECTURE.md requires when that list is not empty.
 `on_changes`, a same-hash `on_model` and `relayout` evaluate again; when the set differs the cards
 are placed again and the affected and the moved cards are refreshed in one update, and a raise
 restores the old rectangles and hidden set. `set_viewport` makes `relayout` evaluate again, so a
@@ -346,8 +348,11 @@ class Presenter:
             for card, ok in zip(section.cards, shown, strict=True):
                 if not ok:
                     hidden.add(card.path)
+            # hui-card hides a disabled card, so it does not keep a section shown (hui-section.ts
+            # hides the section when every card is hidden); it is not in the hidden set itself.
+            alive = [ok and not c.disabled for c, ok in zip(section.cards, shown, strict=True)]
             own = section.path in keep or evaluate(section.visibility, None, self._store, ctx)
-            if not own or (shown and not any(shown)):
+            if not own or (alive and not any(alive)):
                 hidden.add(section.path)
         return frozenset(hidden)
 
@@ -408,8 +413,8 @@ class Presenter:
 
 
 def _cut_short(model: Dashboard, view: View | None) -> frozenset[str]:
-    """Card and section paths with a key path under their `visibility` in the side table: the
-    importer cut their conditions short, so they stay visible (visibility.py)."""
+    """Card and section paths with any key path under their `visibility` in the side table (cut
+    short, unknown key, bad entity): they stay visible (docs/ARCHITECTURE.md, `visibility` row)."""
     if view is None or not model.side_table:
         return frozenset()
     owners = [section.path for section in view.sections]

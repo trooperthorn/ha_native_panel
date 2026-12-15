@@ -13,6 +13,7 @@ import pytest
 
 from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
+from hapanel.engine.ha.registries import Registries
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import UiFrame
 from hapanel.engine.present.views import TileView
@@ -262,6 +263,30 @@ def test_a_scripted_event_hides_a_card_and_closes_the_gap(
     assert deltas[BETA_CARD]["visible"] is False
     assert deltas[BETA_CARD]["rect"].width == 0.0
     assert deltas[GAMMA_CARD] == {"rect": before[BETA_CARD].rect}
+
+
+class _Sequence:
+    """The two properties `_adopt_presenter` reads from the startup sequence."""
+
+    def __init__(self, registries: Registries, user_id: str | None) -> None:
+        self.registries = registries
+        self.user_id = user_id
+
+
+def test_the_live_presenter_takes_the_sequence_user_id_and_rebuilds_when_it_changes(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    runtime = _runtime(made, clock, _scenario(tmp_path, []), tmp_path / "state")
+    registries = Registries()
+    runtime._sequence = _Sequence(registries, "u-1")  # type: ignore[assignment]
+    assert runtime._adopt_presenter() is True
+    first = runtime._presenter
+    assert first is not None and first._user_id == "u-1"
+    assert runtime._adopt_presenter() is False and runtime._presenter is first
+    runtime._sequence = _Sequence(registries, "u-2")  # type: ignore[assignment]
+    assert runtime._adopt_presenter() is True
+    assert runtime._presenter is not first
+    assert runtime._presenter is not None and runtime._presenter._user_id == "u-2"
 
 
 def _console(state: str, at: float) -> dict[str, object]:

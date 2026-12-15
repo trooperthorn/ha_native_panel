@@ -329,6 +329,22 @@ def test_a_section_with_all_cards_hidden_takes_no_cell() -> None:
     assert 0 < hidden.rects()[c].x < shown.rects()[c].x
 
 
+def test_a_disabled_card_does_not_keep_a_section_shown() -> None:
+    # hui-card hides a disabled card, so a section of one disabled card and one card hidden by
+    # its condition is hidden (hui-section.ts) and takes no cell.
+    first = {"type": "grid", "cards": [
+        {"type": "tile", "entity": "light.a", "disabled": True},
+        {"type": "tile", "entity": "light.b", "visibility": [SWITCH_ON]},
+    ]}
+    last = {"type": "grid", "cards": _tiles("c")}
+    raw = {"views": [{"type": "sections", "max_columns": 2, "sections": [first, last]}]}
+    model, digest = _import(raw, Registries(), {})
+    c = "views[0].sections[1].cards[0]"
+    shown = Rig(model, digest, 1000.0, Registries(), _switch_store())
+    hidden = Rig(model, digest, 1000.0, Registries(), _switch_store("off"))
+    assert shown.rects()[c].x > hidden.rects()[c].x
+
+
 def test_a_viewport_change_flips_a_screen_condition() -> None:
     wide = {"condition": "screen", "media_query": "(min-width: 800px)"}
     section = {"type": "grid", "cards": [

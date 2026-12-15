@@ -513,7 +513,17 @@ def test_a_scripted_visibility_change_hides_the_item_and_moves_its_neighbour(
             if isinstance(frame, UiFrame) and any(d.path == BETA_CARD for d in frame.cards):
                 loop.quit()
 
+    first_views: dict[str, Any] = {}
+
+    class Recorder(QObject):
+        @Slot(object)
+        def got(self, frame: object) -> None:
+            if isinstance(frame, UiFrame) and frame.views and not first_views:
+                first_views.update({v.path: v for v in frame.views})
+
     watcher = Watcher()
+    recorder = Recorder()
+    bridge.frame.connect(recorder.got, Qt.ConnectionType.QueuedConnection)
     bridge.frame.connect(watcher.got, Qt.ConnectionType.QueuedConnection)
     try:
         runtime.start()
@@ -530,10 +540,15 @@ def test_a_scripted_visibility_change_hides_the_item_and_moves_its_neighbour(
         gamma = view.findChild(QQuickItem, f"card:{GAMMA_CARD}")
         assert beta is not None and gamma is not None
         assert beta.isVisible() is False
-        rect = gamma_proxy.property("rect")
+        rect = gamma_proxy.property("rect")  # a QRectF
         origin = gamma.mapToItem(flick, QPointF(0.0, 0.0))
-        assert abs(origin.x() - rect.x) <= QUARTER_PX
-        assert abs(origin.y() - rect.y) <= QUARTER_PX
+        assert abs(origin.x() - rect.x()) <= QUARTER_PX
+        assert abs(origin.y() - rect.y()) <= QUARTER_PX
+        # Gamma moved into the cell beta left: its old place was after beta's, now it is beta's.
+        beta_before, gamma_before = first_views[BETA_CARD].rect, first_views[GAMMA_CARD].rect
+        assert gamma_before != beta_before
+        assert abs(rect.x() - beta_before.x) <= QUARTER_PX
+        assert abs(rect.y() - beta_before.y) <= QUARTER_PX
         assert gamma_proxy.property("visible") is True
     finally:
         runtime.stop()
