@@ -30,6 +30,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import CardNode, GridOptions, Section, View
 
 ROW_HEIGHT = 56.0
@@ -412,3 +413,28 @@ def place_sections(
     )
     total = y if row_count else header_height + 2 * layout.row_gap
     return SectionGrid(layout, placed, _r(total), unsupported)
+
+
+# ---------------------------------------------------------------------------------------------
+# Content height of an auto-row card (E21)
+# ---------------------------------------------------------------------------------------------
+
+FALLBACK_HEIGHT = ROW_HEIGHT  # an auto card nobody has measured yet
+HEADING_HEIGHT = 32.0  # UNVERIFIED against a browser dump; a track is at least ROW_HEIGHT anyway
+
+
+def content_height(node: CardNode, width: float, measured: float | None = None) -> float:
+    """The height of an auto-row card at `width`.
+
+    Structural cards have fixed heights and ignore `measured`: a tile, a placeholder (a card of
+    class PLACEHOLDER) and a heading. Every other type takes the height the GUI measured for it
+    (its `implicitHeight`) when one was reported, else `FALLBACK_HEIGHT`. A measured value that
+    is not a finite number of at least 0 is ignored. `width` is part of the contract (the GUI
+    measures for a width) and does not change a fixed height."""
+    if node.type == "tile" or node.card_class is CardClass.PLACEHOLDER:
+        return ROW_HEIGHT
+    if node.type == "heading":
+        return HEADING_HEIGHT
+    if measured is not None and math.isfinite(measured) and measured >= 0:
+        return float(measured)
+    return FALLBACK_HEIGHT

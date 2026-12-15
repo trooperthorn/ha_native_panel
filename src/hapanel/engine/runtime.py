@@ -20,7 +20,9 @@ called on the loop thread.
 The presenter (`present.presenter.Presenter`, ARCHITECTURE.md 5) is built from the scenario's
 model, registries and theme tokens (`themes/optimized.yaml` of the scenario, else the defaults).
 Its viewport is `FAKE_VIEWPORT_WIDTH` physical pixels divided by `[display] scale`; the GUI's own
-size arrives with the viewport message (a later slice). Each CONNECTED report presents the model
+size arrives with `Viewport(width, height)` (physical pixels) and a card's measured height with
+`MeasuredHeight(path, width, height)`; the presenter places once per batch of those messages and
+the moved cards' rectangles ride the next frame. Each CONNECTED report presents the model
 against the store: the first gives the frame that carries the tree and every CardView, a
 reconnect gives only what differs. Each change batch goes to `Presenter.on_changes`, and the
 deltas ride the next frame the throttle emits (deltas held by the throttle merge by path).
@@ -95,10 +97,30 @@ class UiInput:
 
 
 @dataclass(frozen=True, slots=True)
-class InputRecord:
-    """One handled UiInput and the ident of the thread that handled it."""
+class Viewport:
+    """The GUI's size in physical pixels; the geometry uses width / [display] scale."""
 
-    message: UiInput
+    width: float
+    height: float
+
+
+@dataclass(frozen=True, slots=True)
+class MeasuredHeight:
+    """The `implicitHeight` of the card at `path`, measured for `width` logical pixels."""
+
+    path: str
+    width: float
+    height: float
+
+
+UiMessage = UiInput | Viewport | MeasuredHeight
+
+
+@dataclass(frozen=True, slots=True)
+class InputRecord:
+    """One handled UI message and the ident of the thread that handled it."""
+
+    message: UiMessage
     thread_id: int
 
 
@@ -156,6 +178,7 @@ class PanelRuntime:
             self._on_present,
         )
         self._outbox: PresenterUpdate | None = None
+        self._relayout_queued = False
         self._gui_has_tree = False
         self._layer_store: LayerStore | None = None
         self._last_known = LayerLoad.MISSING
@@ -223,7 +246,7 @@ class PanelRuntime:
                 raise PanelRuntimeError("the runtime thread did not stop in time")
         self._remove_made_dir()
 
-    def ui_input(self, message: UiInput) -> bool:
+    def ui_input(self, message: UiMessage) -> bool:
         """Hand a GUI message to the loop; False when the loop is not running."""
         return self._call(lambda: self._on_input(message))
 
@@ -312,8 +335,34 @@ class PanelRuntime:
                 pump.cancel()
                 await asyncio.gather(pump, return_exceptions=True)
 
-    def _on_input(self, message: UiInput) -> None:
+    def _on_input(self, message: UiMessage) -> None:
         self._inputs.append(InputRecord(message, threading.get_ident()))
+        if isinstance(message, Viewport):
+            try:
+                width = logical_width(message.width, self._config.display_scale)
+            except (ValueError, TypeError):
+                log.warning("ignored a viewport message with an unusable width")
+                return
+            self._presenter.set_viewport(width)
+        elif isinstance(message, MeasuredHeight):
+            self._presenter.report_height(message.path, message.width, message.height)
+        else:
+            return
+        if not self._relayout_queued and self._loop is not None:
+            self._relayout_queued = True
+            self._loop.call_soon(self._relayout)
+
+    def _relayout(self) -> None:
+        """Place once for every geometry input handled since the last time (one per batch)."""
+        self._relayout_queued = False
+        try:
+            moved = self._presenter.relayout()
+        except Exception as error:
+            self._gui_has_tree = False
+            log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
+            moved = True
+        if moved:
+            self._evaluate()
 
     def _on_heartbeat(self) -> None:
         self._heartbeat = self._clock()

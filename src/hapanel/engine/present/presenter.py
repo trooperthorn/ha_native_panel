@@ -14,13 +14,19 @@ M3.2 draws tiles; every other card is a `PlaceholderView`. Cards nested inside a
 children, a conditional's card) get no view yet; their rectangles come with the containers
 (M3.5). Visibility is the model's `disabled` flag until the evaluator arrives (M3.4); the index
 already covers the visibility entities. The first view only is presented (the main view).
-Geometry uses `place_sections` and `place_cards` at `viewport_width`; the height of an auto-row
-card is `content_height(node, width)`, one 56 px row until E21 gives per-type heights.
+Geometry uses `place_sections` and `place_cards` at the logical viewport width; the height of an
+auto-row card is `layout.content_height(node, width, measured)` (E21), where `measured` is the
+GUI's last reported height for that card at that width. `CardView.rect` is the section offset plus
+the card offset. `set_viewport` and `report_height` only record the input; `relayout()` then
+places everything once, rebuilds the cards whose rectangle moved and emits deltas for them. A
+reported height within 1 px of the height in use is ignored. A hidden or disabled card takes no
+cell and has no rectangle.
 
 The presenter runs on the engine thread only and calls `emit` on that thread.
 """
 
 import logging
+import math
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -30,8 +36,8 @@ from hapanel.engine.ha.session import validate_entity_ids
 from hapanel.engine.ha.store import Change, EntityStore
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.entities import extract_visibility
-from hapanel.engine.importer.model import CardNode, Dashboard, Section
-from hapanel.engine.layout import ROW_HEIGHT, Placement, place_cards, place_sections
+from hapanel.engine.importer.model import CardNode, Dashboard, Section, View
+from hapanel.engine.layout import Placement, content_height, place_cards, place_sections
 from hapanel.engine.present.views import (
     NO_RECT,
     PLACEHOLDER_TYPE,
@@ -51,9 +57,8 @@ log = logging.getLogger(__name__)
 ContentHeight = Callable[[CardNode, float], float]
 
 
-def default_content_height(node: CardNode, width: float) -> float:
-    """One row until per-type heights arrive (E21)."""
-    return ROW_HEIGHT
+MEASURE_EPSILON = 1.0  # a reported height closer than this to the one in use is ignored
+WIDTH_EPSILON = 0.5  # a measurement counts for a card at this width or within this much of it
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,14 +132,17 @@ class Presenter:
         tokens: ThemeTokens,
         viewport_width: float,
         emit: Callable[[PresenterUpdate], None],
-        content_height: ContentHeight = default_content_height,
+        content_height_override: ContentHeight | None = None,
     ) -> None:
         self._store = store
         self._registries = registries
         self._tokens = tokens
         self._viewport_width = viewport_width
         self._emit = emit
-        self._content_height = content_height
+        self._height_override = content_height_override
+        self._view_model: View | None = None
+        self._measured: dict[str, tuple[float, float]] = {}  # path -> (width, height)
+        self._dirty = False
         self._hash: str | None = None
         self._index = DependencyIndex({})
         self._nodes: dict[str, CardNode] = {}
@@ -150,11 +158,59 @@ class Presenter:
     def tree(self) -> CardTree:
         return self._tree
 
+    def _content_height(self, node: CardNode, width: float) -> float:
+        if self._height_override is not None:
+            return self._height_override(node, width)
+        return content_height(node, width, self._measured_for(node.path, width))
+
+    def _measured_for(self, path: str, width: float) -> float | None:
+        entry = self._measured.get(path)
+        if entry is None or abs(entry[0] - width) > WIDTH_EPSILON:
+            return None
+        return entry[1]
+
+    def set_viewport(self, logical_width: float) -> None:
+        """Record a new logical viewport width; `relayout` applies it."""
+        if logical_width != self._viewport_width:
+            self._viewport_width = logical_width
+            self._dirty = True
+
+    def report_height(self, path: str, width: float, height: float) -> None:
+        """Record the GUI's measured height of a card at `width`; `relayout` applies it.
+
+        Unknown paths, non-finite or negative numbers, and a height within 1 px of the one in use
+        (the stored measurement at this width, else the engine's own height) are ignored."""
+        node = self._nodes.get(path)
+        if node is None:
+            return
+        if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height < 0:
+            return
+        if abs(self._content_height(node, width) - max(height, 0.0)) < MEASURE_EPSILON:
+            return
+        self._measured[path] = (width, height)
+        self._dirty = True
+
+    def relayout(self) -> bool:
+        """Place everything again if an input changed; emit rectangle deltas for moved cards."""
+        if not self._dirty:
+            return False
+        self._dirty = False
+        if self._hash is None:
+            return False
+        old = self._rects
+        self._rects = self._place()
+        moved = tuple(path for path in self._nodes if old.get(path) != self._rects.get(path))
+        if moved:
+            self._refresh(moved, self._hash)
+        return bool(moved)
+
     def on_model(self, model: Dashboard, model_hash: str) -> None:
         """Present the model: a full update for a new hash, else only what differs."""
         if model_hash == self._hash and self._nodes:
             self._refresh(tuple(self._nodes), model_hash)
             return
+        self._measured = {}
+        self._dirty = False
         self._load(model)
         self._hash = model_hash
         views = tuple(self._view(path) for path in self._nodes)
@@ -196,43 +252,51 @@ class Presenter:
     def _load(self, model: Dashboard) -> None:
         self._index = DependencyIndex.build(model)
         self._nodes = {}
-        self._rects = {}
+        self._view_model = model.views[0] if model.views else None
         paths: list[str] = []
         types: list[str] = []
         parents: list[str] = []
-        if model.views:
-            view = model.views[0]
-            grid = place_sections(
-                self._viewport_width,
-                view,
-                lambda s, w: _section_height(s, w, self._content_height),
-                lambda _s: True,
-            )
-            origins = {p.path: p for p in grid.sections}
-            for section in view.sections:
-                origin = origins.get(section.path)
-                placed: dict[str, Placement] = {}
-                if origin is not None:
-                    placed = {
-                        p.path: p
-                        for p in place_cards(
-                            section, origin.width, self._content_height, lambda _n: True
-                        )
-                    }
+        if self._view_model is not None:
+            for section in self._view_model.sections:
                 for node in section.cards:
                     self._nodes[node.path] = node
-                    spot = placed.get(node.path)
-                    if origin is not None and spot is not None:
-                        self._rects[node.path] = Rect(
-                            round(origin.x + spot.x, 2),
-                            round(origin.y + spot.y, 2),
-                            spot.width,
-                            spot.height,
-                        )
                     paths.append(node.path)
                     types.append(self._view_type(node))
                     parents.append(section.path)
+        self._rects = self._place()
         self._tree = CardTree(tuple(paths), tuple(types), tuple(parents))
+
+    def _place(self) -> dict[str, Rect]:
+        """Absolute rectangles (section offset plus card offset) of the cards that take a cell."""
+        view = self._view_model
+        rects: dict[str, Rect] = {}
+        if view is None:
+            return rects
+        grid = place_sections(
+            self._viewport_width,
+            view,
+            lambda s, w: _section_height(s, w, self._content_height),
+            lambda _s: True,
+        )
+        origins = {p.path: p for p in grid.sections}
+        for section in view.sections:
+            origin = origins.get(section.path)
+            if origin is None:
+                continue
+            placed: dict[str, Placement] = {
+                p.path: p
+                for p in place_cards(section, origin.width, self._content_height, lambda _n: True)
+            }
+            for node in section.cards:
+                spot = placed.get(node.path)
+                if spot is not None:
+                    rects[node.path] = Rect(
+                        round(origin.x + spot.x, 2),
+                        round(origin.y + spot.y, 2),
+                        spot.width,
+                        spot.height,
+                    )
+        return rects
 
     @staticmethod
     def _view_type(node: CardNode) -> str:
