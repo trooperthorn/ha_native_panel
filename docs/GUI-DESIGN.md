@@ -65,7 +65,7 @@ UiFrame(seq, received_at,                    # received_at: engine monotonic tim
         layer: LayerView,                    # content (Content enum), markers, texts, banner countdown
         conn: ConnView,                      # ConnState name, stale flag, last fresh time
         model_hash: str | None,              # a new hash means "rebuild the card tree"
-        tree: CardTree | None,               # only when model_hash changed: paths, types, parent paths
+        tree: CardTree | None,               # on a new model_hash or a resync: paths, types, parent paths
         cards: tuple[CardDelta, ...],        # (path, changed fields only)
         stills: tuple[StillDelta, ...])      # (slot id, generation, jpeg bytes or None, age seconds)
 ```

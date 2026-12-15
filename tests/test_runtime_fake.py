@@ -479,20 +479,24 @@ def test_locked_frame_resent_after_sink_error(
     class FailsOnFirstLocked(Recorder):
         def __init__(self) -> None:
             super().__init__()
-            self.failed = False
+            self.failed = threading.Event()
 
         def on_frame(self, frame: UiFrame) -> None:
-            if frame.layer.content is Content.LOCKED and not self.failed:
-                self.failed = True
+            if frame.layer.content is Content.LOCKED and not self.failed.is_set():
+                self.failed.set()
                 raise RuntimeError("sink down")
             super().on_frame(frame)
 
-    beta = {"c": {"light.fx_beta": {"+": {"s": "off", "lu": 1796205602.0}}}}
-    scenario = _scenario(tmp_path, [_console("away_locked", 1.0), {"at": 2.0, "event": beta}])
+    scenario = _scenario(tmp_path, [_console("away_locked", 1.0)])
     sink = FailsOnFirstLocked()
     runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
     runtime.start()
-    assert sink.wait_for(Content.LOCKED)  # the identical LOCKED layer is offered again later
+    assert sink.failed.wait(WAIT)
+    # Re-evaluate with no new data: last_fresh is unchanged, so the LOCKED layer offered here is
+    # identical to the frame the sink failed on and only the reset of the throttle lets it out.
+    loop = runtime._loop  # noqa: SLF001
+    assert loop is not None
+    loop.call_soon_threadsafe(runtime._evaluate)  # noqa: SLF001
+    assert sink.wait_for(Content.LOCKED)
     runtime.stop()
-    assert sink.failed
     assert sink.frames[-1].layer.content is Content.LOCKED

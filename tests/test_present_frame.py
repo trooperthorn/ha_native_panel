@@ -19,7 +19,7 @@ from hapanel.engine.present.frame import (
     conn_view,
     layer_view,
 )
-from hapanel.engine.present.views import CardDelta, CardTree
+from hapanel.engine.present.views import NO_RECT, CardDelta, CardTree, CardView, ViewStyle
 from hapanel.engine.theme import ThemeTokens
 
 
@@ -261,7 +261,8 @@ def test_tree_frame_carries_later_deltas() -> None:
     throttle.offer(lv(), conn, "a")
     clock.now += 0.001
     tree = CardTree(("p",), ("tile",), ("s",))
-    throttle.offer(lv(), conn, "a", tree, (), ())
+    view = CardView("p", "tile", NO_RECT, True, False, ViewStyle("#000000", "#ffffff"))
+    throttle.offer(lv(), conn, "a", tree, (view,), ())
     clock.now += 0.001
     throttle.offer(lv(), conn, "a", cards=(CardDelta("p", (("x", 1), ("y", 1))),))
     throttle.offer(lv(), conn, "a", cards=(CardDelta("p", (("x", 2),)),))
@@ -269,4 +270,5 @@ def test_tree_frame_carries_later_deltas() -> None:
     assert throttle.poll() is True
     frame = sink.frames[1]
     assert frame.tree == tree
+    assert frame.views == (view,)
     assert frame.cards == (CardDelta("p", (("x", 2), ("y", 1))),)
