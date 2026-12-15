@@ -44,6 +44,9 @@ store)` re-runs `evaluate` over the candidate ids that are in the store, in `mat
 builds the child through the importer's own card builder, so nested cards of a stack, grid or
 conditional template are rebuilt too; every node it returns has no actions. A node with no
 template (loaded from model.json) or a placeholder node keeps its imported child.
+`is_live(node)` says whether a node carries its template, `matched_ids(node)` gives its candidate
+ids, and `empty_child(node, registries)` builds the template card with an empty list for the
+presenter, which keeps a wrapper with no member in the tree while `show_empty: false` hides it.
 
 Subscription rule (PLAN.md 4.2 step 8): `candidate_ids` are the entities in `states` that pass
 every rule that does not read state (domain, integration, entity_id, attributes.device_class,
@@ -467,3 +470,45 @@ def live_child(
     )
     built = builder.cards([(result.card, path, provenance)], 1, ())
     return _without_actions(built[0]) if built else None
+
+
+def is_live(node: "CardNode") -> bool:
+    """True for a native auto-entities wrapper that carries its template: its generated child
+    can be rebuilt from live state. A node loaded from model.json or a placeholder is not."""
+    return (
+        node.type == "custom:auto-entities"
+        and node.auto_template is not None
+        and node.card_class is not CardClass.PLACEHOLDER
+    )
+
+
+def matched_ids(node: "CardNode") -> tuple[str, ...]:
+    """The candidate ids of the wrapper's own filter, in the order the importer found them."""
+    matched: tuple[str, ...] = ()
+    for candidate in node.candidate_sets:
+        if candidate.source == SOURCE:
+            matched = candidate.matched
+    return matched
+
+
+def empty_child(node: "CardNode", registries: Registries) -> "CardNode":
+    """The child of a live wrapper that has no member: the template card with an empty list, built
+    like `live_child` builds it. The presenter keeps it in the tree while `show_empty: false`
+    hides it, so a membership change never needs a new tree."""
+    from hapanel.engine.importer.model import (  # model imports this module
+        PolicyInputs,
+        Provenance,
+        _Builder,
+    )
+
+    param = node.fields.get("card_param")
+    card: dict[str, Any] = {
+        "type": "entities",
+        param if isinstance(param, str) and param else _DEFAULT_PARAM: [],
+        **_thaw(node.auto_template or {}),
+    }
+    path = f"{node.path}.card"
+    builder = _Builder(registries, {}, PolicyInputs(_NoActions()), frozenset(), {}, frozenset())
+    provenance = Provenance(wrapper_path=node.path, auto_entities=True)
+    built = builder.cards([(card, path, provenance)], 1, ())
+    return _without_actions(built[0])

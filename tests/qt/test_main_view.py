@@ -36,6 +36,8 @@ from test_runtime_fake import (
 DOOR_WRAPPER = "views[0].sections[1].cards[8]"  # conditional on binary_sensor.fx_alpha_door
 DOOR_CHILD = DOOR_WRAPPER + ".card"  # its tile, drawn in the wrapper's cell
 DOOR_NEXT = "views[0].sections[1].cards[9]"  # the card after the wrapper
+LIGHTS = "views[0].sections[4].cards[1].card"  # the "Lights on" list of the auto-entities wrapper
+LIGHTS_NEXT = "views[0].sections[4].cards[2]"  # the card after it, in the same column
 WAIT_MS = 10000
 LOGICAL_WIDTH = 1920  # the fake runtime's viewport, so the report changes nothing
 WINDOW_HEIGHT = 3000
@@ -1073,3 +1075,119 @@ def test_an_entities_card_has_no_touch_handler(card: Any) -> None:
     for item in visited:
         for child in [item, *item.children()]:
             assert "Handler" not in child.metaObject().className()
+
+
+# --- auto-entities membership and the card registry (M3.4 part 2) ------------------------------
+
+
+def test_a_scripted_membership_change_updates_the_rows_and_moves_the_neighbour(
+    tmp_path: Path, loaded: Any
+) -> None:
+    from PySide6.QtCore import QEventLoop, QObject, QPointF, Qt, QTimer, Slot
+    from PySide6.QtQuick import QQuickItem
+
+    from hapanel.engine.present.frame import UiFrame
+    from hapanel.ui.bridge import BridgeSink, UiBridge
+    from hapanel.ui.layer_model import LayerModel
+    from hapanel.ui.view_root import ViewRoot
+    from hapanel.ui.viewport import ViewportReporter
+
+    event = {"c": {"light.fx_beta": {"+": {"s": "off", "lu": 1796205601.0}}}}
+    scenario = _scenario(tmp_path, [{"at": 1.0, "event": event}])
+    clock = ManualClock()
+    bridge = UiBridge()
+    runtime = PanelRuntime(
+        Config(), _switches(scenario), tmp_path / "state", BridgeSink(bridge), clock,
+        sleep=clock.sleep,
+    )  # fmt: skip
+    model = LayerModel()
+    view_root = ViewRoot()
+    reporter = ViewportReporter(runtime.ui_input)
+    bridge.route(model, None, view_root)
+    window = loaded("Main.qml", model, {"viewRoot": view_root, "viewportReporter": reporter})
+    window.root.setWidth(LOGICAL_WIDTH)
+    window.root.setHeight(WINDOW_HEIGHT)
+    window.app.processEvents()
+    loop = QEventLoop()
+    seen: set[str] = set()
+    first_views: dict[str, Any] = {}
+
+    class Watcher(QObject):
+        @Slot(object)
+        def got(self, frame: object) -> None:
+            if isinstance(frame, UiFrame):
+                if frame.views and not first_views:
+                    first_views.update({v.path: v for v in frame.views})
+                seen.update(d.path for d in frame.cards)
+                if LIGHTS in seen:
+                    loop.quit()
+
+    watcher = Watcher()
+    bridge.frame.connect(watcher.got, Qt.ConnectionType.QueuedConnection)
+
+    def row_names(item: Any) -> list[str]:
+        return [
+            str(i.property("text")) for i in _walk(item)
+            if i.objectName() == "rowName" and i.property("text")
+        ]
+
+    try:
+        runtime.start()
+        QTimer.singleShot(WAIT_MS, loop.quit)
+        loop.exec()
+        window.app.processEvents()
+        flick = _flick(window)
+        view = window.find("mainLoader").property("item")
+        lights = view.findChild(QQuickItem, f"card:{LIGHTS}")
+        neighbour = view.findChild(QQuickItem, f"card:{LIGHTS_NEXT}")
+        assert lights is not None and neighbour is not None
+        # The list lost the beta row and is shorter; its neighbour sits where it ended.
+        names = row_names(lights)
+        assert len(names) == 4 and "Light beta" not in names
+        assert len(first_views[LIGHTS].items) == 5
+        assert view_root.proxy(LIGHTS).property("visible") is True
+        rect = view_root.proxy(LIGHTS_NEXT).property("rect")  # a QRectF
+        assert rect.y() < first_views[LIGHTS_NEXT].rect.y
+        origin = neighbour.mapToItem(flick, QPointF(0.0, 0.0))
+        assert abs(origin.y() - rect.y()) <= QUARTER_PX
+        lights_rect = view_root.proxy(LIGHTS).property("rect")
+        assert abs(lights.height() - lights_rect.height()) <= QUARTER_PX
+        assert rect.y() >= lights_rect.y() + lights_rect.height() - QUARTER_PX
+    finally:
+        runtime.stop()
+    assert window.messages == []
+
+
+def _registry_components() -> dict[str, str]:
+    """The registry's key to the file of its component, read from CardRegistry.qml itself."""
+    import re
+
+    text = (QML_DIR / "cards" / "CardRegistry.qml").read_text(encoding="utf-8")
+    components = dict(
+        re.findall(r"readonly property Component (\w+): Component \{\s*(\w+) \{\}", text)
+    )
+    return {key: f"{name}.qml" for key, name in components.items()}
+
+
+def _dummy_view(key: str) -> CardView:
+    return {
+        "tile": _tile_view,
+        "heading": _heading_view,
+        "glance": _glance_view,
+        "entities": lambda: _entities_view((_row("entity", "A", "on"),)),
+        "badges": _badges_view,
+        "placeholder": _placeholder_view,
+    }[key]()
+
+
+def test_the_registry_has_exactly_the_keys_the_tests_know() -> None:
+    assert set(_registry_components()) == set(INSIDE_BY_TYPE)
+
+
+@pytest.mark.parametrize("key", sorted(INSIDE_BY_TYPE))
+def test_every_registry_key_loads_with_a_dummy_view_and_no_qml_warning(
+    card: Any, key: str
+) -> None:
+    made = card(_registry_components()[key], _dummy_view(key))
+    assert made.messages == []
+    assert made.find(INSIDE_BY_TYPE[key]) is not None

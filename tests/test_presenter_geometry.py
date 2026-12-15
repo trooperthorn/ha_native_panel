@@ -8,7 +8,8 @@ import pytest
 from hapanel.engine.fake import read_scenario
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityStore
-from hapanel.engine.importer.model import Dashboard, PolicyInputs
+from hapanel.engine.importer.auto_entities import is_live, live_child
+from hapanel.engine.importer.model import CardNode, Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
 from hapanel.engine.layout import (
     BADGES_HEIGHT,
@@ -72,7 +73,9 @@ class Rig:
 def _scenario_rig(width: float) -> Rig:
     scenario = read_scenario(SCENARIO)
     model, digest = _import(scenario.dashboard, scenario.registries, scenario.states)
-    return Rig(model, digest, width, scenario.registries)
+    store = EntityStore()
+    store.replace(scenario.snapshot())  # the auto-entities list shows only with members
+    return Rig(model, digest, width, scenario.registries, store)
 
 
 DOOR_WRAPPER = "views[0].sections[1].cards[8]"  # the synthetic conditional; its door starts off
@@ -89,8 +92,14 @@ def _direct(
     store = EntityStore()
     store.replace(scenario.snapshot())
 
-    def height(node: Any, w: float) -> float:
+    def drawn_of(node: CardNode) -> CardNode:
+        """What is drawn for a section card: an auto-entities wrapper draws its live child."""
         drawn = resolve_drawn(node)[0]
+        child = live_child(drawn, scenario.registries, store) if is_live(drawn) else None
+        return child if child is not None else drawn
+
+    def height(node: Any, w: float) -> float:
+        drawn = drawn_of(node)
         if drawn.type == "entities":  # as tall as its drawn rows (the scenario's one card)
             rows = build_rows(
                 drawn.fields.get("entities"), store, scenario.registries, TOKENS,
@@ -112,7 +121,7 @@ def _direct(
         section = next(s for s in view.sections if s.path == placed.path)
         for p in place_cards(section, placed.width, height, lambda n: n.path not in hidden):
             node = next(c for c in section.cards if c.path == p.path)
-            out[resolve_drawn(node)[0].path] = Rect(
+            out[drawn_of(node).path] = Rect(
                 round(placed.x + p.x, 2), round(placed.y + p.y, 2), p.width, p.height
             )
     return out

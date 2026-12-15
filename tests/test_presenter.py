@@ -1,5 +1,6 @@
 """Presenter, dependency index, card views and diffs (GUI-DESIGN.md 3.2, E1, E2)."""
 
+import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -7,9 +8,10 @@ import pytest
 
 from hapanel.engine.fake import Scenario, read_scenario
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.store import Change, ChangeKind, EntityStore
+from hapanel.engine.ha.store import Change, ChangeKind, EntityState, EntityStore
 from hapanel.engine.importer.model import Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
+from hapanel.engine.present import presenter as presenter_module
 from hapanel.engine.present.presenter import DependencyIndex, Presenter, PresenterUpdate
 from hapanel.engine.present.views import (
     NO_RECT,
@@ -32,6 +34,8 @@ BADGES = "views[0].badges"  # the view badges row
 HEADING = "views[0].sections[0].cards[0]"  # heading "Now"
 GLANCE = "views[0].sections[0].cards[3]"  # glance of the three temperature sensors
 PLUGS = "views[0].sections[2].cards[2]"  # entities "Plugs": three switches, all off
+AUTO = "views[0].sections[4].cards[1]"  # custom:auto-entities "Lights on", hidden when empty
+LIGHTS = f"{AUTO}.card"  # its generated entities card
 TEMPERATURE = "views[0].sections[4].cards[7]"  # tile, sensor.fx_beta_temperature
 TOKENS = ThemeTokens()
 GLYPHS = {"lightbulb": 0xF0335, "lightbulb-off": 0xF0336, "thermometer": 0xF050F}  # synthetic
@@ -226,8 +230,8 @@ def test_one_light_change_gives_exactly_one_delta_of_six_fields(rig: Rig) -> Non
     assert len(rig.updates) == 1
     update = rig.updates[0]
     assert (update.tree, update.views) == (None, ())
-    (delta,) = update.deltas
-    assert delta.path == BETA
+    (delta,) = [d for d in update.deltas if d.path == BETA]
+    assert LIGHTS in [d.path for d in update.deltas]  # the "Lights on" list lost its beta row
     assert [name for name, _ in delta.changes] == [
         "background", "icon_color", "name_color", "state_color", "icon", "state_text",
     ]  # fmt: skip
@@ -290,8 +294,10 @@ def test_a_read_attribute_does_change_the_card(rig: Rig) -> None:
 
 def test_a_second_identical_change_is_silent(rig: Rig) -> None:
     rig.event("light.fx_beta", s="off", lu=5.0)
+    first = len(rig.deltas())
     rig.event("light.fx_beta", s="off", lu=6.0)
-    assert len(rig.deltas()) == 1
+    assert len(rig.deltas()) == first
+    assert len(rig.deltas_for(BETA)) == 1
 
 
 def test_an_unknown_entity_and_a_removal_are_handled(rig: Rig) -> None:
@@ -299,7 +305,7 @@ def test_an_unknown_entity_and_a_removal_are_handled(rig: Rig) -> None:
     assert rig.updates == []
     changes = rig.store.apply({"r": ["light.fx_beta"]})
     rig.presenter.on_changes(changes)
-    (delta,) = rig.deltas()
+    (delta,) = rig.deltas_for(BETA)
     assert dict(delta.changes)["state_text"] == "Unavailable"
 
 
@@ -322,6 +328,7 @@ def test_a_new_model_hash_gives_a_full_tree(rig: Rig) -> None:
     # The conditional's tile is drawn in its place and its parent is the wrapper.
     assert set(full.tree.parents) == {f"views[0].sections[{i}]" for i in range(6)} | {
         "views[0].sections[1].cards[8]",
+        AUTO,  # the auto-entities wrapper; its generated list is drawn in its place
         "views[0]",  # the view badges row
     }
     assert full.deltas == ()
@@ -342,7 +349,8 @@ def test_the_same_hash_again_sends_only_what_differs(rig: Rig) -> None:
     rig.presenter.on_model(rig.model, rig.model_hash)
     (update,) = rig.updates
     assert update.tree is None
-    assert [d.path for d in update.deltas] == [BETA]
+    assert {BETA, LIGHTS} <= {d.path for d in update.deltas}
+    assert len(update.deltas) == len({d.path for d in update.deltas})
 
 
 def test_rectangles_follow_the_grid_and_disabled_cards_take_none(rig: Rig) -> None:
@@ -409,7 +417,8 @@ def test_a_placeholder_does_not_move_with_its_entity(rig: Rig) -> None:
     placeholder = rig.view("views[0].sections[1].cards[9]")  # bubble-card on light.fx_beta
     assert isinstance(placeholder, PlaceholderView)
     rig.event("light.fx_beta", s="off", lu=5.0)
-    assert [d.path for d in rig.deltas()] == [BETA]
+    assert placeholder.path not in [d.path for d in rig.deltas()]
+    assert [d.path for d in rig.deltas() if d.path in (BETA, LIGHTS)] == [BETA, LIGHTS]
 
 
 # --- the dependency index -----------------------------------------------------------------------
@@ -1168,3 +1177,334 @@ def test_a_view_without_badges_has_no_row() -> None:
     rig = BadgesRig([])
     assert rig.full.tree is not None
     assert rig.row not in rig.full.tree.paths
+
+
+# --- auto-entities: the generated child follows the state (M3.4 part 2) -------------------------
+
+LIGHTS_NEXT = "views[0].sections[4].cards[2]"  # the card after "Lights on", in the same column
+LIGHT_IDS = ("alpha", "beta", "delta", "epsilon", "gamma")  # name order, all on at the start
+
+
+def _names(rig: Rig, path: str = LIGHTS) -> list[str]:
+    view = rig.presenter.snapshot()
+    assert view is not None
+    card = next(v for v in view.views if v.path == path)
+    assert isinstance(card, EntitiesView)
+    return [row.name for row in card.items]
+
+
+def _no_new_tree(rig: Rig) -> None:
+    assert rig.updates
+    assert all(update.tree is None and update.views == () for update in rig.updates)
+
+
+def test_the_lights_on_card_is_drawn_in_place_of_its_wrapper(rig: Rig) -> None:
+    assert AUTO not in [v.path for v in rig.full.views]  # the wrapper has no view of its own
+    view = rig.view(LIGHTS)
+    assert isinstance(view, EntitiesView)
+    assert view.title == "Lights on"
+    assert view.visible and view.rect.height > 0
+    assert [row.name for row in view.items] == [f"Light {n}" for n in LIGHT_IDS]  # sorted by name
+    assert rig.full.tree is not None
+    index = rig.full.tree.paths.index(LIGHTS)
+    assert rig.full.tree.types[index] == "entities"
+    assert rig.full.tree.parents[index] == AUTO
+
+
+def test_a_light_turning_off_removes_its_row_and_on_adds_it_in_sort_order(rig: Rig) -> None:
+    before = rig.view(LIGHTS).rect
+    rig.event("light.fx_beta", s="off", lu=5.0)
+    assert len(rig.updates) == 1  # one update for the whole change
+    assert _names(rig) == [f"Light {n}" for n in LIGHT_IDS if n != "beta"]
+    shrunk = next(d for d in rig.deltas_for(LIGHTS))
+    assert [name for name, _ in shrunk.changes] == ["rect", "items"]
+    assert dict(shrunk.changes)["rect"].height < before.height
+    rig.updates.clear()
+    rig.event("light.fx_beta", s="on", lu=6.0)
+    assert len(rig.updates) == 1
+    assert _names(rig) == [f"Light {n}" for n in LIGHT_IDS]  # back between alpha and delta
+    assert dict(rig.deltas_for(LIGHTS)[0].changes)["rect"] == before
+    _no_new_tree(rig)
+
+
+def test_the_last_light_off_hides_the_card_and_the_next_one_brings_it_back(rig: Rig) -> None:
+    shown = rig.view(LIGHTS).rect
+    for index, name in enumerate(LIGHT_IDS):
+        rig.event(f"light.fx_{name}", s="off", lu=5.0 + index)
+    last = rig.deltas_for(LIGHTS)[-1]
+    assert dict(last.changes)["visible"] is False  # the last light off
+    assert dict(last.changes)["rect"] == NO_RECT
+    assert _names(rig) == []
+    # The gap closed: the card after it takes the cell the list had.
+    nxt = [d for d in rig.deltas_for(LIGHTS_NEXT) if "rect" in dict(d.changes)][-1]
+    assert dict(nxt.changes)["rect"].y == shown.y
+    rig.updates.clear()
+    rig.event("light.fx_gamma", s="on", lu=20.0)
+    assert len(rig.updates) == 1
+    back = dict(rig.deltas_for(LIGHTS)[0].changes)
+    assert back["visible"] is True and back["rect"].y == shown.y
+    assert _names(rig) == ["Light gamma"]
+    assert dict(rig.deltas_for(LIGHTS_NEXT)[0].changes)["rect"].y > shown.y
+    _no_new_tree(rig)
+    assert rig.presenter.tree == rig.full.tree
+
+
+def test_an_entity_outside_the_candidate_set_changes_nothing(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    real = presenter_module.live_child
+
+    def counting(node: Any, registries: Any, store: Any) -> Any:
+        calls.append(node.path)
+        return real(node, registries, store)
+
+    monkeypatch.setattr(presenter_module, "live_child", counting)
+    rig.event("light.fx_zeta", s="on", lu=5.0)  # excluded by the filter, so not a candidate
+    rig.event("sensor.fx_alpha_temperature", s="25", lu=6.0)
+    assert calls == []
+    assert rig.deltas_for(LIGHTS) == []
+    assert _names(rig) == [f"Light {n}" for n in LIGHT_IDS]
+
+
+def test_a_batch_builds_a_wrapper_once(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    real = presenter_module.live_child
+
+    def counting(node: Any, registries: Registries, store: EntityStore) -> Any:
+        calls.append(node.path)
+        return real(node, registries, store)
+
+    monkeypatch.setattr(presenter_module, "live_child", counting)
+    changes = rig.store.apply(
+        {"c": {f"light.fx_{n}": {"+": {"s": "off", "lu": 5.0}} for n in ("alpha", "beta")}}
+    )
+    rig.presenter.on_changes(changes)
+    assert calls == [AUTO]
+    assert len(rig.updates) == 1
+    assert _names(rig) == ["Light delta", "Light epsilon", "Light gamma"]
+
+
+def test_the_index_maps_every_candidate_to_the_child(rig: Rig) -> None:
+    for name in (*LIGHT_IDS,):
+        assert LIGHTS in rig.presenter.index.paths_for(f"light.fx_{name}")
+    assert LIGHTS not in rig.presenter.index.paths_for("light.fx_zeta")
+
+
+def test_a_raise_while_the_list_changes_restores_the_previous_child(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = rig.presenter.snapshot()
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("boom")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(presenter_module, "live_child", failing)
+        with pytest.raises(RuntimeError):
+            rig.event("light.fx_beta", s="off", lu=5.0)
+    assert rig.updates == []
+    assert rig.presenter.snapshot() == before
+    assert _names(rig) == [f"Light {n}" for n in LIGHT_IDS]
+    rig.event("light.fx_alpha", s="off", lu=6.0)  # the next change builds from the store again
+    assert _names(rig) == ["Light delta", "Light epsilon", "Light gamma"]
+
+
+def test_the_same_hash_picks_up_a_membership_change_missed_while_disconnected(rig: Rig) -> None:
+    rig.store.apply({"c": {"light.fx_gamma": {"+": {"s": "off", "lu": 5.0}}}})  # no on_changes
+    rig.presenter.on_model(rig.model, rig.model_hash)
+    assert len(rig.updates) == 1 and rig.updates[0].tree is None
+    assert "Light gamma" not in _names(rig)
+
+
+class AutoRig:
+    """One section with an auto-entities card over three lights and a tile after it."""
+
+    def __init__(
+        self,
+        card: dict[str, Any] | None = None,
+        lights: tuple[str, ...] = ("off", "off", "off"),
+        extra: dict[str, Any] | None = None,
+        import_lights: tuple[str, ...] | None = None,
+    ) -> None:
+        self.card = card if card is not None else {"type": "entities", "title": "On"}
+        self.extra = extra or {}
+        self.registries = Registries()
+        self.model, self.model_hash = self.import_model(import_lights or lights)
+        self.store = EntityStore()
+        self.store.replace(self._payload(lights))
+        self.updates: list[PresenterUpdate] = []
+        self.presenter = Presenter(
+            self.store, self.registries, TOKENS, 1000.0, self.updates.append
+        )
+        self.presenter.on_model(self.model, self.model_hash)
+        self.full = self.updates.pop()
+
+    @staticmethod
+    def _payload(lights: tuple[str, ...]) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            f"light.l{i}": {"s": s, "a": {"friendly_name": f"L{i}"}, "lc": 1.0, "lu": 1.0,
+                            "c": None}
+            for i, s in enumerate(lights)
+        }
+        out["sensor.n"] = {"s": "1", "a": {}, "lc": 1.0, "lu": 1.0, "c": None}
+        return out
+
+    def import_model(self, lights: tuple[str, ...], title: str | None = None) -> tuple[Any, str]:
+        states = {
+            eid: EntityState(eid, p["s"], p["a"]) for eid, p in self._payload(lights).items()
+        }
+        card = dict(self.card)
+        if title is not None:
+            card["title"] = title
+        wrapper = {
+            "type": "custom:auto-entities",
+            "show_empty": False,
+            "card": card,
+            "filter": {"include": [{"domain": "light", "state": "on"}]},
+            "sort": {"method": "name"},
+            "grid_options": {"columns": "full"},
+            **self.extra,
+        }
+        tile = {"type": "tile", "entity": "sensor.n", "grid_options": {"columns": "full"}}
+        config = {"views": [{"type": "sections", "sections": [{"cards": [wrapper, tile]}]}]}
+        return _import(config, self.registries, states)
+
+    def turn(self, index: int, state: str) -> None:
+        changes = self.store.apply({"c": {f"light.l{index}": {"+": {"s": state, "lu": 9.0}}}})
+        self.presenter.on_changes(changes)
+
+    def view(self, path: str) -> Any:
+        snapshot = self.presenter.snapshot()
+        assert snapshot is not None
+        return next(v for v in snapshot.views if v.path == path)
+
+
+WRAPPER = "views[0].sections[0].cards[0]"
+CHILD = f"{WRAPPER}.card"
+NEXT = "views[0].sections[0].cards[1]"
+
+
+def test_a_list_empty_at_import_is_in_the_tree_hidden_and_filled_later() -> None:
+    rig = AutoRig()
+    assert rig.full.tree is not None
+    assert rig.full.tree.paths == (CHILD, NEXT)  # the child is there with no member
+    assert rig.full.tree.types == ("entities", "tile")
+    assert rig.full.tree.parents == (WRAPPER, "views[0].sections[0]")
+    hidden = rig.view(CHILD)
+    assert hidden.visible is False and hidden.rect == NO_RECT and hidden.items == ()
+    top = rig.view(NEXT).rect.y
+    rig.turn(1, "on")
+    (update,) = rig.updates
+    assert update.tree is None and update.views == ()
+    deltas = {d.path: dict(d.changes) for d in update.deltas}
+    assert deltas[CHILD]["visible"] is True
+    assert [row.name for row in deltas[CHILD]["items"]] == ["L1"]
+    assert deltas[NEXT]["rect"].y > top  # the tile makes room
+    assert rig.presenter.tree == rig.full.tree
+
+
+def test_a_list_filled_at_import_is_empty_after_every_light_goes_off() -> None:
+    rig = AutoRig(lights=("on", "on", "off"))
+    assert [r.name for r in rig.view(CHILD).items] == ["L0", "L1"]
+    gap = rig.view(CHILD).rect
+    rig.turn(0, "off")
+    rig.turn(1, "off")
+    assert rig.view(CHILD).visible is False
+    assert rig.view(NEXT).rect.y == gap.y
+
+
+def test_a_light_that_was_off_at_import_is_a_candidate_and_joins_when_it_turns_on() -> None:
+    rig = AutoRig(lights=("on", "off", "off"), import_lights=("off", "off", "off"))
+    assert [r.name for r in rig.view(CHILD).items] == ["L0"]  # state read from the store now
+
+
+def test_a_placeholder_wrapper_stays_a_placeholder_and_is_never_rebuilt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = AutoRig(extra={"sort": {"method": "name", "bogus": True}})
+    assert rig.full.tree is not None
+    assert rig.full.tree.paths == (WRAPPER, NEXT)  # no `.card`: the wrapper is the placeholder
+    assert rig.full.tree.types == ("placeholder", "tile")
+    monkeypatch.setattr(presenter_module, "live_child", lambda *a: pytest.fail("rebuilt"))
+    rig.turn(0, "on")
+    assert rig.view(WRAPPER).type == "placeholder"
+    assert [d.path for u in rig.updates for d in u.deltas] == []
+
+
+def test_a_grid_template_is_a_placeholder_only_while_it_has_members() -> None:
+    rig = AutoRig(card={"type": "grid", "columns": 2})
+    assert rig.full.tree is not None
+    assert rig.full.tree.paths == (CHILD, NEXT)
+    assert rig.full.tree.types == ("placeholder", "tile")
+    assert rig.view(CHILD).visible is False  # no member: hidden, takes no cell
+    assert rig.view(CHILD).type_name == "grid"
+    rig.turn(2, "on")
+    assert rig.view(CHILD).visible is True and rig.view(CHILD).rect.height > 0
+    assert rig.view(CHILD).reason  # the fixed "not drawn yet" reason
+    rig.turn(2, "off")
+    assert rig.view(CHILD).visible is False
+    assert rig.presenter.tree == rig.full.tree
+
+
+def test_show_empty_true_keeps_an_empty_list_visible() -> None:
+    rig = AutoRig(extra={"show_empty": True})
+    view = rig.view(CHILD)
+    assert view.visible is True and view.items == ()
+
+
+def test_the_same_hash_adopts_the_new_template_and_finds_a_missed_change() -> None:
+    rig = AutoRig()
+    model, model_hash = rig.import_model(("off", "off", "off"), title="Second")
+    assert model_hash == rig.model_hash  # the template is outside the hash
+    assert model is not rig.model
+    rig.store.apply({"c": {"light.l0": {"+": {"s": "on", "lu": 9.0}}}})  # missed: no on_changes
+    rig.presenter.on_model(model, model_hash)
+    (update,) = rig.updates
+    assert update.tree is None
+    deltas = {d.path: dict(d.changes) for d in update.deltas}
+    assert deltas[CHILD]["title"] == "Second"
+    assert deltas[CHILD]["visible"] is True
+    # The new template drives the next change too.
+    rig.updates.clear()
+    rig.turn(1, "on")
+    assert rig.view(CHILD).title == "Second"
+    assert [row.name for row in rig.view(CHILD).items] == ["L0", "L1"]
+
+
+def test_the_same_hash_with_a_tree_that_differs_is_presented_in_full() -> None:
+    rig = AutoRig()
+    view = rig.model.views[0]
+    section = view.sections[0]
+    bare = dataclasses.replace(section.cards[0], auto_template=None, children=())
+    stripped = dataclasses.replace(
+        rig.model,
+        views=(dataclasses.replace(
+            view, sections=(dataclasses.replace(section, cards=(bare, section.cards[1])),)
+        ),),
+    )
+    presenter = Presenter(rig.store, rig.registries, TOKENS, 1000.0, rig.updates.append)
+    rig.updates.clear()
+    presenter.on_model(stripped, rig.model_hash)  # as loaded from model.json: no template
+    assert rig.updates[-1].tree is not None
+    assert rig.updates[-1].tree.paths == (WRAPPER, NEXT)  # the wrapper itself, a placeholder
+    presenter.on_model(rig.model, rig.model_hash)  # same hash, now with its template
+    assert rig.updates[-1].tree is not None
+    assert rig.updates[-1].tree.paths == (CHILD, NEXT)
+
+
+def test_a_child_that_changes_kind_is_presented_in_full(monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = AutoRig(lights=("on", "off", "off"))
+    assert rig.full.tree is not None and rig.full.tree.types[0] == "entities"
+    real = presenter_module.live_child
+
+    def bad(node: Any, registries: Registries, store: EntityStore) -> Any:
+        child = real(node, registries, store)
+        return dataclasses.replace(child, card_class=presenter_module.CardClass.PLACEHOLDER)
+
+    monkeypatch.setattr(presenter_module, "live_child", bad)
+    rig.turn(1, "on")
+    (update,) = rig.updates
+    assert update.tree is not None and update.tree.types[0] == "placeholder"
+    assert rig.presenter.tree == update.tree
+    assert rig.view(CHILD).type == "placeholder"
