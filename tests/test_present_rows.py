@@ -435,3 +435,8 @@ def test_the_bound_warning_is_logged_once(caplog: pytest.LogCaptureFixture) -> N
     rows(["sensor.plain"] * 500)
     rows(["sensor.plain"] * 500)
     assert len(caplog.records) == 1
+
+
+def test_a_conditional_row_whose_conditions_are_not_a_list_stays_visible() -> None:
+    # The importer cannot index it, so nothing would show the row again once it was hidden.
+    assert one(cond(STATE_OFF[0], "sensor.plain")).kind == "entity"

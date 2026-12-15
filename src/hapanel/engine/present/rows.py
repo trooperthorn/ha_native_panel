@@ -258,7 +258,9 @@ def _row(
     if kind == "section":
         return _plain(KIND_SECTION, _text(config, "label", MAX_NAME), tokens)
     if kind == "conditional":
-        if not evaluate(config.get("conditions"), None, store, ctx):
+        conditions = config.get("conditions")
+        # Not a list: the importer cut it short and indexed nothing, so the row stays visible.
+        if isinstance(conditions, list | tuple) and not evaluate(conditions, None, store, ctx):
             return None
         if depth >= MAX_DEPTH or not isinstance(config.get("row"), Mapping | str):
             return _unsupported(tokens)

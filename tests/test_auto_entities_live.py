@@ -6,8 +6,14 @@ import pytest
 
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
-from hapanel.engine.importer.auto_entities import live_child
+from hapanel.engine.importer.auto_entities import (
+    empty_child,
+    is_live,
+    live_child,
+    template_visibility,
+)
 from hapanel.engine.importer.cards import CardClass
+from hapanel.engine.importer.entities import extract_visibility
 from hapanel.engine.importer.model import CardNode, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
 
@@ -271,3 +277,25 @@ def test_inputs_are_not_mutated() -> None:
     assert node.fields is fields and node.auto_template is template
     assert [store.get(s.entity_id) for s in STATES] == before_states
     assert first is not None and first.fields["entities"][0]["o"] == (1,)
+
+
+def test_a_template_that_builds_no_card_gives_a_placeholder_when_empty() -> None:
+    """A pop-up is collected apart from the cards, so the builder returns nothing for it."""
+    node = build(ae(
+        [{"domain": "light", "state": "never"}],
+        show_empty=False,
+        card={"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#x"},
+    ))
+    if not is_live(node):
+        pytest.skip("the importer already refuses this template")
+    child = empty_child(node, REGS)
+    assert (child.path, child.card_class) == (f"{node.path}.card", CardClass.PLACEHOLDER)
+
+
+def test_the_entities_of_a_frozen_template_visibility_are_found() -> None:
+    condition = {"condition": "state", "entity": "light.b", "state": "on"}
+    node = build(ae(
+        [{"domain": "light", "state": "on"}],
+        card={"type": "entities", "visibility": [condition]},
+    ))
+    assert extract_visibility(template_visibility(node), None).ids == ("light.b",)

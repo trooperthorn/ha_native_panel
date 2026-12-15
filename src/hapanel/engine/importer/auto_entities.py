@@ -82,7 +82,7 @@ from hapanel.engine.importer.for_each import collation_key
 
 if TYPE_CHECKING:
     from hapanel.engine.ha.store import EntityStore
-    from hapanel.engine.importer.model import CardNode
+    from hapanel.engine.importer.model import CardNode, Provenance
 
 SOURCE = "auto-entities"
 _GLOB_SPECIAL = frozenset(".+^${}()|[]\\?")
@@ -425,6 +425,23 @@ def _without_actions(node: "CardNode") -> "CardNode":
     )
 
 
+def _placeholder_node(path: str, reason: str, provenance: "Provenance") -> "CardNode":
+    from hapanel.engine.importer.model import CardNode as Node
+    from hapanel.engine.importer.model import GridOptions  # model imports this module
+
+    return Node(
+        path=path, type="", grid_options=GridOptions(), fields=MappingProxyType({}),
+        children=(), entity_refs=(), candidate_sets=(), actions=(), visibility=(),
+        disabled=False, card_class=CardClass.PLACEHOLDER, reason=reason,
+        provenance=provenance,
+    )
+
+
+def template_visibility(node: "CardNode") -> Any:
+    """The template card's `visibility` as plain lists and maps, which the extractor needs."""
+    return _thaw(node.auto_template.get("visibility")) if node.auto_template is not None else None
+
+
 def live_child(
     node: "CardNode", registries: Registries, store: "EntityStore"
 ) -> "CardNode | None":
@@ -432,9 +449,7 @@ def live_child(
 
     The child, nested cards included, is built by the importer's own card builder, so a stack,
     grid or conditional template keeps its generated member cards. No node has actions."""
-    from hapanel.engine.importer.model import CardNode as Node
     from hapanel.engine.importer.model import (  # model imports this module
-        GridOptions,
         PolicyInputs,
         Provenance,
         _Builder,
@@ -457,12 +472,7 @@ def live_child(
     path = f"{node.path}.card"
     provenance = Provenance(wrapper_path=node.path, auto_entities=True)
     if result.card_class is CardClass.PLACEHOLDER:
-        return Node(
-            path=path, type="", grid_options=GridOptions(), fields=MappingProxyType({}),
-            children=(), entity_refs=(), candidate_sets=(), actions=(), visibility=(),
-            disabled=False, card_class=CardClass.PLACEHOLDER, reason=result.reason,
-            provenance=provenance,
-        )
+        return _placeholder_node(path, result.reason, provenance)
     if result.card is None:
         return None
     builder = _Builder(
@@ -494,7 +504,8 @@ def matched_ids(node: "CardNode") -> tuple[str, ...]:
 def empty_child(node: "CardNode", registries: Registries) -> "CardNode":
     """The child of a live wrapper that has no member: the template card with an empty list, built
     like `live_child` builds it. The presenter keeps it in the tree while `show_empty: false`
-    hides it, so a membership change never needs a new tree."""
+    hides it, so a membership change never needs a new tree. A template the builder makes no card
+    from (a pop-up) gives a placeholder."""
     from hapanel.engine.importer.model import (  # model imports this module
         PolicyInputs,
         Provenance,
@@ -511,4 +522,6 @@ def empty_child(node: "CardNode", registries: Registries) -> "CardNode":
     builder = _Builder(registries, {}, PolicyInputs(_NoActions()), frozenset(), {}, frozenset())
     provenance = Provenance(wrapper_path=node.path, auto_entities=True)
     built = builder.cards([(card, path, provenance)], 1, ())
+    if not built:
+        return _placeholder_node(path, "template is not a card", provenance)
     return _without_actions(built[0])

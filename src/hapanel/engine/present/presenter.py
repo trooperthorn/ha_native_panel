@@ -78,7 +78,13 @@ from types import MappingProxyType
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import validate_entity_ids
 from hapanel.engine.ha.store import Change, EntityStore
-from hapanel.engine.importer.auto_entities import empty_child, is_live, live_child, matched_ids
+from hapanel.engine.importer.auto_entities import (
+    empty_child,
+    is_live,
+    live_child,
+    matched_ids,
+    template_visibility,
+)
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.entities import extract_visibility
 from hapanel.engine.importer.model import CardNode, Dashboard, GridOptions, Section, View
@@ -197,7 +203,7 @@ class DependencyIndex:
                         target = child_path(drawn)
                         wrappers = (*wrappers, drawn)
                         add(_valid_ids(matched_ids(drawn)), target)
-                        add(_valid_ids(extract_visibility(_template_visibility(drawn), None).ids),
+                        add(_valid_ids(extract_visibility(template_visibility(drawn), None).ids),
                             target)
                     if target == card.path:
                         continue
@@ -251,11 +257,6 @@ def _badges_node(view: View) -> CardNode:
 def child_path(wrapper: CardNode) -> str:
     """The path of the generated child of an auto-entities wrapper (also when it is empty)."""
     return f"{wrapper.path}.card"
-
-
-def _template_visibility(wrapper: CardNode) -> object:
-    template = wrapper.auto_template
-    return template.get("visibility") if template is not None else None
 
 
 def resolve_drawn(

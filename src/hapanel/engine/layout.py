@@ -515,8 +515,8 @@ def content_height(node: CardNode, width: float, measured: float | None = None) 
     class PLACEHOLDER), a heading and a glance. A glance's height comes from its title, its column
     count, its entity count and its three show flags (`GLANCE_*`, UNVERIFIED). Every other type
     takes the height the GUI measured for it (its `implicitHeight`) when one was reported, else
-    `FALLBACK_HEIGHT`; an entities card is one of these (its drawn rows are known only to the
-    presenter, which may use `rows_height`). A measured value that is not a finite number of at
+    `FALLBACK_HEIGHT`. A drawn entities card does not use this: the presenter takes `rows_height`
+    of its rows and ignores a measurement. A measured value that is not a finite number of at
     least 0 is ignored.
     `width` is part of the contract (the GUI measures for a width) and does not change a fixed
     height."""
