@@ -43,7 +43,7 @@ dev = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-hapanel = ["py.typed"]
+hapanel = ["py.typed", "assets/mdi/*"]
 "hapanel.ui" = ["qml/**/*.qml", "qtquickcontrols2.conf"]
 
 [tool.ruff]
