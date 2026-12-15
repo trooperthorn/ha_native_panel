@@ -86,7 +86,15 @@ _WORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bText\s*\.\s*AutoText\b"), "text-format"),
     (re.compile(r"\bcreateQmlObject\b"), "create-qml-object"),
     (re.compile(r"\bStackView\b"), "loader-source"),
-    (re.compile(r"""\[\s*["'](?:source(?:Component)?|textFormat)["']\s*\]"""), "dynamic-source"),
+    (re.compile(r"""\[\s*["'`](?:source(?:Component)?|textFormat)["'`]\s*\]"""), "dynamic-source"),
+    # Any bracket assignment whose key is not a plain integer can name source or textFormat.
+    (re.compile(r"\[\s*(?!\d+\s*\])[^\]\[]+\]\s*[-+*/]?=(?!=)"), "dynamic-source"),
+    (re.compile(r"\bReflect\b"), "dynamic-source"),
+    (re.compile(r"\bQt\s*\["), "create-qml-object"),
+    (
+        re.compile(r"""\bproperties\s*:\s*["'][^"']*\b(?:source(?:Component)?|textFormat)\b"""),
+        "dynamic-source",
+    ),
     (re.compile(r"\bXMLHttpRequest\b|\bQt\s*\.\s*openUrlExternally\b"), "network-helper"),
     (re.compile(r"\bPathSvg\b"), "path-svg"),
     (re.compile(_ASSIGN.format("source(?:Component)?")), "dynamic-source"),
@@ -99,9 +107,11 @@ _WORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\balias\s+\w+\s*:\s*[\w.]*\.\s*textFormat\b"), "text-format"),
     (re.compile(r"""\bproperty\s*:\s*["']textFormat["']"""), "text-format"),
 )
-_PROPERTY = re.compile(r"(?<![\w.])(textFormat|sourceComponent|source)[ \t]*:[ \t]*")
+_PROPERTY = re.compile(
+    r"(?<![\w.])(textFormat|sourceComponent|source|fragmentShader|vertexShader)[ \t]*:[ \t]*"
+)
 _ICON_SOURCE = re.compile(r"(?<![\w.])icon\s*\.\s*source[ \t]*:[ \t]*")
-_BINDING_PROPERTY = re.compile(r"(?<![\w.])property[ \t]*:[ \t]*")
+_BINDING_PROPERTY = re.compile(r"(?<![\w.])propert(?:y|ies)[ \t]*:[ \t]*")
 _QT_LOAD = re.compile(r"\bQt\s*\.\s*(?:createComponent|include)\s*\(")
 _STACK_CALL = re.compile(r"\.\s*(?:push|replace)\s*\(")
 _PROP_ANY = re.compile(r"\b(textFormat|sourceComponent|source)[ \t]*:")
@@ -349,15 +359,15 @@ def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> N
         elif kind == "Loader":
             if not _valid_source(value, image=False, component=name == "sourceComponent"):
                 out.append((at, "loader-source"))
-        elif name == "source" and not _valid_source(value, image=True, component=False):
+        elif name != "sourceComponent" and not _valid_source(value, image=True, component=False):
             out.append((at, "image-source"))
     for m in _ICON_SOURCE.finditer(skel_d):
         if not _valid_source(_value(clean_d, skel_d, m.end()), image=True, component=False):
             out.append((base + m.start(), "image-source"))
-    if kind == "Binding":
-        for m in _BINDING_PROPERTY.finditer(skel_d):
-            if not _TEXT_LITERAL.match(_value(clean_d, skel_d, m.end())):
-                out.append((base + m.start(), "dynamic-source"))
+    # Binding, PropertyAction and inline components built on them all name a target property.
+    for m in _BINDING_PROPERTY.finditer(skel_d):
+        if not _TEXT_LITERAL.match(_value(clean_d, skel_d, m.end())):
+            out.append((base + m.start(), "dynamic-source"))
     if kind in _TEXT_TYPES and not found_plain:
         out.append((block.header, "text-format"))
     if kind in _PLACEHOLDER_TYPES:
@@ -398,7 +408,8 @@ def lint_source(text: str, path: Path) -> list[Finding]:
         if not _literal_text(_value(clean, skel, m.end())):
             hits.append((m.start(), "controls-text"))
     for m in _STACK_CALL.finditer(skel):
-        if not _LITERAL.match(_first_argument(clean, skel, m.end())):
+        arg = _first_argument(clean, skel, m.end())
+        if not arg.startswith("/") and not _LITERAL.match(arg):  # "/" is a regex: String.replace
             hits.append((m.start(), "loader-source"))
     for m in _QT_LOAD.finditer(skel):
         if not _LITERAL.match(_first_argument(clean, skel, m.end())):

@@ -410,27 +410,77 @@ def test_bracket_source_assignment(tmp_path: Path) -> None:
     assert _rules(_lint(tmp_path, body)) == ["dynamic-source"]
 
 
+@pytest.mark.parametrize(
+    "stmt",
+    [
+        "loader[`source`] = u",
+        'loader["sour" + "ce"] = u',
+        "loader[k] = u",
+        'Reflect.set(loader, "source", u)',
+    ],
+)
+def test_bracket_bypasses(tmp_path: Path, stmt: str) -> None:
+    body = "Item { Component.onCompleted: " + stmt + " }\n"
+    assert "dynamic-source" in _rules(_lint(tmp_path, body))
+
+
+def test_integer_index_assignment_is_fine(tmp_path: Path) -> None:
+    assert _lint(tmp_path, "Item { Component.onCompleted: arr[0] = 1 }\n") == []
+
+
 def test_binding_computed_property(tmp_path: Path) -> None:
     body = 'Item { Binding { target: t; property: "text" + "Format"; value: 0 } }\n'
     assert _rules(_lint(tmp_path, body)) == ["dynamic-source"]
     assert _lint(tmp_path, 'Item { Binding { target: t; property: "width"; value: 1 } }\n') == []
 
 
+@pytest.mark.parametrize(
+    "block",
+    [
+        "PropertyAction { target: loader; property: p; value: u }",
+        'PropertyAction { target: loader; properties: "source"; value: u }',
+        'PropertyAction { target: t; properties: "textFormat"; value: 1 }',
+        "component B: Binding {}\n B { target: loader; property: p; value: u }",
+    ],
+)
+def test_property_setters_are_checked(tmp_path: Path, block: str) -> None:
+    assert "dynamic-source" in _rules(_lint(tmp_path, "Item { " + block + " }\n"))
+
+
+def test_property_action_literal_is_fine(tmp_path: Path) -> None:
+    body = 'Item { PropertyAction { target: t; property: "width"; value: 1 } }\n'
+    assert _lint(tmp_path, body) == []
+
+
 _ON = "Item { Component.onCompleted: %s }"
 _LOAD_CASES = [
-    (_ON % "Qt.createComponent(u)", _ON % 'Qt.createComponent("A.qml")'),
-    (_ON % "Qt.include(u)", _ON % 'Qt.include("a.js")'),
-    (_ON % "stack.push(u)", _ON % 'stack.push("A.qml")'),
-    (_ON % "stack.replace(u)", _ON % 'stack.replace("A.qml")'),
-    ("Item { StackView {} }", None),
-    ("Button { icon.source: model.u }", 'Button { icon.source: "a.png" }'),
-    ("Item { FontLoader { source: u } }", 'Item { FontLoader { source: "a.ttf" } }'),
+    (_ON % "Qt.createComponent(u)", _ON % 'Qt.createComponent("A.qml")', "create-qml-object"),
+    (_ON % "Qt.include(u)", _ON % 'Qt.include("a.js")', "create-qml-object"),
+    (_ON % 'Qt["createComponent"](u)', None, "create-qml-object"),
+    (_ON % "stack.push(u)", _ON % 'stack.push("A.qml")', "loader-source"),
+    (_ON % "stack.replace(u)", _ON % 'stack.replace("A.qml")', "loader-source"),
+    ("Item { StackView {} }", None, "loader-source"),
+    ("Button { icon.source: model.u }", 'Button { icon.source: "a.png" }', "image-source"),
+    (
+        "Item { FontLoader { source: u } }",
+        'Item { FontLoader { source: "a.ttf" } }',
+        "image-source",
+    ),
+    (
+        "Item { ShaderEffect { fragmentShader: u } }",
+        'Item { ShaderEffect { fragmentShader: "a.qsb" } }',
+        "image-source",
+    ),
 ]
 
 
-@pytest.mark.parametrize(("bad", "good"), _LOAD_CASES)
-def test_dynamic_load_paths(tmp_path: Path, bad: str, good: str | None) -> None:
-    assert _lint(tmp_path, bad + "\n") != []
+@pytest.mark.parametrize(("bad", "good", "rule"), _LOAD_CASES)
+def test_dynamic_load_paths(tmp_path: Path, bad: str, good: str | None, rule: str) -> None:
+    assert rule in _rules(_lint(tmp_path, bad + "\n"))
     if good is not None:
-        found = _lint(tmp_path, good + "\n")
-        assert found == []
+        assert _lint(tmp_path, good + "\n") == []
+
+
+def test_string_replace_regex_is_fine(tmp_path: Path) -> None:
+    body = _ON % 'x = s.replace(/a/g, "b")'
+    assert _lint(tmp_path, body + "\n") == []
