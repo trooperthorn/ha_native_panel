@@ -202,10 +202,16 @@ class Presenter:
         if self._hash is None:
             return False
         old = self._rects
-        self._rects = self._place()
-        moved = tuple(path for path in self._nodes if old.get(path) != self._rects.get(path))
-        if moved:
-            self._refresh(moved, self._hash)
+        try:
+            self._rects = self._place(self._view_model)
+            moved = tuple(path for path in self._nodes if old.get(path) != self._rects.get(path))
+            if moved:
+                self._refresh(moved, self._hash)
+        except Exception:
+            # `_sent` still holds the old rects, so keep `_rects` in step and try again next time.
+            self._rects = old
+            self._dirty = True
+            raise
         return bool(moved)
 
     def on_model(self, model: Dashboard, model_hash: str) -> None:
@@ -213,11 +219,18 @@ class Presenter:
         if model_hash == self._hash and self._nodes:
             self._refresh(tuple(self._nodes), model_hash)
             return
-        self._measured = {}
-        self._dirty = False
-        self._load(model)
-        self._hash = model_hash
-        views = tuple(self._view(path) for path in self._nodes)
+        # Build everything into locals and record it only once every view exists, so a raise
+        # leaves the previous model, hash and sent views intact (`snapshot` never misses a path).
+        old_measured, old_dirty = self._measured, self._dirty
+        self._measured, self._dirty = {}, False
+        try:
+            index, nodes, view_model, rects, tree = self._load(model)
+            views = tuple(self._view(nodes[path], rects) for path in nodes)
+        except Exception:
+            self._measured, self._dirty = old_measured, old_dirty
+            raise
+        self._index, self._nodes, self._view_model = index, nodes, view_model
+        self._rects, self._tree, self._hash = rects, tree, model_hash
         self._sent = {view.path: view for view in views}
         self._emit(PresenterUpdate(model_hash, self._tree, views, ()))
 
@@ -244,7 +257,7 @@ class Presenter:
         deltas: list[CardDelta] = []
         fresh: dict[str, CardView] = {}
         for path in paths:
-            new = self._view(path)
+            new = self._view(self._nodes[path], self._rects)
             changed = diff_fields(self._sent[path], new)
             if changed:
                 fresh[path] = new
@@ -253,26 +266,27 @@ class Presenter:
         if deltas:
             self._emit(PresenterUpdate(model_hash, None, (), tuple(deltas)))
 
-    def _load(self, model: Dashboard) -> None:
-        self._index = DependencyIndex.build(model)
-        self._nodes = {}
-        self._view_model = model.views[0] if model.views else None
+    def _load(
+        self, model: Dashboard
+    ) -> tuple[DependencyIndex, dict[str, CardNode], View | None, dict[str, Rect], CardTree]:
+        index = DependencyIndex.build(model)
+        nodes: dict[str, CardNode] = {}
+        view_model = model.views[0] if model.views else None
         paths: list[str] = []
         types: list[str] = []
         parents: list[str] = []
-        if self._view_model is not None:
-            for section in self._view_model.sections:
+        if view_model is not None:
+            for section in view_model.sections:
                 for node in section.cards:
-                    self._nodes[node.path] = node
+                    nodes[node.path] = node
                     paths.append(node.path)
                     types.append(self._view_type(node))
                     parents.append(section.path)
-        self._rects = self._place()
-        self._tree = CardTree(tuple(paths), tuple(types), tuple(parents))
+        rects = self._place(view_model)
+        return index, nodes, view_model, rects, CardTree(tuple(paths), tuple(types), tuple(parents))
 
-    def _place(self) -> dict[str, Rect]:
+    def _place(self, view: View | None) -> dict[str, Rect]:
         """Absolute rectangles (section offset plus card offset) of the cards that take a cell."""
-        view = self._view_model
         rects: dict[str, Rect] = {}
         if view is None:
             return rects
@@ -307,10 +321,10 @@ class Presenter:
         """The component key: "tile" for a drawn tile, else "placeholder"."""
         return TILE_TYPE if _is_tile(node) else PLACEHOLDER_TYPE
 
-    def _view(self, path: str) -> CardView:
-        node = self._nodes[path]
-        rect = self._rects.get(path, NO_RECT)
-        visible = not node.disabled and path in self._rects
+    def _view(self, node: CardNode, rects: dict[str, Rect]) -> CardView:
+        path = node.path
+        rect = rects.get(path, NO_RECT)
+        visible = not node.disabled and path in rects
         if _is_tile(node):
             entity = node.fields.get("entity")
             state = self._store.get(entity) if isinstance(entity, str) else None

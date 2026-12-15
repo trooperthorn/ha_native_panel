@@ -118,10 +118,18 @@ def test_tile_golden_unavailable(rig: Rig) -> None:
 def test_tile_golden_numeric_with_unit(rig: Rig) -> None:
     view = rig.view(TEMPERATURE)
     assert isinstance(view, TileView)
-    assert view.state_text == "21 C"
-    assert view.name == "fx_beta_temperature"
-    assert view.style.background == TOKENS.card_on
-    assert view.style.icon_color == TOKENS.state_icon  # the icon is the state colour only when on
+    assert view.fields() == {
+        "rect": view.rect,
+        "visible": True,
+        "interactive": True,
+        "background": TOKENS.card_on,
+        "icon_color": TOKENS.state_icon,  # the icon is the state colour only when on
+        "icon": "",
+        "name": "fx_beta_temperature",
+        "state_text": "21 C",
+        "feature_count": 0,
+    }
+    assert view.rect == next(v.rect for v in rig.full.views if v.path == TEMPERATURE)
 
 
 def test_tile_for_a_missing_entity_reads_unavailable_and_inert() -> None:
@@ -345,3 +353,32 @@ def test_a_snapshot_carries_the_views_as_last_sent(rig: Rig) -> None:
     assert len(snapshot.views) == 50 and snapshot.deltas == ()
     alpha = next(v for v in snapshot.views if v.path == ALPHA)
     assert isinstance(alpha, TileView) and alpha.state_text == "Off"
+
+
+def test_on_model_failure_leaves_presenter_consistent(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hapanel.engine.present import presenter as presenter_module
+
+    real = presenter_module.tile_view
+    calls: list[str] = []
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        calls.append("x")
+        if len(calls) == 3:
+            raise RuntimeError("view fault")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(presenter_module, "tile_view", failing)
+    with pytest.raises(RuntimeError):
+        rig.presenter.on_model(rig.model, rig.model_hash + "-new")
+    monkeypatch.undo()
+    snapshot = rig.presenter.snapshot()  # no KeyError: hash, tree and sent views are the old set
+    assert snapshot is not None
+    assert snapshot.model_hash == rig.model_hash
+    assert snapshot.views == rig.full.views
+    assert rig.updates == []
+    rig.presenter.on_model(rig.model, rig.model_hash + "-new")  # a later model is a full update
+    (update,) = rig.updates
+    assert update.tree is not None and update.deltas == ()
+    assert len(update.views) == len(rig.full.views)

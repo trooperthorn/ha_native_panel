@@ -3,6 +3,8 @@
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from hapanel.engine.fake import read_scenario
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityStore
@@ -152,6 +154,7 @@ def test_hidden_and_disabled_cards_take_no_cell() -> None:
     view = next(v for v in rig.full.views if v.path == disabled.path)
     assert not view.visible
     assert disabled.path not in _direct(model, 1000.0)
+    assert {v.path: v.rect for v in rig.full.views if v.visible} == _direct(model, 1000.0)
 
 
 def test_scale_two_halves_the_logical_width() -> None:
@@ -213,3 +216,28 @@ def test_runtime_viewport_message_places_at_the_scaled_width(tmp_path: Path) -> 
     model, _digest = _import(scenario.dashboard, scenario.registries, scenario.states)
     expected = _direct(model, 1000.0)
     assert {p: r for p, r in rects.items() if p in expected} == expected
+
+
+def test_relayout_failure_keeps_rects_consistent(monkeypatch: pytest.MonkeyPatch) -> None:
+    from hapanel.engine.present import presenter as presenter_module
+
+    rig = _scenario_rig(1000.0)
+    before = rig.rects()
+    real = presenter_module.tile_view
+    armed = [True]
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        if armed[0]:
+            armed[0] = False
+            raise RuntimeError("view fault")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(presenter_module, "tile_view", failing)
+    rig.presenter.set_viewport(1300.0)  # a new column count: cards move
+    with pytest.raises(RuntimeError):
+        rig.presenter.relayout()
+    assert rig.updates == []
+    assert rig.presenter.relayout() is True  # the failed pass left the work pending
+    after = rig.rects()
+    assert after != before
+    assert after == {**before, **_direct(rig.model, 1300.0)}

@@ -615,3 +615,48 @@ def test_locked_frame_resent_after_sink_error(
     assert sink.wait_for(Content.LOCKED)
     runtime.stop()
     assert sink.frames[-1].layer.content is Content.LOCKED
+
+
+def test_presenter_error_does_not_kill_source(
+    tmp_path: Path,
+    clock: ManualClock,
+    made: list[PanelRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    scenario = _scenario(tmp_path, [_console("away_locked", 1.0), _console("normal", 2.0)])
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    real_on_model = runtime._presenter.on_model  # noqa: SLF001
+    real_snapshot = runtime._presenter.snapshot  # noqa: SLF001
+    raised: list[str] = []
+
+    def failing_on_model(*args: object, **kwargs: object) -> None:
+        if not raised:
+            raised.append("on_model")
+            raise RuntimeError("presenter fault")
+        real_on_model(*args, **kwargs)  # type: ignore[arg-type]
+
+    def failing_snapshot() -> object:
+        if "snapshot" not in raised:
+            raised.append("snapshot")
+            raise KeyError("views[0].sections[0].cards[0]")
+        return real_snapshot()
+
+    monkeypatch.setattr(runtime._presenter, "on_model", failing_on_model)  # noqa: SLF001
+    monkeypatch.setattr(runtime._presenter, "snapshot", failing_snapshot)  # noqa: SLF001
+    with caplog.at_level(logging.INFO, logger="hapanel.engine.runtime"):
+        runtime.start()
+        # The source ran on through the fault: it reached both scripted console states.
+        assert sink.wait_frame(lambda f: f.layer.content is Content.LOCKED)
+        assert sink.wait_frame(
+            lambda f: f.layer.content is Content.FULL and f.layer.locked_kind is None
+            and f.seq > 3
+        )
+        assert [t for t in _live_threads() if t.is_alive()]
+        runtime.stop()
+    assert raised == ["on_model", "snapshot"]
+    assert "the presenter raised KeyError" in caplog.text
+    assert "the presenter raised RuntimeError" in caplog.text
+    assert "the fake source failed" not in caplog.text
+    assert runtime._error is None  # noqa: SLF001

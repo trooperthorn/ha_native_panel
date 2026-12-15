@@ -441,7 +441,12 @@ class PanelRuntime:
             update = None
             self._gui_has_tree = False
         elif not self._gui_has_tree:
-            update = self._presenter.snapshot()
+            try:
+                update = self._presenter.snapshot()
+            except Exception as error:
+                update = None
+                log.error("the presenter raised %s; the next full frame resyncs",
+                          type(error).__name__)
             self._gui_has_tree = update is not None
         try:
             self._throttle.offer(
