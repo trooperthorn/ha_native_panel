@@ -620,3 +620,33 @@ def test_create_object_in_main_view_from_the_registry_passes(tmp_path: Path, cal
 )
 def test_create_object_in_main_view_otherwise_is_refused(tmp_path: Path, call: str) -> None:
     assert "create-qml-object" in _rules(_create(tmp_path, call))
+
+
+@pytest.mark.parametrize(
+    ("stmt", "rule"),
+    [
+        ('var t = `${o["textFormat"] = v}`', "template-literal"),
+        ("var t = `${eval(s)}`", "template-literal"),
+        ("var t = `plain`", "template-literal"),
+        ("return o?.[k]", "bracket-access"),
+        ('return o?.["source"]', "bracket-access"),
+        ("(function(){}).constructor(s)()", "eval"),
+        ("loader[k[i]] = u", "bracket-access"),
+        ("var c = Qt.createComponent; c(u)", "create-qml-object"),
+        ("comp.createObject(root, model.props)", "create-qml-object"),
+        ("Object.assign(loader, model.cfg)", "dynamic-source"),
+    ],
+)
+def test_allowlist_bypasses_name_their_rule(tmp_path: Path, stmt: str, rule: str) -> None:
+    assert rule in _rules(_lint(tmp_path, (_ON % stmt) + "\n"))
+
+
+def test_main_view_exemption_is_the_root_file_only(tmp_path: Path) -> None:
+    call = 'registry.item.component(proxy.cardType).createObject(root, {"card": proxy})'
+    body = _CREATE % (_REGISTRY_COMP, call)
+    root = tmp_path / "qml"
+    (root / "cards").mkdir(parents=True)
+    (root / "MainView.qml").write_text(HEAD + body, encoding="ascii", newline="\n")
+    (root / "cards" / "MainView.qml").write_text(HEAD + body, encoding="ascii", newline="\n")
+    found = lint_tree(root)
+    assert [(f.path.parent.name, f.rule) for f in found] == [("cards", "create-qml-object")]

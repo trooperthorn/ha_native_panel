@@ -4,6 +4,9 @@ GUI-DESIGN.md section 8.1: text that comes from Home Assistant must never be
 interpreted as markup, and the QML must never load code or pictures from data.
 The scan reports file, line and rule, never file text.
 
+Scope: the lint catches mistakes in our own shipped QML. It is not a sandbox and does not
+defend against a hostile author; QML changes are also reviewed in pull requests.
+
 Rules: ``text-format`` (a Text, Label, TextEdit or TextArea
 without ``textFormat: Text.PlainText``; any ``textFormat`` on TextInput or TextField, which
 have no such property and are plain text by type), ``rich-text`` (RichText, StyledText,
@@ -19,9 +22,10 @@ not need, rather than trying to spot every dangerous form:
 * ``binding``: the ``Binding`` type, anywhere.
 * ``spread``: the ``...`` operator.
 * ``bracket-access``: member access with a bracket (``obj["x"]``, ``obj[k]``, ``arr[0]``);
-  array literals are fine.
+  array literals are fine; ``?.[`` counts.
 * ``dynamic-call``: ``.call(``, ``.apply(`` and ``.bind(``.
-* ``eval``: ``eval`` and ``Function(``.
+* ``eval``: ``eval``, ``Function(`` and ``.constructor``.
+* ``template-literal``: backtick strings, whose ``${...}`` would hide code from the scan.
 * ``create-qml-object``: ``Qt.createComponent``, ``Qt.createQmlObject``, ``createQmlObject``,
   ``incubateObject``, ``Qt.include``, any use of ``Qt`` other than ``Qt.member``, and any
   ``createObject`` other than the one in ``MainView.qml``: that call must be on a component
@@ -46,9 +50,6 @@ An image source is such a literal, or an ``image://stills/`` literal, optionally
 of ``textFormat`` or a source (qualified or not), an alias to them, a ``property:`` or
 ``properties:`` that is not a string literal, a data-bound ``icon.source``, and
 ``PropertyChanges`` of them are flagged too.
-
-Scope: the lint catches mistakes in our own shipped QML. It is not a sandbox and does not
-defend against a hostile author; QML changes are also reviewed in pull requests.
 """
 
 from __future__ import annotations
@@ -127,7 +128,8 @@ _BINDING_PROPERTY = re.compile(r"(?<![\w.])propert(?:y|ies)[ \t]*:[ \t]*")
 _SKEL_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\.\.\."), "spread"),
     (re.compile(r"\.\s*(?:call|apply|bind)\s*\("), "dynamic-call"),
-    (re.compile(r"\beval\b|\bFunction\s*\("), "eval"),
+    (re.compile(r"\beval\b|\bFunction\s*\(|\.\s*constructor\b"), "eval"),
+    (re.compile(r"`"), "template-literal"),
 )
 _CARD_REGISTRY_CALL = re.compile(
     r"(?:\bregistry\s*\.\s*item|\bCardRegistry)\s*\.\s*component\s*"
@@ -384,7 +386,7 @@ def _bracket_accesses(skel: str) -> list[int]:
         before = skel[: m.start()].rstrip()
         if not before:
             continue
-        if before[-1] in ")]\"'`":
+        if before[-1] in ")]\"'`" or before.endswith("?."):
             hits.append(m.start())
         elif before[-1].isalnum() or before[-1] in "_$":
             word = re.search(r"[\w$]+$", before)
@@ -464,8 +466,11 @@ def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> N
         _walk(child, clean, skel, out)
 
 
-def lint_source(text: str, path: Path) -> list[Finding]:
-    """Lint one file's text; ``path`` is only used in the findings."""
+def lint_source(text: str, path: Path, allow_create_object: bool = False) -> list[Finding]:
+    """Lint one file's text; ``path`` is used in the findings.
+
+    ``allow_create_object`` is set only for the root ``MainView.qml`` (see ``lint_tree``).
+    """
     clean, skel = _strip(text)
     starts = [0] + [m.end() for m in re.finditer("\n", text)]
     hits: list[tuple[int, str]] = []
@@ -495,7 +500,7 @@ def lint_source(text: str, path: Path) -> list[Finding]:
         hits.extend((m.start(), rule) for m in pattern.finditer(skel))
     hits.extend((off, "bracket-access") for off in _bracket_accesses(skel))
     for m in _CREATE_OBJECT.finditer(skel):
-        if path.name != _CREATE_OBJECT_FILE or not _create_object_ok(clean, skel, m):
+        if not allow_create_object or not _create_object_ok(clean, skel, m):
             hits.append((m.start(), "create-qml-object"))
     for m in _TIP_SHOW.finditer(skel):
         if not _literal_text(_first_argument(clean, skel, m.end())):
@@ -505,14 +510,14 @@ def lint_source(text: str, path: Path) -> list[Finding]:
     return sorted({Finding(path, bisect.bisect_right(starts, off), rule) for off, rule in hits})
 
 
-def lint_file(path: Path) -> list[Finding]:
+def lint_file(path: Path, allow_create_object: bool = False) -> list[Finding]:
     data = path.read_bytes()
     findings = [
         Finding(path, number, "non-ascii")
         for number, row in enumerate(data.split(b"\n"), start=1)
         if any(byte > 127 for byte in row)
     ]
-    findings.extend(lint_source(data.decode("ascii", errors="replace"), path))
+    findings.extend(lint_source(data.decode("ascii", errors="replace"), path, allow_create_object))
     return sorted(set(findings))
 
 
@@ -520,5 +525,5 @@ def lint_tree(root: Path = QML_ROOT) -> list[Finding]:
     """Lint every ``*.qml`` under root; a missing or empty tree has no findings."""
     findings: list[Finding] = []
     for path in sorted(root.rglob("*.qml")):
-        findings.extend(lint_file(path))
+        findings.extend(lint_file(path, path.parent == root and path.name == _CREATE_OBJECT_FILE))
     return findings
