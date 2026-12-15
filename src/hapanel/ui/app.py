@@ -5,7 +5,8 @@ QT_QUICK_CONTROLS_CONF (Style=Basic) before the QGuiApplication exists, refuses 
 network request, starts the PanelRuntime with a sink that emits `UiBridge.frame`, and runs the
 Qt event loop on the main thread. The root QML binds to the `layerModel` context property (a
 `LayerModel` fed by the bridge); the bridge also feeds the `Theme` singleton and the `viewRoot`
-context property (a `ViewRoot` holding one `CardProxy` per live card).
+context property (a `ViewRoot` holding one `CardProxy` per live card); the `viewportReporter`
+context property sends the main view's size to `PanelRuntime.ui_input`.
 The runtime is stopped and joined on every way out.
 """
 
@@ -27,6 +28,7 @@ from hapanel.ui.bridge import BridgeSink, UiBridge
 from hapanel.ui.layer_model import LayerModel
 from hapanel.ui.theme import Theme, register
 from hapanel.ui.view_root import ViewRoot
+from hapanel.ui.viewport import ViewportReporter
 
 log = logging.getLogger(__name__)
 LOAD_FAILED = "the main QML did not load"
@@ -37,6 +39,7 @@ CONF_VAR = "QT_QUICK_CONTROLS_CONF"
 CLOCK_MS = 1000
 LAYER_MODEL_NAME = "layerModel"
 VIEW_ROOT_NAME = "viewRoot"
+REPORTER_NAME = "viewportReporter"
 # A scheme no handler knows: the request fails at once with ProtocolUnknownError, off the wire.
 _REFUSED = QUrl("hapanel-refused:")
 
@@ -73,6 +76,7 @@ def run(
     # The owners below stay local variables of `run`: QML does not keep them alive.
     theme = Theme()
     view_root = ViewRoot()
+    reporter = ViewportReporter(runtime.ui_input)
     register(theme)
     bridge.route(layer_model, theme, view_root)
     clock_timer = QTimer()
@@ -82,6 +86,7 @@ def run(
     engine = QQmlApplicationEngine()
     engine.rootContext().setContextProperty(LAYER_MODEL_NAME, layer_model)
     engine.rootContext().setContextProperty(VIEW_ROOT_NAME, view_root)
+    engine.rootContext().setContextProperty(REPORTER_NAME, reporter)
     engine.setNetworkAccessManagerFactory(factory)
     engine.load(QUrl.fromLocalFile(str(MAIN_QML)))
     if not engine.rootObjects():

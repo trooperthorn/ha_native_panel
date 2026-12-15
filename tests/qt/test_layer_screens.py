@@ -31,10 +31,20 @@ def _frame(
     return UiFrame(1, 0.0, layer, ConnView(conn, False, None))
 
 
+def main_context() -> dict[str, Any]:
+    """The context properties the main view reads; the caller's `Loaded` keeps them alive."""
+    from hapanel.ui.view_root import ViewRoot
+    from hapanel.ui.viewport import ViewportReporter
+
+    return {"viewRoot": ViewRoot(), "viewportReporter": ViewportReporter(lambda _m: None)}
+
+
 class Loaded:
     """A QML file loaded with captured warnings; `find` looks up an item by objectName."""
 
-    def __init__(self, name: str, model: Any = None) -> None:
+    def __init__(
+        self, name: str, model: Any = None, context: dict[str, Any] | None = None
+    ) -> None:
         from PySide6.QtCore import QObject, QUrl, qInstallMessageHandler
         from PySide6.QtGui import QGuiApplication
         from PySide6.QtQml import QQmlApplicationEngine
@@ -43,6 +53,7 @@ class Loaded:
         # Hold the model for the window's life: a context property does not keep the
         # Python object alive, and a collected model reads as null in every binding.
         self.model = model
+        self.context = dict(context or {})
         self._qobject = QObject
         qInstallMessageHandler(lambda _mode, _ctx, message: self.messages.append(message))
         self.app = QGuiApplication.instance() or QGuiApplication([])
@@ -50,6 +61,8 @@ class Loaded:
         self.engine.warnings.connect(lambda ws: self.messages.extend(w.toString() for w in ws))
         if model is not None:
             self.engine.rootContext().setContextProperty("layerModel", model)
+        for key, value in self.context.items():
+            self.engine.rootContext().setContextProperty(key, value)
         self.engine.load(QUrl.fromLocalFile(str(QML_DIR / name)))
         self.roots = self.engine.rootObjects()
 
@@ -83,8 +96,8 @@ class Loaded:
 def loaded() -> Any:
     items: list[Loaded] = []
 
-    def load(name: str, model: Any = None) -> Loaded:
-        item = Loaded(name, model)
+    def load(name: str, model: Any = None, context: dict[str, Any] | None = None) -> Loaded:
+        item = Loaded(name, model, context)
         items.append(item)
         return item
 
@@ -184,13 +197,14 @@ def test_the_no_data_screens_show_their_fixed_string(
     assert window.messages == []
 
 
-def test_full_activates_only_the_empty_main_placeholder(loaded: Any) -> None:
+def test_full_activates_only_the_main_view(loaded: Any) -> None:
     from hapanel.ui.layer_model import LayerModel
 
     model = LayerModel()
-    window = loaded("Main.qml", model)
+    window = loaded("Main.qml", model, main_context())
     model.apply(_frame(Content.FULL))
     assert _active(window) == ["mainLoader"]
+    assert window.find("mainLoader").property("item").objectName() == "mainView"
     assert window.find("limitedLoader").property("item") is None
     assert window.messages == []
 
@@ -206,7 +220,7 @@ def test_scripted_frames_switch_the_screens_one_loader_at_a_time(
     event = {"c": {"input_select.console_state": {"+": {"s": "away_locked", "lu": 1796205601.0}}}}
     scenario = _scenario(tmp_path, [{"at": 1.0, "event": event}, {"at": 2.0, "conn": "LATCHED"}])
     model = LayerModel()
-    window = loaded("Main.qml", model)
+    window = loaded("Main.qml", model, main_context())
     loop = QEventLoop()
 
     class Watcher(QObject):

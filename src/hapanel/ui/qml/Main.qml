@@ -2,7 +2,7 @@ import QtQuick
 
 // The root window. One Loader per screen kind, each with a literal sourceComponent; exactly one
 // is active, chosen by layerModel.screen, which comes from the engine's layer and never from QML.
-// The main Loader holds an empty placeholder until the main view arrives.
+// The main Loader is active only in FULL; leaving FULL destroys the main view and every card.
 Window {
     id: root
 
@@ -17,8 +17,9 @@ Window {
         anchors.fill: parent
         active: layerModel.screen === "main"
         sourceComponent: Component {
-            Item {
-                objectName: "mainPlaceholder"
+            MainView {
+                cards: viewRoot
+                reporter: viewportReporter
             }
         }
     }
