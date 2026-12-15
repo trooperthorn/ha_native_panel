@@ -21,6 +21,7 @@ from hapanel.engine.layout import (
     content_height,
     rows_height,
 )
+from hapanel.engine.present import rows as rows_module
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.rows import (
     MAX_DEPTH,
@@ -322,10 +323,12 @@ def test_malformed_string_carries_no_config_value() -> None:
 
 def test_rows_over_the_bound_are_logged_without_values(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.WARNING)
+    rows_module._logged.clear()
     rows(["sensor.plain"] * 500)
     assert [r.getMessage() for r in caplog.records if "bound" in r.getMessage()]
     assert "sensor" not in caplog.text
     caplog.clear()
+    rows_module._logged.clear()
     rows(["sensor.plain"] * 200)
     assert not caplog.records
 
@@ -399,3 +402,36 @@ def test_unmeasured_entities_card_falls_back() -> None:
 @pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf, -1.0])
 def test_non_finite_measurement_is_ignored(bad: float) -> None:
     assert content_height(entities_node(), 400.0, bad) == FALLBACK_HEIGHT
+
+
+@pytest.mark.parametrize("entity", ["SECRET bad id", "", "nodot", "light."])
+@pytest.mark.parametrize("kind", [None, "entity", "attribute"])
+def test_a_map_with_an_invalid_id_is_unsupported(kind: str | None, entity: str) -> None:
+    config = {"entity": entity, "attribute": "x"} | ({"type": kind} if kind else {})
+    row = one(config)
+    assert (row.kind, row.name, row.state_text) == ("unsupported", UNSUPPORTED_TEXT, "")
+
+
+def test_groups_that_name_each_other_are_each_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = [f"group.g{i}" for i in range(8)]
+    store = EntityStore()
+    for group in ids:
+        store._set(EntityState(group, "on", {"entity_id": ids}))
+    reads: list[str] = []
+    real = EntityStore.get
+
+    def counted(self: EntityStore, entity_id: str) -> EntityState | None:
+        reads.append(entity_id)
+        return real(self, entity_id)
+
+    monkeypatch.setattr(EntityStore, "get", counted)
+    assert rows([ids[0]], store)[0].kind == "entity"
+    assert len(reads) < 30
+
+
+def test_the_bound_warning_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING)
+    rows_module._logged.clear()
+    rows(["sensor.plain"] * 500)
+    rows(["sensor.plain"] * 500)
+    assert len(caplog.records) == 1

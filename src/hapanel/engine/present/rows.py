@@ -8,9 +8,9 @@ order, at most `MAX_ITEMS` elements considered. Row kinds (the `ItemView.kind` f
   unavailable or unknown (or missing) is drawn with an on/off control instead: kind "toggle", with
   `active` true only for "on" (inert, read only); any other state of such a domain stays text.
   fan, valve and group rows also draw the control under their own rules (see the comment at
-  `TOGGLE_DOMAINS`). Every other domain stays text only. A string element that is not an entity id
-  is a malformed element. The domain list and the state rule come from hass_frontend
-  20260930.5 (older than the pinned build; not checked against the pinned one).
+  `TOGGLE_DOMAINS`). Every other domain stays text only. An id that is not a valid entity id, as a
+  string element or in a map, makes the element malformed. The domain list and the state rule come
+  from hass_frontend 20260930.5 (older than the pinned build; not checked against the pinned one).
 - "attribute": `type: attribute` with `entity` and `attribute`; name plus the attribute value
   between `prefix` and `suffix` (a dash replaces the value when the attribute is missing or not a
   scalar; prefix and suffix stay, joined by single spaces as the frontend does).
@@ -81,6 +81,7 @@ _FAN_TURN_OFF: Final = 16
 _FAN_TURN_ON: Final = 32
 _GROUP_DEPTH: Final = 4
 _GROUP_MEMBERS: Final = 200
+_logged: set[str] = set()
 
 
 def _unsupported(tokens: ThemeTokens) -> ItemView:
@@ -168,7 +169,11 @@ def _attribute_row(
     )
 
 
-def _group_can_toggle(store: EntityStore, entity_id: str, depth: int) -> bool:
+def _group_can_toggle(store: EntityStore, entity_id: str, depth: int, seen: set[str]) -> bool:
+    """Each group is read once, so groups that name each other cannot multiply the work."""
+    if entity_id in seen:
+        return False
+    seen.add(entity_id)
     state = store.get(entity_id)
     members = state.attributes.get("entity_id") if state is not None else None
     if depth > _GROUP_DEPTH or not isinstance(members, list | tuple):
@@ -178,7 +183,7 @@ def _group_can_toggle(store: EntityStore, entity_id: str, depth: int) -> bool:
             continue
         domain = member.partition(".")[0]
         if domain == "group":
-            if _group_can_toggle(store, member, depth + 1):
+            if _group_can_toggle(store, member, depth + 1, seen):
                 return True
         elif domain in _GROUP_TOGGLE_DOMAINS:
             return True
@@ -204,7 +209,7 @@ def _toggle_active(store: EntityStore, entity_id: str) -> bool | None:
     if domain == "valve":
         return raw == "open" if raw in _VALVE_STATES else None
     if domain == "group":
-        return raw == "on" if _group_can_toggle(store, entity_id, 0) else None
+        return raw == "on" if _group_can_toggle(store, entity_id, 0, set()) else None
     return None
 
 
@@ -240,16 +245,12 @@ def _row(
     if not isinstance(config, Mapping):
         return _unsupported(tokens)
     kind = config.get("type")
-    if kind is None:
-        if isinstance(config.get("entity"), str):
-            return _entity_row(config, store, registries, tokens, translations, codepoints)
-        return _unsupported(tokens)
-    if kind == "entity":
-        if isinstance(config.get("entity"), str):
+    if kind is None or kind == "entity":
+        if is_entity_id(_entity_id(config)):
             return _entity_row(config, store, registries, tokens, translations, codepoints)
         return _unsupported(tokens)
     if kind == "attribute":
-        if isinstance(config.get("entity"), str):
+        if is_entity_id(_entity_id(config)):
             return _attribute_row(config, store, registries, tokens, codepoints)
         return _unsupported(tokens)
     if kind == "divider":
@@ -280,7 +281,8 @@ def build_rows(
     if not isinstance(entities, list | tuple):
         return ()
     rows: list[ItemView] = []
-    if len(entities) > MAX_ITEMS:
+    if len(entities) > MAX_ITEMS and "bound" not in _logged:
+        _logged.add("bound")
         log.warning("rows: entities list over the bound; extra elements dropped")
     for config in entities[:MAX_ITEMS]:
         row = _row(config, store, registries, tokens, ctx, translations, codepoints, 0)
