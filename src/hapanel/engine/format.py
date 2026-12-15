@@ -36,6 +36,8 @@ def _number(text: str, precision: int | None) -> str | None:
     if precision is None:
         return text
     shown = f"{value:.{precision}f}"
+    if len(shown) > MAX_TEXT:
+        return None
     if float(shown) == 0:
         shown = shown.lstrip("-")
     return shown
@@ -55,4 +57,4 @@ def state_text(state: EntityState, registry_entry: EntityEntry | None = None) ->
     if not isinstance(unit, str) or not unit.strip():
         return number
     unit = clean_text(unit.strip(), MAX_UNIT)
-    return number + ("" if unit in _NO_BLANK_UNITS else " ") + unit
+    return clean_text(number + ("" if unit in _NO_BLANK_UNITS else " ") + unit, MAX_TEXT)

@@ -79,3 +79,12 @@ def test_precision_out_of_registry_range_is_dropped() -> None:
         assert parse_entities(payload)[0].display_precision is None
     good = [{"entity_id": "sensor.a", "options": {"sensor": {"display_precision": 2}}}]
     assert parse_entities(good)[0].display_precision == 2
+
+
+def test_huge_number_capped() -> None:
+    assert len(state_text(make("1e300"), entry(9))) <= MAX_TEXT
+
+
+def test_huge_number_with_unit_capped() -> None:
+    out = state_text(make("1e300", "u" * 16), entry(9))
+    assert len(out) <= MAX_TEXT
