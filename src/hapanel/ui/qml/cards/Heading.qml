@@ -3,7 +3,8 @@ import QtQuick
 // A heading card: an optional icon glyph, the heading text and the entity badges on the right,
 // on a transparent background. `card` is a CardProxy; badges come from `card.items`. Nothing here
 // takes touch: the card, the badges and the text have no handler. All text is plain text, single
-// line and elided. `headingHeight` is layout.HEADING_HEIGHT (a test keeps them equal).
+// line and elided. `headingHeight` is layout.HEADING_HEIGHT (a test keeps them equal); the engine
+// track is at least 56 px high, so everything centres on the card's own height, not on this one.
 Rectangle {
     id: root
 
@@ -57,7 +58,7 @@ Rectangle {
 
             ItemBadge {
                 entry: modelData
-                badgeHeight: root.headingHeight
+                badgeHeight: root.height
                 maxWidth: Math.max(0, root.width / 2)
             }
         }
@@ -66,7 +67,7 @@ Rectangle {
     Text {
         objectName: "headingText"
         anchors.left: glyph.right
-        anchors.leftMargin: glyph.visible ? 8 : root.sidePadding
+        anchors.leftMargin: glyph.visible ? 8 : 0
         anchors.right: badges.left
         anchors.rightMargin: 8
         height: parent.height

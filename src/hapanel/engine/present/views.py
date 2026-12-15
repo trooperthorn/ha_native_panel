@@ -27,12 +27,12 @@ configured icon with its glyph, and `items`: the entity badges as `ItemView`s. B
 an entity id, a map is drawn when its `type` is absent or "entity", any other type is skipped and
 logged once as a fixed line. Each badge's own `visibility` is evaluated. A heading draws on a
 transparent background (hui-heading-card). `GlanceView` carries the title, the column count and
-one `ItemView` per entity; a malformed element is skipped, never raised. Neither builder is wired
-into the presenter yet.
+one `ItemView` per entity; a malformed element is skipped, never raised. The presenter draws both
+(M3.4 part 3).
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, fields
 from typing import Any, Final
 
@@ -276,17 +276,26 @@ def heading_view(
     ctx: EvalContext,
     translations: Translations | None = None,
     codepoints: Mapping[str, int] | None = None,
+    keep: Collection[str] = (),
 ) -> HeadingView:
     """The view of a heading: text, optional icon and the visible entity badges.
 
     Only entity badges are drawn. A non-map, non-string badge or one of another type is skipped and
     one fixed line is logged for the process. The text colour follows the style (title in
-    primary-text-color, subtitle in secondary-text-color; UNVERIFIED against hui-heading-card)."""
+    primary-text-color, subtitle in secondary-text-color; UNVERIFIED against hui-heading-card).
+
+    `keep` names badges whose `visibility` the importer cut short (`badges[2]`, `entities[0]`, the
+    index in that list): such a badge stays visible, as a card does."""
     fields_ = node.fields
-    badges = [*_bounded(fields_.get("badges")), *_bounded(fields_.get("entities"))]
+    first = _bounded(fields_.get("badges"))
+    second = _bounded(fields_.get("entities"))
+    named = [f"badges[{i}]" for i in range(len(first))]
+    named += [f"entities[{i}]" for i in range(len(second))]
     drawn: list[object] = []
-    for badge in badges:
+    for name, badge in zip(named, [*first, *second], strict=True):
         if _is_entity_badge(badge):
+            if name in keep and isinstance(badge, Mapping):
+                badge = {k: v for k, v in badge.items() if k != "visibility"}
             drawn.append(badge)
         else:
             _log_once("type")

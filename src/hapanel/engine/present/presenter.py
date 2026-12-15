@@ -46,6 +46,7 @@ The presenter runs on the engine thread only and calls `emit` on that thread.
 
 import logging
 import math
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -307,7 +308,7 @@ class Presenter:
         self._measured, self._dirty = {}, False
         try:
             index, nodes, view_model, rects, tree, hidden, keep = self._load(model)
-            views = tuple(self._view(nodes[path], rects) for path in nodes)
+            views = tuple(self._view(nodes[path], rects, keep) for path in nodes)
         except Exception:
             self._measured, self._dirty = old_measured, old_dirty
             raise
@@ -480,8 +481,11 @@ class Presenter:
             return PLACEHOLDER_TYPE
         return _DRAWN_TYPES.get(node.type, PLACEHOLDER_TYPE)
 
-    def _view(self, node: CardNode, rects: dict[str, Rect]) -> CardView:
+    def _view(
+        self, node: CardNode, rects: dict[str, Rect], keep: frozenset[str] | None = None
+    ) -> CardView:
         path = node.path
+        keep = self._keep if keep is None else keep
         rect = rects.get(path, NO_RECT)
         visible = not node.disabled and path in rects
         if _is_tile(node):
@@ -508,6 +512,7 @@ class Presenter:
                 EvalContext(self._viewport_width, self._user_id),
                 self._translations,
                 self._codepoints,
+                {k[len(path) + 1 :] for k in keep if k.startswith(f"{path}.")},
             )
         if self._view_type(node) == GLANCE_TYPE:
             return glance_view(
@@ -537,10 +542,26 @@ def _cut_short(model: Dashboard, view: View | None) -> frozenset[str]:
             drawn, wrappers = resolve_drawn(card)
             owners += [node.path for node in (*wrappers, drawn)]
             markers += [f"{wrapper.path}.conditions" for wrapper in wrappers]
+    badges = [
+        f"{node.path}.{match.group(1)}[{match.group(2)}]"
+        for section in view.sections
+        for card in section.cards
+        for node in (resolve_drawn(card)[0],)
+        if node.type == "heading"
+        for entry in model.side_table
+        if entry.startswith(f"{node.path}.")
+        for match in (_BADGE_CUT.match(entry[len(node.path) + 1 :]),)
+        if match
+    ]
     return frozenset(
         [o for o in owners if any(e.startswith(f"{o}.visibility") for e in model.side_table)]
         + [m for m in markers if any(e.startswith(m) for e in model.side_table)]
+        + badges
     )
+
+
+# A heading badge whose own `visibility` the importer cut short: `badges[2].visibility...`.
+_BADGE_CUT = re.compile(r"(badges|entities)\[(\d{1,4})\]\.visibility")
 
 
 _DRAWN_TYPES = {"tile": TILE_TYPE, "heading": HEADING_TYPE, "glance": GLANCE_TYPE}

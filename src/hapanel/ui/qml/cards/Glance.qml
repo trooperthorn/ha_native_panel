@@ -3,9 +3,12 @@ import QtQuick
 // A glance card: an optional title and a grid of cells, each with the name, the icon glyph and
 // the state text of one entity. `card` is a CardProxy; cells come from `card.items`. The cells are
 // inert: no touch handler anywhere. All text is plain text, single line and elided. A part of a
-// cell (name, icon, state) is drawn and takes its height only when the engine gave it text, which
-// follows the show_name, show_icon and show_state flags. The pixel values below are layout.py's
-// GLANCE_* constants (a test keeps them equal) and are UNVERIFIED against a browser dump.
+// cell (name, icon, state) is drawn only when the engine gave it text, which follows the show_name,
+// show_icon and show_state flags. The cell height is not worked out here: it is the engine's, taken
+// from the card height (top + rows * (cell + gap) + bottom), so the cells follow the engine's rows
+// whatever the card flags are. The values from titleHeight to stateHeight are layout.py's
+// GLANCE_* constants (a test keeps them equal); every pixel value here is UNVERIFIED against a
+// browser dump.
 Rectangle {
     id: root
 
@@ -18,15 +21,24 @@ Rectangle {
     readonly property real nameHeight: 22.4
     readonly property real iconHeight: 56
     readonly property real stateHeight: 20
+    // No layout.py counterpart (UNVERIFIED): side padding, the inline title and the font sizes.
     readonly property real sidePadding: 16
+    readonly property real titleTop: 20
+    readonly property real titleLineHeight: 28.8
+    readonly property real titleFontSize: 24
+    readonly property real nameFontSize: 14
+    readonly property real glyphFontSize: 28
+    readonly property real stateFontSize: 12
     readonly property int columnCount: card ? Math.max(1, card.columns) : 1
     readonly property var cells: card ? card.items : []
     readonly property bool hasTitle: card ? card.title !== "" : false
     readonly property bool hasName: cells.some(function(cell) { return cell.name !== "" })
     readonly property bool hasIcon: cells.some(function(cell) { return cell.icon !== "" })
     readonly property bool hasState: cells.some(function(cell) { return cell.stateText !== "" })
-    readonly property real cellHeight: (hasName ? nameHeight : 0) + (hasIcon ? iconHeight : 0)
-        + (hasState ? stateHeight : 0)
+    readonly property real gridTop: hasTitle ? titleHeight : padTop
+    readonly property int rowCount: Math.ceil(cells.length / columnCount)
+    readonly property real cellHeight: rowCount > 0
+        ? Math.max(0, (height - gridTop - padBottom) / rowCount - rowGap) : 0
     readonly property real cellWidth: Math.max(0, (width - 2 * sidePadding) / columnCount)
 
     objectName: card ? "card:" + card.path : "card"
@@ -41,13 +53,13 @@ Rectangle {
     Text {
         objectName: "glanceTitle"
         x: root.sidePadding
-        y: 20
+        y: root.titleTop
         width: parent.width - 2 * root.sidePadding
-        height: 28.8
+        height: root.titleLineHeight
         visible: root.hasTitle
         text: root.card ? root.card.title : ""
         color: root.card ? root.card.nameColor : "transparent"
-        font.pixelSize: 24
+        font.pixelSize: root.titleFontSize
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
         maximumLineCount: 1
@@ -57,7 +69,7 @@ Rectangle {
     Item {
         objectName: "glanceGrid"
         x: root.sidePadding
-        y: root.hasTitle ? root.titleHeight : root.padTop
+        y: root.gridTop
         width: parent.width - 2 * root.sidePadding
         height: parent.height - y - root.padBottom
 
@@ -78,7 +90,7 @@ Rectangle {
                     visible: root.hasName
                     text: modelData.name
                     color: modelData.nameColor
-                    font.pixelSize: 14
+                    font.pixelSize: root.nameFontSize
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
@@ -95,7 +107,7 @@ Rectangle {
                     text: modelData.iconGlyph
                     color: modelData.iconColor
                     font.family: "Material Design Icons"
-                    font.pixelSize: 28
+                    font.pixelSize: root.glyphFontSize
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     textFormat: Text.PlainText
@@ -103,13 +115,13 @@ Rectangle {
 
                 Text {
                     objectName: "cellState"
-                    y: (root.hasName ? root.nameHeight : 0) + (root.hasIcon ? root.iconHeight : 0)
+                    y: parent.height - root.stateHeight
                     width: parent.width
                     height: root.stateHeight
                     visible: root.hasState
                     text: modelData.stateText
                     color: modelData.stateColor
-                    font.pixelSize: 12
+                    font.pixelSize: root.stateFontSize
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight

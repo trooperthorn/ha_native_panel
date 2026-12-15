@@ -964,6 +964,19 @@ def test_a_badge_visibility_flip_changes_only_items() -> None:
     assert len(delta.changes[0][1]) == 2
 
 
+def test_a_badge_condition_cut_short_by_the_importer_keeps_the_badge_visible() -> None:
+    # An unknown key inside the badge's own visibility is dropped by the importer; the gate is off,
+    # yet the badge stays drawn because its condition cannot be evaluated.
+    rig = BadgeRig({"type": "heading", "heading": "Room", "badges": [
+        {"type": "entity", "entity": "sensor.t"},
+        {"type": "entity", "entity": "light.b", "visibility": [
+            {"condition": "not", "conditions": [
+                {"condition": "state", "entity": "light.gate", "state": "off", "bogus": 1}]}]},
+    ]})
+    assert rig.model.side_table
+    assert len(rig.full.views[0].items) == 2
+
+
 def test_an_unread_attribute_gives_a_badge_no_delta() -> None:
     rig = BadgeRig()
     rig.event("sensor.t", a={"other": 1}, lu=2.0)

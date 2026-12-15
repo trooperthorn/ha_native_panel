@@ -79,18 +79,24 @@ def _badge(state: str, glyph: str = "", name: str = "") -> ItemView:
 
 def _heading_view(items: tuple[ItemView, ...] = (), text: str = "Now <b>x</b>") -> HeadingView:
     return HeadingView(
-        "h0", "heading", Rect(0.0, 0.0, 400.0, 32.0), True, False,
+        "h0", "heading", Rect(0.0, 0.0, 400.0, 56.0), True, False,
         ViewStyle("transparent", "#44739e", "#f0f0f0", "#b0b0b0"),
         text, "title", "", "", items,
     )  # fmt: skip
 
 
 def _glance_view(count: int = 3, columns: int = 2, title: str = "") -> GlanceView:
+    from hapanel.engine import layout
+
+    # The card height is the engine's, which the cells follow.
+    height = layout._glance_height(
+        {"entities": ["sensor.x"] * count, "columns": columns, "title": title or None}
+    )
     items = tuple(
         _badge(f"{20 + i} <i>C</i>", chr(0xF050F), f"Sensor {i} <b>b</b>") for i in range(count)
     )
     return GlanceView(
-        "g0", "glance", Rect(0.0, 0.0, 400.0, 300.0), True, False,
+        "g0", "glance", Rect(0.0, 0.0, 400.0, height), True, False,
         ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
         title, columns, items,
     )  # fmt: skip
@@ -99,7 +105,9 @@ def _glance_view(count: int = 3, columns: int = 2, title: str = "") -> GlanceVie
 class Card:
     """One card component created from its file with a dummy CardProxy, warnings captured."""
 
-    def __init__(self, name: str, view: CardView) -> None:
+    def __init__(
+        self, name: str, view: CardView, properties: dict[str, Any] | None = None
+    ) -> None:
         from PySide6.QtCore import QObject, QUrl, qInstallMessageHandler
         from PySide6.QtGui import QGuiApplication
         from PySide6.QtQml import QQmlComponent, QQmlEngine
@@ -122,7 +130,9 @@ class Card:
         )
         component = self.component
         assert component.status() == QQmlComponent.Status.Ready, component.errorString()
-        made = component.createWithInitialProperties({"card": self.proxy})
+        made = component.createWithInitialProperties(
+            {"card": self.proxy} if properties is None else properties
+        )
         assert made is not None, component.errorString()
         QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
         self.item: Any = made
@@ -131,7 +141,22 @@ class Card:
         self.engine_destroyed = True
 
     def find(self, name: str) -> Any:
-        return self.item.findChild(self._qobject, name)
+        found = self.find_all(name)
+        return found[0] if found else None
+
+    def find_all(self, name: str) -> list[Any]:
+        """Every item called `name` below the root. A Repeater delegate has a visual parent but no
+        QObject parent, so QObject.findChild would never reach it: walk `childItems()`."""
+        return [item for item in self.items() if item.objectName() == name]
+
+    def items(self) -> list[Any]:
+        found: list[Any] = []
+        stack = [self.item]
+        while stack:
+            item = stack.pop()
+            found.append(item)
+            stack.extend(reversed(item.childItems()))
+        return found
 
     def close(self) -> None:
         from PySide6.QtCore import qInstallMessageHandler
@@ -150,8 +175,8 @@ class Card:
 def card() -> Iterator[Any]:
     cards: list[Card] = []
 
-    def make(name: str, view: CardView) -> Card:
-        item = Card(name, view)
+    def make(name: str, view: CardView, properties: dict[str, Any] | None = None) -> Card:
+        item = Card(name, view, properties)
         cards.append(item)
         return item
 
@@ -753,18 +778,44 @@ def test_a_heading_draws_literal_text_and_only_the_visible_badges(card: Any) -> 
     assert _qml_true(text, "maximumLineCount === 1")
     assert heading.item.objectName() == "card:h0"
     assert heading.item.property("stale") is False
-    badges = heading.item.findChildren(heading._qobject, "itemBadge")
-    assert len(badges) == 1
-    assert heading.find("badgeText").property("text") == "21 <i>C</i>"
+    assert len(heading.find_all("itemBadge")) == 1
+    badge_text = heading.find("badgeText")
+    assert badge_text.property("text") == "21 <i>C</i>"
+    assert _qml_true(badge_text, "textFormat === Text.PlainText")
     assert bool(heading.find("headingGlyph").property("visible")) is False
-    assert heading.item.height() == 32.0
+    assert heading.item.height() == 56.0
+    # Without an icon the text starts at the side padding, and the badge, the glyph and the text
+    # all centre on the card's own 56 px, not on the 32 px heading constant.
+    assert abs(text.x() - 8.0) <= QUARTER_PX
+    badge = heading.find("itemBadge")
+    assert abs(badge.height() - 56.0) <= QUARTER_PX
+    assert abs((text.y() + text.height() / 2) - (badge.y() + badge.height() / 2)) <= QUARTER_PX
+
+
+def test_a_hidden_badge_is_absent(card: Any) -> None:
+    heading = card("Heading.qml", _heading_view((_badge("1"), _badge("2"))))
+    assert len(heading.find_all("itemBadge")) == 2
+    assert heading.proxy.apply([("items", (_badge("1"),))]) == ["items"]
+    assert [b.property("text") for b in heading.find_all("badgeText")] == ["1"]
+
+
+def test_a_badge_loads_alone_with_a_dummy_entry(card: Any) -> None:
+    entry = {"stateText": "5 <b>x</b>", "iconGlyph": "", "iconColor": "#44739e",
+             "stateColor": "#b0b0b0"}  # fmt: skip
+    badge = card("ItemBadge.qml", _heading_view(), {"entry": entry})
+    assert badge.messages == []
+    text = badge.find("badgeText")
+    assert text.property("text") == "5 <b>x</b>"
+    assert _qml_true(text, "textFormat === Text.PlainText")
+    assert bool(badge.find("badgeGlyph").property("visible")) is False
 
 
 def test_a_heading_without_badges_has_none_and_a_badge_without_a_glyph_draws_no_icon(
     card: Any,
 ) -> None:
     none = card("Heading.qml", _heading_view())
-    assert none.item.findChildren(none._qobject, "itemBadge") == []
+    assert none.find_all("itemBadge") == []
+    assert none.find("badges") is not None
     plain = card("Heading.qml", _heading_view((_badge("on"),)))
     assert bool(plain.find("badgeGlyph").property("visible")) is False
     assert bool(plain.find("badgeText").property("visible")) is True
@@ -779,18 +830,20 @@ def test_a_badge_change_fires_items_changed_exactly_once(card: Any) -> None:
     assert heading.proxy.apply([("items", changed)]) == ["items"]
     assert heading.proxy.apply([("items", changed)]) == []
     assert spy.count() == 1
-    badge = heading.item.findChildren(heading._qobject, "badgeText")
-    assert sorted(b.property("text") for b in badge) == ["1", "3"]
+    texts = heading.find_all("badgeText")
+    assert sorted(b.property("text") for b in texts) == ["1", "3"]
 
 
 def test_a_heading_and_a_glance_have_no_touch_handler(card: Any) -> None:
-    from PySide6.QtCore import QObject
-
     views = (("Heading.qml", _heading_view((_badge("1"),))), ("Glance.qml", _glance_view()))
     for name, view in views:
         built = card(name, view)
-        for child in built.item.findChildren(QObject):
-            assert "Handler" not in child.metaObject().className(), name
+        visited = built.items()
+        # The walk reaches the Repeater delegates: a badge or a cell is among what it visits.
+        assert any(i.objectName() in ("itemBadge", "glanceCell0") for i in visited), name
+        for item in visited:
+            for child in [item, *item.children()]:
+                assert "Handler" not in child.metaObject().className(), name
 
 
 def test_a_glance_draws_literal_cells_at_the_engine_geometry(card: Any) -> None:
@@ -799,11 +852,12 @@ def test_a_glance_draws_literal_cells_at_the_engine_geometry(card: Any) -> None:
     glance = card("Glance.qml", _glance_view(count=3, columns=2, title="Title <b>t</b>"))
     assert glance.messages == []
     assert glance.find("glanceTitle").property("text") == "Title <b>t</b>"
-    names = glance.item.findChildren(glance._qobject, "cellName")
+    names = glance.find_all("cellName")
+    assert len(names) == 3
     assert sorted(n.property("text") for n in names) == [
         "Sensor 0 <b>b</b>", "Sensor 1 <b>b</b>", "Sensor 2 <b>b</b>",
     ]
-    for item in names + glance.item.findChildren(glance._qobject, "cellState"):
+    for item in names + glance.find_all("cellState"):
         assert _qml_true(item, "textFormat === Text.PlainText")
     cell = glance.find("glanceCell0")
     expected_cell = (
@@ -812,6 +866,14 @@ def test_a_glance_draws_literal_cells_at_the_engine_geometry(card: Any) -> None:
     assert abs(cell.height() - expected_cell) <= QUARTER_PX
     second_row = glance.find("glanceCell2")
     assert abs(second_row.y() - (expected_cell + layout.GLANCE_ROW_GAP)) <= QUARTER_PX
+    # Two columns in 400 px with 16 px side padding: cells 184 px wide, the third wraps to row two.
+    width = (400.0 - 32.0) / 2
+    for index, (x, y) in enumerate(((0.0, 0.0), (width, 0.0), (0.0, expected_cell + 12.0))):
+        built = glance.find(f"glanceCell{index}")
+        assert abs(built.x() - x) <= QUARTER_PX and abs(built.width() - width) <= QUARTER_PX
+        assert abs(built.y() - y) <= QUARTER_PX
+    state = glance.find("cellState")
+    assert abs(state.y() - (expected_cell - layout.GLANCE_STATE_HEIGHT)) <= QUARTER_PX
     grid = glance.find("glanceGrid")
     assert abs(grid.y() - layout.GLANCE_TITLE_HEIGHT) <= QUARTER_PX
 
