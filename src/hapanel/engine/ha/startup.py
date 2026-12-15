@@ -58,6 +58,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -137,6 +138,19 @@ def _error_code(exc: CommandError) -> str:
     return exc.code if _CODE.fullmatch(exc.code) else "unknown"
 
 
+@dataclass(frozen=True)
+class LastGood:
+    """What `load_last_good` found: the status of `model.json`, and the model and hash when OK."""
+
+    status: LoadStatus
+    model: Dashboard | None = None
+    model_hash: str | None = None
+
+    @property
+    def unreadable(self) -> bool:
+        return self.status is LoadStatus.UNREADABLE
+
+
 class StartupSequence:
     """Runs steps 5 to 8 on every connection and then holds the two sessions on the socket."""
 
@@ -166,7 +180,7 @@ class StartupSequence:
         self._saved_hash: str | None = None
         self._model_unreadable = False
         self._published_hash: str | None = None
-        self._loaded = False
+        self._loaded: LastGood | None = None
         self._sleep = sleep
         self._debounce = debounce
         self._retry_interval = retry_interval
@@ -209,7 +223,7 @@ class StartupSequence:
 
     async def on_connected(self, conn: HAConnection) -> None:
         """Supervisor on_connected: fetch, import, hand off, then hold until the socket closes."""
-        self._load_last_good()
+        self.load_last_good()
         self._pending = set()
         self._wake = asyncio.Event()
         self._raw = None
@@ -261,16 +275,24 @@ class StartupSequence:
         if data.get("url_path") in (None, _LOVELACE):
             self._note(_LOVELACE)
 
-    def _load_last_good(self) -> None:
-        if self._loaded:
-            return
-        self._loaded = True
+    def load_last_good(self) -> LastGood:
+        """Read `model.json` once, with no network I/O; later calls return the first result.
+
+        `on_connected` calls it too, so a runtime that called it before connecting does not load
+        twice (E8, PLAN.md 4.2 step 1).
+        """
+        if self._loaded is not None:
+            return self._loaded
         loaded = load_model(self._model_path)
         self._model_unreadable = loaded.status is LoadStatus.UNREADABLE
+        digest: str | None = None
         if loaded.status is LoadStatus.OK and loaded.model is not None:
+            digest = model_hash(loaded.model)
             self._last_good = loaded.model
-            self._last_hash = model_hash(loaded.model)
-            self._saved_hash = self._last_hash
+            self._last_hash = digest
+            self._saved_hash = digest
+        self._loaded = LastGood(loaded.status, loaded.model, digest)
+        return self._loaded
 
     async def _wait_running(self, conn: HAConnection, changed: asyncio.Event) -> bool:
         """Read get_config until it says RUNNING; False if the socket closed first."""
