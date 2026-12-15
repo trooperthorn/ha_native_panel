@@ -11,7 +11,7 @@ from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.importer.model import Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
 from hapanel.engine.layout import content_height, place_cards, place_sections
-from hapanel.engine.present.presenter import Presenter, PresenterUpdate
+from hapanel.engine.present.presenter import Presenter, PresenterUpdate, resolve_drawn
 from hapanel.engine.present.views import NO_RECT, Rect
 from hapanel.engine.theme import ThemeTokens
 
@@ -67,24 +67,32 @@ def _scenario_rig(width: float) -> Rig:
     return Rig(model, digest, width, scenario.registries)
 
 
-def _direct(model: Dashboard, width: float) -> dict[str, Rect]:
-    """The rectangles place_sections and place_cards give when called directly."""
+DOOR_WRAPPER = "views[0].sections[1].cards[8]"  # the synthetic conditional; its door starts off
+
+
+def _direct(
+    model: Dashboard, width: float, hidden: frozenset[str] = frozenset({DOOR_WRAPPER})
+) -> dict[str, Rect]:
+    """The rectangles place_sections and place_cards give when called directly. `hidden` holds
+    section cards that take no cell (the synthetic conditional, its door being off)."""
     view = model.views[0]
 
     def height(node: Any, w: float) -> float:
-        return content_height(node, w, None)
+        return content_height(resolve_drawn(node)[0], w, None)
 
     def section_height(sec: Any, w: float) -> float:
-        return max((p.y + p.height for p in place_cards(sec, w, height, lambda _n: True)),
-                   default=0.0)
+        placed = place_cards(sec, w, height, lambda n: n.path not in hidden)
+        return max((p.y + p.height for p in placed), default=0.0)
 
     grid = place_sections(width, view, section_height, lambda _s: True)
     out: dict[str, Rect] = {}
     for placed in grid.sections:
         section = next(s for s in view.sections if s.path == placed.path)
-        for p in place_cards(section, placed.width, height, lambda _n: True):
-            out[p.path] = Rect(round(placed.x + p.x, 2), round(placed.y + p.y, 2),
-                               p.width, p.height)
+        for p in place_cards(section, placed.width, height, lambda n: n.path not in hidden):
+            node = next(c for c in section.cards if c.path == p.path)
+            out[resolve_drawn(node)[0].path] = Rect(
+                round(placed.x + p.x, 2), round(placed.y + p.y, 2), p.width, p.height
+            )
     return out
 
 
@@ -380,3 +388,79 @@ def test_a_section_with_a_malformed_condition_stays_visible(condition: Any) -> N
     assert any(p.startswith("views[0].sections[0].visibility[0]") for p in model.side_table)
     rig = Rig(model, digest, 1000.0, Registries())
     assert [v.visible for v in rig.full.views] == [True]
+
+
+# --- a conditional card's child takes the wrapper's cell (M3.4 part 2) ---------------------------
+
+GATE = "binary_sensor.gate"
+
+
+WRAPPER = {"type": "conditional", "card": {"type": "tile", "entity": "light.b"},
+           "conditions": [{"condition": "state", "entity": GATE, "state": "on"}]}
+
+
+def _conditional_rig(sections: list[list[dict[str, Any]]], gate: str) -> Rig:
+    raw = {"views": [{"type": "sections", "max_columns": 1,
+                      "sections": [{"type": "grid", "cards": cards} for cards in sections]}]}
+    model, digest = _import(raw, Registries(), {})
+    store = EntityStore()
+    store.replace({GATE: {"s": gate, "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}})
+    return Rig(model, digest, 1000.0, Registries(), store)
+
+
+def _gate(rig: Rig, state: str) -> None:
+    rig.updates.clear()
+    changes = rig.store.apply({"c": {GATE: {"+": {"s": state, "lu": 2.0}}}})
+    rig.presenter.on_changes(changes)
+
+
+def test_the_following_card_closes_and_reopens_the_gap_around_a_conditional() -> None:
+    tile = {"type": "tile", "entity": "light.a"}
+    rig = _conditional_rig([[tile, WRAPPER, {"type": "tile", "entity": "light.c"}]], "off")
+    first, wrapper, last = (c.path for c in rig.model.views[0].sections[0].cards)
+    child = wrapper + ".card"
+    closed = rig.rects()
+    assert closed[child] == NO_RECT
+    _gate(rig, "on")
+    opened = rig.rects()
+    assert opened[child] != NO_RECT and opened[child].height > 0
+    assert opened[last] != closed[last]  # the card after it opened a gap
+    assert opened[first] == closed[first]
+    _gate(rig, "off")
+    assert rig.rects()[last] == closed[last]  # and closed it again
+
+
+def test_a_section_holding_only_a_false_conditional_takes_no_cell() -> None:
+    other = {"type": "tile", "entity": "light.z"}
+    rig = _conditional_rig([[WRAPPER], [other]], "off")
+    only, second = rig.model.views[0].sections
+    assert only.path in rig.presenter._hidden
+    solo = _conditional_rig([[other]], "off")
+    assert rig.rects()[second.cards[0].path] == next(iter(solo.rects().values()))
+    child = only.cards[0].path + ".card"
+    _gate(rig, "on")
+    assert rig.rects()[child] != NO_RECT
+    assert rig.rects()[second.cards[0].path] != next(iter(solo.rects().values()))
+
+
+def test_report_height_on_the_child_path_moves_the_cards_below() -> None:
+    wrapper = {"type": "conditional", "card": {"type": "markdown", "content": "x"},
+               "conditions": [{"condition": "state", "entity": GATE, "state": "on"}]}
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [{"type": "grid",
+        "cards": [wrapper, {"type": "tile", "entity": "light.c"}]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    store = EntityStore()
+    store.replace({GATE: {"s": "on", "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}})
+    rig = Rig(model, digest, 1000.0, Registries(), store)
+    cards = model.views[0].sections[0].cards
+    child, below = cards[0].path + ".card", cards[1].path
+    assert rig.presenter.tree.paths == (child, below)
+    width = rig.rects()[child].width
+    before = rig.rects()
+    rig.presenter.report_height(cards[0].path, width, 200.0)  # the wrapper has no height
+    assert rig.moved() == set()
+    rig.presenter.report_height(child, width, before[child].height + 20.0)
+    assert rig.moved() == {child, below}
+    after = rig.rects()
+    assert after[child].height == before[child].height + 20.0
+    assert after[below].y == before[below].y + 20.0

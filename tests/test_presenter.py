@@ -307,7 +307,10 @@ def test_a_new_model_hash_gives_a_full_tree(rig: Rig) -> None:
     assert len(full.views) == len(full.tree.paths) == 50
     assert full.tree.paths == tuple(v.path for v in full.views)
     assert full.tree.types == tuple(v.type for v in full.views)
-    assert set(full.tree.parents) == {f"views[0].sections[{i}]" for i in range(6)}
+    # The conditional's tile is drawn in its place and its parent is the wrapper.
+    assert set(full.tree.parents) == {f"views[0].sections[{i}]" for i in range(6)} | {
+        "views[0].sections[1].cards[8]"
+    }
     assert full.deltas == ()
     assert full.model_hash == rig.model_hash
     rig.event("light.fx_beta", s="off", lu=5.0)
@@ -427,7 +430,11 @@ def test_the_index_covers_visibility_entities() -> None:
     assert index.paths_for("sensor.level") >= {second}
     assert index.paths_for("light.a") == {first}
     # The section's visibility entity reaches every card of the section.
-    assert index.paths_for("input_boolean.section_switch") == {first, second, third}
+    assert index.paths_for("input_boolean.section_switch") == {
+        first, second, third, f"{second}.card"
+    }
+    # The wrapper's conditions move the drawn child too; the wrapper keeps its own entry.
+    assert index.paths_for("sensor.level") == {second, f"{second}.card"}
 
 
 def test_one_bad_visibility_id_drops_only_itself() -> None:
@@ -642,3 +649,198 @@ def test_the_tile_glyph_comes_from_the_codepoint_table_and_follows_the_icon() ->
 def test_an_empty_codepoint_table_gives_an_empty_glyph_and_a_name_missing_from_it_too() -> None:
     assert Rig().view(ALPHA).icon_glyph == ""
     assert Rig({"thermometer": 0xF050F}).view(ALPHA).icon_glyph == ""
+
+
+# --- a conditional card draws its child (M3.4 part 2) ---------------------------------------------
+
+DOOR = "binary_sensor.fx_alpha_door"
+DOOR_WRAPPER = "views[0].sections[1].cards[8]"
+DOOR_CHILD = DOOR_WRAPPER + ".card"
+LEVEL = "sensor.level"
+LEVEL_ABOVE_3 = {"condition": "numeric_state", "entity": LEVEL, "above": 3}
+
+
+def _entity(state: str) -> dict[str, Any]:
+    return {"s": state, "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}
+
+
+class CondRig:
+    """One section, max_columns 1: tile a, a conditional around `child`, tile c."""
+
+    def __init__(
+        self,
+        conditions: list[Any] | None = None,
+        child: dict[str, Any] | None = None,
+        wrapper: dict[str, Any] | None = None,
+        level: str = "5",
+    ) -> None:
+        card: dict[str, Any] = {
+            "type": "conditional",
+            "conditions": conditions if conditions is not None else [LEVEL_ABOVE_3],
+            "card": child if child is not None else {"type": "tile", "entity": "light.b"},
+            **(wrapper or {}),
+        }
+        raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [{"type": "grid",
+            "cards": [{"type": "tile", "entity": "light.a"}, card,
+                      {"type": "tile", "entity": "light.c"}]}]}]}
+        self.model, self.model_hash = _import(raw, Registries(), {})
+        self.store = EntityStore()
+        self.store.replace({LEVEL: _entity(level)})
+        self.updates: list[PresenterUpdate] = []
+        self.presenter = Presenter(self.store, Registries(), TOKENS, 1000.0, self.updates.append)
+        self.presenter.on_model(self.model, self.model_hash)
+        self.full = self.updates.pop()
+        self.a, self.wrapper, self.c = (f"views[0].sections[0].cards[{i}]" for i in range(3))
+        self.child = self.wrapper + ".card"
+
+    def view(self, path: str) -> Any:
+        return next(v for v in self.full.views if v.path == path)
+
+    def level(self, state: str) -> None:
+        changes = self.store.apply({"c": {LEVEL: {"+": {"s": state, "lu": 2.0}}}})
+        self.presenter.on_changes(changes)
+
+    def deltas(self) -> dict[str, dict[str, Any]]:
+        return {d.path: dict(d.changes) for u in self.updates for d in u.deltas}
+
+
+def test_a_conditional_gives_its_tile_child_a_view_and_the_wrapper_none() -> None:
+    rig = CondRig()
+    assert rig.full.tree is not None
+    assert rig.full.tree.paths == (rig.a, rig.child, rig.c)
+    assert rig.full.tree.types == ("tile", "tile", "tile")
+    assert rig.full.tree.parents[1] == rig.wrapper
+    assert all(v.path != rig.wrapper for v in rig.full.views)
+    child = rig.view(rig.child)
+    assert isinstance(child, TileView) and child.visible and child.rect != NO_RECT
+    assert rig.presenter.snapshot() is not None
+
+
+def test_a_true_condition_shows_the_child_and_a_false_one_hides_it() -> None:
+    assert CondRig(level="5").view(CondRig().child).visible is True
+    false = CondRig(level="1")
+    child = false.view(false.child)
+    assert child.visible is False and child.rect == NO_RECT
+
+
+def test_a_conditional_flips_on_a_state_change() -> None:
+    rig = CondRig(level="1")
+    rig.level("9")
+    deltas = rig.deltas()
+    assert deltas[rig.child]["visible"] is True and deltas[rig.child]["rect"] != NO_RECT
+    assert rig.c in deltas  # the card after it moved down
+    rig.updates.clear()
+    rig.level("2")
+    assert rig.deltas()[rig.child] == {"visible": False, "rect": NO_RECT}
+
+
+def test_a_flip_missed_while_disconnected_is_found_by_the_same_hash() -> None:
+    rig = CondRig(level="1")
+    rig.store.apply({"c": {LEVEL: {"+": {"s": "9", "lu": 2.0}}}})  # no on_changes call
+    rig.presenter.on_model(rig.model, rig.model_hash)
+    (update,) = rig.updates
+    assert update.tree is None
+    assert rig.deltas()[rig.child]["visible"] is True
+
+
+def test_a_state_condition_and_a_numeric_state_condition() -> None:
+    state = [{"condition": "state", "entity": LEVEL, "state": "on"}]
+    assert CondRig(state, level="on").view(CondRig().child).visible is True
+    assert CondRig(state, level="off").view(CondRig().child).visible is False
+    assert CondRig([LEVEL_ABOVE_3], level="3").view(CondRig().child).visible is False
+    assert CondRig([{**LEVEL_ABOVE_3, "above": 2, "below": 4}], level="3").view(
+        CondRig().child
+    ).visible is True
+
+
+def test_a_conditional_inside_a_conditional_needs_both() -> None:
+    inner = {"type": "conditional",
+             "conditions": [{"condition": "state", "entity": GATE, "state": "on"}],
+             "card": {"type": "tile", "entity": "light.b"}}
+    rig = CondRig(child=inner)
+    deep = rig.child + ".card"
+    assert rig.full.tree is not None and rig.full.tree.paths == (rig.a, deep, rig.c)
+    assert rig.full.tree.parents[1] == rig.child
+    assert rig.view(deep).visible is False  # the gate has no state: unknown, not "on"
+    rig.store.apply({"a": {GATE: _entity("on")}})
+    rig.presenter.on_changes([Change(GATE, ChangeKind.ADDED)])
+    assert rig.deltas()[deep]["visible"] is True
+    rig.updates.clear()
+    rig.level("1")  # the outer condition fails
+    assert rig.deltas()[deep] == {"visible": False, "rect": NO_RECT}
+    assert rig.presenter.index.paths_for(GATE) >= {deep}
+    assert rig.presenter.index.paths_for(LEVEL) >= {deep}
+
+
+def test_the_childs_own_visibility_and_disabled_also_hide_it() -> None:
+    own = {"type": "tile", "entity": "light.b",
+           "visibility": [{"condition": "state", "entity": GATE, "state": "on"}]}
+    rig = CondRig(child=own)
+    assert rig.view(rig.child).visible is False
+    rig.store.apply({"a": {GATE: _entity("on")}})
+    rig.presenter.on_changes([Change(GATE, ChangeKind.ADDED)])
+    assert rig.deltas()[rig.child]["visible"] is True
+    off = CondRig(child={"type": "tile", "entity": "light.b", "disabled": True})
+    assert off.view(off.child).visible is False and off.view(off.child).rect == NO_RECT
+    closed = CondRig(level="1")  # a false condition: the same gap
+    assert off.view(off.c).rect == closed.view(closed.c).rect
+
+
+def test_the_wrappers_own_visibility_hides_the_child() -> None:
+    gate = [{"condition": "state", "entity": GATE, "state": "on"}]
+    rig = CondRig(wrapper={"visibility": gate})
+    assert rig.view(rig.child).visible is False
+    assert rig.presenter.index.paths_for(GATE) >= {rig.child}
+
+
+def test_a_placeholder_conditional_draws_its_own_placeholder() -> None:
+    rig = CondRig(conditions=[{"condition": "weird"}])  # unknown condition kind
+    assert rig.full.tree is not None
+    assert rig.full.tree.paths == (rig.a, rig.wrapper, rig.c)
+    view = rig.view(rig.wrapper)
+    assert isinstance(view, PlaceholderView) and view.visible
+    assert all(v.path != rig.child for v in rig.full.views)
+
+
+def test_a_condition_with_a_bad_entity_keeps_the_child_visible() -> None:
+    bad = [{"condition": "state", "entity": "Bad Id!", "state": "on"}]
+    rig = CondRig(conditions=bad)
+    assert rig.model.side_table
+    assert rig.view(rig.child).visible is True
+
+
+def test_the_synthetic_conditional_resolves_to_its_tile_and_follows_the_door(rig: Rig) -> None:
+    assert all(v.path != DOOR_WRAPPER for v in rig.full.views)
+    child = rig.view(DOOR_CHILD)
+    assert isinstance(child, TileView) and child.visible is False  # the door is off
+    assert DOOR_CHILD in rig.presenter.index.paths_for(DOOR)
+    assert DOOR_WRAPPER in rig.presenter.index.paths_for(DOOR)
+    rig.event(DOOR, s="on", lu=5.0)
+    assert rig.deltas() and dict(next(d for d in rig.deltas() if d.path == DOOR_CHILD).changes)[
+        "visible"
+    ] is True
+
+
+def test_a_raise_while_a_conditional_flips_restores_the_hidden_set_and_rectangles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hapanel.engine.present import presenter as presenter_module
+
+    rig = CondRig(level="1")
+    real = presenter_module.tile_view
+    armed = [True]
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        if armed[0]:
+            armed[0] = False
+            raise RuntimeError("view fault")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(presenter_module, "tile_view", failing)
+    hidden, rects = rig.presenter._hidden, rig.presenter._rects
+    with pytest.raises(RuntimeError):
+        rig.level("9")
+    assert rig.updates == []
+    assert rig.presenter._hidden == hidden and rig.presenter._rects == rects
+    rig.level("9")  # the old set was restored, so the flip is found again
+    assert rig.deltas()[rig.child]["visible"] is True

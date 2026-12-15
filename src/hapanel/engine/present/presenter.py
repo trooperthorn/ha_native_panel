@@ -10,9 +10,12 @@ the changed entity ids up in the index, rebuilds only those cards, compares each
 last sent field by field and emits a `CardDelta` of the changed fields only. A change that alters
 no field emits nothing.
 
-M3.2 draws tiles; every other card is a `PlaceholderView`. Cards nested inside a card (stack
-children, a conditional's card) get no view yet; their rectangles come with the containers
-(M3.5). The first view only is presented (the main view).
+M3.2 draws tiles; every other card is a `PlaceholderView`. Cards nested inside a stack get no
+view yet; their rectangles come with the containers (M3.5). A native `conditional` card draws its
+one child instead of itself (`resolve_drawn`, M3.4 part 2): the view, the rectangle and the
+measured height belong to the child's path (`<path>.card`, parent = the wrapper), the wrapper has
+no view, and `place_cards` still runs on the wrapper, so its grid options apply. The first view
+only is presented (the main view).
 
 Visibility (E12, M3.4 part 1): the presenter evaluates the `visibility` conditions of every
 top-level card (host = the card's string `entity`) and section with `visibility.evaluate`, the
@@ -25,8 +28,10 @@ stays visible, as docs/ARCHITECTURE.md requires when that list is not empty.
 `on_changes`, a same-hash `on_model` and `relayout` evaluate again; when the set differs the cards
 are placed again and the affected and the moved cards are refreshed in one update, and a raise
 restores the old rectangles and hidden set. `set_viewport` makes `relayout` evaluate again, so a
-`screen` condition follows the width. A `conditional` card's own `conditions` and any nested
-card are part 2.
+`screen` condition follows the width. A conditional card (M3.4 part 2) is hidden when its own
+`visibility` fails, when the `conditions` of any conditional on the chain fail (no host entity),
+or when the drawn child's own `visibility` fails or the child is `disabled`; a path in the model's
+side table under a wrapper's `conditions` keeps that wrapper's conditions true.
 Geometry uses `place_sections` and `place_cards` at the logical viewport width; the height of an
 auto-row card is `layout.content_height(node, width, measured)` (E21), where `measured` is the
 GUI's last reported height for that card at that width. `CardView.rect` is the section offset plus
@@ -72,6 +77,7 @@ log = logging.getLogger(__name__)
 ContentHeight = Callable[[CardNode, float], float]
 
 
+MAX_CONDITIONAL_DEPTH = 8  # wrappers followed down to the drawn card; a deeper one is a placeholder
 MEASURE_EPSILON = 1.0  # a reported height closer than this to the one in use is ignored
 WIDTH_EPSILON = 0.5  # a measurement counts for a card at this width or within this much of it
 
@@ -113,7 +119,25 @@ class DependencyIndex:
             for section in view.sections:
                 ids = _valid_ids(section.entity_refs)
                 for card in section.cards:
+                    drawn, wrappers = resolve_drawn(card)
                     add(ids, card.path)
+                    if drawn is card:
+                        continue
+                    # The child is drawn in the wrapper's cell, so what decides whether the
+                    # wrapper shows (its conditions and visibility, the section's visibility)
+                    # moves the child's view too.
+                    add(ids, drawn.path)
+                    for wrapper in wrappers:
+                        host = wrapper.fields.get("entity")
+                        add(_valid_ids(wrapper.entity_refs), drawn.path)
+                        add(
+                            _valid_ids(
+                                extract_visibility(
+                                    wrapper.visibility, host if isinstance(host, str) else None
+                                ).ids
+                            ),
+                            drawn.path,
+                        )
         return cls({entity_id: frozenset(paths) for entity_id, paths in index.items()})
 
     def paths_for(self, entity_id: str) -> frozenset[str]:
@@ -121,6 +145,25 @@ class DependencyIndex:
 
     def entity_ids(self) -> frozenset[str]:
         return frozenset(self._paths)
+
+
+def resolve_drawn(card: CardNode) -> tuple[CardNode, tuple[CardNode, ...]]:
+    """The node that is drawn for a section card, and the conditional wrappers above it.
+
+    A native `conditional` with exactly one child resolves to that child, recursively up to
+    `MAX_CONDITIONAL_DEPTH` wrappers; every other card resolves to itself. A conditional of class
+    PLACEHOLDER, one with no child and one past the bound stays its own placeholder."""
+    wrappers: list[CardNode] = []
+    node = card
+    while (
+        node.type == "conditional"
+        and node.card_class is not CardClass.PLACEHOLDER
+        and len(node.children) == 1
+        and len(wrappers) < MAX_CONDITIONAL_DEPTH
+    ):
+        wrappers.append(node)
+        node = node.children[0]
+    return node, tuple(wrappers)
 
 
 def _valid_ids(raw: Iterable[str]) -> tuple[str, ...]:
@@ -192,9 +235,13 @@ class Presenter:
         return self._tree
 
     def _content_height(self, node: CardNode, width: float) -> float:
+        """The height of a section card: that of the node drawn for it."""
+        return self._drawn_height(resolve_drawn(node)[0], width)
+
+    def _drawn_height(self, drawn: CardNode, width: float) -> float:
         if self._height_override is not None:
-            return self._height_override(node, width)
-        return content_height(node, width, self._measured_for(node.path, width))
+            return self._height_override(drawn, width)
+        return content_height(drawn, width, self._measured_for(drawn.path, width))
 
     def _measured_for(self, path: str, width: float) -> float | None:
         entry = self._measured.get(path)
@@ -218,7 +265,7 @@ class Presenter:
             return
         if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height < 0:
             return
-        if abs(self._content_height(node, width) - max(height, 0.0)) < MEASURE_EPSILON:
+        if abs(self._drawn_height(node, width) - max(height, 0.0)) < MEASURE_EPSILON:
             return
         self._measured[path] = (width, height)
         self._dirty = True
@@ -332,11 +379,12 @@ class Presenter:
         parents: list[str] = []
         if view_model is not None:
             for section in view_model.sections:
-                for node in section.cards:
-                    nodes[node.path] = node
-                    paths.append(node.path)
-                    types.append(self._view_type(node))
-                    parents.append(section.path)
+                for card in section.cards:
+                    drawn, wrappers = resolve_drawn(card)
+                    nodes[drawn.path] = drawn
+                    paths.append(drawn.path)
+                    types.append(self._view_type(drawn))
+                    parents.append(wrappers[-1].path if wrappers else section.path)
         keep = _cut_short(model, view_model)
         hidden = self._evaluate_hidden(view_model, keep)
         rects = self._place(view_model, hidden)
@@ -366,10 +414,25 @@ class Presenter:
         return frozenset(hidden)
 
     def _card_shown(self, card: CardNode, keep: frozenset[str], ctx: EvalContext) -> bool:
-        if card.path in keep:
-            return True
-        host = card.fields.get("entity")
-        return evaluate(card.visibility, host if isinstance(host, str) else None, self._store, ctx)
+        """Whether a section card shows: every node on its conditional chain passes its own
+        `visibility`, every wrapper's `conditions` hold (no host entity) and no node below the
+        section card is disabled. A cut-short list keeps its node visible."""
+        drawn, wrappers = resolve_drawn(card)
+        chain = (*wrappers, drawn)
+        for position, node in enumerate(chain):
+            if position and node.disabled:
+                return False
+            if node.path not in keep:
+                host = node.fields.get("entity")
+                if not evaluate(
+                    node.visibility, host if isinstance(host, str) else None, self._store, ctx
+                ):
+                    return False
+        return all(
+            f"{wrapper.path}.conditions" in keep
+            or evaluate(wrapper.fields.get("conditions"), None, self._store, ctx)
+            for wrapper in wrappers
+        )
 
     def _place(self, view: View | None, hidden: frozenset[str] | None = None) -> dict[str, Rect]:
         """Absolute rectangles (section offset plus card offset) of the cards that take a cell."""
@@ -397,7 +460,7 @@ class Presenter:
             for node in section.cards:
                 spot = placed.get(node.path)
                 if spot is not None:
-                    rects[node.path] = Rect(
+                    rects[resolve_drawn(node)[0].path] = Rect(
                         round(origin.x + spot.x, 2),
                         round(origin.y + spot.y, 2),
                         spot.width,
@@ -432,15 +495,21 @@ class Presenter:
 
 def _cut_short(model: Dashboard, view: View | None) -> frozenset[str]:
     """Card and section paths with any key path under their `visibility` in the side table (cut
-    short, unknown key, bad entity): they stay visible (docs/ARCHITECTURE.md, `visibility` row)."""
+    short, unknown key, bad entity): they stay visible (docs/ARCHITECTURE.md, `visibility` row).
+    The nodes below a conditional count as owners too, and a conditional with a key path under its
+    `conditions` adds the marker `<path>.conditions`: those conditions then count as true."""
     if view is None or not model.side_table:
         return frozenset()
     owners = [section.path for section in view.sections]
-    owners += [card.path for section in view.sections for card in section.cards]
+    markers: list[str] = []
+    for section in view.sections:
+        for card in section.cards:
+            drawn, wrappers = resolve_drawn(card)
+            owners += [node.path for node in (*wrappers, drawn)]
+            markers += [f"{wrapper.path}.conditions" for wrapper in wrappers]
     return frozenset(
-        owner
-        for owner in owners
-        if any(entry.startswith(f"{owner}.visibility") for entry in model.side_table)
+        [o for o in owners if any(e.startswith(f"{o}.visibility") for e in model.side_table)]
+        + [m for m in markers if any(e.startswith(m) for e in model.side_table)]
     )
 
 

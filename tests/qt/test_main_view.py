@@ -20,6 +20,9 @@ from test_runtime_fake import (
     _switches,
 )
 
+DOOR_WRAPPER = "views[0].sections[1].cards[8]"  # conditional on binary_sensor.fx_alpha_door
+DOOR_CHILD = DOOR_WRAPPER + ".card"  # its tile, drawn in the wrapper's cell
+DOOR_NEXT = "views[0].sections[1].cards[9]"  # the card after the wrapper
 WAIT_MS = 10000
 LOGICAL_WIDTH = 1920  # the fake runtime's viewport, so the report changes nothing
 WINDOW_HEIGHT = 3000
@@ -535,7 +538,10 @@ def test_a_scripted_visibility_change_hides_the_item_and_moves_its_neighbour(
     from hapanel.ui.viewport import ViewportReporter
 
     event = {"c": {"light.fx_beta": {"+": {"s": "off", "lu": 1796205601.0}}}}
-    scenario = _hiding_scenario(tmp_path, [{"at": 1.0, "event": event}])
+    door = {"c": {"binary_sensor.fx_alpha_door": {"+": {"s": "on", "lu": 1796205601.0}}}}
+    scenario = _hiding_scenario(
+        tmp_path, [{"at": 1.0, "event": event}, {"at": 1.0, "event": door}]
+    )
     clock = ManualClock()
     bridge = UiBridge()
     runtime = PanelRuntime(
@@ -551,13 +557,16 @@ def test_a_scripted_visibility_change_hides_the_item_and_moves_its_neighbour(
     window.root.setHeight(WINDOW_HEIGHT)
     window.app.processEvents()
     loop = QEventLoop()
+    seen: set[str] = set()
 
     class Watcher(QObject):
         @Slot(object)
         def got(self, frame: object) -> None:
             # Queued after the bridge routed the frame, so the proxies and the items are done.
-            if isinstance(frame, UiFrame) and any(d.path == BETA_CARD for d in frame.cards):
-                loop.quit()
+            if isinstance(frame, UiFrame):
+                seen.update(d.path for d in frame.cards)
+                if {BETA_CARD, DOOR_CHILD} <= seen:
+                    loop.quit()
 
     first_views: dict[str, Any] = {}
 
@@ -596,6 +605,22 @@ def test_a_scripted_visibility_change_hides_the_item_and_moves_its_neighbour(
         assert abs(rect.x() - beta_before.x) <= QUARTER_PX
         assert abs(rect.y() - beta_before.y) <= QUARTER_PX
         assert gamma_proxy.property("visible") is True
+        # The conditional's child is drawn in the wrapper's cell once the door opens, with its
+        # own item, and the card after the wrapper sits below it.
+        child_proxy = view_root.proxy(DOOR_CHILD)
+        next_proxy = view_root.proxy(DOOR_NEXT)
+        assert child_proxy is not None and next_proxy is not None
+        assert view_root.parentOf(DOOR_CHILD) == DOOR_WRAPPER
+        assert first_views[DOOR_CHILD].visible is False
+        assert child_proxy.property("visible") is True
+        child = view.findChild(QQuickItem, f"card:{DOOR_CHILD}")
+        assert child is not None and child.isVisible() is True
+        child_rect = child_proxy.property("rect")
+        child_origin = child.mapToItem(flick, QPointF(0.0, 0.0))
+        assert abs(child_origin.y() - child_rect.y()) <= QUARTER_PX
+        next_rect = next_proxy.property("rect")
+        assert next_rect.y() >= child_rect.y() + child_rect.height() - QUARTER_PX
+        assert next_rect.y() != first_views[DOOR_NEXT].rect.y
     finally:
         runtime.stop()
     assert window.messages == []
