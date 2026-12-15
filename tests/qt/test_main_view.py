@@ -107,10 +107,10 @@ def test_a_tile_draws_the_view_fields_as_plain_text(card: Any) -> None:
     assert tile.find("iconArea").property("color").name() == "#ffcc00"
     name = tile.find("nameText")
     assert name.property("text") == "Lamp <b>one</b>"
-    assert int(name.property("textFormat")) == 0  # Text.PlainText (Qt::PlainText)
+    assert _qml_true(name, "textFormat === Text.PlainText")
     state = tile.find("stateText")
     assert state.property("text") == "On"
-    assert int(state.property("textFormat")) == 0
+    assert _qml_true(state, "textFormat === Text.PlainText")
 
 
 def test_a_tile_has_press_feedback_only_when_interactive(card: Any) -> None:
@@ -136,8 +136,8 @@ def test_a_placeholder_draws_a_frame_with_the_type_and_reason(card: Any) -> None
     assert box.find("typeText").property("text") == "markdown"
     reason = box.find("reasonText")
     assert reason.property("text") == "not drawn in this build"
-    assert int(reason.property("textFormat")) == 0
-    assert int(box.find("typeText").property("textFormat")) == 0
+    assert _qml_true(reason, "textFormat === Text.PlainText")
+    assert _qml_true(box.find("typeText"), "textFormat === Text.PlainText")
     assert box.find("feedbackLoader") is None
 
 
@@ -174,6 +174,20 @@ def test_the_reporter_drops_sizes_the_engine_cannot_use() -> None:
     assert sent == []
     reporter.report(1280.0, 800.0)
     assert sent == [Viewport(1280.0, 800.0)]
+
+
+def _qml_true(item: Any, expression: str) -> bool:
+    """Evaluate `expression` in `item`'s own QML context. PySide has no converter for enum
+    properties such as Text.textFormat, so they are compared inside QML (CI qt job)."""
+    from PySide6.QtQml import QQmlEngine, QQmlExpression
+
+    context = QQmlEngine.contextForObject(item)
+    assert context is not None
+    expr = QQmlExpression(context, item, expression)
+    result = expr.evaluate()
+    value = result[0] if isinstance(result, tuple) else result
+    assert not expr.hasError(), expr.error().toString()
+    return value is True
 
 
 def _flick(window: Loaded) -> Any:
@@ -260,8 +274,8 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert engine_rects
         flick = _flick(window)
         view = window.find("mainLoader").property("item")
-        assert int(flick.property("flickableDirection")) == 2  # Flickable.VerticalFlick
-        assert int(flick.property("boundsBehavior")) == 0  # Flickable.StopAtBounds
+        assert _qml_true(flick, "flickableDirection === Flickable.VerticalFlick")
+        assert _qml_true(flick, "boundsBehavior === Flickable.StopAtBounds")
         assert flick.property("contentWidth") == flick.width()
         tiles = 0
         bottom = 0.0
