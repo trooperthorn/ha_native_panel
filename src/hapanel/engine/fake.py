@@ -7,7 +7,10 @@ or `..` that leaves it is refused):
 - `dashboard/`: the YAML tree, read by `yaml_loader.load_dashboard`, so `!secret` is refused;
 - `registries.json`: the shape `hapanel import --registries` takes;
 - `states.json`: a `get_states` result, parsed by `states_from_get_states`;
-- `themes/optimized.yaml` (optional) and `templates.json` (optional).
+- `themes/optimized.yaml` (optional) and `templates.json` (optional);
+- `translations.json` (optional): `{"entity_component": {...}, "entity": {...}}`, the `resources`
+  maps of the two `frontend/get_translations` categories (each key optional, each value an object);
+  absent means no translations. Entries the table does not keep are dropped, as live ones are.
 
 `script.jsonl` (optional) is the timeline. Each line is one JSON object of one of these forms:
 
@@ -40,6 +43,7 @@ from hapanel.engine.ha.store import (
 )
 from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.importer.yaml_loader import YamlLoadError, load_dashboard
+from hapanel.engine.translations import Translations
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +54,7 @@ STATES_JSON = "states.json"
 THEME_DIR = "themes"
 THEME_FILE = "optimized.yaml"
 TEMPLATES_JSON = "templates.json"
+TRANSLATIONS_JSON = "translations.json"
 SCRIPT_JSONL = "script.jsonl"
 _REGISTRY_KEYS = ("entities", "devices", "areas", "floors", "labels")
 
@@ -145,6 +150,7 @@ class Scenario:
     timeline: ScriptTimeline = field(default_factory=ScriptTimeline, repr=False)
     theme: Any = field(default=None, repr=False)
     templates: Mapping[str, str] | None = field(default=None, repr=False)
+    translations: Translations = field(default_factory=Translations, repr=False)
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
         """The states in the `a` shape of the first subscribe_entities event."""
@@ -234,6 +240,19 @@ def _templates(root: Path) -> Mapping[str, str] | None:
     return dict(data)
 
 
+def _translations(root: Path) -> Translations:
+    data = _read_json(root, TRANSLATIONS_JSON, required=False)
+    if data is None:
+        return Translations()
+    if not isinstance(data, Mapping) or not set(data) <= {"entity_component", "entity"}:
+        raise ScenarioError(f"{TRANSLATIONS_JSON}: not an object of the two resource maps")
+    if not all(isinstance(v, Mapping) for v in data.values()):
+        raise ScenarioError(f"{TRANSLATIONS_JSON}: each resource map must be an object")
+    return Translations.from_resources(
+        entity=data.get("entity"), entity_component=data.get("entity_component")
+    )
+
+
 def _load_yaml(tree: Path, relative: str | Path) -> Any:
     try:
         return load_dashboard(tree, relative)
@@ -267,6 +286,7 @@ def read_scenario(root: str | Path) -> Scenario:
         timeline=parse_script(script) if script is not None else ScriptTimeline(),
         theme=theme,
         templates=_templates(base),
+        translations=_translations(base),
     )
 
 

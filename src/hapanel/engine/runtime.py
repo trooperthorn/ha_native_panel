@@ -18,7 +18,8 @@ from any thread; they enter the loop through `call_soon_threadsafe`. The sink's 
 called on the loop thread.
 
 The presenter (`present.presenter.Presenter`, ARCHITECTURE.md 5) is built from the scenario's
-model, registries and theme tokens (`themes/optimized.yaml` of the scenario, else the defaults).
+model, registries, theme tokens (`themes/optimized.yaml` of the scenario, else the defaults) and
+translations (`translations.json`, else none).
 Its viewport is `FAKE_VIEWPORT_WIDTH` physical pixels divided by `[display] scale`; the GUI's own
 size arrives with `Viewport(width, height)` (physical pixels) and a card's measured height with
 `MeasuredHeight(path, width, height)`; the presenter places once per batch of those messages and
@@ -112,6 +113,7 @@ from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.views import merge_deltas
 from hapanel.engine.switches import HA_URL_VAR, Switches, check_fake_switches, check_live_switches
 from hapanel.engine.theme import ThemeTokens, load_fake_tokens
+from hapanel.engine.translations import Translations
 
 log = logging.getLogger(__name__)
 
@@ -251,11 +253,13 @@ class PanelRuntime:
         self._throttle = FrameThrottle(sink, clock)
         self._viewport_width = logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale)
         self._tokens = ThemeTokens()
+        self._translations = Translations()
         self._presenter_registries: Registries | None = None
         self._presenter: Presenter | None = None
         self._presenter_user_id: str | None = None  # fake mode has none; never logged
         if self._scenario is not None:
             self._tokens = load_fake_tokens(self._scenario.root)
+            self._translations = self._scenario.translations
             self._presenter_registries = self._scenario.registries
             self._presenter = self._new_presenter(self._scenario.registries)
         self._outbox: PresenterUpdate | None = None
@@ -282,6 +286,7 @@ class PanelRuntime:
             self._viewport_width,
             self._on_present,
             user_id=user_id,
+            translations=self._translations,
         )
 
     # -- the caller's thread --------------------------------------------------------------
@@ -464,7 +469,8 @@ class PanelRuntime:
         sequence = StartupSequence(
             self._config, entities, TemplateSession(), hooks,
             model_path=live.state_dir / MODEL_FILE, state_logger=self._on_live_state,
-            sleep=self._sleep, theme_sink=hooks, section_visibility=True,
+            sleep=self._sleep, theme_sink=hooks, translation_sink=hooks,
+            section_visibility=True,
         )
         self._entities, self._sequence = entities, sequence
         sequence.load_last_good()
@@ -581,6 +587,12 @@ class PanelRuntime:
             self._present_model()
         self._evaluate()
 
+    def _on_live_translations(self, translations: Translations) -> None:
+        self._translations = translations
+        if self._adopt_presenter():
+            self._present_model()
+        self._evaluate()
+
     def _adopt_presenter(self) -> bool:
         """Build the live presenter from the latest registries and tokens; True if it is new.
 
@@ -598,6 +610,7 @@ class PanelRuntime:
             and self._presenter_registries == registries
             and self._presenter_user_id == user_id
             and presenter.tokens == self._tokens
+            and presenter.translations == self._translations
         ):
             return False
         self._presenter = self._new_presenter(registries, user_id)
@@ -752,7 +765,7 @@ def _log_source_end(task: asyncio.Future[None]) -> None:
 
 
 class _LiveHooks:
-    """The startup sequence's model and theme sinks: forward to the runtime on the loop thread."""
+    """The startup sequence's model, theme and translation sinks, forwarded on the loop thread."""
 
     def __init__(self, runtime: PanelRuntime) -> None:
         self._runtime = runtime
@@ -762,6 +775,9 @@ class _LiveHooks:
 
     def on_theme(self, tokens: ThemeTokens) -> None:
         self._runtime._on_live_theme(tokens)  # noqa: SLF001
+
+    def on_translations(self, translations: Translations) -> None:
+        self._runtime._on_live_translations(translations)  # noqa: SLF001
 
 
 def _log_helper_end(task: asyncio.Future[None]) -> None:

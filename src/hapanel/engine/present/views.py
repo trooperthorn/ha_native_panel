@@ -31,6 +31,7 @@ from hapanel.engine.ha.store import EntityState
 from hapanel.engine.importer.cards import REGISTRY
 from hapanel.engine.importer.model import CardNode
 from hapanel.engine.theme import ThemeTokens, card_style
+from hapanel.engine.translations import Translations
 
 TILE_TYPE: Final = "tile"
 PLACEHOLDER_TYPE: Final = "placeholder"
@@ -156,6 +157,7 @@ def tile_view(
     store_state: EntityState | None,
     registries: Registries,
     tokens: ThemeTokens,
+    translations: Translations | None = None,
 ) -> TileView:
     """The view of a tile. A missing entity reads as unavailable and inert."""
     entity = node.fields.get("entity")
@@ -165,7 +167,7 @@ def tile_view(
         text = "Unavailable"
     else:
         style = card_style(store_state, tokens)
-        text = state_text(store_state, registries.entities.get(entity_id))
+        text = state_text(store_state, registries.entities.get(entity_id), translations)
     icon = node.fields.get("icon")
     features = node.fields.get("features")
     return TileView(

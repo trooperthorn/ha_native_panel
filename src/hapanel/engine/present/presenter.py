@@ -64,6 +64,7 @@ from hapanel.engine.present.views import (
     tile_view,
 )
 from hapanel.engine.theme import ThemeTokens
+from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext, evaluate
 
 log = logging.getLogger(__name__)
@@ -150,10 +151,12 @@ class Presenter:
         emit: Callable[[PresenterUpdate], None],
         content_height_override: ContentHeight | None = None,
         user_id: str | None = None,
+        translations: Translations | None = None,
     ) -> None:
         self._store = store
         self._registries = registries
         self._tokens = tokens
+        self._translations = translations or Translations()
         self._viewport_width = viewport_width
         self._emit = emit
         self._height_override = content_height_override
@@ -177,6 +180,10 @@ class Presenter:
     @property
     def tokens(self) -> ThemeTokens:
         return self._tokens
+
+    @property
+    def translations(self) -> Translations:
+        return self._translations
 
     @property
     def tree(self) -> CardTree:
@@ -408,7 +415,9 @@ class Presenter:
         if _is_tile(node):
             entity = node.fields.get("entity")
             state = self._store.get(entity) if isinstance(entity, str) else None
-            return tile_view(node, rect, visible, state, self._registries, self._tokens)
+            return tile_view(
+                node, rect, visible, state, self._registries, self._tokens, self._translations
+            )
         return placeholder_view(node, rect, visible, self._tokens)
 
 

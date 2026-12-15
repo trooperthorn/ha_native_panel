@@ -313,6 +313,8 @@ scenario/
   states.json           a get_states result                             as `hapanel import --states`
   themes/optimized.yaml optional theme
   templates.json        optional: template key or card path -> result text
+  translations.json     optional: {"entity_component": {...}, "entity": {...}} resource maps of
+                        frontend/get_translations; absent means no translations
   stills/<entity>.jpg   optional JPEGs, served through the same validation as live stills
   statistics.json       optional: statistic id -> list of {start, mean, max}
   script.jsonl          optional timeline: {"at": 2.0, "event": <subscribe_entities event>}

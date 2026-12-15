@@ -19,6 +19,7 @@ from hapanel.engine.present.views import (
     TileView,
 )
 from hapanel.engine.theme import ThemeTokens
+from hapanel.engine.translations import Translations
 
 SCENARIO = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
 ALPHA = "views[0].sections[1].cards[1]"  # tile, light.fx_alpha
@@ -154,6 +155,47 @@ def test_tile_for_a_missing_entity_reads_unavailable_and_inert() -> None:
     assert (view.name, view.icon, view.feature_count) == ("Gone", "mdi:lamp", 1)
     assert (view.state_text, view.interactive) == ("Unavailable", False)
     assert view.style.background == TOKENS.card_unavailable
+
+
+def test_a_door_tile_reads_open_and_closed_and_the_delta_carries_state_text() -> None:
+    raw = {"views": [{"type": "sections", "sections": [{"type": "grid", "cards": [
+        {"type": "tile", "entity": "binary_sensor.front_door"},
+    ]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    store = EntityStore()
+    store.replace({"binary_sensor.front_door": {
+        "s": "on", "a": {"device_class": "door"}, "lc": 1.0, "lu": 1.0, "c": "x"}})
+    translations = Translations.from_resources(entity_component={
+        "component.binary_sensor.entity_component.door.state.on": "Open",
+        "component.binary_sensor.entity_component.door.state.off": "Closed",
+    })
+    updates: list[PresenterUpdate] = []
+    presenter = Presenter(
+        store, Registries(), TOKENS, 1000.0, updates.append, translations=translations
+    )
+    presenter.on_model(model, digest)
+    (view,) = updates.pop().views
+    assert isinstance(view, TileView)
+    assert view.state_text == "Open"
+    change = {"c": {"binary_sensor.front_door": {"+": {"s": "off", "lu": 2.0}}}}
+    presenter.on_changes(store.apply(change))
+    (delta,) = updates.pop().deltas
+    assert dict(delta.changes)["state_text"] == "Closed"
+
+
+def test_without_translations_the_door_tile_reads_on_and_off() -> None:
+    raw = {"views": [{"type": "sections", "sections": [{"type": "grid", "cards": [
+        {"type": "tile", "entity": "binary_sensor.front_door"},
+    ]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    store = EntityStore()
+    store.replace({"binary_sensor.front_door": {
+        "s": "on", "a": {"device_class": "door"}, "lc": 1.0, "lu": 1.0, "c": "x"}})
+    updates: list[PresenterUpdate] = []
+    presenter = Presenter(store, Registries(), TOKENS, 1000.0, updates.append)
+    presenter.on_model(model, digest)
+    assert presenter.translations == Translations()
+    assert updates[0].views[0].state_text == "On"
 
 
 # --- diffs --------------------------------------------------------------------------------------

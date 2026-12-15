@@ -32,11 +32,11 @@ def _drain() -> None:
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
 
 
-def _tile_view(interactive: bool = True) -> TileView:
+def _tile_view(interactive: bool = True, state_text: str = "On") -> TileView:
     return TileView(
         "p0", "tile", Rect(10.0, 20.0, 180.0, 56.0), True, interactive,
         ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
-        "mdi:lightbulb", "Lamp <b>one</b>", "On", 2,
+        "mdi:lightbulb", "Lamp <b>one</b>", state_text, 2,
     )  # fmt: skip
 
 
@@ -127,6 +127,14 @@ def test_a_tile_draws_the_view_fields_as_plain_text(card: Any) -> None:
     state = tile.find("stateText")
     assert state.property("text") == "On"
     assert state.property("color").name() == "#b0b0b0"
+    assert _qml_true(state, "textFormat === Text.PlainText")
+
+
+def test_a_tile_shows_a_translated_state_as_plain_text_without_a_warning(card: Any) -> None:
+    tile = card("Tile.qml", _tile_view(state_text="Open <i>now</i>"))
+    assert tile.messages == []
+    state = tile.find("stateText")
+    assert state.property("text") == "Open <i>now</i>"
     assert _qml_true(state, "textFormat === Text.PlainText")
 
 
