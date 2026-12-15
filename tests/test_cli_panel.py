@@ -12,12 +12,9 @@ PROBE = Path(__file__).parent / "probe_cli_modules.py"
 
 
 def test_panel_without_pyside6_exits_1_with_the_fixed_message(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    capsys: pytest.CaptureFixture[str], block_qt: None
 ) -> None:
     # None in sys.modules makes `import PySide6` raise ImportError, whether or not Qt is installed.
-    monkeypatch.setitem(sys.modules, "PySide6", None)
-    for name in ("hapanel.ui.app", "hapanel.ui.bridge"):
-        monkeypatch.delitem(sys.modules, name, raising=False)
     assert main(["panel"]) == 1
     captured = capsys.readouterr()
     assert captured.err == PANEL_NO_QT + "\n"

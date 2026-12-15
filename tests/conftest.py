@@ -14,6 +14,7 @@ import asyncio.proactor_events
 import asyncio.selector_events
 import os
 import socket
+import sys
 from collections.abc import Iterator
 from typing import Any
 
@@ -71,3 +72,19 @@ def _loopback_only(
                 loop_class, "sock_connect", _guarded(vars(loop_class)["sock_connect"], allowed)
             )
     yield
+
+
+@pytest.fixture
+def block_qt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every Qt import fail, even in a process that already loaded Qt."""
+    for key in ("PySide6", "shiboken6", *sys.modules):
+        if key in ("PySide6", "shiboken6") or key.startswith(("PySide6.", "shiboken6.")):
+            monkeypatch.setitem(sys.modules, key, None)
+    # A cached submodule attribute on the package must not let `from hapanel.ui import app` win.
+    import hapanel.ui
+
+    for name in ("app", "bridge"):
+        monkeypatch.delattr(hapanel.ui, name, raising=False)
+    for name in ("hapanel.ui.app", "hapanel.ui.bridge"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.delenv("QT_QUICK_CONTROLS_CONF", raising=False)

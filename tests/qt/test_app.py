@@ -58,6 +58,43 @@ def test_run_starts_and_stops_the_runtime() -> None:
     assert [t for t in threading.enumerate() if t.name == "hapanel-runtime"] == []
 
 
+def test_run_wires_heartbeat_to_runtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QGuiApplication
+
+    from hapanel.engine.runtime import PanelRuntime
+    from hapanel.ui import app
+    from hapanel.ui.bridge import UiBridge
+
+    made: list[UiBridge] = []
+
+    class RecordingBridge(UiBridge):
+        def __init__(self) -> None:
+            super().__init__()
+            made.append(self)
+
+    beats: list[int] = []
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(app, "UiBridge", RecordingBridge)
+    monkeypatch.setattr(PanelRuntime, "gui_heartbeat", lambda self: beats.append(1))
+    gui = QGuiApplication.instance() or QGuiApplication([])
+
+    def probe() -> None:
+        timer = made[0].heartbeat_timer
+        seen["active"] = timer.isActive()
+        seen["interval"] = timer.interval()
+        timer.timeout.emit()
+        gui.quit()
+
+    switches = Switches(True, True, True, True, None, SCENARIO)
+    QTimer.singleShot(0, probe)
+    assert app.run(Config(), switches, None) == 0
+    assert seen == {"active": True, "interval": 5000}
+    assert beats == [1]
+    assert not made[0].heartbeat_timer.isActive()
+    assert [t for t in threading.enumerate() if t.name == "hapanel-runtime"] == []
+
+
 def test_a_failed_qml_load_logs_one_fixed_line_and_returns_1(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
