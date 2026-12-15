@@ -378,7 +378,8 @@ def test_nonfinite_and_huge_rows_import(rows: float, placeholder: bool) -> None:
 
 # --- the transient auto-entities template (M3.4) ---------------------------------------------
 
-# Recorded with the importer at dba6dc8, before CardNode gained `auto_template`.
+# Recorded with the importer at c2147b3 (importer and fixtures identical to dba6dc8), before
+# CardNode gained `auto_template`.
 RECORDED = {
     "synthetic": (
         "a17d04348ff53f4b5e1e3d13eb880cd65d448ca486f764fbb61b7cbf577e4ef5",

@@ -37,7 +37,9 @@ model validates against the registry like any other card (C17).
 Live evaluation: `template_fields(card)` is the part of the configured `card` the model keeps on
 `CardNode.auto_template` (transient, never saved or hashed): the keys the card schema knows
 (validated, with the type `entities` assumed when the card names none, as `evaluate` does), plus
-any key with a wrong type so the child is still a placeholder. `live_child(node, registries,
+any key with a wrong type, at any depth, so the child is still a placeholder. Known limit: live
+children are built with no dashboard and only the outer card's candidate states, so a nested
+decluttering for_each or auto-entities card differs from the import. `live_child(node, registries,
 store)` re-runs `evaluate` over the candidate ids that are in the store, in `matched` order, and
 builds the child through the importer's own card builder, so nested cards of a stack, grid or
 conditional template are rebuilt too; every node it returns has no actions. A node with no
@@ -383,7 +385,7 @@ def template_fields(card: Any) -> dict[str, Any]:
     if not isinstance(card, Mapping):
         return {}
     validation = validate_card({"type": "entities", **card})
-    bad = {error.partition(":")[0] for error in validation.errors}
+    bad = {re.split(r"[.\[:]", error, maxsplit=1)[0] for error in validation.errors}
     out: dict[str, Any] = {}
     for key, value in card.items():
         name = str(key)

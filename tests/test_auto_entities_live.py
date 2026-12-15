@@ -2,6 +2,8 @@
 
 from typing import Any
 
+import pytest
+
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.importer.auto_entities import live_child
@@ -200,6 +202,19 @@ def test_invalid_template_gives_a_placeholder_child() -> None:
     node = build(ae([{"domain": "light"}], card={"type": "custom:no-such-card"}))
     child = live(node)
     assert child is not None and child.card_class is CardClass.PLACEHOLDER
+
+
+@pytest.mark.parametrize("bad", [
+    {"grid_options": {"columns": "x"}},
+    {"visibility": [5]},
+    {"visibility": [{"condition": "state", "entity": 5}]},
+])
+def test_nested_wrong_type_gives_a_placeholder_child_like_the_import(bad: dict) -> None:
+    node = build(ae([{"domain": "light"}], card={"type": "entities", **bad}))
+    assert node.children[0].card_class is CardClass.PLACEHOLDER
+    child = live(node)
+    assert child is not None and child.card_class is CardClass.PLACEHOLDER
+    assert child.reason == node.children[0].reason
 
 
 def test_placeholder_node_has_no_live_child() -> None:
