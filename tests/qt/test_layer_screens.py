@@ -50,6 +50,7 @@ class Loaded:
         from PySide6.QtQml import QQmlApplicationEngine
 
         self.messages: list[str] = []
+        self.keep: list[Any] = []  # wrappers a test must not let go of early
         # Hold the model for the window's life: a context property does not keep the
         # Python object alive, and a collected model reads as null in every binding.
         self.model = model

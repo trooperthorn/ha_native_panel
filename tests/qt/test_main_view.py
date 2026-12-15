@@ -56,10 +56,16 @@ class Card:
         self.proxy = CardProxy(view)  # the owner holds it: QML does not
         self.engine = QQmlEngine()
         self.engine.warnings.connect(lambda ws: self.messages.extend(w.toString() for w in ws))
-        component = QQmlComponent(self.engine, QUrl.fromLocalFile(str(QML_DIR / "cards" / name)))
+        # Keep the component, and make the parentless item ours: otherwise the item can be
+        # collected as soon as the component or the JS engine lets go of it (CI qt job).
+        self.component = QQmlComponent(
+            self.engine, QUrl.fromLocalFile(str(QML_DIR / "cards" / name))
+        )
+        component = self.component
         assert component.status() == QQmlComponent.Status.Ready, component.errorString()
         made = component.createWithInitialProperties({"card": self.proxy})
         assert made is not None, component.errorString()
+        QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
         self.item: Any = made
 
     def find(self, name: str) -> Any:
@@ -175,8 +181,11 @@ def _flick(window: Loaded) -> Any:
 
     view = window.find("mainLoader").property("item")
     assert view is not None
+    # Hold the view's wrapper for the window's life: dropping it can delete the item under us.
+    window.keep.append(view)
     flick = view.findChild(QQuickItem, "mainFlick")
     assert flick is not None
+    window.keep.append(flick)
     return flick
 
 
