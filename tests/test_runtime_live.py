@@ -477,6 +477,27 @@ async def test_the_token_is_never_logged(live: Live, caplog: pytest.LogCaptureFi
     assert live.fake.url not in caplog.text
 
 
+async def test_the_panel_subscribes_to_an_entity_named_only_by_a_section_visibility(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: {
+        "views": [{
+            "path": "home", "type": "sections",
+            "sections": [{
+                "visibility": [
+                    {"condition": "state", "entity": "input_boolean.guest", "state": "on"}
+                ],
+                "cards": [{"type": "tile", "entity": "light.kitchen"}],
+            }],
+        }]
+    }
+    async with running(fake, tmp_path, creds) as harness:
+        await harness.fake.wait_command(lambda: bool(harness.fake.of_type("subscribe_entities")))
+        ids = harness.fake.of_type("subscribe_entities")[0]["entity_ids"]
+    assert "input_boolean.guest" in ids
+    assert "light.kitchen" in ids
+
+
 def test_state_file_names_match_the_shadow() -> None:
     assert runtime_module.MODEL_FILE == shadow.MODEL_FILE
     assert runtime_module.LATCH_FILE == shadow.LATCH_FILE

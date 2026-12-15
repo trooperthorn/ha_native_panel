@@ -87,7 +87,9 @@ async def fake() -> AsyncIterator[FakeHA]:
 
 
 class Rig:
-    def __init__(self, fake: FakeHA, tmp_path: Path, config: Config) -> None:
+    def __init__(
+        self, fake: FakeHA, tmp_path: Path, config: Config, section_visibility: bool = False
+    ) -> None:
         self.fake = fake
         self.tmp_path = tmp_path
         self.model_path = tmp_path / "model.json"
@@ -99,6 +101,7 @@ class Rig:
         self.seq = StartupSequence(
             config, self.entities, self.templates, self.sink,
             model_path=self.model_path, state_logger=self.states.append,
+            section_visibility=section_visibility,
         )
         self.conns: list[HAConnection] = []
         self.tasks: list[asyncio.Task[None]] = []
@@ -128,8 +131,10 @@ class Rig:
 async def make_rig(fake: FakeHA, tmp_path: Path) -> AsyncIterator[Callable[..., Rig]]:
     rigs: list[Rig] = []
 
-    def make(config: Config | None = None) -> Rig:
-        rig = Rig(fake, tmp_path, config or Config(camera_allowlist=(CAMERA,)))
+    def make(config: Config | None = None, section_visibility: bool = False) -> Rig:
+        rig = Rig(
+            fake, tmp_path, config or Config(camera_allowlist=(CAMERA,)), section_visibility
+        )
         rigs.append(rig)
         return rig
 
@@ -154,6 +159,42 @@ FETCH_TYPES = [
     "config/area_registry/list", "config/floor_registry/list", "config/label_registry/list",
     "get_states", "lovelace/config", "subscribe_entities", "render_template",
 ]
+
+
+SECTION_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{
+            "visibility": [{"condition": "state", "entity": "input_boolean.guest", "state": "on"}],
+            "cards": [{"type": "tile", "entity": "light.kitchen"}],
+        }],
+    }]
+}
+
+
+@pytest.mark.parametrize("opt_in", [False, True])
+async def test_section_visibility_ids_are_subscribed_only_when_asked(
+    fake: FakeHA, make_rig: Callable[..., Rig], opt_in: bool
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: SECTION_DASHBOARD
+    rig = make_rig(section_visibility=opt_in)
+    assert rig.seq.user_id is None
+    await rig.start()
+    await fake.wait_command(lambda: "subscribe_entities" in types(fake))
+    ids = fake.of_type("subscribe_entities")[0]["entity_ids"]
+    assert ("input_boolean.guest" in ids) is opt_in
+    assert "light.kitchen" in ids
+    assert rig.seq.user_id is None  # the fake sends no id
+
+
+async def test_user_id_is_taken_from_the_connection(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    fake.user_id = "abc123"
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "subscribe_entities" in types(fake))
+    assert rig.seq.user_id == "abc123"
 
 
 async def test_message_order_ids_and_handoff_payloads(

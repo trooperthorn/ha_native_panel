@@ -110,6 +110,37 @@ def test_for_each_candidates_are_subscribed() -> None:
     assert {"light.k1", "light.k2"} <= ids
 
 
+def build_sections(sections: list[dict[str, Any]]) -> Dashboard:
+    config = {"views": [{"path": "home", "type": "sections", "sections": sections}]}
+    registries = Registries.from_payloads(entities=[], areas=[])
+    return build_model(config, registries, STATES, PolicyInputs(_Actions()))
+
+
+def guest(entity: str, **extra: Any) -> dict[str, Any]:
+    visibility = [{"condition": "state", "entity": entity, "state": "on"}]
+    return {"visibility": visibility, "cards": [{"type": "tile", "entity": "light.k1"}], **extra}
+
+
+def test_section_visibility_is_off_by_default_and_opt_in_adds_the_ids() -> None:
+    model = build_sections([guest("input_boolean.guest")])
+    assert model.views[0].sections[0].entity_refs == ("input_boolean.guest",)
+    default = subscription_ids(model, CONFIG)
+    assert "input_boolean.guest" not in default.ids
+    assert default == subscription_ids(model, CONFIG, section_visibility=False)
+    opted = subscription_ids(model, CONFIG, section_visibility=True)
+    assert set(opted.ids) == {*default.ids, "input_boolean.guest"}
+    assert opted.ids[: len(default.ids)] == default.ids  # appended, existing order kept
+
+
+def test_a_disabled_section_adds_no_visibility_ids() -> None:
+    model = build_sections([
+        guest("input_boolean.off_section", disabled=True), guest("input_boolean.on_section"),
+    ])
+    ids = set(subscription_ids(model, CONFIG, section_visibility=True).ids)
+    assert "input_boolean.on_section" in ids
+    assert "input_boolean.off_section" not in ids
+
+
 def test_dropped_popup_header_and_content_add_nothing() -> None:
     model = build([
         popup(

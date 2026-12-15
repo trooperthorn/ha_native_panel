@@ -458,7 +458,7 @@ class PanelRuntime:
         sequence = StartupSequence(
             self._config, entities, TemplateSession(), hooks,
             model_path=live.state_dir / MODEL_FILE, state_logger=self._on_live_state,
-            sleep=self._sleep, theme_sink=hooks,
+            sleep=self._sleep, theme_sink=hooks, section_visibility=True,
         )
         self._entities, self._sequence = entities, sequence
         sequence.load_last_good()

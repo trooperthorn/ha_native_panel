@@ -167,6 +167,7 @@ class StartupSequence:
         debounce: float = DEBOUNCE_SECONDS,
         retry_interval: float = RETRY_SECONDS,
         theme_sink: ThemeSink | None = None,
+        section_visibility: bool = False,
     ) -> None:
         self._config = config
         self._entities = entities
@@ -185,6 +186,8 @@ class StartupSequence:
         self._debounce = debounce
         self._retry_interval = retry_interval
         self._theme_sink = theme_sink
+        self._section_visibility = section_visibility
+        self._user_id: str | None = None
         self._theme: ThemeTokens | None = None
         self._pending: set[str] = set()
         self._wake = asyncio.Event()
@@ -208,6 +211,14 @@ class StartupSequence:
         return self._theme
 
     @property
+    def user_id(self) -> str | None:
+        """The token user's id from the latest connection; None before the first one.
+
+        Never logged. Visibility conditions compare it with a `user` condition.
+        """
+        return self._user_id
+
+    @property
     def model_unreadable(self) -> bool:
         """True while `model.json` was unreadable at load and no save has replaced it.
 
@@ -223,6 +234,7 @@ class StartupSequence:
 
     async def on_connected(self, conn: HAConnection) -> None:
         """Supervisor on_connected: fetch, import, hand off, then hold until the socket closes."""
+        self._user_id = conn.user_id
         self.load_last_good()
         self._pending = set()
         self._wake = asyncio.Event()
@@ -405,7 +417,9 @@ class StartupSequence:
     async def _hand_off(
         self, conn: HAConnection, model: Dashboard | None, changed: asyncio.Event
     ) -> None:
-        ids = subscription_ids(model, self._config).ids
+        ids = subscription_ids(
+            model, self._config, section_visibility=self._section_visibility
+        ).ids
         specs = collect_templates(model, conn.user_name)
         self._ids = frozenset(ids)
         self._spec_keys = frozenset(spec.key for spec in specs)
@@ -513,7 +527,9 @@ class StartupSequence:
             return
         if self._published_hash != self._last_hash:
             self._publish(model)
-        ids = subscription_ids(model, self._config).ids
+        ids = subscription_ids(
+            model, self._config, section_visibility=self._section_visibility
+        ).ids
         if frozenset(ids) != self._ids:
             self._ids = frozenset(ids)
             await self._entities.set_entity_ids(ids)

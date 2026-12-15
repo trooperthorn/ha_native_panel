@@ -33,6 +33,7 @@ class FakeHA:
         self.accept_token = TOKEN
         self.is_admin = False
         self.is_owner = False
+        self.user_extra: dict[str, Any] = {}  # extra auth/current_user fields, such as `id`
         self.answer_ping = True
         self.received: list[dict[str, Any]] = []
         self.held: list[int] = []
@@ -66,7 +67,7 @@ class FakeHA:
             if self.answer_ping:
                 await ws.send_json({"id": msg_id, "type": "pong"})
         elif kind == "auth/current_user":
-            user = {"is_admin": self.is_admin, "is_owner": self.is_owner}
+            user = {"is_admin": self.is_admin, "is_owner": self.is_owner, **self.user_extra}
             await ws.send_json({"id": msg_id, "type": "result", "success": True, "result": user})
         elif kind == "unsubscribe_events" and data["subscription"] == UNKNOWN_SUB:
             error = {"code": "not_found", "message": "Subscription not found."}
@@ -192,6 +193,41 @@ async def test_auth_invalid_latches_with_injected_time(
     assert latch.is_latched_for("made-up-token-WRONG")
     assert json.loads((tmp_path / "latch.json").read_text())["latched_at"] == NOW.isoformat()
     assert fake.received == []
+
+
+USER_ID = "0123456789abcdef0123456789abcdef"
+
+
+async def test_user_id_comes_from_current_user_and_is_never_logged(
+    fake: FakeHA, make_conn: Callable[..., HAConnection], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    fake.user_extra = {"id": USER_ID}
+    conn = make_conn()
+    assert conn.user_id is None  # before connect
+    await conn.connect()
+    try:
+        assert conn.user_id == USER_ID
+        assert USER_ID not in repr(conn)
+        assert await conn.send_command("get_config") is None
+    finally:
+        await conn.close()
+    assert USER_ID not in caplog.text
+    # The id came from the one auth/current_user reply: no extra command was sent.
+    assert [m["type"] for m in fake.received].count("auth/current_user") == 1
+
+
+@pytest.mark.parametrize("extra", [{}, {"id": 7}, {"id": None}, {"id": ["x"]}])
+async def test_user_id_is_none_when_missing_or_not_a_string(
+    fake: FakeHA, make_conn: Callable[..., HAConnection], extra: dict[str, Any]
+) -> None:
+    fake.user_extra = extra
+    conn = make_conn()
+    await conn.connect()
+    try:
+        assert conn.user_id is None
+    finally:
+        await conn.close()
 
 
 @pytest.mark.parametrize("flag", ["is_admin", "is_owner"])

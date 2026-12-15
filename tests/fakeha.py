@@ -27,6 +27,7 @@ Result = Callable[[dict[str, Any]], Any]
 class FakeHA:
     def __init__(self, user_name: str | None = "Panel User") -> None:
         self.user_name = user_name
+        self.user_id: Any = None  # sent as `id` when not None
         self.is_admin = False
         self.upgrade_status: int | None = None  # answer the upgrade with this HTTP status
         self.reject_auth = False  # answer the auth message with auth_invalid
@@ -93,6 +94,8 @@ class FakeHA:
                 result = {"is_admin": self.is_admin, "is_owner": False}
                 if self.user_name is not None:
                     result["name"] = self.user_name
+                if self.user_id is not None:
+                    result["id"] = self.user_id
             elif kind in self.results:
                 result = self.results[kind](data)
             reply = {"id": data["id"], "type": "result", "success": True, "result": result}
