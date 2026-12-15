@@ -844,3 +844,38 @@ def test_a_raise_while_a_conditional_flips_restores_the_hidden_set_and_rectangle
     assert rig.presenter._hidden == hidden and rig.presenter._rects == rects
     rig.level("9")  # the old set was restored, so the flip is found again
     assert rig.deltas()[rig.child]["visible"] is True
+
+
+def test_a_childs_own_visibility_with_a_bad_entity_keeps_it_visible() -> None:
+    bad = {"type": "tile", "entity": "light.b",
+           "visibility": [{"condition": "state", "entity": "Bad Id!", "state": "on"}]}
+    rig = CondRig(child=bad)
+    assert rig.model.side_table
+    assert rig.view(rig.child).visible is True
+
+
+def test_a_conditional_with_no_child_stays_its_own_placeholder() -> None:
+    rig = CondRig(wrapper={"card": None})
+    assert rig.full.tree is not None
+    assert rig.full.tree.paths == (rig.a, rig.wrapper, rig.c)
+    assert isinstance(rig.view(rig.wrapper), PlaceholderView)
+
+
+def _nested(depth: int) -> dict[str, Any]:
+    card: dict[str, Any] = {"type": "tile", "entity": "light.b"}
+    for _ in range(depth):
+        card = {"type": "conditional", "conditions": [LEVEL_ABOVE_3], "card": card}
+    return card
+
+
+def test_a_chain_of_wrappers_is_followed_to_the_bound_and_no_further() -> None:
+    from hapanel.engine.present.presenter import MAX_CONDITIONAL_DEPTH
+
+    ok = CondRig(child=_nested(MAX_CONDITIONAL_DEPTH - 1))  # the section card plus the chain
+    assert ok.full.tree is not None and ok.full.tree.types[1] == "tile"
+    assert ok.full.tree.paths[1] == ok.wrapper + ".card" * MAX_CONDITIONAL_DEPTH
+    deep = CondRig(child=_nested(MAX_CONDITIONAL_DEPTH))
+    assert deep.full.tree is not None
+    assert deep.full.tree.types[1] != "tile"
+    assert deep.full.tree.paths[1] == deep.wrapper + ".card" * MAX_CONDITIONAL_DEPTH
+    assert isinstance(deep.view(deep.full.tree.paths[1]), PlaceholderView)

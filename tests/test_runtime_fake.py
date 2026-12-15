@@ -265,6 +265,27 @@ def test_a_scripted_event_hides_a_card_and_closes_the_gap(
     assert deltas[GAMMA_CARD] == {"rect": before[BETA_CARD].rect}
 
 
+def test_a_scripted_door_event_draws_the_conditional_child_and_moves_the_next_card(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    door = {"c": {"binary_sensor.fx_alpha_door": {"+": {"s": "on", "lu": 1796205601.0}}}}
+    scenario = _scenario(tmp_path, [{"at": 1.0, "event": door}])
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: bool(f.cards))
+    runtime.stop()
+    (full,) = [f for f in sink.frames if f.tree is not None]
+    before = {v.path: v for v in full.views}
+    wrapper = "views[0].sections[1].cards[8]"
+    child, after_it = wrapper + ".card", "views[0].sections[1].cards[9]"
+    assert before[child].visible is False
+    deltas = {d.path: dict(d.changes) for f in sink.frames if f.cards for d in f.cards}
+    assert deltas[child]["visible"] is True
+    # Only the door moved, so the card after the wrapper is pushed down by the child's row.
+    assert deltas[after_it]["rect"].y > before[after_it].rect.y
+
+
 class _Sequence:
     """The two properties `_adopt_presenter` reads from the startup sequence."""
 

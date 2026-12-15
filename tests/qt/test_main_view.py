@@ -620,7 +620,74 @@ def test_a_scripted_visibility_change_hides_the_item_and_moves_its_neighbour(
         assert abs(child_origin.y() - child_rect.y()) <= QUARTER_PX
         next_rect = next_proxy.property("rect")
         assert next_rect.y() >= child_rect.y() + child_rect.height() - QUARTER_PX
-        assert next_rect.y() != first_views[DOOR_NEXT].rect.y
+        # Beta closed one row and the door opened one, so the neighbour ends where it began;
+        # the door alone moving it is the next test.
+        assert next_rect.y() == first_views[DOOR_NEXT].rect.y
     finally:
         runtime.stop()
     assert window.messages == []
+
+
+def test_a_door_event_alone_opens_the_conditional_child_and_pushes_its_neighbour_down(
+    tmp_path: Path, loaded: Any
+) -> None:
+    from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Slot
+    from PySide6.QtQuick import QQuickItem
+
+    from hapanel.engine.present.frame import UiFrame
+    from hapanel.ui.bridge import BridgeSink, UiBridge
+    from hapanel.ui.layer_model import LayerModel
+    from hapanel.ui.view_root import ViewRoot
+    from hapanel.ui.viewport import ViewportReporter
+
+    door = {"c": {"binary_sensor.fx_alpha_door": {"+": {"s": "on", "lu": 1796205601.0}}}}
+    scenario = _scenario(tmp_path, [{"at": 1.0, "event": door}])
+    clock = ManualClock()
+    bridge = UiBridge()
+    runtime = PanelRuntime(
+        Config(), _switches(scenario), tmp_path / "state", BridgeSink(bridge), clock,
+        sleep=clock.sleep,
+    )  # fmt: skip
+    model = LayerModel()
+    view_root = ViewRoot()
+    reporter = ViewportReporter(runtime.ui_input)
+    bridge.route(model, None, view_root)
+    window = loaded("Main.qml", model, {"viewRoot": view_root, "viewportReporter": reporter})
+    window.root.setWidth(LOGICAL_WIDTH)
+    window.root.setHeight(WINDOW_HEIGHT)
+    window.app.processEvents()
+    loop = QEventLoop()
+    seen: set[str] = set()
+    first_views: dict[str, Any] = {}
+
+    class Watcher(QObject):
+        @Slot(object)
+        def got(self, frame: object) -> None:
+            if isinstance(frame, UiFrame):
+                if frame.views and not first_views:
+                    first_views.update({v.path: v for v in frame.views})
+                seen.update(d.path for d in frame.cards)
+                if DOOR_CHILD in seen:
+                    loop.quit()
+
+    watcher = Watcher()
+    bridge.frame.connect(watcher.got, Qt.ConnectionType.QueuedConnection)
+    try:
+        runtime.start()
+        QTimer.singleShot(WAIT_MS, loop.quit)
+        loop.exec()
+        window.app.processEvents()
+        view = window.find("mainLoader").property("item")
+        child_proxy = view_root.proxy(DOOR_CHILD)
+        next_proxy = view_root.proxy(DOOR_NEXT)
+        assert child_proxy is not None and next_proxy is not None
+        assert first_views[DOOR_CHILD].visible is False
+        assert child_proxy.property("visible") is True
+        child = view.findChild(QQuickItem, f"card:{DOOR_CHILD}")
+        assert child is not None and child.isVisible() is True
+        next_rect = next_proxy.property("rect")
+        assert next_rect.y() > first_views[DOOR_NEXT].rect.y
+    finally:
+        runtime.stop()
+    assert window.messages == []
+
