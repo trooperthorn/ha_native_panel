@@ -8,6 +8,8 @@ Rectangle {
     id: root
 
     property QtObject card: null
+    // True while the connection is down and the values shown are the last ones received.
+    property bool stale: false
 
     objectName: card ? "card:" + card.path : "card"
     x: card ? card.rect.x : 0
@@ -76,6 +78,18 @@ Rectangle {
                 color: "#666666"
             }
         }
+    }
+
+    Rectangle {
+        objectName: "staleMark"
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.margins: 6
+        width: 8
+        height: 8
+        radius: 4
+        color: "#ffcc00"
+        visible: root.stale
     }
 
     Loader {

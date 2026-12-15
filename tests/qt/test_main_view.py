@@ -123,6 +123,18 @@ def test_a_tile_draws_the_view_fields_as_plain_text(card: Any) -> None:
     assert _qml_true(state, "textFormat === Text.PlainText")
 
 
+def test_a_tile_shows_the_stale_mark_only_while_stale(card: Any) -> None:
+    tile = card("Tile.qml", _tile_view())
+    mark = tile.find("staleMark")
+    assert bool(mark.property("visible")) is False
+    tile.item.setProperty("stale", True)
+    assert bool(mark.property("visible")) is True
+    assert tile.find("nameText").property("text") == "Lamp <b>one</b>"  # values stay
+    tile.item.setProperty("stale", False)
+    assert bool(mark.property("visible")) is False
+    assert tile.messages == []
+
+
 def test_a_tile_has_press_feedback_only_when_interactive(card: Any) -> None:
     live = card("Tile.qml", _tile_view(True))
     assert live.find("feedbackLoader").property("item") is not None

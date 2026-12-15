@@ -20,6 +20,7 @@ from hapanel.engine.runtime import (
     FAKE_DIR_PREFIX,
     MeasuredHeight,
     PanelRuntime,
+    PanelRuntimeError,
     UiInput,
     Viewport,
 )
@@ -404,6 +405,11 @@ def test_input_and_heartbeat_reach_the_loop_from_another_thread(
     assert record.thread_id == runtime.thread_id
     assert record.thread_id not in (caller.ident, threading.get_ident())
     assert runtime.last_heartbeat is not None
+    # The beat also feeds the watchdog gate: fresh now, stale 11 s later, fresh again on a beat.
+    beat = runtime.last_heartbeat
+    assert runtime.gui_freshness.fresh(beat)
+    assert runtime.gui_freshness.fresh(beat + 10.0)
+    assert not runtime.gui_freshness.fresh(beat + 10.5)
     assert runtime.ui_input(message) is False
     assert runtime.gui_heartbeat() is False
 
@@ -564,9 +570,11 @@ def test_a_config_url_is_ignored_and_the_start_line_says_so(
     assert url not in caplog.text
 
 
-def test_the_live_path_is_not_built(tmp_path: Path, clock: ManualClock) -> None:
+def test_the_live_path_needs_its_own_inputs(tmp_path: Path, clock: ManualClock) -> None:
+    # Without fake mode the runtime is the live one (tests/test_runtime_live.py); it refuses to
+    # be built without the environment it reads the token from, and opens no socket.
     switches = _switches(tmp_path, fake=None)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(PanelRuntimeError, match="process environment"):
         PanelRuntime(Config(), switches, None, Recorder(), clock)
 
 

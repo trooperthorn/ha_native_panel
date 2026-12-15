@@ -1,9 +1,9 @@
-"""PanelRuntime: the engine loop in its own thread, fake source path only (GUI-DESIGN.md 5, E4).
+"""PanelRuntime: the engine loop in its own thread, fake or live source (GUI-DESIGN.md 5, E4).
 
 `PanelRuntime(config, switches, state_dir, sink, clock)` composes the EntityStore, the
 ChangeBatcher, a FakeSource over the HAPANEL_FAKE scenario, `import_dashboard`, `resolve_layer`
-and a FrameThrottle that feeds the UiSink. It is built only when `switches.fake` is set; the live
-path raises NotImplementedError until M3.3.
+and a FrameThrottle that feeds the UiSink. With `switches.fake` unset it is the live runtime
+(M3.3, below).
 
 Every fake-mode switch rule is enforced in the constructor, before the scenario is read or
 anything runs: `HAPANEL_FAKE` with `HAPANEL_HA_URL`, a switch that is not read-only with actions
@@ -31,8 +31,29 @@ FULL frame after that (or after a UI sink error or a presenter error, which may 
 out of step) carries a fresh snapshot of the tree and every view.
 
 The layer inputs follow layer.py: the first frame is LIMITED (boot, no data, no layer.json) or
-LOCKED from the persisted state; the scenario snapshot is the first fresh data. The offline
-limit timer and the layer.json writes belong to the live path (M3.3).
+LOCKED from the persisted state; the scenario snapshot is the first fresh data. The fake path
+never writes layer.json and has no offline timer.
+
+Live path (M3.3). The constructor checks the switches (`check_live_switches`: read-only on,
+actions, bridge and media off, HAPANEL_FAKE unset), resolves the address (D32), reads the token
+through `read_token(env)` (the `env` argument is the only environment the runtime sees; the token
+and the address are never logged) and needs a state directory (the `panel` command resolves it as
+the shadow does). The loop builds `EntitySession`, `TemplateSession`, `StartupSequence` and
+`ConnectionSupervisor` as `hapanel shadow` does, with the injected clock and sleep. Before any
+network I/O it reads layer.json (`LayerStore.load`) and model.json (`load_last_good`) and offers
+the first frame: LIMITED, or LOCKED when the persisted state or either file says so. FULL is never
+drawn from the last good model alone: it needs a fresh `console_state` from the current
+connection's snapshot (`EntitySession.is_stale`). Each fresh `console_state` is written with
+`LayerStore.save` before the layer is resolved. The presenter is built when the first model and
+the registries arrive (and rebuilt when the registries or the theme change); the first FULL frame
+then carries the tree. A 1 s timer re-resolves the layer, because the offline limit and a snapshot
+equal to the stored values raise no event; the marker "reconnecting" and LIMITED after
+`[offline] limited_after_seconds` come from that. A latched, banned or admin-refused panel stays
+up and shows its screen; nothing here exits. Helper tasks: a loop ticker and a watchdog that sends
+WATCHDOG=1 only while the loop tick and the GUI heartbeat (`gui_freshness.fresh`) are fresh. The
+notifier (default `SdNotifier.from_env(env)`) gets READY=1 once the tasks run, STATUS= on each
+connection state and STOPPING=1 on stop. `stop()` stops the supervisor (each connection closes its
+aiohttp session), cancels the tasks and joins the thread with a timeout.
 """
 
 import asyncio
@@ -40,20 +61,43 @@ import atexit
 import collections
 import functools
 import logging
+import os
 import shutil
 import tempfile
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Protocol
 
-from hapanel.engine.config import Config, logical_width
+import aiohttp
+
+from hapanel.engine.config import (
+    Config,
+    TokenError,
+    logical_width,
+    read_token,
+    resolve_ha_url,
+)
 from hapanel.engine.fake import FakeSource, Scenario, read_scenario
-from hapanel.engine.ha.session import ChangeBatcher
+from hapanel.engine.ha.auth import AuthLatch
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.session import ChangeBatcher, EntitySession
+from hapanel.engine.ha.startup import StartupSequence
 from hapanel.engine.ha.store import Change, EntityStore
-from hapanel.engine.ha.supervisor import ConnState
-from hapanel.engine.importer.model import PolicyInputs
+from hapanel.engine.ha.supervisor import ConnectionSupervisor, ConnState
+from hapanel.engine.ha.templates import TemplateSession
+from hapanel.engine.health import (
+    GuiHeartbeat,
+    LoopTick,
+    SdNotifier,
+    run_ticker,
+    run_watchdog,
+    watchdog_interval,
+)
+from hapanel.engine.importer.model import Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
 from hapanel.engine.layer import Content, LayerInputs, LayerLoad, LayerStore, resolve_layer
 from hapanel.engine.present.frame import (
@@ -66,12 +110,15 @@ from hapanel.engine.present.frame import (
 )
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.views import merge_deltas
-from hapanel.engine.switches import HA_URL_VAR, Switches, check_fake_switches
-from hapanel.engine.theme import load_fake_tokens
+from hapanel.engine.switches import HA_URL_VAR, Switches, check_fake_switches, check_live_switches
+from hapanel.engine.theme import ThemeTokens, load_fake_tokens
 
 log = logging.getLogger(__name__)
 
 LAYER_FILE = "layer.json"
+MODEL_FILE = "model.json"  # the same names as hapanel.shadow; a test keeps them equal
+LATCH_FILE = "auth-latch.json"
+LIVE_TICK_SECONDS = 1.0  # the live loop re-resolves the layer at least this often (offline limit)
 FAKE_DIR_PREFIX = "hapanel-fake-"
 START_TIMEOUT = 10.0
 STOP_TIMEOUT = 5.0
@@ -89,6 +136,26 @@ def _remove_dir(path: Path) -> None:
 
 class PanelRuntimeError(Exception):
     """The runtime cannot start or stop. The text names a key or a code, never a value."""
+
+
+class PanelNotifier(Protocol):
+    """What the live path needs from `SdNotifier`; tests inject a recording fake."""
+
+    def ready(self) -> bool: ...
+    def status(self, text: str) -> bool: ...
+    def watchdog(self) -> bool: ...
+    def stopping(self) -> bool: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _Live:
+    """The live source's inputs, resolved and checked in the constructor."""
+
+    url: str
+    token: str
+    state_dir: Path
+    env: Mapping[str, str]
+    notifier: PanelNotifier
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,12 +203,17 @@ class PanelRuntime:
         clock: Callable[[], float] = time.monotonic,
         *,
         sleep: Sleep = asyncio.sleep,
+        env: Mapping[str, str] | None = None,
+        notifier: PanelNotifier | None = None,
     ) -> None:
+        live: _Live | None = None
         if switches.fake is None:
-            raise NotImplementedError("the live source arrives in M3.3; set HAPANEL_FAKE")
-        if switches.ha_url is not None:
-            raise ValueError(f"HAPANEL_FAKE and {HA_URL_VAR} must not be set together")
-        check_fake_switches(switches)
+            live = _resolve_live(config, switches, state_dir, env, notifier)
+        else:
+            if switches.ha_url is not None:
+                raise ValueError(f"HAPANEL_FAKE and {HA_URL_VAR} must not be set together")
+            check_fake_switches(switches)
+        self._live = live
         self._config = config
         self._sink = sink
         self._clock = clock
@@ -150,17 +222,21 @@ class PanelRuntime:
         self._state_dir: Path | None = state_dir
         self._made_dir = False
         self._atexit: Callable[[], None] | None = None
-        self._scenario: Scenario = read_scenario(switches.fake)
-        result = import_dashboard(
-            self._scenario.dashboard,
-            self._scenario.registries,
-            self._scenario.states,
-            PolicyInputs(config, pin_enabled=bool(config.pin_entities)),
-        )
-        if result.model is None:
-            raise PanelRuntimeError("the scenario dashboard failed to import")
-        self._model = result.model
-        self._model_hash = result.model_hash
+        self._scenario: Scenario | None = None
+        self._model: Dashboard | None = None
+        self._model_hash: str | None = None
+        if switches.fake is not None:
+            self._scenario = read_scenario(switches.fake)
+            result = import_dashboard(
+                self._scenario.dashboard,
+                self._scenario.registries,
+                self._scenario.states,
+                PolicyInputs(config, pin_enabled=bool(config.pin_entities)),
+            )
+            if result.model is None:
+                raise PanelRuntimeError("the scenario dashboard failed to import")
+            self._model = result.model
+            self._model_hash = result.model_hash
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ready = threading.Event()
@@ -168,17 +244,19 @@ class PanelRuntime:
         self._stop_event: asyncio.Event | None = None
         self._inputs: collections.deque[InputRecord] = collections.deque(maxlen=INPUT_HISTORY)
         self._heartbeat: float | None = None
+        self._gui_beat = GuiHeartbeat(clock())
         self._thread_id: int | None = None
         # Loop-thread state.
         self._store = EntityStore()
         self._throttle = FrameThrottle(sink, clock)
-        self._presenter = Presenter(
-            self._store,
-            self._scenario.registries,
-            load_fake_tokens(self._scenario.root),
-            logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale),
-            self._on_present,
-        )
+        self._viewport_width = logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale)
+        self._tokens = ThemeTokens()
+        self._presenter_registries: Registries | None = None
+        self._presenter: Presenter | None = None
+        if self._scenario is not None:
+            self._tokens = load_fake_tokens(self._scenario.root)
+            self._presenter_registries = self._scenario.registries
+            self._presenter = self._new_presenter(self._scenario.registries)
         self._outbox: PresenterUpdate | None = None
         self._relayout_queued = False
         self._gui_has_tree = False
@@ -189,6 +267,16 @@ class PanelRuntime:
         self._boot = True
         self._last_fresh: float | None = None
         self._pump: asyncio.Future[None] | None = None
+        # Live-path state (loop thread).
+        self._entities: EntitySession | None = None
+        self._sequence: StartupSequence | None = None
+        self._saved_state: str | None = None
+        self._save_failed = False
+
+    def _new_presenter(self, registries: Registries) -> Presenter:
+        return Presenter(
+            self._store, registries, self._tokens, self._viewport_width, self._on_present
+        )
 
     # -- the caller's thread --------------------------------------------------------------
 
@@ -211,19 +299,27 @@ class PanelRuntime:
         """The injected clock's value when the loop last handled `gui_heartbeat`."""
         return self._heartbeat
 
+    @property
+    def gui_freshness(self) -> GuiHeartbeat:
+        """The GUI heartbeat record; `run_watchdog` takes its `fresh` as the extra gate (E22)."""
+        return self._gui_beat
+
     def start(self) -> None:
         """Start the loop thread; return once the loop runs. Raises PanelRuntimeError."""
         if self._thread is not None:
             raise PanelRuntimeError("the runtime was already started")
-        if self._given_dir is None:
-            self._state_dir = Path(tempfile.mkdtemp(prefix=FAKE_DIR_PREFIX))
-            self._made_dir = True
-            self._atexit = functools.partial(_remove_dir, self._state_dir)
-            atexit.register(self._atexit)
-        if self._config.ha_url is not None:
-            log.info("fake mode: the [ha] url in config.toml is ignored; no connection is made")
+        if self._live is not None:
+            log.info("live mode: following Home Assistant read-only")
         else:
-            log.info("fake mode: no connection is made")
+            if self._given_dir is None:
+                self._state_dir = Path(tempfile.mkdtemp(prefix=FAKE_DIR_PREFIX))
+                self._made_dir = True
+                self._atexit = functools.partial(_remove_dir, self._state_dir)
+                atexit.register(self._atexit)
+            if self._config.ha_url is not None:
+                log.info("fake mode: the [ha] url in config.toml is ignored; no connection is made")
+            else:
+                log.info("fake mode: no connection is made")
         thread = threading.Thread(target=self._thread_main, name=THREAD_NAME, daemon=True)
         self._thread = thread
         thread.start()
@@ -315,14 +411,24 @@ class PanelRuntime:
 
     async def _main(self) -> None:
         self._stop_event = asyncio.Event()
-        batcher = ChangeBatcher(_Changes(self), self._clock, self._sleep)
         state_dir = self._state_dir
         if state_dir is None:
             raise PanelRuntimeError("no state directory")
         self._layer_store = LayerStore(state_dir / LAYER_FILE)
         self._last_known = self._layer_store.load()
+        if self._live is not None:
+            await self._main_live(self._live)
+        else:
+            await self._main_fake()
+
+    async def _main_fake(self) -> None:
+        stop_event = self._stop_event
+        scenario = self._scenario
+        if stop_event is None or scenario is None:
+            raise PanelRuntimeError("the fake source is not set up")
+        batcher = ChangeBatcher(_Changes(self), self._clock, self._sleep)
         self._evaluate()
-        source = FakeSource(self._scenario)
+        source = FakeSource(scenario)
         runner = asyncio.ensure_future(
             source.run(
                 self._store, self._on_conn_state, batcher.add, self._sleep, self._clock
@@ -331,15 +437,75 @@ class PanelRuntime:
         runner.add_done_callback(_log_source_end)
         self._ready.set()
         try:
-            await self._stop_event.wait()
+            await stop_event.wait()
         finally:
             runner.cancel()
             await asyncio.gather(runner, return_exceptions=True)
             await batcher.aclose()
-            pump, self._pump = self._pump, None
-            if pump is not None:
-                pump.cancel()
-                await asyncio.gather(pump, return_exceptions=True)
+            await self._cancel_pump()
+
+    async def _main_live(self, live: _Live) -> None:
+        """The real supervisor, entity session and startup sequence, as `hapanel shadow` builds
+        them. The model and the layer are read before any network I/O, so the first frame is
+        LIMITED (or LOCKED); a latched or refused panel keeps running and shows its screen."""
+        stop_event = self._stop_event
+        if stop_event is None:
+            raise PanelRuntimeError("no stop event")
+        entities = EntitySession(
+            self._store, _Changes(self), clock=self._clock, sleep=self._sleep
+        )
+        hooks = _LiveHooks(self)
+        sequence = StartupSequence(
+            self._config, entities, TemplateSession(), hooks,
+            model_path=live.state_dir / MODEL_FILE, state_logger=self._on_live_state,
+            sleep=self._sleep, theme_sink=hooks,
+        )
+        self._entities, self._sequence = entities, sequence
+        sequence.load_last_good()
+        self._evaluate()
+        supervisor = ConnectionSupervisor(
+            live.url, live.token, AuthLatch(live.state_dir / LATCH_FILE),
+            aiohttp.ClientSession, lambda: datetime.now(UTC), sequence.on_state,
+            on_connected=sequence.on_connected, sleep=self._sleep, monotonic=self._clock,
+        )
+        tick = LoopTick()
+        tick.beat(self._clock())
+        tasks: list[asyncio.Future[None]] = [
+            asyncio.ensure_future(supervisor.run()),
+            asyncio.ensure_future(run_ticker(tick, self._clock, self._sleep)),
+            asyncio.ensure_future(self._run_live_timer()),
+        ]
+        period = watchdog_interval(live.env, os.getpid())
+        if period is not None:
+            tasks.append(asyncio.ensure_future(run_watchdog(
+                live.notifier, tick, period, self._clock, self._sleep, self._gui_beat.fresh
+            )))
+        for task in tasks:
+            task.add_done_callback(_log_helper_end)
+        live.notifier.ready()
+        self._ready.set()
+        try:
+            await stop_event.wait()
+        finally:
+            live.notifier.stopping()
+            await supervisor.stop()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await entities.close()
+            await self._cancel_pump()
+
+    async def _cancel_pump(self) -> None:
+        pump, self._pump = self._pump, None
+        if pump is not None:
+            pump.cancel()
+            await asyncio.gather(pump, return_exceptions=True)
+
+    async def _run_live_timer(self) -> None:
+        """Re-resolve the layer on a timer: the offline limit has no event of its own."""
+        while True:
+            await self._sleep(LIVE_TICK_SECONDS)
+            self._evaluate()
 
     def _on_input(self, message: UiMessage) -> None:
         self._inputs.append(InputRecord(message, threading.get_ident()))
@@ -349,9 +515,12 @@ class PanelRuntime:
             except (ValueError, TypeError):
                 log.warning("ignored a viewport message with an unusable width")
                 return
-            self._presenter.set_viewport(width)
+            self._viewport_width = width
+            if self._presenter is not None:
+                self._presenter.set_viewport(width)
         elif isinstance(message, MeasuredHeight):
-            self._presenter.report_height(message.path, message.width, message.height)
+            if self._presenter is not None:
+                self._presenter.report_height(message.path, message.width, message.height)
         else:
             return
         if not self._relayout_queued and self._loop is not None:
@@ -361,6 +530,8 @@ class PanelRuntime:
     def _relayout(self) -> None:
         """Place once for every geometry input handled since the last time (one per batch)."""
         self._relayout_queued = False
+        if self._presenter is None:
+            return
         try:
             moved = self._presenter.relayout()
         except Exception as error:
@@ -372,6 +543,7 @@ class PanelRuntime:
 
     def _on_heartbeat(self) -> None:
         self._heartbeat = self._clock()
+        self._gui_beat.beat(self._heartbeat)
 
     def _on_conn_state(self, state: ConnState) -> None:
         self._conn = state
@@ -382,17 +554,66 @@ class PanelRuntime:
             self._present_model()
         self._evaluate()
 
+    def _on_live_state(self, state: ConnState) -> None:
+        """The startup sequence's state logger: runs after `EntitySession.on_state`."""
+        self._conn = state
+        live = self._live
+        if live is not None:
+            live.notifier.status(state.value)
+        self._evaluate()
+
+    def _on_live_model(self, model: Dashboard, model_hash: str) -> None:
+        """A model the startup sequence imported: build the presenter and present it."""
+        self._model, self._model_hash = model, model_hash
+        self._adopt_presenter()
+        self._present_model()
+        self._evaluate()
+
+    def _on_live_theme(self, tokens: ThemeTokens) -> None:
+        self._tokens = tokens
+        if self._adopt_presenter():
+            self._present_model()
+        self._evaluate()
+
+    def _adopt_presenter(self) -> bool:
+        """Build the live presenter from the latest registries and tokens; True if it is new.
+
+        The registries exist only after the first fetch, so the presenter does too. A changed
+        registry set or theme replaces it; the next FULL frame then carries a fresh tree.
+        """
+        sequence = self._sequence
+        registries = sequence.registries if sequence is not None else None
+        if registries is None:
+            return False
+        presenter = self._presenter
+        if (
+            presenter is not None
+            and self._presenter_registries == registries
+            and presenter.tokens == self._tokens
+        ):
+            return False
+        self._presenter = self._new_presenter(registries)
+        self._presenter_registries = registries
+        self._outbox = None
+        self._gui_has_tree = False
+        return True
+
     def _on_changes(self, changes: list[Change]) -> None:
         if not self._stale():
             self._last_fresh = self._clock()
-        try:
-            self._presenter.on_changes(changes)
-        except Exception as error:
-            self._gui_has_tree = False  # resync with a snapshot on the next FULL frame
-            log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
+        if self._presenter is not None:
+            try:
+                self._presenter.on_changes(changes)
+            except Exception as error:
+                self._gui_has_tree = False  # resync with a snapshot on the next FULL frame
+                log.error(
+                    "the presenter raised %s; the next full frame resyncs", type(error).__name__
+                )
         self._evaluate()
 
     def _present_model(self) -> None:
+        if self._presenter is None or self._model is None or self._model_hash is None:
+            return
         try:
             self._presenter.on_model(self._model, self._model_hash)
         except Exception as error:
@@ -410,7 +631,24 @@ class PanelRuntime:
             )
 
     def _stale(self) -> bool:
+        if self._entities is not None:
+            return self._entities.is_stale  # live: true until this connection's snapshot
         return not (self._conn is ConnState.CONNECTED and self._snapshot_applied)
+
+    def _save_layer(self, console_state: str) -> None:
+        """Live: persist a fresh console state before it is resolved (D33, D36)."""
+        store = self._layer_store
+        if store is None or console_state == self._saved_state:
+            return
+        try:
+            store.save(console_state, datetime.now(UTC))
+        except OSError as error:
+            if not self._save_failed:  # one line per failure run, retried on the next evaluate
+                log.error("layer.json not written (%s)", type(error).__name__)
+            self._save_failed = True
+            return
+        self._save_failed = False
+        self._saved_state = console_state
 
     def _evaluate(self) -> None:
         """Resolve the layer from the current inputs and offer one frame to the throttle."""
@@ -418,6 +656,10 @@ class PanelRuntime:
         entity = self._store.get(CONSOLE_STATE_ENTITY)
         if self._boot and not stale and entity is not None:
             self._boot = False
+        if self._live is not None and not stale:
+            self._last_fresh = self._clock()
+            if entity is not None:
+                self._save_layer(entity.state)
         offline = 0.0
         if stale and self._last_fresh is not None:
             offline = max(0.0, self._clock() - self._last_fresh)
@@ -430,7 +672,8 @@ class PanelRuntime:
                 offline_seconds=offline,
                 boot=self._boot,
                 last_known=self._last_known,
-                persisted_unreadable=layer_store is not None and layer_store.unreadable,
+                persisted_unreadable=(layer_store is not None and layer_store.unreadable)
+                or (self._sequence is not None and self._sequence.model_unreadable),
                 limited_after_seconds=self._config.limited_after_seconds,
             )
         )
@@ -442,7 +685,7 @@ class PanelRuntime:
             self._gui_has_tree = False
         elif not self._gui_has_tree:
             try:
-                update = self._presenter.snapshot()
+                update = self._presenter.snapshot() if self._presenter is not None else None
             except Exception as error:
                 update = None
                 log.error("the presenter raised %s; the next full frame resyncs",
@@ -456,7 +699,7 @@ class PanelRuntime:
                 update.tree if update is not None else None,
                 update.views if update is not None else (),
                 update.deltas if update is not None else (),
-                self._presenter.tokens if update is not None and update.tree is not None else None,
+                self._tokens if update is not None and update.tree is not None else None,
             )
         except Exception as error:
             self._gui_has_tree = False
@@ -497,3 +740,51 @@ def _log_source_end(task: asyncio.Future[None]) -> None:
     error = task.exception()
     if error is not None:
         log.error("the fake source failed: %s", type(error).__name__)
+
+
+class _LiveHooks:
+    """The startup sequence's model and theme sinks: forward to the runtime on the loop thread."""
+
+    def __init__(self, runtime: PanelRuntime) -> None:
+        self._runtime = runtime
+
+    def on_model(self, model: Dashboard, model_hash: str) -> None:
+        self._runtime._on_live_model(model, model_hash)  # noqa: SLF001  (same module, one owner)
+
+    def on_theme(self, tokens: ThemeTokens) -> None:
+        self._runtime._on_live_theme(tokens)  # noqa: SLF001
+
+
+def _log_helper_end(task: asyncio.Future[None]) -> None:
+    """Log a live helper task that died on its own: the class name only, never the message."""
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        log.error("live helper task failed: %s", type(error).__name__)
+
+
+def _resolve_live(
+    config: Config,
+    switches: Switches,
+    state_dir: Path | None,
+    env: Mapping[str, str] | None,
+    notifier: PanelNotifier | None,
+) -> _Live:
+    """Check the live switches, the address, the token and the state directory (never echoed)."""
+    check_live_switches(switches)
+    if env is None:
+        raise PanelRuntimeError("the live source needs the process environment")
+    if state_dir is None:
+        raise PanelRuntimeError("the live source needs a state directory")
+    resolved = resolve_ha_url(config, switches)
+    if resolved is None:
+        raise PanelRuntimeError("no HA address: set HAPANEL_HA_URL or [ha] url in config.toml")
+    try:
+        token = read_token(env)
+    except TokenError as error:
+        raise PanelRuntimeError(str(error)) from None
+    return _Live(
+        resolved[0], token, state_dir, env,
+        SdNotifier.from_env(env) if notifier is None else notifier,
+    )

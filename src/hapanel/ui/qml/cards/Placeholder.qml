@@ -6,6 +6,7 @@ Rectangle {
     id: root
 
     property QtObject card: null
+    property bool stale: false  // set by the main view; a placeholder draws no mark
 
     objectName: card ? "card:" + card.path : "card"
     x: card ? card.rect.x : 0

@@ -20,6 +20,8 @@ Window {
             MainView {
                 cards: viewRoot
                 reporter: viewportReporter
+                reconnectText: layerModel.reconnectText
+                dataStale: layerModel.stale
             }
         }
     }

@@ -20,14 +20,21 @@ from hapanel.engine.config import Config
 from hapanel.engine.ha import startup
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.conn import CommandError, HAConnection
+from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import EntitySession
 from hapanel.engine.ha.startup import StartupSequence
 from hapanel.engine.ha.store import Change, EntityStore
 from hapanel.engine.ha.subscriptions import CONTROL_IDS
 from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.ha.templates import TemplateSession
-from hapanel.engine.importer.model import Dashboard
-from hapanel.engine.importer.pipeline import LoadStatus, load_model, model_hash
+from hapanel.engine.importer.model import Dashboard, PolicyInputs
+from hapanel.engine.importer.pipeline import (
+    LoadStatus,
+    import_dashboard,
+    load_model,
+    model_hash,
+    save_model,
+)
 
 NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 CAMERA = "camera.foyer_overhead_sd"
@@ -452,6 +459,84 @@ async def test_model_unreadable_exposed(fake: FakeHA, make_rig: Callable[..., Ri
     await until(lambda: bool(rig.sink.models))
     assert rig.seq.model_unreadable is False
     assert load_model(rig.model_path).status is LoadStatus.OK
+
+
+def _bare_seq(tmp_path: Path) -> StartupSequence:
+    return StartupSequence(
+        Config(camera_allowlist=(CAMERA,)), EntitySession(EntityStore(), Changes()),
+        TemplateSession(), Sink(), model_path=tmp_path / "model.json",
+    )
+
+
+def _good_model(tmp_path: Path) -> tuple[Dashboard, str]:
+    result = import_dashboard(DASHBOARD, Registries.from_payloads(), {}, PolicyInputs(Config()))
+    assert result.model is not None
+    save_model(result.model, tmp_path / "model.json")
+    return result.model, result.model_hash
+
+
+def test_load_last_good_reads_a_good_model_without_network(tmp_path: Path) -> None:
+    model, digest = _good_model(tmp_path)
+    seq = _bare_seq(tmp_path)
+    got = seq.load_last_good()
+    assert got.status is LoadStatus.OK
+    assert got.model == model
+    assert got.model_hash == digest
+    assert got.unreadable is False
+    assert seq.model_unreadable is False
+
+
+def test_load_last_good_missing_model(tmp_path: Path) -> None:
+    seq = _bare_seq(tmp_path)
+    got = seq.load_last_good()
+    assert got == startup.LastGood(LoadStatus.MISSING)
+    assert seq.model_unreadable is False
+
+
+def test_load_last_good_unreadable_model(tmp_path: Path) -> None:
+    (tmp_path / "model.json").write_bytes(b"{not json")
+    seq = _bare_seq(tmp_path)
+    got = seq.load_last_good()
+    assert got.status is LoadStatus.UNREADABLE
+    assert got.unreadable is True
+    assert got.model is None
+    assert seq.model_unreadable is True
+
+
+def test_load_last_good_is_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _good_model(tmp_path)
+    calls: list[Path] = []
+    real = startup.load_model
+
+    def counting(path: Path) -> Any:
+        calls.append(path)
+        return real(path)
+
+    monkeypatch.setattr(startup, "load_model", counting)
+    seq = _bare_seq(tmp_path)
+    first = seq.load_last_good()
+    (tmp_path / "model.json").unlink()
+    assert seq.load_last_good() is first
+    assert len(calls) == 1
+
+
+async def test_on_connected_does_not_reload_after_load_last_good(
+    fake: FakeHA, make_rig: Callable[..., Rig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = make_rig()
+    model, _digest = _good_model(rig.tmp_path)
+    calls: list[Path] = []
+    real = startup.load_model
+
+    def counting(path: Path) -> Any:
+        calls.append(path)
+        return real(path)
+
+    monkeypatch.setattr(startup, "load_model", counting)
+    assert rig.seq.load_last_good().model == model
+    await rig.start()
+    await fake.wait_command(lambda: "subscribe_entities" in types(fake))
+    assert len(calls) == 1
 
 
 async def test_get_states_not_list_aborts(

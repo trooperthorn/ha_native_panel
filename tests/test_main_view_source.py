@@ -77,3 +77,14 @@ def test_the_card_layer_is_scaled_by_the_display_scale() -> None:
     assert text.count("xScale: root.displayScale") == 1
     assert text.count("yScale: root.displayScale") == 1
     assert "reporter.displayScale" in text
+
+
+def test_the_reconnect_line_and_the_stale_mark_are_plain_text_and_data_free() -> None:
+    view = _text("MainView.qml")
+    assert 'objectName: "reconnectLine"' in view
+    assert "text: root.reconnectText" in view
+    assert view.count("Text {") == view.count("textFormat: Text.PlainText")
+    assert 'objectName: "staleMark"' in _text("cards/Tile.qml")
+    main = _text("Main.qml")
+    assert "reconnectText: layerModel.reconnectText" in main
+    assert "dataStale: layerModel.stale" in main
