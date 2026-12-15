@@ -59,6 +59,8 @@ class Loaded:
         qInstallMessageHandler(lambda _mode, _ctx, message: self.messages.append(message))
         self.app = QGuiApplication.instance() or QGuiApplication([])
         self.engine = QQmlApplicationEngine()
+        self.engine_destroyed = False
+        self.engine.destroyed.connect(self._mark_destroyed)
         self.engine.warnings.connect(lambda ws: self.messages.extend(w.toString() for w in ws))
         if model is not None:
             self.engine.rootContext().setContextProperty("layerModel", model)
@@ -66,6 +68,9 @@ class Loaded:
             self.engine.rootContext().setContextProperty(key, value)
         self.engine.load(QUrl.fromLocalFile(str(QML_DIR / name)))
         self.roots = self.engine.rootObjects()
+
+    def _mark_destroyed(self, *_args: Any) -> None:
+        self.engine_destroyed = True
 
     @property
     def root(self) -> Any:
@@ -80,7 +85,7 @@ class Loaded:
         return found
 
     def close(self) -> None:
-        from PySide6.QtCore import qInstallMessageHandler
+        from PySide6.QtCore import QEvent, qInstallMessageHandler
 
         try:
             for root in self.roots:
@@ -88,7 +93,8 @@ class Loaded:
                     root.setVisible(False)
                 root.deleteLater()
             self.engine.deleteLater()
-            self.app.processEvents()
+            self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+            assert self.engine_destroyed, "the engine's deferred delete did not run"
         finally:
             qInstallMessageHandler(None)
 

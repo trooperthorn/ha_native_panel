@@ -42,9 +42,11 @@ jobs:
 
   qt:
     # The Qt tests (tests/qt) run against Debian trixie's own PySide6 and QML modules, the
-    # stack the Pi runs. The digest is the multi-arch index and covers amd64. Whether offscreen
-    # plus the software backend renders here is settled by this job's first run; the fallback
-    # is xvfb-run with Debian's xvfb. A job-level permissions block sets every unlisted
+    # stack the Pi runs. The digest is the multi-arch index and covers amd64. That QML loads
+    # here was verified in CI run 49431771410; that offscreen plus the software backend
+    # renders is proven by the pixel-grab test tests/qt/test_render.py (fallback if it fails:
+    # xvfb-run with Debian's xvfb). HAPANEL_QT_REQUIRED=1 makes a missing PySide6 fail the
+    # job instead of skipping every test. A job-level permissions block sets every unlisted
     # permission to none, so contents: read is repeated for actions/checkout.
     runs-on: ubuntu-latest
     container:
@@ -55,6 +57,7 @@ jobs:
       DEBIAN_FRONTEND: noninteractive
       QT_QPA_PLATFORM: offscreen
       QT_QUICK_BACKEND: software
+      HAPANEL_QT_REQUIRED: "1"
     steps:
       - name: Install Qt from Debian
         run: |

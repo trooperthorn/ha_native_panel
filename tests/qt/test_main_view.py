@@ -55,6 +55,8 @@ class Card:
         self.app = QGuiApplication.instance() or QGuiApplication([])
         self.proxy = CardProxy(view)  # the owner holds it: QML does not
         self.engine = QQmlEngine()
+        self.engine_destroyed = False
+        self.engine.destroyed.connect(self._mark_destroyed)
         self.engine.warnings.connect(lambda ws: self.messages.extend(w.toString() for w in ws))
         # Keep the component, and make the parentless item ours: otherwise the item can be
         # collected as soon as the component or the JS engine lets go of it (CI qt job).
@@ -68,6 +70,9 @@ class Card:
         QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
         self.item: Any = made
 
+    def _mark_destroyed(self, *_args: Any) -> None:
+        self.engine_destroyed = True
+
     def find(self, name: str) -> Any:
         return self.item.findChild(self._qobject, name)
 
@@ -79,6 +84,7 @@ class Card:
             _drain()
             self.engine.deleteLater()
             _drain()
+            assert self.engine_destroyed, "the engine's deferred delete did not run"
         finally:
             qInstallMessageHandler(None)
 
