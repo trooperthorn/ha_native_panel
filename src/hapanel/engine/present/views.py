@@ -19,29 +19,56 @@ paths, types and parent paths (a section path for a top-level card).
 The `dimmed` flag and the card-mod `text` colour of `CardStyle` are not view fields. The tile's
 name and state colours are (D40): off and unavailable draw both in disabled-text-color, other
 states use primary-text-color and secondary-text-color, all from the theme.
+
+`HeadingView` (M3.4 part 2) carries the heading text, its style ("title" or "subtitle"), the
+configured icon with its glyph, and `items`: the entity badges as `ItemView`s. Badges are the
+`badges` list followed by the legacy `entities` list (the frontend's migration order); a string is
+an entity id, a map is drawn when its `type` is absent or "entity", any other type is skipped and
+logged once as a fixed line. Each badge's own `visibility` is evaluated. A heading draws on a
+transparent background (hui-heading-card). `GlanceView` carries the title, the column count and
+one `ItemView` per entity; a malformed element is skipped, never raised. Neither builder is wired
+into the presenter yet.
 """
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from typing import Any, Final
 
 from hapanel.engine.format import clean_text, state_text
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.store import EntityState
+from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.icons import glyph_for, icon_for
 from hapanel.engine.importer.cards import REGISTRY
 from hapanel.engine.importer.model import CardNode
-from hapanel.engine.present.items import entity_name
+from hapanel.engine.layout import glance_columns, glance_elements
+from hapanel.engine.present.items import (
+    MAX_ITEMS,
+    MAX_NAME,
+    ItemView,
+    entity_item,
+    entity_name,
+    visible_items,
+)
 from hapanel.engine.theme import ThemeTokens, card_style
 from hapanel.engine.translations import Translations
+from hapanel.engine.visibility import EvalContext
+
+log = logging.getLogger(__name__)
 
 TILE_TYPE: Final = "tile"
+HEADING_TYPE: Final = "heading"
+GLANCE_TYPE: Final = "glance"
+STYLE_TITLE: Final = "title"
+STYLE_SUBTITLE: Final = "subtitle"
+TRANSPARENT: Final = "transparent"
 PLACEHOLDER_TYPE: Final = "placeholder"
 UNSUPPORTED_TYPE: Final = "unsupported type"
 REASON_NOT_DRAWN: Final = "not drawn in this build"
 UNAVAILABLE: Final = "unavailable"
 MAX_REASON: Final = 120
 _BASE_FIELDS: Final = frozenset({"path", "type"})
+_logged: set[str] = set()
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,6 +131,22 @@ class TileView(CardView):
 class PlaceholderView(CardView):
     type_name: str  # a registry key or "unsupported type"
     reason: str  # the model's fixed reason, cleaned and capped
+
+
+@dataclass(frozen=True, slots=True)
+class HeadingView(CardView):
+    heading: str  # the text, cleaned and capped, or "" for none
+    heading_style: str  # "title" or "subtitle"
+    icon: str  # the resolved "mdi:" name, or "" for none
+    icon_glyph: str  # its one-character glyph, or "" when the table has no such name
+    items: tuple[ItemView, ...]  # the entity badges that are visible, in order
+
+
+@dataclass(frozen=True, slots=True)
+class GlanceView(CardView):
+    title: str  # cleaned and capped, or "" for none
+    columns: int  # at least 1
+    items: tuple[ItemView, ...]  # one per valid entity element, in order
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,4 +243,140 @@ def placeholder_view(
         ),
         type_name=name,
         reason=clean_text(reason, MAX_REASON),
+    )
+
+
+def _log_once(kind: str) -> None:
+    if kind not in _logged:
+        _logged.add(kind)
+        log.warning("views: heading badge of a type other than entity is not drawn; skipped")
+
+
+def _bounded(value: object) -> list[object]:
+    return list(value[:MAX_ITEMS]) if isinstance(value, list | tuple) else []
+
+
+def _is_entity_badge(badge: object) -> bool:
+    if isinstance(badge, str):
+        return True
+    if not isinstance(badge, Mapping):
+        return False
+    kind = badge.get("type")
+    return kind is None or kind == "entity"
+
+
+def heading_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    registries: Registries,
+    tokens: ThemeTokens,
+    ctx: EvalContext,
+    translations: Translations | None = None,
+    codepoints: Mapping[str, int] | None = None,
+) -> HeadingView:
+    """The view of a heading: text, optional icon and the visible entity badges.
+
+    Only entity badges are drawn. A non-map, non-string badge or one of another type is skipped and
+    one fixed line is logged for the process. The text colour follows the style (title in
+    primary-text-color, subtitle in secondary-text-color; UNVERIFIED against hui-heading-card)."""
+    fields_ = node.fields
+    badges = [*_bounded(fields_.get("badges")), *_bounded(fields_.get("entities"))]
+    drawn: list[object] = []
+    for badge in badges:
+        if _is_entity_badge(badge):
+            drawn.append(badge)
+        else:
+            _log_once("type")
+    shown = visible_items(drawn, store, ctx)
+    items = tuple(
+        entity_item(
+            badge,
+            store,
+            registries,
+            tokens,
+            translations,
+            codepoints,
+            show_name=False,
+            show_state=not (isinstance(badge, Mapping) and badge.get("show_state") is False),
+            show_icon=not (isinstance(badge, Mapping) and badge.get("show_icon") is False),
+        )
+        for badge in shown
+    )
+    text = fields_.get("heading")
+    style = fields_.get("heading_style")
+    subtitle = style == STYLE_SUBTITLE
+    configured = fields_.get("icon")
+    icon = icon_for(configured if isinstance(configured, str) else None, None, None, "")
+    return HeadingView(
+        path=node.path,
+        type=HEADING_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=False,
+        style=ViewStyle(
+            TRANSPARENT,
+            tokens.state_icon,
+            tokens.secondary_text if subtitle else tokens.primary_text,
+            tokens.secondary_text,
+        ),
+        heading=clean_text(text.strip(), MAX_NAME) if isinstance(text, str) else "",
+        heading_style=STYLE_SUBTITLE if subtitle else STYLE_TITLE,
+        icon=icon,
+        icon_glyph=glyph_for(icon, codepoints or {}),
+        items=items,
+    )
+
+
+def _flag(value: object) -> bool:
+    return value is not False
+
+
+def glance_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    registries: Registries,
+    tokens: ThemeTokens,
+    translations: Translations | None = None,
+    codepoints: Mapping[str, int] | None = None,
+) -> GlanceView:
+    """The view of a glance: a title and a grid of name, icon and state per entity.
+
+    show_name, show_state and show_icon default to true; a per-entity `show_state: false` is
+    honoured. Entity `visibility` is not evaluated (a glance entity has no schema for it)."""
+    fields_ = node.fields
+    entities = glance_elements(fields_)
+    show_name = _flag(fields_.get("show_name"))
+    show_state = _flag(fields_.get("show_state"))
+    show_icon = _flag(fields_.get("show_icon"))
+    items = tuple(
+        entity_item(
+            element,
+            store,
+            registries,
+            tokens,
+            translations,
+            codepoints,
+            show_name=show_name,
+            show_state=show_state
+            and not (isinstance(element, Mapping) and element.get("show_state") is False),
+            show_icon=show_icon,
+        )
+        for element in entities
+    )
+    title = fields_.get("title")
+    return GlanceView(
+        path=node.path,
+        type=GLANCE_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=False,
+        style=ViewStyle(tokens.card_background, tokens.state_icon, tokens.primary_text,
+                        tokens.secondary_text),
+        title=clean_text(title.strip(), MAX_NAME) if isinstance(title, str) else "",
+        columns=glance_columns(fields_.get("columns"), len(items)),
+        items=items,
     )

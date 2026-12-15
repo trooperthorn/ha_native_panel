@@ -422,19 +422,76 @@ def place_sections(
 FALLBACK_HEIGHT = ROW_HEIGHT  # an auto card nobody has measured yet
 HEADING_HEIGHT = 32.0  # UNVERIFIED against a browser dump; a track is at least ROW_HEIGHT anyway
 
+# Glance height (hui-glance-card.ts, read only in the minified hass_frontend 20260930.5, older than
+# the pinned 20261125.5; every number below is UNVERIFIED until the M3.13 browser dump).
+GLANCE_MAX_ENTITIES = 200  # equals present.items.MAX_ITEMS (a test keeps them equal)
+GLANCE_MAX_COLUMNS = 5  # the default column count never exceeds this
+GLANCE_TITLE_HEIGHT = 72.0  # card header: 24 above, 32 line, 16 below (UNVERIFIED)
+GLANCE_PAD_TOP = 16.0  # content padding above the first row when there is no title (UNVERIFIED)
+GLANCE_PAD_BOTTOM = 4.0  # content padding below the last row (UNVERIFIED)
+GLANCE_ROW_GAP = 12.0  # margin below each row of cells (UNVERIFIED)
+GLANCE_NAME_HEIGHT = 20.0  # one name line (UNVERIFIED)
+GLANCE_ICON_HEIGHT = 40.0  # the state badge (UNVERIFIED)
+GLANCE_STATE_HEIGHT = 20.0  # one state line (UNVERIFIED)
+
+
+def glance_elements(fields: Mapping[str, Any]) -> tuple[Any, ...]:
+    """The valid entity elements of a glance, in order, at most `GLANCE_MAX_ENTITIES`.
+
+    `entities` has no item schema, so an element is valid only when it is a string or a map whose
+    `entity` is a string; anything else is skipped, never raised."""
+    raw = fields.get("entities")
+    if not isinstance(raw, list | tuple):
+        return ()
+    out: list[Any] = []
+    for element in raw[:GLANCE_MAX_ENTITIES]:
+        if isinstance(element, str) or (
+            isinstance(element, Mapping) and isinstance(element.get("entity"), str)
+        ):
+            out.append(element)
+    return tuple(out)
+
+
+def glance_columns(configured: Any, count: int) -> int:
+    """The configured column count when it is a whole number of at least 1, else
+    min(count, 5), at least 1."""
+    if isinstance(configured, int) and not isinstance(configured, bool) and configured >= 1:
+        return configured
+    return max(1, min(count, GLANCE_MAX_COLUMNS))
+
+
+def _glance_height(fields: Mapping[str, Any]) -> float:
+    count = len(glance_elements(fields))
+    columns = glance_columns(fields.get("columns"), count)
+    rows = math.ceil(count / columns)
+    cell = 0.0
+    if fields.get("show_name") is not False:
+        cell += GLANCE_NAME_HEIGHT
+    if fields.get("show_icon") is not False:
+        cell += GLANCE_ICON_HEIGHT
+    if fields.get("show_state") is not False:
+        cell += GLANCE_STATE_HEIGHT
+    title = fields.get("title")
+    top = GLANCE_TITLE_HEIGHT if isinstance(title, str) and title.strip() else GLANCE_PAD_TOP
+    return top + rows * (cell + GLANCE_ROW_GAP) + GLANCE_PAD_BOTTOM
+
 
 def content_height(node: CardNode, width: float, measured: float | None = None) -> float:
     """The height of an auto-row card at `width`.
 
     Structural cards have fixed heights and ignore `measured`: a tile, a placeholder (a card of
-    class PLACEHOLDER) and a heading. Every other type takes the height the GUI measured for it
-    (its `implicitHeight`) when one was reported, else `FALLBACK_HEIGHT`. A measured value that
-    is not a finite number of at least 0 is ignored. `width` is part of the contract (the GUI
-    measures for a width) and does not change a fixed height."""
+    class PLACEHOLDER), a heading and a glance. A glance's height comes from its title, its column
+    count, its entity count and its three show flags (`GLANCE_*`, UNVERIFIED). Every other type
+    takes the height the GUI measured for it (its `implicitHeight`) when one was reported, else
+    `FALLBACK_HEIGHT`. A measured value that is not a finite number of at least 0 is ignored.
+    `width` is part of the contract (the GUI measures for a width) and does not change a fixed
+    height."""
     if node.type == "tile" or node.card_class is CardClass.PLACEHOLDER:
         return ROW_HEIGHT
     if node.type == "heading":
         return HEADING_HEIGHT
+    if node.type == "glance":
+        return _r(_glance_height(node.fields))
     if measured is not None and math.isfinite(measured) and measured >= 0:
         return float(measured)
     return FALLBACK_HEIGHT
