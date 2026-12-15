@@ -7,13 +7,27 @@ The scan reports file, line and rule, never file text.
 Rules: ``text-format`` (a Text, Label, TextEdit or TextArea
 without ``textFormat: Text.PlainText``; any ``textFormat`` on TextInput or TextField, which
 have no such property and are plain text by type), ``rich-text`` (RichText, StyledText,
-MarkdownText), ``create-qml-object`` (also ``Qt.createComponent`` and ``Qt.include`` with a
-non-literal argument), ``loader-source`` (also ``StackView`` and a ``push`` or ``replace`` call
-with a non-literal argument) and ``image-source`` (a source that is not a literal or a
-fixed lookup), ``dynamic-source`` (a source
-assigned from script), ``network-helper`` (XMLHttpRequest, Qt.openUrlExternally),
-``path-svg``, ``vector-image``, ``import`` (not on the allowlist), ``non-ascii`` and
-``controls-text``.
+MarkdownText), ``loader-source`` (also ``StackView`` and a ``push`` or ``replace`` call with a
+non-literal argument), ``image-source`` (a source that is not a literal or a fixed lookup),
+``dynamic-source`` (a source assigned from script, ``Object.assign`` and similar),
+``network-helper`` (XMLHttpRequest, Qt.openUrlExternally), ``path-svg``, ``vector-image``,
+``import`` (not on the allowlist), ``non-ascii`` and ``controls-text``.
+
+The lint allowlists the JavaScript our QML may use and refuses whole constructs the QML does
+not need, rather than trying to spot every dangerous form:
+
+* ``binding``: the ``Binding`` type, anywhere.
+* ``spread``: the ``...`` operator.
+* ``bracket-access``: member access with a bracket (``obj["x"]``, ``obj[k]``, ``arr[0]``);
+  array literals are fine.
+* ``dynamic-call``: ``.call(``, ``.apply(`` and ``.bind(``.
+* ``eval``: ``eval`` and ``Function(``.
+* ``create-qml-object``: ``Qt.createComponent``, ``Qt.createQmlObject``, ``createQmlObject``,
+  ``incubateObject``, ``Qt.include``, any use of ``Qt`` other than ``Qt.member``, and any
+  ``createObject`` other than the one in ``MainView.qml``: that call must be on a component
+  from the card registry (``registry.item.component(...)`` or ``CardRegistry.component(...)``)
+  with a second argument that is an object literal whose keys are all the quoted literal
+  ``"card"``.
 
 ``controls-text``: a non-literal ``text`` or ``title`` on a Qt Quick Controls type whose
 built-in contentItem is a Text at AutoText (Button, CheckBox, RadioButton, Switch, MenuItem,
@@ -27,16 +41,14 @@ A Loader source is a relative or ``qrc:/`` literal or ``Qt.resolvedUrl`` of such
 literal. A Loader ``sourceComponent`` may also be an inline ``Component`` or a lookup
 in the ``CardRegistry`` singleton, whose key is only an identifier chain or a literal
 (the registry maps card types to fixed components; it never yields a URL).
-An image source is such a literal, or an
-``image://stills/`` literal, optionally followed by ``+`` and an identifier or member
-chain (or ``encodeURIComponent`` of one). Script assignment of ``textFormat`` or a
-source (qualified or not), ``Binding`` (``property:`` or ``Binding on``), an alias to
-them, bracket assignment (``x["source"] = u``), a ``Binding`` whose ``property:`` is not a
-string literal (``property:`` or ``properties:`` in any block), any bracket assignment with a
-non-integer key (found over the string-masked skeleton, so nested keys count), ``Object.assign``,
-``Object.defineProperty``, a ``createObject`` whose second argument is not a literal map, any
-use of ``Qt`` that is not ``Qt.member``, a data-bound ``icon.source``, and
-``PropertyChanges`` of them (also id-qualified) are flagged too.
+An image source is such a literal, or an ``image://stills/`` literal, optionally followed by
+``+`` and an identifier or member chain (or ``encodeURIComponent`` of one). Script assignment
+of ``textFormat`` or a source (qualified or not), an alias to them, a ``property:`` or
+``properties:`` that is not a string literal, a data-bound ``icon.source``, and
+``PropertyChanges`` of them are flagged too.
+
+Scope: the lint catches mistakes in our own shipped QML. It is not a sandbox and does not
+defend against a hostile author; QML changes are also reviewed in pull requests.
 """
 
 from __future__ import annotations
@@ -87,25 +99,23 @@ _ASSIGN = r"(?<!\w)(?<!var )(?<!let )(?<!const )(?:{})\s*[-+*/]?=(?!=)"
 _WORD_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:RichText|StyledText|MarkdownText)\b"), "rich-text"),
     (re.compile(r"\bText\s*\.\s*AutoText\b"), "text-format"),
-    (re.compile(r"\bcreateQmlObject\b"), "create-qml-object"),
+    (re.compile(r"\b(?:createQmlObject|incubateObject)\b"), "create-qml-object"),
+    (re.compile(r"\bQt\s*\.\s*(?:createComponent|include)\b"), "create-qml-object"),
     (re.compile(r"\bStackView\b"), "loader-source"),
-    (re.compile(r"""\[\s*["'`](?:source(?:Component)?|textFormat)["'`]\s*\]"""), "dynamic-source"),
     (re.compile(r"\bReflect\b"), "dynamic-source"),
     (re.compile(r"\bObject\s*\.\s*(?:assign|defineProperty|defineProperties)\b"), "dynamic-source"),
-    (re.compile(r"\bQt\s*\["), "create-qml-object"),
     (
         re.compile(r"""\bproperties\s*:\s*["'][^"']*\b(?:source(?:Component)?|textFormat)\b"""),
         "dynamic-source",
     ),
     (re.compile(r"\bXMLHttpRequest\b|\bQt\s*\.\s*openUrlExternally\b"), "network-helper"),
     (re.compile(r"\bPathSvg\b"), "path-svg"),
+    (re.compile(r"\bBinding\b"), "binding"),
     (re.compile(_ASSIGN.format("source(?:Component)?")), "dynamic-source"),
     (re.compile(r"\bsetSource\s*\("), "dynamic-source"),
-    (re.compile(r"\bBinding\s+on\s+source(?:Component)?\b"), "dynamic-source"),
     (re.compile(r"\balias\s+\w+\s*:\s*[\w.]*\.\s*source(?:Component)?\b"), "dynamic-source"),
     (re.compile(r"""\bproperty\s*:\s*["']source(?:Component)?["']"""), "dynamic-source"),
     (re.compile(_ASSIGN.format("textFormat")), "text-format"),
-    (re.compile(r"\bBinding\s+on\s+textFormat\b"), "text-format"),
     (re.compile(r"\balias\s+\w+\s*:\s*[\w.]*\.\s*textFormat\b"), "text-format"),
     (re.compile(r"""\bproperty\s*:\s*["']textFormat["']"""), "text-format"),
 )
@@ -114,13 +124,21 @@ _PROPERTY = re.compile(
 )
 _ICON_SOURCE = re.compile(r"(?<![\w.])icon\s*\.\s*source[ \t]*:[ \t]*")
 _BINDING_PROPERTY = re.compile(r"(?<![\w.])propert(?:y|ies)[ \t]*:[ \t]*")
-_QT_LOAD = re.compile(r"\bQt\s*\.\s*(?:createComponent|include)\b(\s*\()?")
+_SKEL_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\.\.\."), "spread"),
+    (re.compile(r"\.\s*(?:call|apply|bind)\s*\("), "dynamic-call"),
+    (re.compile(r"\beval\b|\bFunction\s*\("), "eval"),
+)
+_CARD_REGISTRY_CALL = re.compile(
+    r"(?:\bregistry\s*\.\s*item|\bCardRegistry)\s*\.\s*component\s*"
+    r"\((?:[^()]|\([^()]*\))*\)\s*$"
+)
+_CARD_KEY = re.compile(r"""^\s*(?:"card"|'card')\s*:\s*\S""")
+_CREATE_OBJECT_FILE = "MainView.qml"
 _QT_ALONE = re.compile(r"\bQt\b(?!\s*\.)")
 _STACK_CALL = re.compile(r"\.\s*(?P<name>push|replace)\s*\(")
-_CREATE_OBJECT = re.compile(r"\.\s*(?:createObject|incubateObject)\s*\(")
+_CREATE_OBJECT = re.compile(r"\bcreateObject\b\s*(\()?")
 _REGEX_ARG = re.compile(r"^/x*/\w*$")
-_MAP_KEY = re.compile(r"""["'`]\s*(?:source|sourceComponent|textFormat)\s*["'`]\s*:""")
-_ASSIGN_OP = re.compile(r"\s*[-+*/]?=(?![=>])")
 _PROP_ANY = re.compile(r"\b(textFormat|sourceComponent|source)[ \t]*:")
 _IMPORT = re.compile(r"(?:^|;)\s*import\s+([^\s;]+)", re.MULTILINE)
 _PLAIN = re.compile(r"(?:Text|TextEdit)\.PlainText")
@@ -135,9 +153,7 @@ _STILLS = re.compile(
 )
 _RESOLVED = re.compile(r"^Qt\s*\.\s*resolvedUrl\s*\(\s*(.+?)\s*\)$")
 _KEY = rf"(?:{_CHAIN}|\"[^\"\\]*\"|'[^'\\]*')"
-_REGISTRY = re.compile(
-    rf"^CardRegistry\.\w+(?:\[\s*{_KEY}\s*\]|\(\s*(?:{_KEY})?\s*\))?$"
-)
+_REGISTRY = re.compile(rf"^CardRegistry\.\w+(?:\(\s*(?:{_KEY})?\s*\))?$")
 _CONTINUES = "+-*/?:&|,"
 
 
@@ -361,24 +377,45 @@ def _first_argument(clean: str, skel: str, start: int) -> str:
     return _argument(clean, skel, start) or ""
 
 
-def _bracket_assignments(skel: str) -> list[int]:
-    """Offsets of ``x[key] = ...`` whose key is not a plain integer (any key may name source)."""
+def _bracket_accesses(skel: str) -> list[int]:
+    """Offsets of ``[`` that index or name a member; array literals do not count."""
     hits: list[int] = []
-    for m in re.finditer(r"\]", skel):
-        if not _ASSIGN_OP.match(skel, m.end()):
+    for m in re.finditer(r"\[", skel):
+        before = skel[: m.start()].rstrip()
+        if not before:
             continue
-        depth, i = 0, m.start()
-        while i >= 0:
-            if skel[i] == "]":
-                depth += 1
-            elif skel[i] == "[":
-                depth -= 1
-                if depth == 0:
-                    break
-            i -= 1
-        if i >= 0 and not re.fullmatch(r"\s*\d+\s*", skel[i + 1 : m.start()]):
-            hits.append(i)
+        if before[-1] in ")]\"'`":
+            hits.append(m.start())
+        elif before[-1].isalnum() or before[-1] in "_$":
+            word = re.search(r"[\w$]+$", before)
+            if word and word.group(0) not in _REGEX_KEYWORDS:
+                hits.append(m.start())
     return hits
+
+
+def _create_object_ok(clean: str, skel: str, m: re.Match[str]) -> bool:
+    """A createObject call is the card registry's, with a literal ``{"card": x}`` map."""
+    if not m.group(1):
+        return False
+    dot = skel.rfind(".", 0, m.start() + 1)
+    if dot < 0 or skel[dot + 1 : m.start()].strip() or not _CARD_REGISTRY_CALL.search(skel[:dot]):
+        return False
+    props = _argument(skel, skel, m.end(), 1)
+    clean_props = _argument(clean, skel, m.end(), 1)
+    if props is None or clean_props is None or not (props[0] == "{" and props[-1] == "}"):
+        return False
+    inner_s, inner_c = props[1:-1], clean_props[1:-1]
+    depth, first = 0, 0
+    entries: list[str] = []
+    for i, c in enumerate(inner_s + ","):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif c == "," and depth == 0:
+            entries.append(inner_c[first:i])
+            first = i + 1
+    return all(_CARD_KEY.match(e) for e in entries if e.strip())
 
 
 def _walk(block: _Block, clean: str, skel: str, out: list[tuple[int, str]]) -> None:
@@ -452,23 +489,14 @@ def lint_source(text: str, path: Path) -> list[Finding]:
         regex = m.group("name") == "replace" and _REGEX_ARG.match(skel_arg)
         if not regex and not _LITERAL.match(arg):
             hits.append((m.start(), "loader-source"))
-    for m in _QT_LOAD.finditer(skel):
-        if not m.group(1) or not _LITERAL.match(_first_argument(clean, skel, m.end())):
-            hits.append((m.start(), "create-qml-object"))
     for m in _QT_ALONE.finditer(skel):
         hits.append((m.start(), "create-qml-object"))
+    for pattern, rule in _SKEL_RULES:
+        hits.extend((m.start(), rule) for m in pattern.finditer(skel))
+    hits.extend((off, "bracket-access") for off in _bracket_accesses(skel))
     for m in _CREATE_OBJECT.finditer(skel):
-        props = _argument(clean, skel, m.end(), 1)
-        skel_props = _argument(skel, skel, m.end(), 1)
-        # The initial properties must be a literal map with fixed keys.
-        if props is not None and not (
-            skel_props is not None
-            and skel_props.startswith("{")
-            and "[" not in skel_props
-            and not _MAP_KEY.search(props)
-        ):
+        if path.name != _CREATE_OBJECT_FILE or not _create_object_ok(clean, skel, m):
             hits.append((m.start(), "create-qml-object"))
-    hits.extend((off, "dynamic-source") for off in _bracket_assignments(skel))
     for m in _TIP_SHOW.finditer(skel):
         if not _literal_text(_first_argument(clean, skel, m.end())):
             hits.append((m.start(), "controls-text"))

@@ -16,21 +16,20 @@ Item {
     objectName: "mainView"
 
     function clearCards() {
-        for (var n = 0; n < items.length; n++) {
-            items[n].destroy()
-        }
+        items.forEach(function(item) {
+            item.destroy()
+        })
         items = []
         contentBottom = 0
     }
 
     function updateBottom() {
         var low = 0
-        for (var n = 0; n < items.length; n++) {
-            var item = items[n]
+        items.forEach(function(item) {
             if (item.visible) {
                 low = Math.max(low, item.y + item.height)
             }
-        }
+        })
         contentBottom = low
     }
 
@@ -39,23 +38,22 @@ Item {
         if (!cards || !registry.item) {
             return
         }
-        var paths = cards.paths
         var made = []
-        for (var i = 0; i < paths.length; i++) {
-            var proxy = cards.proxy(paths[i])
+        cards.paths.forEach(function(path) {
+            var proxy = cards.proxy(path)
             if (!proxy) {
-                continue
+                return
             }
             var item = registry.item.component(proxy.cardType).createObject(
                 flick.contentItem, {"card": proxy})
             if (!item) {
-                continue
+                return
             }
             item.yChanged.connect(updateBottom)
             item.heightChanged.connect(updateBottom)
             item.visibleChanged.connect(updateBottom)
             made = made.concat([item])
-        }
+        })
         items = made
         updateBottom()
     }

@@ -11,10 +11,10 @@ HEAD = "import QtQuick 2.15\nimport QtQuick.Controls 2.15\n"
 PLAIN = "textFormat: Text.PlainText"
 
 
-def _lint(tmp_path: Path, body: str, head: str = HEAD) -> list[Finding]:
+def _lint(tmp_path: Path, body: str, head: str = HEAD, name: str = "Case.qml") -> list[Finding]:
     root = tmp_path / "qml"
     root.mkdir(exist_ok=True)
-    (root / "Case.qml").write_text(head + body, encoding="ascii", newline="\n")
+    (root / name).write_text(head + body, encoding="ascii", newline="\n")
     return lint_tree(root)
 
 
@@ -149,8 +149,8 @@ def test_text_format_value_on_next_line(tmp_path: Path) -> None:
             "Item { states: State { PropertyChanges { t.textFormat: Text.AutoText } } }",
             "text-format",
         ),
-        ("Image { source: 'x.png'; Binding on source { value: model.url } }", "dynamic-source"),
-        ("Text { PLAIN; Binding on textFormat { value: Text.AutoText } }", "text-format"),
+        ("Image { source: 'x.png'; Binding on source { value: model.url } }", "binding"),
+        ("Text { PLAIN; Binding on textFormat { value: Text.AutoText } }", "binding"),
         ("Image { source: 'x.png'; Component.onCompleted: source = model.url }", "dynamic-source"),
         ("Loader { Component.onCompleted: source = model.url }", "dynamic-source"),
         ("Loader { Component.onCompleted: sourceComponent = model.c }", "dynamic-source"),
@@ -403,35 +403,76 @@ def test_regex_after_of_yield_await(tmp_path: Path, kw: str) -> None:
     assert _rules(_lint(tmp_path, body)) == ["text-format"]
 
 
-def test_bracket_source_assignment(tmp_path: Path) -> None:
-    body = 'Item { Component.onCompleted: loader["source"] = u }\n'
+@pytest.mark.parametrize(
+    "stmt",
+    [
+        'loader["source"] = u',
+        "t['textFormat'] = 1",
+        "loader[`source`] = u",
+        'loader["sour" + "ce"] = u',
+        "loader[k] = u",
+        "loader[keys[0]] = u",
+        "arr[0] = 1",
+        "var v = arr[i]",
+        "var w = f()[0]",
+    ],
+)
+def test_bracket_access_is_refused(tmp_path: Path, stmt: str) -> None:
+    body = "Item { Component.onCompleted: " + stmt + " }\n"
+    assert "bracket-access" in _rules(_lint(tmp_path, body))
+
+
+def test_array_literals_are_fine(tmp_path: Path) -> None:
+    body = "Item { property var a: []; Component.onCompleted: { a = [1, 2]; a = a.concat([3]) } }\n"
+    assert _lint(tmp_path, body) == []
+
+
+def test_reflect_set_is_refused(tmp_path: Path) -> None:
+    body = 'Item { Component.onCompleted: Reflect.set(loader, "source", u) }\n'
     assert "dynamic-source" in _rules(_lint(tmp_path, body))
-    body = "Item { Component.onCompleted: t['textFormat'] = 1 }\n"
-    assert _rules(_lint(tmp_path, body)) == ["dynamic-source"]
+
+
+def test_binding_type_is_refused_anywhere(tmp_path: Path) -> None:
+    for body in (
+        'Item { Binding { target: t; property: "width"; value: 1 } }\n',
+        'Item { Binding { target: t; property: "text" + "Format"; value: 0 } }\n',
+        "Item { Binding on width { value: 1 } }\n",
+    ):
+        assert "binding" in _rules(_lint(tmp_path, body))
+
+
+def test_spread_is_refused(tmp_path: Path) -> None:
+    body = "Item { Component.onCompleted: f(...args) }\n"
+    assert _rules(_lint(tmp_path, body)) == ["spread"]
+
+
+@pytest.mark.parametrize("call", ["f.call(a)", "f.apply(a, b)", "f.bind(a)", "f . call (a)"])
+def test_call_apply_bind_are_refused(tmp_path: Path, call: str) -> None:
+    body = "Item { Component.onCompleted: " + call + " }\n"
+    assert _rules(_lint(tmp_path, body)) == ["dynamic-call"]
+
+
+@pytest.mark.parametrize("stmt", ["eval(s)", "new Function(s)", "Function('return 1')()"])
+def test_eval_and_function_are_refused(tmp_path: Path, stmt: str) -> None:
+    body = "Item { Component.onCompleted: " + stmt + " }\n"
+    assert "eval" in _rules(_lint(tmp_path, body))
 
 
 @pytest.mark.parametrize(
     "stmt",
     [
-        "loader[`source`] = u",
-        'loader["sour" + "ce"] = u',
-        "loader[k] = u",
-        'Reflect.set(loader, "source", u)',
+        "Qt.createComponent(u)",
+        'Qt.createComponent("A.qml")',
+        "Qt.createQmlObject(s, this)",
+        "createQmlObject(s, this)",
+        "comp.incubateObject(root)",
+        "Qt.include(u)",
+        'Qt.include("a.js")',
     ],
 )
-def test_bracket_bypasses(tmp_path: Path, stmt: str) -> None:
+def test_dynamic_loading_is_refused(tmp_path: Path, stmt: str) -> None:
     body = "Item { Component.onCompleted: " + stmt + " }\n"
-    assert "dynamic-source" in _rules(_lint(tmp_path, body))
-
-
-def test_integer_index_assignment_is_fine(tmp_path: Path) -> None:
-    assert _lint(tmp_path, "Item { Component.onCompleted: arr[0] = 1 }\n") == []
-
-
-def test_binding_computed_property(tmp_path: Path) -> None:
-    body = 'Item { Binding { target: t; property: "text" + "Format"; value: 0 } }\n'
-    assert _rules(_lint(tmp_path, body)) == ["dynamic-source"]
-    assert _lint(tmp_path, 'Item { Binding { target: t; property: "width"; value: 1 } }\n') == []
+    assert "create-qml-object" in _rules(_lint(tmp_path, body))
 
 
 @pytest.mark.parametrize(
@@ -454,8 +495,8 @@ def test_property_action_literal_is_fine(tmp_path: Path) -> None:
 
 _ON = "Item { Component.onCompleted: %s }"
 _LOAD_CASES = [
-    (_ON % "Qt.createComponent(u)", _ON % 'Qt.createComponent("A.qml")', "create-qml-object"),
-    (_ON % "Qt.include(u)", _ON % 'Qt.include("a.js")', "create-qml-object"),
+    (_ON % "Qt.createComponent(u)", None, "create-qml-object"),
+    (_ON % "Qt.include(u)", None, "create-qml-object"),
     (_ON % 'Qt["createComponent"](u)', None, "create-qml-object"),
     (_ON % "stack.push(u)", _ON % 'stack.push("A.qml")', "loader-source"),
     (_ON % "stack.replace(u)", _ON % 'stack.replace("A.qml")', "loader-source"),
@@ -489,7 +530,6 @@ def test_string_replace_regex_is_fine(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "stmt",
     [
-        "loader[keys[0]] = u",
         "loader[k[i]] = u",
         "loader[a[0]] += u",
         "Object.assign(loader, model.cfg)",
@@ -513,10 +553,6 @@ def test_script_assignment_bypasses(tmp_path: Path, stmt: str) -> None:
 @pytest.mark.parametrize(
     "stmt",
     [
-        "comp.createObject(root)",
-        'comp.createObject(root, {"card": proxy})',
-        "arr[i] == 1",
-        "arr[0] = 1",
         'x = s.replace(/a/g, "b")',
     ],
 )
@@ -527,3 +563,60 @@ def test_script_forms_that_are_fine(tmp_path: Path, stmt: str) -> None:
 def test_bracket_text_inside_a_string_is_not_code(tmp_path: Path) -> None:
     body = 'Item { Text { textFormat: Text.PlainText; text: "a[b] = c" } }\n'
     assert _lint(tmp_path, body) == []
+
+
+_CREATE = (
+    "Item { Loader { id: registry; source: 'cards/CardRegistry.qml' }\n"
+    "  function f(proxy, k, v) { var comp = %s; return %s } }\n"
+)
+_REGISTRY_COMP = "registry.item.component(proxy.cardType)"
+
+
+def _create(tmp_path: Path, call: str, name: str = "MainView.qml") -> list[Finding]:
+    return _lint(tmp_path, _CREATE % (_REGISTRY_COMP, call), name=name)
+
+
+@pytest.mark.parametrize("name", ["Other.qml", "Case.qml", "MainView2.qml"])
+def test_create_object_outside_main_view_is_refused(tmp_path: Path, name: str) -> None:
+    call = 'registry.item.component(proxy.cardType).createObject(root, {"card": proxy})'
+    assert _rules(_create(tmp_path, call, name=name)) == ["create-qml-object"]
+
+
+def test_plain_create_object_outside_main_view_is_refused(tmp_path: Path) -> None:
+    body = "Item { Component.onCompleted: c.createObject(root) }\n"
+    assert _rules(_lint(tmp_path, body)) == ["create-qml-object"]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'registry.item.component(proxy.cardType).createObject(root, {"card": proxy})',
+        "registry.item.component(proxy.cardType).createObject(root, {'card': proxy})",
+        'registry.item.component(proxy.cardType).createObject(root, {"card": f(a, b)})',
+        'registry.item.component(proxy.cardType).createObject(root, {})',
+        'CardRegistry.component(proxy.cardType).createObject(root, {"card": proxy})',
+    ],
+)
+def test_create_object_in_main_view_from_the_registry_passes(tmp_path: Path, call: str) -> None:
+    assert _create(tmp_path, call) == []
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "registry.item.component(proxy.cardType).createObject(root, {source})",
+        "registry.item.component(proxy.cardType).createObject(root, {...p})",
+        "registry.item.component(proxy.cardType).createObject(root, {[k]: v})",
+        'registry.item.component(proxy.cardType).createObject(root, {"source": v})',
+        'registry.item.component(proxy.cardType).createObject(root, {"card": proxy, "x": v})',
+        "registry.item.component(proxy.cardType).createObject(root, {card: proxy})",
+        "registry.item.component(proxy.cardType).createObject(root, props)",
+        "registry.item.component(proxy.cardType).createObject(root)",
+        'comp.createObject(root, {"card": proxy})',
+        'other.component(proxy.cardType).createObject(root, {"card": proxy})',
+        'registry.item.component(proxy.cardType).x.createObject(root, {"card": proxy})',
+        'createObject(root, {"card": proxy})',
+    ],
+)
+def test_create_object_in_main_view_otherwise_is_refused(tmp_path: Path, call: str) -> None:
+    assert "create-qml-object" in _rules(_create(tmp_path, call))
