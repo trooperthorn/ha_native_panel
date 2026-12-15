@@ -22,7 +22,7 @@ from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.conn import CommandError, HAConnection
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import EntitySession
-from hapanel.engine.ha.startup import StartupSequence
+from hapanel.engine.ha.startup import StartupSequence, TranslationSink
 from hapanel.engine.ha.store import Change, EntityStore
 from hapanel.engine.ha.subscriptions import CONTROL_IDS
 from hapanel.engine.ha.supervisor import ConnState
@@ -35,6 +35,7 @@ from hapanel.engine.importer.pipeline import (
     model_hash,
     save_model,
 )
+from hapanel.engine.translations import Translations
 
 NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 CAMERA = "camera.foyer_overhead_sd"
@@ -87,7 +88,14 @@ async def fake() -> AsyncIterator[FakeHA]:
 
 
 class Rig:
-    def __init__(self, fake: FakeHA, tmp_path: Path, config: Config) -> None:
+    def __init__(
+        self,
+        fake: FakeHA,
+        tmp_path: Path,
+        config: Config,
+        section_visibility: bool = False,
+        translation_sink: TranslationSink | None = None,
+    ) -> None:
         self.fake = fake
         self.tmp_path = tmp_path
         self.model_path = tmp_path / "model.json"
@@ -99,6 +107,7 @@ class Rig:
         self.seq = StartupSequence(
             config, self.entities, self.templates, self.sink,
             model_path=self.model_path, state_logger=self.states.append,
+            section_visibility=section_visibility, translation_sink=translation_sink,
         )
         self.conns: list[HAConnection] = []
         self.tasks: list[asyncio.Task[None]] = []
@@ -128,8 +137,15 @@ class Rig:
 async def make_rig(fake: FakeHA, tmp_path: Path) -> AsyncIterator[Callable[..., Rig]]:
     rigs: list[Rig] = []
 
-    def make(config: Config | None = None) -> Rig:
-        rig = Rig(fake, tmp_path, config or Config(camera_allowlist=(CAMERA,)))
+    def make(
+        config: Config | None = None,
+        section_visibility: bool = False,
+        translation_sink: TranslationSink | None = None,
+    ) -> Rig:
+        rig = Rig(
+            fake, tmp_path, config or Config(camera_allowlist=(CAMERA,)), section_visibility,
+            translation_sink,
+        )
         rigs.append(rig)
         return rig
 
@@ -154,6 +170,42 @@ FETCH_TYPES = [
     "config/area_registry/list", "config/floor_registry/list", "config/label_registry/list",
     "get_states", "lovelace/config", "subscribe_entities", "render_template",
 ]
+
+
+SECTION_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{
+            "visibility": [{"condition": "state", "entity": "input_boolean.guest", "state": "on"}],
+            "cards": [{"type": "tile", "entity": "light.kitchen"}],
+        }],
+    }]
+}
+
+
+@pytest.mark.parametrize("opt_in", [False, True])
+async def test_section_visibility_ids_are_subscribed_only_when_asked(
+    fake: FakeHA, make_rig: Callable[..., Rig], opt_in: bool
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: SECTION_DASHBOARD
+    rig = make_rig(section_visibility=opt_in)
+    assert rig.seq.user_id is None
+    await rig.start()
+    await fake.wait_command(lambda: "subscribe_entities" in types(fake))
+    ids = fake.of_type("subscribe_entities")[0]["entity_ids"]
+    assert ("input_boolean.guest" in ids) is opt_in
+    assert "light.kitchen" in ids
+    assert rig.seq.user_id is None  # the fake sends no id
+
+
+async def test_user_id_is_taken_from_the_connection(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    fake.user_id = "abc123"
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "subscribe_entities" in types(fake))
+    assert rig.seq.user_id == "abc123"
 
 
 async def test_message_order_ids_and_handoff_payloads(
@@ -572,3 +624,125 @@ async def test_logged_config_text_escaped(
         for bad in ("\n", "\r", "\x1b"):
             assert bad not in message
     assert any("UTC\\nERROR forged" in m for m in messages)
+
+
+# --- translations (M3.4, E9) ----------------------------------------------------------------
+
+DOOR_KEY = "component.binary_sensor.entity_component.door.state.on"
+LOCK_KEY = "component.demo.entity.lock.front.state.locked"
+
+
+class TranslationRecorder:
+    def __init__(self) -> None:
+        self.tables: list[Translations] = []
+
+    def on_translations(self, translations: Translations) -> None:
+        self.tables.append(translations)
+
+
+def _translation_results(fake: FakeHA, door: str = "Open") -> None:
+    def answer(data: dict[str, Any]) -> dict[str, Any]:
+        if data["category"] == "entity_component":
+            return {"resources": {DOOR_KEY: door}}
+        return {"resources": {LOCK_KEY: "Locked up"}}
+
+    fake.results["frontend/get_translations"] = answer
+
+
+async def _started_with_translations(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> tuple[Rig, HAConnection, TranslationRecorder]:
+    recorder = TranslationRecorder()
+    rig = make_rig(translation_sink=recorder)
+    conn, _task = await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    return rig, conn, recorder
+
+
+async def test_without_a_translation_sink_nothing_is_sent(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert types(fake) == FETCH_TYPES
+    assert fake.of_type("frontend/get_translations") == []
+
+
+async def test_with_a_sink_both_categories_follow_lovelace_config(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    _translation_results(fake)
+    _rig, conn, recorder = await _started_with_translations(fake, make_rig)
+    await conn.ping()
+    sent = fake.of_type("frontend/get_translations")
+    assert [(c["language"], c["category"]) for c in sent] == [
+        ("en", "entity_component"), ("en", "entity"),
+    ]
+    order = types(fake)
+    assert order.index("frontend/get_translations") > order.index("lovelace/config")
+    assert len(recorder.tables) == 1
+    assert recorder.tables[0].table == {DOOR_KEY: "Open", LOCK_KEY: "Locked up"}
+
+
+async def test_a_command_error_keeps_the_session_and_logs_only_the_code(
+    fake: FakeHA, make_rig: Callable[..., Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    fake.reject = lambda d: (
+        ("unknown_error", "translation text must not be read")
+        if d["type"] == "frontend/get_translations" else None
+    )
+    rig, _conn, recorder = await _started_with_translations(fake, make_rig)
+    assert recorder.tables == []
+    assert rig.seq.startup_complete.is_set()
+    assert "frontend/get_translations failed (unknown_error)" in caplog.text
+    assert "translation text must not be read" not in caplog.text
+
+
+@pytest.mark.parametrize("result", [None, [], "text", {"resources": []}, {"other": {}}])
+async def test_a_malformed_result_publishes_nothing_and_keeps_the_session(
+    fake: FakeHA, make_rig: Callable[..., Rig], result: Any
+) -> None:
+    fake.results["frontend/get_translations"] = lambda _d: result
+    rig, _conn, recorder = await _started_with_translations(fake, make_rig)
+    assert recorder.tables == []
+    assert rig.seq.startup_complete.is_set()
+
+
+async def test_a_reconnect_fetches_again_and_publishes_only_a_changed_table(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    _translation_results(fake)
+    rig, _conn, recorder = await _started_with_translations(fake, make_rig)
+
+    async def reconnect(door: str) -> None:
+        await fake.drop()
+        await rig.tasks[-1]
+        _translation_results(fake, door)
+        done = len(fake.of_type("render_template")) + 1
+        conn, _task = await rig.start()
+        await fake.wait_command(lambda: len(fake.of_type("render_template")) >= done)
+        await conn.ping()
+
+    await reconnect("Open")
+    await reconnect("Ajar")
+    assert len(fake.of_type("frontend/get_translations")) == 6
+    assert [t.table[DOOR_KEY] for t in recorder.tables] == ["Open", "Ajar"]
+
+
+async def test_a_failed_refetch_keeps_the_last_table(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    _translation_results(fake)
+    rig, _conn, recorder = await _started_with_translations(fake, make_rig)
+    await fake.drop()
+    await rig.tasks[-1]
+    fake.reject = (
+        lambda d: ("unknown_error", "x") if d["type"] == "frontend/get_translations" else None
+    )
+    conn, task = await rig.start()
+    await fake.wait_command(lambda: len(fake.of_type("render_template")) >= 2)
+    await conn.ping()
+    assert not task.done()
+    assert len(recorder.tables) == 1

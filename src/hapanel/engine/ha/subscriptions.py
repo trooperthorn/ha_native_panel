@@ -36,8 +36,15 @@ class SubscriptionSet:
     notes: tuple[str, ...] = ()  # one per dropped id: the path, never the value
 
 
-def subscription_ids(model: Dashboard | None, config: Config) -> SubscriptionSet:
-    """Build the set for `EntitySession.set_entity_ids`."""
+def subscription_ids(
+    model: Dashboard | None, config: Config, *, section_visibility: bool = False
+) -> SubscriptionSet:
+    """Build the set for `EntitySession.set_entity_ids`.
+
+    `section_visibility` also adds the entity refs of every non-disabled section of a view, the
+    entities its visibility conditions name. Only the live panel passes it; the shadow does not,
+    so its subscription set and wire traffic stay as they were.
+    """
     ids: dict[str, None] = {}
     notes: list[str] = []
 
@@ -60,6 +67,13 @@ def subscription_ids(model: Dashboard | None, config: Config) -> SubscriptionSet
             for set_index, candidates in enumerate(node.candidate_sets):
                 for index, raw in enumerate(candidates.matched):
                     add(raw, f"{node.path}.candidate_sets[{set_index}].matched[{index}]")
+        if section_visibility:
+            for view in model.views:
+                for section in view.sections:
+                    if section.disabled:
+                        continue
+                    for index, raw in enumerate(section.entity_refs):
+                        add(raw, f"{section.path}.entity_refs[{index}]")
     for note in notes:
         log.warning("%s", note)
     if not ids:

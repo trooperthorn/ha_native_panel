@@ -7,6 +7,7 @@ import pytest
 from hapanel.engine.format import MAX_TEXT, state_text
 from hapanel.engine.ha.registries import EntityEntry
 from hapanel.engine.ha.store import EntityState
+from hapanel.engine.translations import Translations
 
 
 def make(state: str, unit: str | None = None, **extra: Any) -> EntityState:
@@ -88,3 +89,81 @@ def test_huge_number_capped() -> None:
 def test_huge_number_with_unit_capped() -> None:
     out = state_text(make("1e300", "u" * 16), entry(9))
     assert len(out) <= MAX_TEXT
+
+
+def _tr() -> Translations:
+    return Translations.from_resources(
+        entity={"component.zha.entity.binary_sensor.gate.state.on": "Gate open"},
+        entity_component={
+            "component.binary_sensor.entity_component.door.state.on": "Open",
+            "component.binary_sensor.entity_component.door.state.off": "Closed",
+            "component.light.entity_component._.state.on": "Lit",
+            "component.climate.entity_component._.state.heat": "Heating",
+        },
+    )
+
+
+def _state(entity_id: str, state: str, **attrs: Any) -> EntityState:
+    return EntityState(entity_id, state, attrs)
+
+
+def test_translations_none_changes_nothing() -> None:
+    door = _state("binary_sensor.d", "on", device_class="door")
+    assert state_text(door) == "On"
+    assert state_text(door, None, None) == "On"
+
+
+def test_door_on_off_translated() -> None:
+    on = _state("binary_sensor.d", "on", device_class="door")
+    off = _state("binary_sensor.d", "off", device_class="door")
+    assert state_text(on, None, _tr()) == "Open"
+    assert state_text(off, None, _tr()) == "Closed"
+
+
+def test_light_uses_default_class_entry() -> None:
+    assert state_text(_state("light.k", "on"), None, _tr()) == "Lit"
+    assert state_text(_state("light.k", "off"), None, _tr()) == "Off"  # no translation: words
+
+
+def test_translation_key_state_wins_over_device_class() -> None:
+    reg = EntityEntry("binary_sensor.g", platform="zha", translation_key="gate")
+    st = _state("binary_sensor.g", "on", device_class="door")
+    assert state_text(st, reg, _tr()) == "Gate open"
+    assert state_text(st, None, _tr()) == "Open"
+
+
+def test_missing_translation_falls_back() -> None:
+    assert state_text(_state("climate.c", "cool"), None, _tr()) == "cool"
+    assert state_text(_state("climate.c", "heat"), None, _tr()) == "Heating"
+    assert state_text(_state("switch.s", "on"), None, _tr()) == "On"
+
+
+def test_fixed_words_and_numbers_beat_translations() -> None:
+    tr = Translations.from_resources(
+        entity_component={
+            "component.sensor.entity_component._.state.unavailable": "Gone",
+            "component.sensor.entity_component._.state.unknown": "Huh",
+            "component.sensor.entity_component._.state.21": "twenty one",
+        }
+    )
+    assert state_text(_state("sensor.x", "unavailable"), None, tr) == "Unavailable"
+    assert state_text(_state("sensor.x", "unknown"), None, tr) == "Unknown"
+    assert state_text(_state("sensor.x", "21"), None, tr) == "21"
+
+
+def test_hostile_translation_text_cleaned_and_capped() -> None:
+    tr = Translations.from_resources(
+        entity_component={
+            "component.light.entity_component._.state.on": "a\nb\x00c",
+            "component.light.entity_component._.state.off": "z" * 120,
+        }
+    )
+    assert state_text(_state("light.k", "on"), None, tr) == "a b c"
+    out = state_text(_state("light.k", "off"), None, tr)
+    assert len(out) == MAX_TEXT
+    assert out.endswith("...")
+
+
+def test_non_string_device_class_ignored() -> None:
+    st = _state("binary_sensor.d", "on", device_class=["door"])
+    assert state_text(st, None, _tr()) == "On"

@@ -12,7 +12,7 @@ from hapanel.engine.importer.model import Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
 from hapanel.engine.layout import content_height, place_cards, place_sections
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
-from hapanel.engine.present.views import Rect
+from hapanel.engine.present.views import NO_RECT, Rect
 from hapanel.engine.theme import ThemeTokens
 
 SCENARIO = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
@@ -31,10 +31,18 @@ def _import(raw: Any, registries: Registries, states: Any) -> tuple[Dashboard, s
 
 
 class Rig:
-    def __init__(self, model: Dashboard, digest: str, width: float, registries: Registries) -> None:
+    def __init__(
+        self,
+        model: Dashboard,
+        digest: str,
+        width: float,
+        registries: Registries,
+        store: EntityStore | None = None,
+    ) -> None:
         self.model = model
+        self.store = store if store is not None else EntityStore()
         self.updates: list[PresenterUpdate] = []
-        self.presenter = Presenter(EntityStore(), registries, TOKENS, width, self.updates.append)
+        self.presenter = Presenter(self.store, registries, TOKENS, width, self.updates.append)
         self.presenter.on_model(model, digest)
         self.full = self.updates.pop()
 
@@ -241,3 +249,134 @@ def test_relayout_failure_keeps_rects_consistent(monkeypatch: pytest.MonkeyPatch
     after = rig.rects()
     assert after != before
     assert after == {**before, **_direct(rig.model, 1300.0)}
+
+
+# --- visibility closes and reopens gaps (E12) -----------------------------------------------------
+
+SWITCH = "input_boolean.switch"
+SWITCH_ON = {"condition": "state", "entity": SWITCH, "state": "on"}
+
+
+def _switch_store(state: str = "on") -> EntityStore:
+    store = EntityStore()
+    store.replace({SWITCH: {"s": state, "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}})
+    return store
+
+
+def _flip(rig: Rig, state: str) -> None:
+    rig.updates.clear()
+    rig.presenter.on_changes(
+        rig.store.apply({"c": {SWITCH: {"+": {"s": state, "lu": 2.0}}}})
+    )
+
+
+def _tiles(*ids: str, visibility: list[Any] | None = None) -> list[dict[str, Any]]:
+    extra: dict[str, Any] = {"visibility": visibility} if visibility else {}
+    return [{"type": "tile", "entity": f"light.{i}", **extra} for i in ids]
+
+
+def test_following_cards_and_sections_close_the_gap_and_reopen_it() -> None:
+    first = {"type": "grid", "cards": [
+        {"type": "tile", "entity": "light.a", "visibility": [SWITCH_ON]},
+        *_tiles("b", "c"),
+    ]}
+    second = {"type": "grid", "cards": _tiles("d")}
+    raw = {"views": [{"type": "sections", "max_columns": 2, "sections": [first, second]}]}
+    model, digest = _import(raw, Registries(), {})
+    rig = Rig(model, digest, 1000.0, Registries(), _switch_store())
+    a, b, c = (f"views[0].sections[0].cards[{i}]" for i in range(3))
+    d = "views[0].sections[1].cards[0]"
+    before = rig.rects()
+    _flip(rig, "off")
+    after = rig.rects()
+    assert after[b] == before[a] and after[c] == before[b] and after[d] == before[d]
+    assert after[a] == NO_RECT
+    _flip(rig, "on")
+    assert rig.rects() == before
+
+
+def test_a_section_hidden_by_its_own_conditions_closes_the_gap_and_reopens_it() -> None:
+    first = {"type": "grid", "visibility": [SWITCH_ON], "cards": _tiles("a")}
+    second = {"type": "grid", "cards": _tiles("b")}
+    raw = {"views": [{"type": "sections", "max_columns": 2, "sections": [first, second]}]}
+    model, digest = _import(raw, Registries(), {})
+    rig = Rig(model, digest, 1000.0, Registries(), _switch_store())
+    a, b = "views[0].sections[0].cards[0]", "views[0].sections[1].cards[0]"
+    before = rig.rects()
+    assert before[b].x > before[a].x
+    _flip(rig, "off")
+    assert rig.rects()[b] != before[b] and rig.rects()[b].x < before[b].x
+    assert rig.rects()[a] == NO_RECT
+    assert {d.path: dict(d.changes) for u in rig.updates for d in u.deltas}[a]["visible"] is False
+    _flip(rig, "on")
+    assert rig.rects() == before
+
+
+def test_a_section_with_all_cards_hidden_takes_no_cell() -> None:
+    first = {"type": "grid", "cards": _tiles("a", "b", visibility=[SWITCH_ON])}
+    empty = {"type": "grid", "cards": []}
+    last = {"type": "grid", "cards": _tiles("c")}
+    raw = {"views": [{"type": "sections", "max_columns": 3, "sections": [first, empty, last]}]}
+    model, digest = _import(raw, Registries(), {})
+    c = "views[0].sections[2].cards[0]"
+    shown = Rig(model, digest, 1500.0, Registries(), _switch_store())
+    assert shown.rects()[c].x > 0
+    hidden = Rig(model, digest, 1500.0, Registries(), _switch_store("off"))
+    for card in ("views[0].sections[0].cards[0]", "views[0].sections[0].cards[1]"):
+        view = next(v for v in hidden.full.views if v.path == card)
+        assert not view.visible and view.rect.width == 0.0
+    # The empty section is not hidden by that rule, so it keeps the first cell.
+    assert 0 < hidden.rects()[c].x < shown.rects()[c].x
+
+
+def test_a_disabled_card_does_not_keep_a_section_shown() -> None:
+    # hui-card hides a disabled card, so a section of one disabled card and one card hidden by
+    # its condition is hidden (hui-section.ts) and takes no cell.
+    first = {"type": "grid", "cards": [
+        {"type": "tile", "entity": "light.a", "disabled": True},
+        {"type": "tile", "entity": "light.b", "visibility": [SWITCH_ON]},
+    ]}
+    last = {"type": "grid", "cards": _tiles("c")}
+    raw = {"views": [{"type": "sections", "max_columns": 2, "sections": [first, last]}]}
+    model, digest = _import(raw, Registries(), {})
+    c = "views[0].sections[1].cards[0]"
+    shown = Rig(model, digest, 1000.0, Registries(), _switch_store())
+    hidden = Rig(model, digest, 1000.0, Registries(), _switch_store("off"))
+    assert shown.rects()[c].x > hidden.rects()[c].x
+
+
+def test_a_viewport_change_flips_a_screen_condition() -> None:
+    wide = {"condition": "screen", "media_query": "(min-width: 800px)"}
+    section = {"type": "grid", "cards": [
+        {"type": "tile", "entity": "light.a", "visibility": [wide]}, *_tiles("b")]}
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [section]}]}
+    model, digest = _import(raw, Registries(), {})
+    rig = Rig(model, digest, 1000.0, Registries())
+    a, b = "views[0].sections[0].cards[0]", "views[0].sections[0].cards[1]"
+    old = rig.rects()
+    assert next(v for v in rig.full.views if v.path == a).visible
+    rig.presenter.set_viewport(700.0)
+    assert rig.moved() == {a, b}
+    deltas = {d.path: dict(d.changes) for u in rig.updates for d in u.deltas}
+    assert deltas[a]["visible"] is False
+    assert rig.presenter.relayout() is False
+    rig.presenter.set_viewport(1000.0)
+    assert rig.moved() == {a, b}
+    assert rig.rects()[a] == old[a] and rig.rects()[b] == old[b]
+
+
+@pytest.mark.parametrize("condition", [
+    {"condition": 5, "entity": "light.a", "state": "on"},
+    {"condition": "state", "entity": "light.a", "attribute": 5, "state": "on"},
+    "not a map",
+])
+def test_a_section_with_a_malformed_condition_stays_visible(condition: Any) -> None:
+    raw = {"views": [{"type": "sections", "sections": [{
+        "type": "grid",
+        "visibility": [condition],
+        "cards": [{"type": "tile", "entity": "light.a"}],
+    }]}]}
+    model, digest = _import(raw, Registries(), {})
+    assert any(p.startswith("views[0].sections[0].visibility[0]") for p in model.side_table)
+    rig = Rig(model, digest, 1000.0, Registries())
+    assert [v.visible for v in rig.full.views] == [True]

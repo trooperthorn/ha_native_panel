@@ -115,6 +115,42 @@ def test_optional_files_are_read(scenario_copy: Path) -> None:
     assert read_scenario(SCENARIO).templates is None
 
 
+def test_translations_file_is_read(scenario_copy: Path) -> None:
+    key = "component.binary_sensor.entity_component.door.state.on"
+    (scenario_copy / "translations.json").write_text(
+        json.dumps({"entity_component": {key: "Open"}, "entity": {}}), encoding="ascii"
+    )
+    scenario = read_scenario(scenario_copy)
+    assert dict(scenario.translations.table) == {key: "Open"}
+
+
+def test_translations_file_absent_means_empty(scenario_copy: Path) -> None:
+    assert dict(read_scenario(scenario_copy).translations.table) == {}
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["{not json", "[]", '"x"', '{"other": {}}', '{"entity": []}', '{"entity": "x"}'],
+)
+def test_translations_file_malformed_is_refused(scenario_copy: Path, text: str) -> None:
+    (scenario_copy / "translations.json").write_text(text, encoding="ascii")
+    with pytest.raises(ScenarioError, match="translations.json"):
+        read_scenario(scenario_copy)
+
+
+def test_translations_file_that_leaves_the_scenario_is_refused(
+    scenario_copy: Path, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="ascii")
+    try:
+        (scenario_copy / "translations.json").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    with pytest.raises(ScenarioError, match="leaves the scenario"):
+        read_scenario(scenario_copy)
+
+
 def test_secret_in_a_scenario_is_refused(scenario_copy: Path) -> None:
     (scenario_copy / "dashboard" / "overview.yaml").write_text(
         "views:\n  - title: !secret hidden\n", encoding="ascii"

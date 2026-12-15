@@ -477,6 +477,27 @@ async def test_the_token_is_never_logged(live: Live, caplog: pytest.LogCaptureFi
     assert live.fake.url not in caplog.text
 
 
+async def test_the_panel_subscribes_to_an_entity_named_only_by_a_section_visibility(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: {
+        "views": [{
+            "path": "home", "type": "sections",
+            "sections": [{
+                "visibility": [
+                    {"condition": "state", "entity": "input_boolean.guest", "state": "on"}
+                ],
+                "cards": [{"type": "tile", "entity": "light.kitchen"}],
+            }],
+        }]
+    }
+    async with running(fake, tmp_path, creds) as harness:
+        await harness.fake.wait_command(lambda: bool(harness.fake.of_type("subscribe_entities")))
+        ids = harness.fake.of_type("subscribe_entities")[0]["entity_ids"]
+    assert "input_boolean.guest" in ids
+    assert "light.kitchen" in ids
+
+
 def test_state_file_names_match_the_shadow() -> None:
     assert runtime_module.MODEL_FILE == shadow.MODEL_FILE
     assert runtime_module.LATCH_FILE == shadow.LATCH_FILE
@@ -524,3 +545,32 @@ def test_a_missing_token_is_refused_without_naming_a_value(tmp_path: Path) -> No
         )
     assert "CREDENTIALS_DIRECTORY" in str(info.value)
     assert "127.0.0.1" not in str(info.value)
+
+
+async def test_the_first_full_frame_after_the_translation_fetch_holds_translated_text(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: {
+        "views": [{
+            "path": "home", "type": "sections",
+            "sections": [{"cards": [{"type": "tile", "entity": "binary_sensor.front_door"}]}],
+        }]
+    }
+    fake.results["frontend/get_translations"] = lambda d: {"resources": (
+        {"component.binary_sensor.entity_component.door.state.on": "Open"}
+        if d["category"] == "entity_component" else {}
+    )}
+    async with running(fake, tmp_path, creds) as live:
+        await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+        sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+        await live.fake.push(sub_id, {"a": {
+            CONSOLE_STATE_ENTITY: rec("normal"),
+            "binary_sensor.front_door": rec("on", device_class="door"),
+        }})
+        await live.until(lambda: live.frames.has(lambda f: f.layer.content is Content.FULL))
+        full = next(f for f in live.frames.frames if f.layer.content is Content.FULL)
+        assert full.tree is not None
+        assert [view.state_text for view in full.views] == ["Open"]
+        assert [c["category"] for c in live.fake.of_type("frontend/get_translations")] == [
+            "entity_component", "entity",
+        ]

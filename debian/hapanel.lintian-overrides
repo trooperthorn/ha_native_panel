@@ -1,3 +1,6 @@
 # The first upload of this native package has no bug to close: it is a new
 # program, not a fix for a bug filed in a Debian bug tracker.
 hapanel: initial-upload-closes-no-bugs
+# Debian's fonts-materialdesignicons-webfont is 1.6.50, far older than the v7 icon
+# names dashboards use, so upstream v7.4.47 is shipped instead (GUI-DESIGN.md Q3).
+hapanel: duplicate-font-file *hapanel/assets/mdi/materialdesignicons-webfont.ttf*

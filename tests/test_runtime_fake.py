@@ -13,6 +13,7 @@ import pytest
 
 from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
+from hapanel.engine.ha.registries import Registries
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import UiFrame
 from hapanel.engine.present.views import TileView
@@ -89,6 +90,25 @@ def _scenario(tmp_path: Path, script: list[dict[str, object]]) -> Path:
     shutil.copytree(SCENARIO, target)
     lines = [json.dumps(entry) for entry in script]
     (target / "script.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return target
+
+
+BETA_CARD = "views[0].sections[1].cards[2]"  # tile, light.fx_beta
+GAMMA_CARD = "views[0].sections[1].cards[3]"  # the tile after it, light.fx_gamma
+
+
+def _hiding_scenario(tmp_path: Path, script: list[dict[str, object]]) -> Path:
+    """A temporary scenario whose beta tile shows only while light.fx_beta is on."""
+    target = _scenario(tmp_path, script)
+    yaml_file = target / "dashboard" / "overview.yaml"
+    text = yaml_file.read_text(encoding="utf-8")
+    old = "          - type: tile\n            entity: light.fx_beta\n"
+    assert text.count(old) >= 1
+    shown_when_on = (
+        "            visibility:\n              - condition: state\n                state: 'on'\n"
+    )
+    new = old + shown_when_on
+    yaml_file.write_text(text.replace(old, new, 1), encoding="utf-8")
     return target
 
 
@@ -218,10 +238,55 @@ def test_the_first_full_frame_carries_the_tree_and_a_change_carries_one_delta(
     assert delta.path == "views[0].sections[1].cards[2]"
     assert dict(delta.changes) == {
         "state_text": "Off", "background": "#121212", "icon_color": "#666666",
-        "name_color": "#727272", "state_color": "#727272",
+        "name_color": "#727272", "state_color": "#727272", "icon": "mdi:lightbulb-off",
     }
     assert delta_frames[0].tree is None
     assert sink.frames.index(delta_frames[0]) > sink.frames.index(full)
+
+
+def test_a_scripted_event_hides_a_card_and_closes_the_gap(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    event = {"c": {"light.fx_beta": {"+": {"s": "off", "lu": 1796205601.0}}}}
+    scenario = _hiding_scenario(tmp_path, [{"at": 1.0, "event": event}])
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: bool(f.cards))
+    runtime.stop()
+    (full,) = [f for f in sink.frames if f.tree is not None]
+    before = {v.path: v for v in full.views}
+    assert before[BETA_CARD].visible
+    delta_frames = [f for f in sink.frames if f.cards]
+    assert len(delta_frames) == 1
+    deltas = {d.path: dict(d.changes) for d in delta_frames[0].cards}
+    assert deltas[BETA_CARD]["visible"] is False
+    assert deltas[BETA_CARD]["rect"].width == 0.0
+    assert deltas[GAMMA_CARD] == {"rect": before[BETA_CARD].rect}
+
+
+class _Sequence:
+    """The two properties `_adopt_presenter` reads from the startup sequence."""
+
+    def __init__(self, registries: Registries, user_id: str | None) -> None:
+        self.registries = registries
+        self.user_id = user_id
+
+
+def test_the_live_presenter_takes_the_sequence_user_id_and_rebuilds_when_it_changes(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    runtime = _runtime(made, clock, _scenario(tmp_path, []), tmp_path / "state")
+    registries = Registries()
+    runtime._sequence = _Sequence(registries, "u-1")  # type: ignore[assignment]
+    assert runtime._adopt_presenter() is True
+    first = runtime._presenter
+    assert first is not None and first._user_id == "u-1"
+    assert runtime._adopt_presenter() is False and runtime._presenter is first
+    runtime._sequence = _Sequence(registries, "u-2")  # type: ignore[assignment]
+    assert runtime._adopt_presenter() is True
+    assert runtime._presenter is not first
+    assert runtime._presenter is not None and runtime._presenter._user_id == "u-2"
 
 
 def _console(state: str, at: float) -> dict[str, object]:
@@ -669,3 +734,20 @@ def test_presenter_error_does_not_kill_source(
     assert "the presenter raised RuntimeError" in caplog.text
     assert "the fake source failed" not in caplog.text
     assert runtime._error is None  # noqa: SLF001
+
+
+def test_the_codepoint_table_reaches_the_tiles(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    sink = Recorder()
+    runtime = PanelRuntime(
+        Config(), _switches(_scenario(tmp_path, [])), tmp_path / "state", sink, clock,
+        sleep=clock.sleep, codepoints={"lightbulb": 0xF0335},
+    )
+    made.append(runtime)
+    runtime.start()
+    assert sink.wait_frame(lambda f: f.tree is not None)
+    runtime.stop()
+    full = next(f for f in sink.frames if f.tree is not None)
+    glyphs = {getattr(v, "icon_glyph", "") for v in full.views}
+    assert chr(0xF0335) in glyphs

@@ -9,3 +9,4 @@ debian/* text eol=lf
 debian/source/* text eol=lf
 .github/** text eol=lf
 tests/fixtures/** text eol=lf
+src/hapanel/assets/** -text

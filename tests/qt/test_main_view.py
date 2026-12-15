@@ -11,7 +11,14 @@ from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
 from hapanel.engine.present.views import CardTree, PlaceholderView, Rect, TileView, ViewStyle
 from hapanel.engine.runtime import PanelRuntime, Viewport
-from test_runtime_fake import ManualClock, _scenario, _switches
+from test_runtime_fake import (
+    BETA_CARD,
+    GAMMA_CARD,
+    ManualClock,
+    _hiding_scenario,
+    _scenario,
+    _switches,
+)
 
 WAIT_MS = 10000
 LOGICAL_WIDTH = 1920  # the fake runtime's viewport, so the report changes nothing
@@ -25,11 +32,11 @@ def _drain() -> None:
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
 
 
-def _tile_view(interactive: bool = True) -> TileView:
+def _tile_view(interactive: bool = True, state_text: str = "On", glyph: str = "") -> TileView:
     return TileView(
         "p0", "tile", Rect(10.0, 20.0, 180.0, 56.0), True, interactive,
         ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
-        "mdi:lightbulb", "Lamp <b>one</b>", "On", 2,
+        "mdi:lightbulb", glyph, "Lamp <b>one</b>", state_text, 2,
     )  # fmt: skip
 
 
@@ -120,6 +127,52 @@ def test_a_tile_draws_the_view_fields_as_plain_text(card: Any) -> None:
     state = tile.find("stateText")
     assert state.property("text") == "On"
     assert state.property("color").name() == "#b0b0b0"
+    assert _qml_true(state, "textFormat === Text.PlainText")
+
+
+def test_a_tile_without_a_glyph_keeps_the_coloured_square(card: Any) -> None:
+    tile = card("Tile.qml", _tile_view())
+    assert tile.messages == []
+    glyph = tile.find("iconGlyph")
+    assert bool(glyph.property("visible")) is False
+    assert bool(tile.find("iconArea").property("visible")) is True
+
+
+def test_a_tile_with_a_glyph_draws_it_in_the_icon_colour_and_hides_the_square(card: Any) -> None:
+    from hapanel.engine.icons import MDI_FONT_FAMILY
+
+    tile = card("Tile.qml", _tile_view(glyph=chr(0xF0335)))
+    assert tile.messages == []
+    glyph = tile.find("iconGlyph")
+    assert glyph.property("text") == chr(0xF0335)
+    assert bool(glyph.property("visible")) is True
+    assert glyph.property("color").name() == "#ffcc00"
+    assert glyph.property("font").family() == MDI_FONT_FAMILY
+    assert _qml_true(glyph, "textFormat === Text.PlainText")
+    assert bool(tile.find("iconArea").property("visible")) is False
+
+
+def test_a_glyph_delta_switches_the_square_and_fires_icon_glyph_changed_once(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    tile = card("Tile.qml", _tile_view())
+    spy = QSignalSpy(tile.proxy.iconGlyphChanged)
+    assert tile.proxy.apply([("icon_glyph", chr(0xF0335))]) == ["iconGlyph"]
+    assert spy.count() == 1
+    assert bool(tile.find("iconGlyph").property("visible")) is True
+    assert bool(tile.find("iconArea").property("visible")) is False
+    assert tile.proxy.apply([("icon_glyph", chr(0xF0335))]) == []
+    assert spy.count() == 1
+    tile.proxy.apply([("icon_glyph", "")])
+    assert bool(tile.find("iconArea").property("visible")) is True
+    assert tile.messages == []
+
+
+def test_a_tile_shows_a_translated_state_as_plain_text_without_a_warning(card: Any) -> None:
+    tile = card("Tile.qml", _tile_view(state_text="Open <i>now</i>"))
+    assert tile.messages == []
+    state = tile.find("stateText")
+    assert state.property("text") == "Open <i>now</i>"
     assert _qml_true(state, "textFormat === Text.PlainText")
 
 
@@ -467,3 +520,82 @@ def test_cards_built_after_registry_loads(tmp_path: Path) -> None:
         qInstallMessageHandler(None)
         engine.deleteLater()
         _drain()
+
+
+def test_a_scripted_visibility_change_hides_the_item_and_moves_its_neighbour(
+    tmp_path: Path, loaded: Any
+) -> None:
+    from PySide6.QtCore import QEventLoop, QObject, QPointF, Qt, QTimer, Slot
+    from PySide6.QtQuick import QQuickItem
+
+    from hapanel.engine.present.frame import UiFrame
+    from hapanel.ui.bridge import BridgeSink, UiBridge
+    from hapanel.ui.layer_model import LayerModel
+    from hapanel.ui.view_root import ViewRoot
+    from hapanel.ui.viewport import ViewportReporter
+
+    event = {"c": {"light.fx_beta": {"+": {"s": "off", "lu": 1796205601.0}}}}
+    scenario = _hiding_scenario(tmp_path, [{"at": 1.0, "event": event}])
+    clock = ManualClock()
+    bridge = UiBridge()
+    runtime = PanelRuntime(
+        Config(), _switches(scenario), tmp_path / "state", BridgeSink(bridge), clock,
+        sleep=clock.sleep,
+    )  # fmt: skip
+    model = LayerModel()
+    view_root = ViewRoot()
+    reporter = ViewportReporter(runtime.ui_input)
+    bridge.route(model, None, view_root)
+    window = loaded("Main.qml", model, {"viewRoot": view_root, "viewportReporter": reporter})
+    window.root.setWidth(LOGICAL_WIDTH)
+    window.root.setHeight(WINDOW_HEIGHT)
+    window.app.processEvents()
+    loop = QEventLoop()
+
+    class Watcher(QObject):
+        @Slot(object)
+        def got(self, frame: object) -> None:
+            # Queued after the bridge routed the frame, so the proxies and the items are done.
+            if isinstance(frame, UiFrame) and any(d.path == BETA_CARD for d in frame.cards):
+                loop.quit()
+
+    first_views: dict[str, Any] = {}
+
+    class Recorder(QObject):
+        @Slot(object)
+        def got(self, frame: object) -> None:
+            if isinstance(frame, UiFrame) and frame.views and not first_views:
+                first_views.update({v.path: v for v in frame.views})
+
+    watcher = Watcher()
+    recorder = Recorder()
+    bridge.frame.connect(recorder.got, Qt.ConnectionType.QueuedConnection)
+    bridge.frame.connect(watcher.got, Qt.ConnectionType.QueuedConnection)
+    try:
+        runtime.start()
+        QTimer.singleShot(WAIT_MS, loop.quit)
+        loop.exec()
+        window.app.processEvents()
+        flick = _flick(window)
+        view = window.find("mainLoader").property("item")
+        beta_proxy = view_root.proxy(BETA_CARD)
+        gamma_proxy = view_root.proxy(GAMMA_CARD)
+        assert beta_proxy is not None and gamma_proxy is not None
+        assert beta_proxy.property("visible") is False
+        beta = view.findChild(QQuickItem, f"card:{BETA_CARD}")
+        gamma = view.findChild(QQuickItem, f"card:{GAMMA_CARD}")
+        assert beta is not None and gamma is not None
+        assert beta.isVisible() is False
+        rect = gamma_proxy.property("rect")  # a QRectF
+        origin = gamma.mapToItem(flick, QPointF(0.0, 0.0))
+        assert abs(origin.x() - rect.x()) <= QUARTER_PX
+        assert abs(origin.y() - rect.y()) <= QUARTER_PX
+        # Gamma moved into the cell beta left: its old place was after beta's, now it is beta's.
+        beta_before, gamma_before = first_views[BETA_CARD].rect, first_views[GAMMA_CARD].rect
+        assert gamma_before != beta_before
+        assert abs(rect.x() - beta_before.x) <= QUARTER_PX
+        assert abs(rect.y() - beta_before.y) <= QUARTER_PX
+        assert gamma_proxy.property("visible") is True
+    finally:
+        runtime.stop()
+    assert window.messages == []

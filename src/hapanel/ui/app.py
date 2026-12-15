@@ -18,11 +18,12 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QFontDatabase, QGuiApplication
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory
 
 from hapanel.engine.config import Config
+from hapanel.engine.icons import MDI_FONT_FAMILY, MDI_FONT_PATH, load_codepoints
 from hapanel.engine.runtime import PanelRuntime
 from hapanel.engine.switches import Switches
 from hapanel.ui.bridge import BridgeSink, UiBridge
@@ -34,6 +35,7 @@ from hapanel.ui.viewport import ViewportReporter
 
 log = logging.getLogger(__name__)
 LOAD_FAILED = "the main QML did not load"
+FONT_FAILED = "the icon font did not load; tiles keep the plain square"
 UI_DIR = Path(__file__).resolve().parent
 MAIN_QML = UI_DIR / "qml" / "Main.qml"
 CONTROLS_CONF = UI_DIR / "qtquickcontrols2.conf"
@@ -65,6 +67,19 @@ class RefusingNamFactory(QQmlNetworkAccessManagerFactory):
         return RefusingNam(parent)
 
 
+def load_icon_codepoints(font_path: Path = MDI_FONT_PATH) -> Mapping[str, int]:
+    """Register the vendored icon font; its name to codepoint table, or {} when it did not load.
+
+    Call after the QGuiApplication exists and before the QML loads. With an empty table no tile
+    gets a glyph, so no missing-glyph box is drawn. Logs one fixed line on failure.
+    """
+    font_id = QFontDatabase.addApplicationFont(str(font_path))
+    if font_id < 0 or MDI_FONT_FAMILY not in QFontDatabase.applicationFontFamilies(font_id):
+        log.warning(FONT_FAILED)
+        return {}
+    return load_codepoints()
+
+
 def run(
     config: Config,
     switches: Switches,
@@ -75,8 +90,11 @@ def run(
     """Run the panel until the event loop ends. Returns 0, or 1 when the QML did not load."""
     configure_environment()
     app = QGuiApplication.instance() or QGuiApplication([sys.argv[0], *argv])
+    codepoints = load_icon_codepoints()
     bridge = UiBridge()
-    runtime = PanelRuntime(config, switches, state_dir, BridgeSink(bridge), env=env)
+    runtime = PanelRuntime(
+        config, switches, state_dir, BridgeSink(bridge), env=env, codepoints=codepoints
+    )
     bridge.set_heartbeat(runtime.gui_heartbeat)
     layer_model = LayerModel()
     # The owners below stay local variables of `run`: QML does not keep them alive.

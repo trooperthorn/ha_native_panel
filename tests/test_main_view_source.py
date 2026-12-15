@@ -88,3 +88,15 @@ def test_the_reconnect_line_and_the_stale_mark_are_plain_text_and_data_free() ->
     main = _text("Main.qml")
     assert "reconnectText: layerModel.reconnectText" in main
     assert "dataStale: layerModel.stale" in main
+
+
+def test_the_tile_icon_glyph_is_plain_text_in_the_icon_colour_and_the_font_family() -> None:
+    from hapanel.engine.icons import MDI_FONT_FAMILY
+
+    text = _text("cards/Tile.qml")
+    block = text[text.index('objectName: "iconGlyph"') :]
+    block = block[: block.index("\n    }\n")]
+    assert "textFormat: Text.PlainText" in block
+    assert "color: root.card ? root.card.iconColor" in block
+    assert f'font.family: "{MDI_FONT_FAMILY}"' in block
+    assert "root.card.iconGlyph" in block

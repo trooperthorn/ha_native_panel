@@ -113,3 +113,29 @@ def test_a_failed_qml_load_logs_one_fixed_line_and_returns_1(
     assert [r.getMessage() for r in caplog.records] == [app.LOAD_FAILED]
     assert secret not in caplog.text
     assert [t for t in threading.enumerate() if t.name == "hapanel-runtime"] == []
+
+
+def test_a_missing_icon_font_logs_one_fixed_line_and_gives_an_empty_table(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    from PySide6.QtGui import QGuiApplication
+
+    from hapanel.ui import app
+
+    QGuiApplication.instance() or QGuiApplication([])
+    with caplog.at_level(logging.WARNING, logger=app.log.name):
+        table = app.load_icon_codepoints(tmp_path / "nope.ttf")
+    assert dict(table) == {}
+    assert [r.getMessage() for r in caplog.records] == [app.FONT_FAILED]
+
+
+def test_the_vendored_icon_font_registers_under_the_family_name_constant() -> None:
+    from PySide6.QtGui import QFontDatabase, QGuiApplication
+
+    from hapanel.engine.icons import MDI_FONT_FAMILY
+    from hapanel.ui import app
+
+    QGuiApplication.instance() or QGuiApplication([])
+    table = app.load_icon_codepoints()
+    assert table["lightbulb"] > 0
+    assert MDI_FONT_FAMILY in QFontDatabase.families()

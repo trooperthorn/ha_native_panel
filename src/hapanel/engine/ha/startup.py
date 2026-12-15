@@ -47,7 +47,13 @@ is not a list, ends the session and the supervisor reconnects. Home Assistant te
    Without a `theme_sink` (the M2 shadow) none of this happens: no `themes_updated`
    subscription and no `frontend/get_themes` command, so the shadow's wire traffic is unchanged.
 
-`frontend/get_translations` is deferred to M3.4: nothing consumes it yet.
+8. translations (M3.4, E9): after the themes, a `translation_sink` makes it send
+   `frontend/get_translations` twice, language "en", category `entity_component` then `entity`
+   (translations.ts), on every connection, and build `Translations` from the two `resources`
+   maps. The table goes to the sink only when it differs from the last one published. A
+   CommandError, a result that is not a map or one whose `resources` is not a map keeps the whole
+   last table: only the error code is logged and the session stays up (translations are cosmetic).
+   Without a `translation_sink` (the M2 shadow) nothing is sent.
 
 `on_state` fans out to `EntitySession.on_state` and an injected state logger; without it
 `EntitySession.is_stale` never turns false. `startup_complete` is set once the first import has
@@ -81,10 +87,13 @@ from hapanel.engine.importer.pipeline import (
     save_model,
 )
 from hapanel.engine.theme import ThemeTokens, select_theme
+from hapanel.engine.translations import Translations
 
 log = logging.getLogger(__name__)
 
 RUNNING = "RUNNING"
+TRANSLATION_LANGUAGE = "en"
+TRANSLATION_CATEGORIES = ("entity_component", "entity")
 _CODE = re.compile(r"[a-z_]{1,32}")
 _REGISTRY_COMMANDS = (
     ("entities", "config/entity_registry/list"),
@@ -116,6 +125,12 @@ class ThemeSink(Protocol):
     """Receives the tokens whenever they differ from the last ones published."""
 
     def on_theme(self, tokens: ThemeTokens) -> None: ...
+
+
+class TranslationSink(Protocol):
+    """Receives the translation table whenever it differs from the last one published."""
+
+    def on_translations(self, translations: Translations) -> None: ...
 
 
 class ModelSink(Protocol):
@@ -167,6 +182,8 @@ class StartupSequence:
         debounce: float = DEBOUNCE_SECONDS,
         retry_interval: float = RETRY_SECONDS,
         theme_sink: ThemeSink | None = None,
+        translation_sink: TranslationSink | None = None,
+        section_visibility: bool = False,
     ) -> None:
         self._config = config
         self._entities = entities
@@ -185,6 +202,10 @@ class StartupSequence:
         self._debounce = debounce
         self._retry_interval = retry_interval
         self._theme_sink = theme_sink
+        self._translation_sink = translation_sink
+        self._translations: Translations | None = None
+        self._section_visibility = section_visibility
+        self._user_id: str | None = None
         self._theme: ThemeTokens | None = None
         self._pending: set[str] = set()
         self._wake = asyncio.Event()
@@ -208,6 +229,14 @@ class StartupSequence:
         return self._theme
 
     @property
+    def user_id(self) -> str | None:
+        """The token user's id from the latest connection; None before the first one.
+
+        Never logged. Visibility conditions compare it with a `user` condition.
+        """
+        return self._user_id
+
+    @property
     def model_unreadable(self) -> bool:
         """True while `model.json` was unreadable at load and no save has replaced it.
 
@@ -223,6 +252,7 @@ class StartupSequence:
 
     async def on_connected(self, conn: HAConnection) -> None:
         """Supervisor on_connected: fetch, import, hand off, then hold until the socket closes."""
+        self._user_id = conn.user_id
         self.load_last_good()
         self._pending = set()
         self._wake = asyncio.Event()
@@ -254,6 +284,8 @@ class StartupSequence:
         self._dashboard_failed = self._raw is None
         if self._theme_sink is not None:
             await self._fetch_themes(conn)
+        if self._translation_sink is not None:
+            await self._fetch_translations(conn)
         if self._raw is not None:
             self._import(self._raw, self._registries, self._states)
         model = self._last_good
@@ -367,6 +399,38 @@ class StartupSequence:
         except Exception as exc:
             log.error("theme sink raised %s", type(exc).__name__)
 
+    async def _fetch_translations(self, conn: HAConnection) -> None:
+        """Fetch both categories and publish the table when it changed; a failure keeps the last."""
+        resources: list[Any] = []
+        for category in TRANSLATION_CATEGORIES:
+            try:
+                result = await conn.send_command(
+                    "frontend/get_translations", language=TRANSLATION_LANGUAGE, category=category
+                )
+            except CommandError as exc:
+                log.warning(
+                    "frontend/get_translations failed (%s); keeping the last translations",
+                    _error_code(exc),
+                )
+                return
+            found = result.get("resources") if isinstance(result, Mapping) else None
+            if not isinstance(found, Mapping):
+                log.warning("frontend/get_translations result is malformed; keeping the last ones")
+                return
+            resources.append(found)
+        table = Translations.from_resources(entity_component=resources[0], entity=resources[1])
+        if table.ignored:
+            log.info("translations: %d entries ignored", table.ignored)
+        if table == self._translations:
+            return
+        self._translations = table
+        if self._translation_sink is None:
+            return
+        try:
+            self._translation_sink.on_translations(table)
+        except Exception as exc:
+            log.error("translation sink raised %s", type(exc).__name__)
+
     def _import(self, raw: Any, registries: Registries, states: Mapping[str, Any]) -> None:
         result = import_dashboard(raw, registries, states, self._policy)
         for issue in result.errors:
@@ -405,7 +469,9 @@ class StartupSequence:
     async def _hand_off(
         self, conn: HAConnection, model: Dashboard | None, changed: asyncio.Event
     ) -> None:
-        ids = subscription_ids(model, self._config).ids
+        ids = subscription_ids(
+            model, self._config, section_visibility=self._section_visibility
+        ).ids
         specs = collect_templates(model, conn.user_name)
         self._ids = frozenset(ids)
         self._spec_keys = frozenset(spec.key for spec in specs)
@@ -513,7 +579,9 @@ class StartupSequence:
             return
         if self._published_hash != self._last_hash:
             self._publish(model)
-        ids = subscription_ids(model, self._config).ids
+        ids = subscription_ids(
+            model, self._config, section_visibility=self._section_visibility
+        ).ids
         if frozenset(ids) != self._ids:
             self._ids = frozenset(ids)
             await self._entities.set_entity_ids(ids)

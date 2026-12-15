@@ -161,11 +161,15 @@ def test_man_pages_contain_no_token_example() -> None:
         assert "eyJ" not in _text(name)
 
 
-def test_lintian_overrides_one_documented_tag() -> None:
+def test_lintian_overrides_are_exactly_these_documented_tags() -> None:
     lines = _text("hapanel.lintian-overrides").splitlines()
     tags = [ln for ln in lines if ln.strip() and not ln.startswith("#")]
-    assert tags == ["hapanel: initial-upload-closes-no-bugs"]
-    assert any(ln.startswith("#") for ln in lines[: lines.index(tags[0])])
+    assert tags == [
+        "hapanel: initial-upload-closes-no-bugs",
+        "hapanel: duplicate-font-file *hapanel/assets/mdi/materialdesignicons-webfont.ttf*",
+    ]
+    for tag in tags:
+        assert lines[lines.index(tag) - 1].startswith("#")
 
 
 TRIGGER_PATHS = (

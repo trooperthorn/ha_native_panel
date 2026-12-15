@@ -261,3 +261,40 @@ def test_display_precision_fallback(
 ) -> None:
     payload = [{"entity_id": entity_id, "options": {"sensor": sensor}}]
     assert parse_entities(payload)[0].display_precision == expected
+
+
+def test_icon_and_translation_key_parsed() -> None:
+    [entry] = parse_entities(
+        [
+            {
+                "entity_id": "binary_sensor.door",
+                "platform": "zha",
+                "icon": "mdi:door",
+                "translation_key": "front_door",
+            }
+        ]
+    )
+    assert entry.icon == "mdi:door"
+    assert entry.translation_key == "front_door"
+    [plain] = parse_entities([{"entity_id": "sensor.a", "icon": None}])
+    assert plain.icon is None
+    assert plain.translation_key is None
+
+
+@pytest.mark.parametrize("bad", [5, True, ["mdi:x"], {"a": 1}, "", "x" * 300])
+def test_malformed_icon_and_translation_key_are_cosmetic(bad: object) -> None:
+    [entry] = parse_entities(
+        [
+            {
+                "entity_id": "light.a",
+                "platform": "hue",
+                "area_id": "kitchen",
+                "icon": bad,
+                "translation_key": bad,
+            }
+        ]
+    )
+    assert entry.icon is None
+    assert entry.translation_key is None
+    assert entry.platform == "hue"  # not reduced to the minimal form
+    assert entry.area_id == "kitchen"
