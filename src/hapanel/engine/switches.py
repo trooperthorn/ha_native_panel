@@ -100,3 +100,23 @@ def check_fake_switches(switches: Switches) -> None:
     ]
     if wrong:
         raise ValueError(f"{FAKE_VAR} refuses to start: " + "; ".join(wrong))
+
+
+def check_live_switches(switches: Switches) -> None:
+    """Refuse the live panel unless every isolation switch is safe (M3 is read-only).
+
+    Unset counts as safe (D30), as in `hapanel shadow`; HAPANEL_FAKE must be unset.
+    """
+    wrong = [
+        message
+        for message, safe in (
+            ("HAPANEL_READONLY must be 1 or unset", switches.readonly),
+            ("HAPANEL_ACTIONS must be off or unset", switches.actions_off),
+            ("HAPANEL_BRIDGE must be off or unset", switches.bridge_off),
+            ("HAPANEL_MEDIA must be off or unset", switches.media_off),
+            ("HAPANEL_FAKE must be unset", switches.fake is None),
+        )
+        if not safe
+    ]
+    if wrong:
+        raise ValueError("refusing to start: " + "; ".join(wrong))

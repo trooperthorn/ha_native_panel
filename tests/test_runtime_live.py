@@ -1,0 +1,524 @@
+"""PanelRuntime on the live source against tests/fakeha.py on 127.0.0.1 (GUI-DESIGN.md 3.3, M3.3).
+
+The runtime runs in its own thread, as in the panel; the fake server runs on the test's loop.
+Time is injected: `FakeTime` owns the runtime's clock and sleep, and moves only when a test says
+so (`advance`) or, for the short throttle and batch waits, inside `until` (`settle`). The token is
+made up and the tests never touch another host. Every test stops the runtime with a timeout.
+"""
+
+import asyncio
+import contextlib
+import json
+import logging
+import threading
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from fakeha import TIMEOUT, TOKEN, FakeHA
+from hapanel import shadow
+from hapanel.engine import runtime as runtime_module
+from hapanel.engine.config import Config
+from hapanel.engine.ha.auth import AuthLatch
+from hapanel.engine.layer import Content, LayerStore
+from hapanel.engine.present.frame import CONSOLE_STATE_ENTITY, UiFrame
+from hapanel.engine.runtime import PanelRuntime, PanelRuntimeError
+from hapanel.engine.switches import Switches
+
+DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{"type": "tile", "entity": "light.kitchen"}]}],
+    }]
+}
+CONFIG_RESULT = {"state": "RUNNING", "time_zone": "America/Chicago", "version": "2026.12.0"}
+# WATCHDOG_USEC of 8 s: a ping every 4 s; the GUI heartbeat and the loop tick are fresh for 10 s.
+WATCHDOG_USEC = "8000000"
+PERIOD = 4.0
+LIMIT = 30  # [offline] limited_after_seconds for the tests
+
+
+def rec(state: str, **attrs: Any) -> dict[str, Any]:
+    return {"s": state, "a": attrs, "c": "ctx", "lc": 1.0}
+
+
+class Notifier:
+    """Records every sd_notify field the runtime sends."""
+
+    def __init__(self) -> None:
+        self.events: list[str] = []
+
+    def ready(self) -> bool:
+        self.events.append("READY=1")
+        return True
+
+    def status(self, text: str) -> bool:
+        self.events.append(f"STATUS={text}")
+        return True
+
+    def watchdog(self) -> bool:
+        self.events.append("WATCHDOG=1")
+        return True
+
+    def stopping(self) -> bool:
+        self.events.append("STOPPING=1")
+        return True
+
+    def pings(self) -> int:
+        return self.events.count("WATCHDOG=1")
+
+
+class FakeTime:
+    """The runtime's clock and sleep. A sleeper wakes only when time reaches its target.
+
+    `advance` and `settle` run on the runtime's loop (the sleepers' futures belong to it), so
+    a test calls them from its own loop through `asyncio.run_coroutine_threadsafe`.
+    """
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self._sleepers: list[tuple[float, asyncio.Future[None]]] = []
+
+    def clock(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        if seconds <= 0:
+            await asyncio.sleep(0)
+            return
+        future: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        self._sleepers.append((self.now + seconds, future))
+        await future
+
+    async def _run(self, horizon: float) -> None:
+        target = self.now + horizon
+        while True:
+            due = [s for s in self._sleepers if s[0] <= target]
+            if not due:
+                break
+            chosen = min(due, key=lambda s: s[0])
+            self._sleepers.remove(chosen)
+            self.now = max(self.now, chosen[0])
+            if not chosen[1].done():
+                chosen[1].set_result(None)
+            for _ in range(5):
+                await asyncio.sleep(0)
+        self.now = max(self.now, target)
+
+    async def _settle(self, horizon: float) -> None:
+        """Wake sleepers due within `horizon`, moving the clock only to their own wake times."""
+        target = self.now + horizon
+        while True:
+            due = [s for s in self._sleepers if s[0] <= target]
+            if not due:
+                return
+            chosen = min(due, key=lambda s: s[0])
+            self._sleepers.remove(chosen)
+            self.now = max(self.now, chosen[0])
+            if not chosen[1].done():
+                chosen[1].set_result(None)
+            await asyncio.sleep(0)
+
+    async def _on_loop(self, coro: Any) -> None:
+        assert self.loop is not None
+        await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(coro, self.loop))
+
+    async def advance(self, seconds: float) -> None:
+        await self._on_loop(self._run(seconds))
+
+    async def settle(self, horizon: float = 0.05) -> None:
+        await self._on_loop(self._settle(horizon))
+
+
+class Frames:
+    """A UiSink; each frame is stored with the fake server's connection count at that moment."""
+
+    def __init__(self, fake: FakeHA) -> None:
+        self._fake = fake
+        self.items: list[tuple[UiFrame, int]] = []
+
+    def on_frame(self, frame: UiFrame) -> None:
+        self.items.append((frame, self._fake.connections))
+
+    @property
+    def frames(self) -> list[UiFrame]:
+        return [frame for frame, _ in list(self.items)]
+
+    def has(self, predicate: Callable[[UiFrame], bool]) -> bool:
+        return any(predicate(frame) for frame in self.frames)
+
+    def contents(self) -> list[Content]:
+        return [frame.layer.content for frame in self.frames]
+
+
+class Live:
+    """One started live runtime with everything a test reads."""
+
+    def __init__(
+        self, runtime: PanelRuntime, fake: FakeHA, frames: Frames, time_: FakeTime,
+        notifier: Notifier, state_dir: Path,
+    ) -> None:
+        self.runtime = runtime
+        self.fake = fake
+        self.frames = frames
+        self.time = time_
+        self.notifier = notifier
+        self.state_dir = state_dir
+
+    async def until(self, predicate: Callable[[], bool]) -> None:
+        """Wait for the predicate, letting the short throttle and batch sleeps run."""
+        async with asyncio.timeout(TIMEOUT):
+            while not predicate():
+                await self.time.settle()
+                await asyncio.sleep(0)
+
+    async def advance_until(self, predicate: Callable[[], bool]) -> None:
+        """Move time 1 s at a time until the predicate holds (retries use the injected sleep)."""
+        async with asyncio.timeout(TIMEOUT):
+            while not predicate():
+                await self.time.advance(1.0)
+                await asyncio.sleep(0)
+
+    async def push_snapshot(self, console: str = "normal") -> None:
+        await self.fake.wait_command(lambda: bool(self.fake.of_type("subscribe_entities")))
+        sub_id = self.fake.of_type("subscribe_entities")[-1]["id"]
+        await self.fake.push(sub_id, {"a": {
+            CONSOLE_STATE_ENTITY: rec(console), "light.kitchen": rec("on"),
+        }})
+
+    async def heartbeat(self) -> None:
+        assert self.runtime.gui_heartbeat()
+        await self.until(lambda: self.runtime.last_heartbeat == self.time.now)
+
+
+@pytest.fixture
+def creds(tmp_path: Path) -> Path:
+    directory = tmp_path / "creds"
+    directory.mkdir()
+    (directory / "hapanel-ha-token").write_text(TOKEN + "\n", encoding="ascii")
+    return directory
+
+
+@pytest.fixture
+async def fake() -> AsyncIterator[FakeHA]:
+    ha = FakeHA()
+    await ha.start()
+    ha.results["get_config"] = lambda _d: dict(CONFIG_RESULT)
+    ha.results["lovelace/config"] = lambda _d: DASHBOARD
+    ha.results["get_states"] = lambda _d: []
+    yield ha
+    await ha.stop()
+
+
+def switches(url: str | None, **over: Any) -> Switches:
+    fields: dict[str, Any] = {
+        "readonly": True, "actions_off": True, "bridge_off": True, "media_off": True,
+        "ha_url": url, "fake": None,
+    }
+    fields.update(over)
+    return Switches(**fields)
+
+
+def build(
+    fake: FakeHA, tmp_path: Path, creds: Path, time_: FakeTime, notifier: Notifier,
+    frames: Frames, *, limit: int | None = LIMIT,
+) -> PanelRuntime:
+    return PanelRuntime(
+        Config(limited_after_seconds=limit), switches(fake.url), tmp_path / "state", frames,
+        time_.clock, sleep=time_.sleep,
+        env={"CREDENTIALS_DIRECTORY": str(creds), "WATCHDOG_USEC": WATCHDOG_USEC},
+        notifier=notifier,
+    )
+
+
+@contextlib.asynccontextmanager
+async def running(
+    fake: FakeHA, tmp_path: Path, creds: Path, *, limit: int | None = LIMIT
+) -> AsyncIterator[Live]:
+    """A started runtime; stopped and joined with a timeout on the way out."""
+    time_, notifier, frames = FakeTime(), Notifier(), Frames(fake)
+    runtime = build(fake, tmp_path, creds, time_, notifier, frames, limit=limit)
+    await asyncio.to_thread(runtime.start)
+    time_.loop = runtime._loop  # noqa: SLF001  (the tests drive the runtime's own loop)
+    try:
+        yield Live(runtime, fake, frames, time_, notifier, tmp_path / "state")
+    finally:
+        await asyncio.to_thread(runtime.stop, 5.0)
+        assert not any(t.name == runtime_module.THREAD_NAME for t in threading.enumerate())
+
+
+@pytest.fixture
+async def live(fake: FakeHA, tmp_path: Path, creds: Path) -> AsyncIterator[Live]:
+    async with running(fake, tmp_path, creds) as harness:
+        yield harness
+
+
+def layer_json(state_dir: Path) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads((state_dir / "layer.json").read_text(encoding="ascii"))
+    return data
+
+
+# -- boot ---------------------------------------------------------------------------------
+
+
+async def test_boot_is_limited_before_any_connection(live: Live) -> None:
+    first, connections = live.frames.items[0]
+    assert first.layer.content is Content.LIMITED
+    assert first.layer.conn_state == "connecting"
+    assert connections == 0  # the frame was drawn before the socket opened
+    assert first.tree is None
+    assert live.notifier.events[0] == "READY=1"
+
+
+async def test_boot_is_locked_from_a_persisted_locked_state(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    LayerStore(tmp_path / "state" / "layer.json").save("away", datetime.now(UTC))
+    async with running(fake, tmp_path, creds) as harness:
+        first, connections = harness.frames.items[0]
+        assert first.layer.content is Content.LOCKED
+        assert connections == 0
+
+
+async def test_boot_is_locked_when_model_json_is_unreadable(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "model.json").write_bytes(b"{not json")  # read before the network
+    async with running(fake, tmp_path, creds) as harness:
+        first, connections = harness.frames.items[0]
+        assert first.layer.content is Content.LOCKED
+        assert connections == 0
+
+
+# -- fresh data ---------------------------------------------------------------------------
+
+
+async def test_full_only_after_a_fresh_console_state_and_layer_json_is_written(
+    live: Live,
+) -> None:
+    await live.until(lambda: live.frames.has(lambda f: f.layer.conn_state == "connected"))
+    # Connected and the model imported, but no console_state yet: never FULL.
+    assert Content.FULL not in live.frames.contents()
+    assert not (live.state_dir / "layer.json").exists()
+    await live.push_snapshot("normal")
+    await live.until(lambda: live.frames.has(lambda f: f.layer.content is Content.FULL))
+    full = next(f for f in live.frames.frames if f.layer.content is Content.FULL)
+    assert full.tree is not None  # the first FULL frame carries the cards
+    assert full.layer.reconnecting is False
+    data = layer_json(live.state_dir)
+    assert data["console_state"] == "normal"
+    assert data["version"] == 1
+    # The model imported from the dashboard was saved for the next boot.
+    assert (live.state_dir / "model.json").is_file()
+
+
+async def test_a_locked_console_state_is_written_and_shown_locked(live: Live) -> None:
+    await live.push_snapshot("away")
+    await live.until(lambda: live.frames.has(lambda f: f.layer.content is Content.LOCKED))
+    assert layer_json(live.state_dir)["console_state"] == "away"
+    assert Content.FULL not in live.frames.contents()
+
+
+# -- reconnect and the offline limit ------------------------------------------------------
+
+
+async def test_reconnect_marker_then_fresh_data_clears_it(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    async with running(fake, tmp_path, creds, limit=None) as live:
+        await live.push_snapshot("normal")
+        await live.until(lambda: live.frames.has(lambda f: f.layer.content is Content.FULL))
+        fake.upgrade_status = 500  # the retries fail until the test lets one through
+        await fake.drop()
+        await live.time.advance(1.0)  # the 1 s timer re-resolves the layer; stale is now known
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.reconnecting and f.conn.stale)
+        )
+        marked = next(f for f in live.frames.frames if f.layer.reconnecting)
+        assert marked.layer.content is Content.FULL  # the values stay
+        assert marked.layer.last_fresh is not None  # "reconnecting since" has its time
+        fake.upgrade_status = None
+        await live.advance_until(lambda: len(fake.of_type("subscribe_entities")) >= 2)
+        await live.push_snapshot("normal")
+        # The snapshot equals the stored values, so no change event follows: the 1 s timer
+        # is what clears the marker.
+        await live.advance_until(lambda: live.frames.frames[-1].layer.reconnecting is False)
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+async def test_limited_after_the_offline_limit(live: Live) -> None:
+    await live.push_snapshot("normal")
+    await live.until(lambda: live.frames.has(lambda f: f.layer.content is Content.FULL))
+    live.fake.upgrade_status = 500  # every reconnect attempt fails
+    await live.fake.drop()
+    await live.time.advance(1.0)
+    await live.until(
+        lambda: live.frames.has(lambda f: f.layer.content is Content.FULL and f.layer.reconnecting)
+    )
+    await live.time.advance(LIMIT - 10)
+    await live.until(lambda: live.frames.frames[-1].layer.content is Content.FULL)
+    assert live.frames.frames[-1].layer.reconnecting is True  # still inside the limit
+    await live.time.advance(20)
+    await live.until(lambda: live.frames.frames[-1].layer.content is Content.LIMITED)
+    assert live.frames.frames[-1].tree is None
+
+
+async def test_no_limit_when_the_limit_is_never(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    async with running(fake, tmp_path, creds, limit=None) as live:
+        await live.push_snapshot("normal")
+        await live.until(lambda: live.frames.has(lambda f: f.layer.content is Content.FULL))
+        fake.upgrade_status = 500
+        await fake.drop()
+        await live.time.advance(1.0)
+        await live.until(lambda: live.frames.frames[-1].layer.reconnecting)
+        await live.time.advance(5000)
+        await live.until(lambda: live.frames.frames[-1].layer.reconnecting)
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+# -- latched and refused ------------------------------------------------------------------
+
+
+async def test_a_latched_panel_shows_its_screen_stays_up_and_keeps_pinging(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.reject_auth = True  # auth_invalid: the supervisor latches and stops reconnecting
+    async with running(fake, tmp_path, creds) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+        assert AuthLatch(live.state_dir / "auth-latch.json").is_latched_for(TOKEN)
+        # The runtime is still up: it takes input and keeps feeding the watchdog.
+        assert live.runtime.ui_input(runtime_module.UiInput("probe"))
+        before = live.notifier.pings()
+        for _ in range(5):
+            await live.heartbeat()
+            await live.time.advance(PERIOD)
+        assert live.notifier.pings() >= before + 4
+        assert "STOPPING=1" not in live.notifier.events
+        assert live.frames.frames[-1].layer.content is Content.TOKEN_REJECTED
+
+
+async def test_a_dead_gui_stops_the_pings_even_while_latched(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.reject_auth = True
+    async with running(fake, tmp_path, creds) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+        await live.heartbeat()
+        await live.time.advance(PERIOD)
+        assert live.notifier.pings() >= 1
+        # No further beats: past 10 s the GUI gate closes while the engine loop ticks on.
+        await live.time.advance(12.0)
+        settled = live.notifier.pings()
+        await live.time.advance(3 * PERIOD)
+        assert live.notifier.pings() == settled
+
+
+async def test_a_prelatched_token_never_connects_and_the_panel_stays_up(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    AuthLatch(tmp_path / "state" / "auth-latch.json").latch(TOKEN, datetime.now(UTC))
+    async with running(fake, tmp_path, creds) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+        assert fake.connections == 0
+        assert live.runtime.ui_input(runtime_module.UiInput("probe"))  # the loop is alive
+
+
+async def test_an_admin_token_shows_its_screen_without_exit(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.is_admin = True
+    async with running(fake, tmp_path, creds) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.ADMIN_REFUSED)
+        )
+        assert live.runtime.ui_input(runtime_module.UiInput("probe"))
+        assert "STOPPING=1" not in live.notifier.events
+
+
+# -- notify, constructor rules, logging ---------------------------------------------------
+
+
+async def test_status_follows_the_connection_and_stopping_is_last(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    async with running(fake, tmp_path, creds) as live:
+        await live.until(lambda: "STATUS=connected" in live.notifier.events)
+        events = live.notifier.events
+    assert events[0] == "READY=1"
+    assert "STATUS=connecting" in events
+    assert events[-1] == "STOPPING=1"
+
+
+async def test_the_token_is_never_logged(live: Live, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG):
+        await live.push_snapshot("normal")
+        await live.until(lambda: live.frames.has(lambda f: f.layer.content is Content.FULL))
+        live.fake.reject_auth = True
+        await live.fake.drop()
+        await live.advance_until(  # the retry waits on the injected sleep
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+    assert TOKEN not in caplog.text
+    assert live.fake.url not in caplog.text
+
+
+def test_state_file_names_match_the_shadow() -> None:
+    assert runtime_module.MODEL_FILE == shadow.MODEL_FILE
+    assert runtime_module.LATCH_FILE == shadow.LATCH_FILE
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"readonly": False}, {"actions_off": False}, {"bridge_off": False}, {"media_off": False},
+    ],
+)
+def test_unsafe_switches_are_refused(
+    over: dict[str, bool], tmp_path: Path, creds: Path
+) -> None:
+    with pytest.raises(ValueError, match="refusing to start"):
+        PanelRuntime(
+            Config(), switches("ws://127.0.0.1:1/api/websocket", **over), tmp_path,
+            Frames(FakeHA()), env={"CREDENTIALS_DIRECTORY": str(creds)},
+        )
+
+
+@pytest.mark.parametrize(
+    ("url", "env_ok", "state_dir_ok", "text"),
+    [
+        (None, True, True, "no HA address"),
+        ("ws://127.0.0.1:1/api/websocket", False, True, "needs the process environment"),
+        ("ws://127.0.0.1:1/api/websocket", True, False, "needs a state directory"),
+    ],
+)
+def test_live_inputs_are_checked_before_anything_runs(
+    url: str | None, env_ok: bool, state_dir_ok: bool, text: str, tmp_path: Path, creds: Path
+) -> None:
+    with pytest.raises(PanelRuntimeError, match=text):
+        PanelRuntime(
+            Config(), switches(url), tmp_path if state_dir_ok else None, Frames(FakeHA()),
+            env={"CREDENTIALS_DIRECTORY": str(creds)} if env_ok else None,
+        )
+
+
+def test_a_missing_token_is_refused_without_naming_a_value(tmp_path: Path) -> None:
+    with pytest.raises(PanelRuntimeError) as info:
+        PanelRuntime(
+            Config(), switches("ws://127.0.0.1:1/api/websocket"), tmp_path, Frames(FakeHA()),
+            env={},
+        )
+    assert "CREDENTIALS_DIRECTORY" in str(info.value)
+    assert "127.0.0.1" not in str(info.value)

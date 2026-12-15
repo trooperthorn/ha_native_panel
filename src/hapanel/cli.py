@@ -44,7 +44,7 @@ from hapanel.engine.importer.model import PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard, model_file_text
 from hapanel.engine.importer.yaml_loader import YamlLoadError, load_dashboard
 from hapanel.engine.runtime import PanelRuntimeError
-from hapanel.engine.switches import Switches
+from hapanel.engine.switches import Switches, check_live_switches
 from hapanel.shadow import ShadowError, cmd_shadow, resolve_state_dir
 
 PANEL_FAKE_HA_URL = "HAPANEL_FAKE refuses to start: the [ha] url key in config.toml must not be set"
@@ -296,6 +296,15 @@ def _cmd_panel(args: argparse.Namespace, err: TextIO) -> int:
     if switches.fake is not None and config.ha_url is not None:
         # The runtime ignores the key; refusing matches the HAPANEL_HA_URL rule. Never the value.
         raise _CliError(PANEL_FAKE_HA_URL)
+    state_dir: Path | None = args.state_dir
+    if switches.fake is None:
+        # The live source: every isolation switch must be safe, and the state directory is the
+        # shadow's (--state-dir, then $STATE_DIRECTORY, then the default).
+        try:
+            check_live_switches(switches)
+            state_dir = resolve_state_dir(args.state_dir, os.environ)
+        except (ValueError, ShadowError) as error:
+            raise _CliError(str(error)) from None
     # Qt is imported here and nowhere else in this module, so the other commands never load it.
     try:
         from hapanel.ui import app
@@ -307,7 +316,7 @@ def _cmd_panel(args: argparse.Namespace, err: TextIO) -> int:
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
-        return app.run(config, switches, args.state_dir)
+        return app.run(config, switches, state_dir, env=os.environ)
     except (ConfigError, PanelRuntimeError, NotImplementedError, ValueError) as error:
         raise _CliError(str(error)) from None
 
@@ -347,11 +356,12 @@ def _parser() -> argparse.ArgumentParser:
         help=f"bench only: log a SHA-256 prefix of up to {MAX_DIGEST_IDS} entities' "
         "id, state and last_changed after startup and on each change",
     )
-    panel = sub.add_parser("panel", help="show the panel (fake scenario only until M3.3)")
+    panel = sub.add_parser("panel", help="show the panel (HAPANEL_FAKE scenario, or live)")
     panel.add_argument("--config", type=Path, default=None, help="config.toml")
     panel.add_argument(
         "--state-dir", type=Path, default=None,
-        help="holds layer.json (default: a temporary directory removed at exit)",
+        help="holds layer.json (live also auth-latch.json and model.json; default "
+        "$STATE_DIRECTORY, then /var/lib/hapanel); fake: a temporary directory removed at exit",
     )
     dig = sub.add_parser("digest", help="print the shadow digest prefix of an entity's state")
     dig.add_argument("entity_id")

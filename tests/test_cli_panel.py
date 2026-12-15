@@ -55,3 +55,66 @@ def test_fake_mode_refuses_a_config_ha_url_and_never_prints_it(
     assert url not in captured.err + captured.out
     assert "127.0.0.1" not in captured.err + captured.out
     assert captured.out == ""
+
+
+SWITCH_VARS = (
+    "HAPANEL_READONLY", "HAPANEL_ACTIONS", "HAPANEL_BRIDGE", "HAPANEL_MEDIA",
+    "HAPANEL_HA_URL", "HAPANEL_FAKE", "STATE_DIRECTORY",
+)
+
+
+@pytest.fixture
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in SWITCH_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize(
+    ("var", "value", "text"),
+    [
+        ("HAPANEL_READONLY", "0", "HAPANEL_READONLY must be 1 or unset"),
+        ("HAPANEL_ACTIONS", "on", "HAPANEL_ACTIONS must be off or unset"),
+        ("HAPANEL_BRIDGE", "on", "HAPANEL_BRIDGE must be off or unset"),
+        ("HAPANEL_MEDIA", "on", "HAPANEL_MEDIA must be off or unset"),
+    ],
+)
+def test_live_panel_refuses_an_unsafe_switch_before_qt(
+    var: str, value: str, text: str, clean_env: None, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], tmp_path: Path,
+) -> None:
+    monkeypatch.setenv(var, value)
+    # Refused before Qt is imported, so this runs where PySide6 is absent too.
+    assert main(["panel", "--state-dir", str(tmp_path)]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == f"hapanel panel: refusing to start: {text}\n"
+    assert captured.out == ""
+
+
+def test_live_panel_refuses_a_bad_state_directory_variable(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("STATE_DIRECTORY", "relative/dir")
+    assert main(["panel"]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == "hapanel panel: STATE_DIRECTORY must be one absolute path\n"
+
+
+def test_live_panel_with_safe_switches_reaches_the_qt_import(
+    clean_env: None, capsys: pytest.CaptureFixture[str], block_qt: None, tmp_path: Path
+) -> None:
+    assert main(["panel", "--state-dir", str(tmp_path)]) == 1
+    assert capsys.readouterr().err == PANEL_NO_QT + "\n"
+
+
+def test_fake_panel_ignores_the_live_switch_rules_it_does_not_own(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    block_qt: None,
+) -> None:
+    # HAPANEL_MEDIA is not part of the fake rules (check_fake_switches), and fake mode never
+    # resolves $STATE_DIRECTORY.
+    scenario = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
+    monkeypatch.setenv("HAPANEL_FAKE", str(scenario))
+    monkeypatch.setenv("HAPANEL_MEDIA", "on")
+    monkeypatch.setenv("STATE_DIRECTORY", "relative/dir")
+    assert main(["panel"]) == 1
+    assert capsys.readouterr().err == PANEL_NO_QT + "\n"

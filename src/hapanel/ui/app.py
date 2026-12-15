@@ -14,7 +14,7 @@ The runtime is stopped and joined on every way out.
 import logging
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, QUrl
@@ -66,13 +66,17 @@ class RefusingNamFactory(QQmlNetworkAccessManagerFactory):
 
 
 def run(
-    config: Config, switches: Switches, state_dir: Path | None, argv: Sequence[str] = ()
+    config: Config,
+    switches: Switches,
+    state_dir: Path | None,
+    argv: Sequence[str] = (),
+    env: Mapping[str, str] | None = None,
 ) -> int:
     """Run the panel until the event loop ends. Returns 0, or 1 when the QML did not load."""
     configure_environment()
     app = QGuiApplication.instance() or QGuiApplication([sys.argv[0], *argv])
     bridge = UiBridge()
-    runtime = PanelRuntime(config, switches, state_dir, BridgeSink(bridge))
+    runtime = PanelRuntime(config, switches, state_dir, BridgeSink(bridge), env=env)
     bridge.set_heartbeat(runtime.gui_heartbeat)
     layer_model = LayerModel()
     # The owners below stay local variables of `run`: QML does not keep them alive.
