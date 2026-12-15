@@ -40,7 +40,7 @@ The presenter runs on the engine thread only and calls `emit` on that thread.
 
 import logging
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -152,11 +152,13 @@ class Presenter:
         content_height_override: ContentHeight | None = None,
         user_id: str | None = None,
         translations: Translations | None = None,
+        codepoints: Mapping[str, int] | None = None,
     ) -> None:
         self._store = store
         self._registries = registries
         self._tokens = tokens
         self._translations = translations or Translations()
+        self._codepoints: Mapping[str, int] = codepoints or {}
         self._viewport_width = viewport_width
         self._emit = emit
         self._height_override = content_height_override
@@ -416,7 +418,14 @@ class Presenter:
             entity = node.fields.get("entity")
             state = self._store.get(entity) if isinstance(entity, str) else None
             return tile_view(
-                node, rect, visible, state, self._registries, self._tokens, self._translations
+                node,
+                rect,
+                visible,
+                state,
+                self._registries,
+                self._tokens,
+                self._translations,
+                self._codepoints,
             )
         return placeholder_view(node, rect, visible, self._tokens)
 

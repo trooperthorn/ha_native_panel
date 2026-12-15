@@ -32,11 +32,11 @@ def _drain() -> None:
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
 
 
-def _tile_view(interactive: bool = True, state_text: str = "On") -> TileView:
+def _tile_view(interactive: bool = True, state_text: str = "On", glyph: str = "") -> TileView:
     return TileView(
         "p0", "tile", Rect(10.0, 20.0, 180.0, 56.0), True, interactive,
         ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
-        "mdi:lightbulb", "Lamp <b>one</b>", state_text, 2,
+        "mdi:lightbulb", glyph, "Lamp <b>one</b>", state_text, 2,
     )  # fmt: skip
 
 
@@ -128,6 +128,44 @@ def test_a_tile_draws_the_view_fields_as_plain_text(card: Any) -> None:
     assert state.property("text") == "On"
     assert state.property("color").name() == "#b0b0b0"
     assert _qml_true(state, "textFormat === Text.PlainText")
+
+
+def test_a_tile_without_a_glyph_keeps_the_coloured_square(card: Any) -> None:
+    tile = card("Tile.qml", _tile_view())
+    assert tile.messages == []
+    glyph = tile.find("iconGlyph")
+    assert bool(glyph.property("visible")) is False
+    assert bool(tile.find("iconArea").property("visible")) is True
+
+
+def test_a_tile_with_a_glyph_draws_it_in_the_icon_colour_and_hides_the_square(card: Any) -> None:
+    from hapanel.engine.icons import MDI_FONT_FAMILY
+
+    tile = card("Tile.qml", _tile_view(glyph=chr(0xF0335)))
+    assert tile.messages == []
+    glyph = tile.find("iconGlyph")
+    assert glyph.property("text") == chr(0xF0335)
+    assert bool(glyph.property("visible")) is True
+    assert glyph.property("color").name() == "#ffcc00"
+    assert glyph.property("font").family() == MDI_FONT_FAMILY
+    assert _qml_true(glyph, "textFormat === Text.PlainText")
+    assert bool(tile.find("iconArea").property("visible")) is False
+
+
+def test_a_glyph_delta_switches_the_square_and_fires_icon_glyph_changed_once(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    tile = card("Tile.qml", _tile_view())
+    spy = QSignalSpy(tile.proxy.iconGlyphChanged)
+    assert tile.proxy.apply([("icon_glyph", chr(0xF0335))]) == ["iconGlyph"]
+    assert spy.count() == 1
+    assert bool(tile.find("iconGlyph").property("visible")) is True
+    assert bool(tile.find("iconArea").property("visible")) is False
+    assert tile.proxy.apply([("icon_glyph", chr(0xF0335))]) == []
+    assert spy.count() == 1
+    tile.proxy.apply([("icon_glyph", "")])
+    assert bool(tile.find("iconArea").property("visible")) is True
+    assert tile.messages == []
 
 
 def test_a_tile_shows_a_translated_state_as_plain_text_without_a_warning(card: Any) -> None:

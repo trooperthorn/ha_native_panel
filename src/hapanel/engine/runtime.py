@@ -207,6 +207,7 @@ class PanelRuntime:
         sleep: Sleep = asyncio.sleep,
         env: Mapping[str, str] | None = None,
         notifier: PanelNotifier | None = None,
+        codepoints: Mapping[str, int] | None = None,
     ) -> None:
         live: _Live | None = None
         if switches.fake is None:
@@ -254,6 +255,7 @@ class PanelRuntime:
         self._viewport_width = logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale)
         self._tokens = ThemeTokens()
         self._translations = Translations()
+        self._codepoints: Mapping[str, int] = codepoints or {}
         self._presenter_registries: Registries | None = None
         self._presenter: Presenter | None = None
         self._presenter_user_id: str | None = None  # fake mode has none; never logged
@@ -287,6 +289,7 @@ class PanelRuntime:
             self._on_present,
             user_id=user_id,
             translations=self._translations,
+            codepoints=self._codepoints,
         )
 
     # -- the caller's thread --------------------------------------------------------------

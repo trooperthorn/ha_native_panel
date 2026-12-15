@@ -21,13 +21,14 @@ name and state colours are (D40): off and unavailable draw both in disabled-text
 states use primary-text-color and secondary-text-color, all from the theme.
 """
 
-import re
+from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from typing import Any, Final
 
 from hapanel.engine.format import clean_text, state_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState
+from hapanel.engine.icons import glyph_for, icon_for
 from hapanel.engine.importer.cards import REGISTRY
 from hapanel.engine.importer.model import CardNode
 from hapanel.engine.theme import ThemeTokens, card_style
@@ -40,7 +41,6 @@ REASON_NOT_DRAWN: Final = "not drawn in this build"
 UNAVAILABLE: Final = "unavailable"
 MAX_NAME: Final = 64
 MAX_REASON: Final = 120
-_ICON = re.compile(r"mdi:[a-z0-9-]{1,64}")
 _BASE_FIELDS: Final = frozenset({"path", "type"})
 
 
@@ -93,7 +93,8 @@ class CardView:
 
 @dataclass(frozen=True, slots=True)
 class TileView(CardView):
-    icon: str  # an "mdi:" name from the config, or "" until the icon table arrives (M3.4)
+    icon: str  # the resolved "mdi:" name from icon_for, or "" for none
+    icon_glyph: str  # its one-character glyph, or "" when the table has no such name
     name: str
     state_text: str
     feature_count: int  # drawn inert
@@ -158,6 +159,7 @@ def tile_view(
     registries: Registries,
     tokens: ThemeTokens,
     translations: Translations | None = None,
+    codepoints: Mapping[str, int] | None = None,
 ) -> TileView:
     """The view of a tile. A missing entity reads as unavailable and inert."""
     entity = node.fields.get("entity")
@@ -168,7 +170,13 @@ def tile_view(
     else:
         style = card_style(store_state, tokens)
         text = state_text(store_state, registries.entities.get(entity_id), translations)
-    icon = node.fields.get("icon")
+    configured = node.fields.get("icon")
+    icon = icon_for(
+        configured if isinstance(configured, str) else None,
+        store_state,
+        registries.entities.get(entity_id),
+        entity_id,
+    )
     features = node.fields.get("features")
     return TileView(
         path=node.path,
@@ -177,7 +185,8 @@ def tile_view(
         visible=visible,
         interactive=style.interactive,
         style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
-        icon=icon if isinstance(icon, str) and _ICON.fullmatch(icon) else "",
+        icon=icon,
+        icon_glyph=glyph_for(icon, codepoints or {}),
         name=_tile_name(node, store_state, entity_id),
         state_text=text,
         feature_count=len(features) if isinstance(features, list | tuple) else 0,

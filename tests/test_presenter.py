@@ -26,6 +26,7 @@ ALPHA = "views[0].sections[1].cards[1]"  # tile, light.fx_alpha
 BETA = "views[0].sections[1].cards[2]"  # tile, light.fx_beta
 TEMPERATURE = "views[0].sections[4].cards[7]"  # tile, sensor.fx_beta_temperature
 TOKENS = ThemeTokens()
+GLYPHS = {"lightbulb": 0xF0335, "lightbulb-off": 0xF0336, "thermometer": 0xF050F}  # synthetic
 
 
 class _NoActions:
@@ -44,7 +45,7 @@ def _import(
 class Rig:
     """The synthetic scenario's model and store behind a presenter that records its updates."""
 
-    def __init__(self) -> None:
+    def __init__(self, codepoints: dict[str, int] | None = None) -> None:
         self.scenario: Scenario = read_scenario(SCENARIO)
         self.model, self.model_hash = _import(
             self.scenario.dashboard, self.scenario.registries, self.scenario.states
@@ -53,7 +54,12 @@ class Rig:
         self.store.replace(self.scenario.snapshot())
         self.updates: list[PresenterUpdate] = []
         self.presenter = Presenter(
-            self.store, self.scenario.registries, TOKENS, 1920.0, self.updates.append
+            self.store,
+            self.scenario.registries,
+            TOKENS,
+            1920.0,
+            self.updates.append,
+            codepoints=codepoints,
         )
         self.presenter.on_model(self.model, self.model_hash)
         self.full = self.updates.pop()
@@ -90,7 +96,8 @@ def test_tile_golden_on(rig: Rig) -> None:
         "icon_color": TOKENS.primary_color,
         "name_color": TOKENS.primary_text,
         "state_color": TOKENS.secondary_text,
-        "icon": "",
+        "icon": "mdi:lightbulb",
+        "icon_glyph": "",
         "name": "Light alpha",
         "state_text": "On",
         "feature_count": 0,
@@ -107,6 +114,7 @@ def test_tile_golden_off(rig: Rig) -> None:
         "icon_color": TOKENS.state_icon,
         "name_color": TOKENS.disabled_text,
         "state_color": TOKENS.disabled_text,
+        "icon": "mdi:lightbulb-off",
     }
 
 
@@ -134,7 +142,8 @@ def test_tile_golden_numeric_with_unit(rig: Rig) -> None:
         "icon_color": TOKENS.state_icon,  # the icon is the state colour only when on
         "name_color": TOKENS.primary_text,
         "state_color": TOKENS.secondary_text,
-        "icon": "",
+        "icon": "mdi:thermometer",
+        "icon_glyph": "",
         "name": "fx_beta_temperature",
         "state_text": "21 C",
         "feature_count": 0,
@@ -201,7 +210,7 @@ def test_without_translations_the_door_tile_reads_on_and_off() -> None:
 # --- diffs --------------------------------------------------------------------------------------
 
 
-def test_one_light_change_gives_exactly_one_delta_of_five_fields(rig: Rig) -> None:
+def test_one_light_change_gives_exactly_one_delta_of_six_fields(rig: Rig) -> None:
     rig.event("light.fx_beta", s="off", lu=5.0)
     assert len(rig.updates) == 1
     update = rig.updates[0]
@@ -209,7 +218,7 @@ def test_one_light_change_gives_exactly_one_delta_of_five_fields(rig: Rig) -> No
     (delta,) = update.deltas
     assert delta.path == BETA
     assert [name for name, _ in delta.changes] == [
-        "background", "icon_color", "name_color", "state_color", "state_text",
+        "background", "icon_color", "name_color", "state_color", "icon", "state_text",
     ]  # fmt: skip
     # light.fx_beta is also read by bubble-card placeholders and stack children; none of them moved.
     assert rig.presenter.index.paths_for("light.fx_beta") > {BETA}
@@ -224,6 +233,7 @@ def test_on_to_off_sends_exactly_the_changed_fields(rig: Rig) -> None:
         "icon_color": TOKENS.state_icon,
         "name_color": TOKENS.disabled_text,
         "state_color": TOKENS.disabled_text,
+        "icon": "mdi:lightbulb-off",
     }
 
 
@@ -615,3 +625,20 @@ def test_a_raise_leaves_the_state_intact(monkeypatch: pytest.MonkeyPatch) -> Non
     assert snapshot is not None and snapshot.views == rig.full.views
     rig.presenter.on_changes(changes)  # the old set was restored, so the flip is found again
     assert rig.deltas()[rig.a] == {"visible": False, "rect": NO_RECT}
+
+
+def test_the_tile_glyph_comes_from_the_codepoint_table_and_follows_the_icon() -> None:
+    rig = Rig(GLYPHS)
+    view = rig.view(ALPHA)
+    assert isinstance(view, TileView)
+    assert (view.icon, view.icon_glyph) == ("mdi:lightbulb", chr(0xF0335))
+    rig.event("light.fx_alpha", s="off", lu=5.0)
+    (delta,) = rig.deltas()
+    changes = dict(delta.changes)
+    assert changes["icon"] == "mdi:lightbulb-off"
+    assert changes["icon_glyph"] == chr(0xF0336)
+
+
+def test_an_empty_codepoint_table_gives_an_empty_glyph_and_a_name_missing_from_it_too() -> None:
+    assert Rig().view(ALPHA).icon_glyph == ""
+    assert Rig({"thermometer": 0xF050F}).view(ALPHA).icon_glyph == ""

@@ -37,7 +37,8 @@ def _layer(content: Content = Content.FULL) -> LayerView:
 def _tile(path: str = "p0", state: str = "On") -> TileView:
     return TileView(
         path, "tile", Rect(1.0, 2.0, 30.0, 40.0), True, True,
-        ViewStyle("#242424", "#ffffff", "#fefefe", "#bcbcbc"), "mdi:lightbulb", "Lamp", state, 0,
+        ViewStyle("#242424", "#ffffff", "#fefefe", "#bcbcbc"),
+        "mdi:lightbulb", "", "Lamp", state, 0,
     )  # fmt: skip
 
 
@@ -80,6 +81,7 @@ def test_a_proxy_starts_from_its_view_and_exposes_every_field() -> None:
     assert proxy.property("stateText") == "On"
     assert proxy.property("name") == "Lamp"
     assert proxy.property("icon") == "mdi:lightbulb"
+    assert proxy.property("iconGlyph") == ""
     assert proxy.property("background") == "#242424"
     assert proxy.property("iconColor") == "#ffffff"
     assert proxy.property("nameColor") == "#fefefe"
@@ -323,7 +325,7 @@ def test_one_entity_change_notifies_exactly_one_property_set(tmp_path: Path) -> 
     assert fired == sorted(
         [
             (BETA, "stateText"), (BETA, "background"), (BETA, "iconColor"),
-            (BETA, "nameColor"), (BETA, "stateColor"),
+            (BETA, "nameColor"), (BETA, "stateColor"), (BETA, "icon"),
         ]
     )
     assert all(spy.count() == 1 for _p, _n, spy in spies if spy.count())

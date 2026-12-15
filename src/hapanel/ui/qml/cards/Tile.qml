@@ -27,7 +27,28 @@ Rectangle {
         y: 8
         width: 32
         height: 32
+        // The coloured square stays as the fallback for an icon name with no glyph.
         color: card ? card.iconColor : "transparent"
+        visible: iconGlyph.text === ""
+    }
+
+    // The glyph fills the icon area; the square above hides while there is one.
+    Text {
+        id: iconGlyph
+
+        objectName: "iconGlyph"
+        x: iconArea.x
+        y: iconArea.y
+        width: iconArea.width
+        height: iconArea.height
+        visible: text !== ""
+        text: root.card ? root.card.iconGlyph : ""
+        color: root.card ? root.card.iconColor : "transparent"
+        font.family: "Material Design Icons"
+        font.pixelSize: 28
+        horizontalAlignment: Text.AlignHCenter
+        verticalAlignment: Text.AlignVCenter
+        textFormat: Text.PlainText
     }
 
     Column {

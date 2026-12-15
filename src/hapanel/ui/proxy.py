@@ -23,6 +23,7 @@ FIELDS: dict[str, tuple[str, str]] = {
     "name_color": ("nameColor", "nameColorChanged"),
     "state_color": ("stateColor", "stateColorChanged"),
     "icon": ("icon", "iconChanged"),
+    "icon_glyph": ("iconGlyph", "iconGlyphChanged"),
     "name": ("name", "nameChanged"),
     "state_text": ("stateText", "stateTextChanged"),
     "feature_count": ("featureCount", "featureCountChanged"),
@@ -38,6 +39,7 @@ _DEFAULTS: dict[str, Any] = {
     "name_color": "",
     "state_color": "",
     "icon": "",
+    "icon_glyph": "",
     "name": "",
     "state_text": "",
     "feature_count": 0,
@@ -66,6 +68,7 @@ class CardProxy(QObject):
     nameColorChanged = Signal()  # noqa: N815
     stateColorChanged = Signal()  # noqa: N815
     iconChanged = Signal()  # noqa: N815
+    iconGlyphChanged = Signal()  # noqa: N815
     nameChanged = Signal()  # noqa: N815
     stateTextChanged = Signal()  # noqa: N815
     featureCountChanged = Signal()  # noqa: N815
@@ -95,6 +98,7 @@ class CardProxy(QObject):
     nameColor = Property(str, _getter("name_color"), notify=nameColorChanged)  # noqa: N815
     stateColor = Property(str, _getter("state_color"), notify=stateColorChanged)  # noqa: N815
     icon = Property(str, _getter("icon"), notify=iconChanged)
+    iconGlyph = Property(str, _getter("icon_glyph"), notify=iconGlyphChanged)  # noqa: N815
     name = Property(str, _getter("name"), notify=nameChanged)
     stateText = Property(str, _getter("state_text"), notify=stateTextChanged)  # noqa: N815
     featureCount = Property(int, _getter("feature_count"), notify=featureCountChanged)  # noqa: N815
