@@ -117,6 +117,76 @@ def test_optional_files_are_read(scenario_copy: Path) -> None:
     assert read_scenario(SCENARIO).templates is not None  # the markdown card's text
 
 
+def test_the_shipped_statistics_cover_the_graph_cards_and_hold_a_gap_and_a_huge_value() -> None:
+    data = read_scenario(SCENARIO).statistics
+    assert data is not None
+    assert set(data) == {
+        "sensor.fx_alpha_temperature", "sensor.fx_beta_temperature", "sensor.fx_delta_temperature",
+    }
+    alpha = [entry["start"] for entry in data["sensor.fx_alpha_temperature"]]
+    gaps = [b - a for a, b in zip(alpha, alpha[1:], strict=False) if b - a > 3_600_000]
+    assert gaps == [7 * 3_600_000]  # six hours with no entry, and no NaN anywhere
+    assert max(e["max"] for e in data["sensor.fx_delta_temperature"]) >= 1e300
+    assert "NaN" not in (SCENARIO / "statistics.json").read_text(encoding="ascii")
+
+
+def test_statistics_file_is_optional_and_read(scenario_copy: Path) -> None:
+    (scenario_copy / "statistics.json").unlink()
+    assert read_scenario(scenario_copy).statistics is None
+    (scenario_copy / "statistics.json").write_text(
+        '{"sensor.a": [{"start": 1000, "mean": 2.5}], "sensor.b": []}', encoding="ascii"
+    )
+    assert read_scenario(scenario_copy).statistics == {
+        "sensor.a": ({"start": 1000, "mean": 2.5},), "sensor.b": (),
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{not json", "[]", '"x"', '{"sensor.a": {}}', '{"sensor.a": [1]}',
+        '{"sensor.a": [[]]}', '{"": []}',
+        json.dumps({f"sensor.s{i}": [] for i in range(fake.MAX_STAT_IDS + 1)}),
+        json.dumps({"sensor.a": [{}] * (fake.MAX_POINTS_PER_SERIES + 1)}),
+        json.dumps({"s" * (fake.MAX_ID_LENGTH + 1): []}),
+    ],
+)
+def test_bad_statistics_file_is_refused_with_a_fixed_message(
+    scenario_copy: Path, text: str
+) -> None:
+    (scenario_copy / "statistics.json").write_text(text, encoding="ascii")
+    with pytest.raises(ScenarioError, match=r"^statistics\.json: (not valid JSON|not an object)"):
+        read_scenario(scenario_copy)
+
+
+def test_a_too_large_statistics_file_is_refused_unread(scenario_copy: Path) -> None:
+    (scenario_copy / "statistics.json").write_text(
+        '{"sensor.a": []}' + " " * fake.STATISTICS_MAX_BYTES, encoding="ascii"
+    )
+    with pytest.raises(ScenarioError, match=r"^statistics\.json: too large$"):
+        read_scenario(scenario_copy)
+
+
+def test_statistics_file_that_leaves_the_scenario_is_refused(
+    scenario_copy: Path, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="ascii")
+    (scenario_copy / "statistics.json").unlink()
+    try:
+        (scenario_copy / "statistics.json").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    with pytest.raises(ScenarioError, match="leaves the scenario"):
+        read_scenario(scenario_copy)
+
+
+def test_a_directory_where_statistics_belong_is_ignored(scenario_copy: Path) -> None:
+    (scenario_copy / "statistics.json").unlink()
+    (scenario_copy / "statistics.json").mkdir()
+    assert read_scenario(scenario_copy).statistics is None
+
+
 def test_translations_file_is_read(scenario_copy: Path) -> None:
     key = "component.binary_sensor.entity_component.door.state.on"
     (scenario_copy / "translations.json").write_text(

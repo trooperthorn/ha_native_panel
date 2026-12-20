@@ -229,6 +229,57 @@ def next_fetch_delay(now: datetime) -> float:
     return (target - now).total_seconds()
 
 
+def fetch_interval(requests: tuple[StatRequest, ...], now: datetime) -> float:
+    """Seconds to the next fetch: FAST_SECONDS while a request uses the 5minute period, else the
+    time to the next HH:20:00 of `now`."""
+    if any(r.period == "5minute" for r in requests):
+        return FAST_SECONDS
+    return next_fetch_delay(now)
+
+
+class FakeStatistics:
+    """Answers the same requests from a scenario's `statistics.json` (fake mode, no network).
+
+    `data` maps a statistic id to HA-shaped entries (`start` in epoch milliseconds, then the
+    types). `run()` answers every request once through `parse_statistics`, then again on the
+    fetcher's schedule (`fetch_interval` on the injected wall clock, waited on the injected
+    sleep). The sink is told only when the merged series changed, as the fetcher does. Only ids
+    named by the requests are read.
+    """
+
+    def __init__(
+        self,
+        data: Mapping[str, Any],
+        sink: StatisticsSink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._data = data
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._requests: tuple[StatRequest, ...] = ()
+        self._published: Snapshot = {}
+        self.fetches = 0
+
+    def set_requests(self, requests: tuple[StatRequest, ...]) -> None:
+        self._requests = tuple(requests)
+
+    def fetch(self) -> None:
+        self.fetches += 1
+        merged: dict[tuple[str, str], tuple[StatPoint, ...]] = {}
+        for request in self._requests:
+            merged.update(parse_statistics(self._data, request))
+        if merged != self._published:
+            self._published = merged
+            self._sink.on_statistics(merged)
+
+    async def run(self) -> None:
+        while True:
+            self.fetch()
+            await self._sleep(fetch_interval(self._requests, self._now()))
+
+
 class StatisticsFetcher:
     """Polls `recorder/statistics_during_period` over the live connection (E18, M3.8).
 
@@ -267,9 +318,7 @@ class StatisticsFetcher:
             self._wake.set()
 
     def _interval(self) -> float:
-        if any(r.period == "5minute" for r in self._requests):
-            return FAST_SECONDS
-        return next_fetch_delay(self._now())
+        return fetch_interval(self._requests, self._now())
 
     async def on_connected(self, conn: HAConnection) -> None:
         """Supervisor-side task: fetch, wait for the next time, until the socket closes."""

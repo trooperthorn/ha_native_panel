@@ -65,6 +65,14 @@ notifier (default `SdNotifier.from_env(env)`) gets READY=1 once the tasks run, S
 connection state and STOPPING=1 on stop. `stop()` stops the supervisor (each connection closes its
 aiohttp session), cancels the tasks and joins the thread with a timeout.
 
+Statistics (M3.8). Live, `StatisticsFetcher` (ha/history.py) is built with the runtime's `now` and
+`sleep` and handed to the `StartupSequence`; it runs only on a live connection, so nothing is
+fetched while the token is latched. In fake mode a scenario with `statistics.json` gets a
+`FakeStatistics` helper that answers the same requests once and then on the same schedule. Either
+way the merged series arrive on the loop thread (`_on_statistics`), the fetch time is `now()`, they
+go to `Presenter.set_statistics` and the graph deltas ride the next frame through the same
+throttle. The latest series are kept and given to a rebuilt presenter.
+
 Stills (M3.7). With `HAPANEL_MEDIA=stills` (or `on` in fake mode) the loop runs one more helper,
 `StillsPoller` (ha/stills.py), one tick per second on the injected sleep. The GUI reports the
 visible part of the scroll area with `ScrollWindow(top, height)` (physical pixels, divided by
@@ -108,6 +116,12 @@ from hapanel.engine.config import (
 )
 from hapanel.engine.fake import FakeSource, Scenario, read_scenario
 from hapanel.engine.ha.auth import AuthLatch
+from hapanel.engine.ha.history import (
+    FakeStatistics,
+    Snapshot,
+    StatisticsFetcher,
+    collect_statistics,
+)
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import ChangeBatcher, EntitySession
 from hapanel.engine.ha.startup import StartupSequence
@@ -300,6 +314,7 @@ class PanelRuntime:
         self._presenter: Presenter | None = None
         self._sequence: StartupSequence | None = None
         self._presenter_user_id: str | None = None  # fake mode has none; never logged
+        self._statistics: tuple[Snapshot, datetime] | None = None  # latest series, fetch time
         if self._scenario is not None:
             self._tokens = load_fake_tokens(self._scenario.root)
             self._translations = self._scenario.translations
@@ -323,6 +338,7 @@ class PanelRuntime:
         self._stills_allowed = switches.stills_allowed
         self._window: tuple[float, float] | None = None
         self._poller: StillsPoller | None = None
+        self._fake_statistics: FakeStatistics | None = None
         self._fetcher: StillsFetcher | None = None
         self._pending_stills: dict[int, StillDelta] = {}
         self._logged_kinds: set[str] = set()
@@ -332,7 +348,7 @@ class PanelRuntime:
         self._save_failed = False
 
     def _new_presenter(self, registries: Registries, user_id: str | None = None) -> Presenter:
-        return Presenter(
+        presenter = Presenter(
             self._store,
             registries,
             self._tokens,
@@ -346,6 +362,9 @@ class PanelRuntime:
             template_lookup=self._template_lookup(),
             camera_allowlist=self._config.camera_allowlist,
         )
+        if self._statistics is not None:  # a rebuilt presenter keeps the series already fetched
+            presenter.set_statistics(*self._statistics)
+        return presenter
 
     def _template_lookup(self) -> Callable[[CardNode], TemplateResult | None] | None:
         if self._scenario is not None:
@@ -517,12 +536,20 @@ class PanelRuntime:
         )
         runner.add_done_callback(_log_source_end)
         poll_tasks: list[asyncio.Future[None]] = []
+        if scenario.statistics is not None and self._model is not None:
+            fake_stats = FakeStatistics(
+                scenario.statistics, _StatsSink(self), self._now, self._sleep
+            )
+            fake_stats.set_requests(collect_statistics(self._model))
+            self._fake_statistics = fake_stats
+            poll_tasks.append(asyncio.ensure_future(fake_stats.run()))
+            poll_tasks[-1].add_done_callback(_log_helper_end)
         if self._stills_allowed:
             poller = self._new_poller(
                 FakeStills(scenario.root, self._config.camera_allowlist).fetch
             )
             poll_tasks.append(asyncio.ensure_future(poller.run()))
-            poll_tasks[0].add_done_callback(_log_helper_end)
+            poll_tasks[-1].add_done_callback(_log_helper_end)
         self._ready.set()
         try:
             await stop_event.wait()
@@ -550,6 +577,7 @@ class PanelRuntime:
             model_path=live.state_dir / MODEL_FILE, state_logger=self._on_live_state,
             sleep=self._sleep, theme_sink=hooks, translation_sink=hooks,
             section_visibility=True,
+            statistics=StatisticsFetcher(_StatsSink(self), self._now, self._sleep),
         )
         self._entities, self._sequence = entities, sequence
         sequence.load_last_good()
@@ -790,6 +818,23 @@ class PanelRuntime:
         if changed:
             self._evaluate()
 
+    def _on_statistics(self, snapshot: Snapshot) -> None:
+        """Fresh series (loop thread): keep them, give them to the presenter and offer a frame."""
+        self._statistics = (snapshot, self._now())
+        presenter = self._presenter
+        if presenter is None:
+            return
+        try:
+            presenter.set_statistics(*self._statistics)
+        except Exception as error:
+            self._gui_has_tree = False
+            self._log_once(
+                "statistics_presenter", logging.ERROR,
+                "the presenter raised %s; the next full frame resyncs", type(error).__name__,
+            )
+        if self._outbox is not None:
+            self._evaluate()
+
     def _on_heartbeat(self) -> None:
         self._heartbeat = self._clock()
         self._gui_beat.beat(self._heartbeat)
@@ -1016,6 +1061,16 @@ class _Changes:
 
     def on_changes(self, changes: list[Change]) -> None:
         self._runtime._on_changes(changes)  # noqa: SLF001  (same module, one owner)
+
+
+class _StatsSink:
+    """The fetcher's sink: forwards the merged series to the runtime on the loop thread."""
+
+    def __init__(self, runtime: PanelRuntime) -> None:
+        self._runtime = runtime
+
+    def on_statistics(self, snapshot: Snapshot) -> None:
+        self._runtime._on_statistics(snapshot)  # noqa: SLF001
 
 
 def _log_source_end(task: asyncio.Future[None]) -> None:
