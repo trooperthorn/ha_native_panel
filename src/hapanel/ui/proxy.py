@@ -15,7 +15,7 @@ from typing import Any
 from PySide6.QtCore import Property, QObject, QRectF, Signal
 
 from hapanel.engine.present.items import ItemView
-from hapanel.engine.present.views import CardView, Rect
+from hapanel.engine.present.views import CardView, Rect, SubButtonView
 
 # CardView field name -> (property name, notify signal name). The order is the property order.
 FIELDS: dict[str, tuple[str, str]] = {
@@ -39,6 +39,7 @@ FIELDS: dict[str, tuple[str, str]] = {
     "columns": ("columns", "columnsChanged"),
     "items": ("items", "itemsChanged"),
     "child_paths": ("childPaths", "childPathsChanged"),
+    "sub_buttons": ("subButtons", "subButtonsChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -61,6 +62,7 @@ _DEFAULTS: dict[str, Any] = {
     "columns": 1,
     "items": (),
     "child_paths": (),
+    "sub_buttons": (),
 }
 
 
@@ -79,6 +81,16 @@ def _item_map(item: ItemView) -> dict[str, Any]:
     }
 
 
+def _sub_button_map(sub: SubButtonView) -> dict[str, Any]:
+    """One bubble sub-button as the plain map QML reads."""
+    return {
+        "icon": sub.icon,
+        "iconGlyph": sub.icon_glyph,
+        "stateText": sub.state_text,
+        "shown": sub.shown,
+    }
+
+
 def _getter(field: str) -> Callable[["CardProxy"], Any]:
     if field == "rect":
         return lambda self: QRectF(
@@ -91,6 +103,8 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: [_item_map(item) for item in self._values["items"]]
     if field == "child_paths":
         return lambda self: list(self._values["child_paths"])
+    if field == "sub_buttons":
+        return lambda self: [_sub_button_map(sub) for sub in self._values["sub_buttons"]]
     return lambda self: self._values[field]
 
 
@@ -115,6 +129,7 @@ class CardProxy(QObject):
     columnsChanged = Signal()  # noqa: N815
     itemsChanged = Signal()  # noqa: N815
     childPathsChanged = Signal()  # noqa: N815
+    subButtonsChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -161,6 +176,10 @@ class CardProxy(QObject):
     items = Property(list, _getter("items"), notify=itemsChanged)
     childPaths = Property(  # noqa: N815
         list, _getter("child_paths"), notify=childPathsChanged
+    )
+
+    subButtons = Property(  # noqa: N815
+        list, _getter("sub_buttons"), notify=subButtonsChanged
     )
 
     def apply(self, changes: Iterable[tuple[str, Any]]) -> list[str]:

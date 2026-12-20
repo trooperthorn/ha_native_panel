@@ -126,6 +126,7 @@ from hapanel.engine.layout import (
     MAX_CONTAINER_DEPTH,
     Placement,
     content_height,
+    is_bubble_button,
     place_cards,
     place_descendants,
     place_sections,
@@ -134,6 +135,7 @@ from hapanel.engine.layout import (
 from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.views import (
     BADGES_TYPE,
+    BUBBLE_TYPE,
     CONTAINER_TYPE,
     ENTITIES_TYPE,
     GLANCE_TYPE,
@@ -148,6 +150,7 @@ from hapanel.engine.present.views import (
     SubtreeUpdate,
     badge_shown,
     badges_view,
+    bubble_button_view,
     container_view,
     diff_fields,
     entities_view,
@@ -980,10 +983,12 @@ class Presenter:
 
     @staticmethod
     def _view_type(node: CardNode) -> str:
-        """The component key: "tile", "heading", "glance", "entities" or "container" for a drawn
-        card, else "placeholder"."""
+        """The component key: "tile", "heading", "glance", "entities", "bubble" or "container" for a
+        drawn card, else "placeholder"."""
         if node.card_class is CardClass.PLACEHOLDER:
             return PLACEHOLDER_TYPE
+        if node.type == "custom:bubble-card":
+            return BUBBLE_TYPE if is_bubble_button(node) else PLACEHOLDER_TYPE
         return _DRAWN_TYPES.get(node.type, PLACEHOLDER_TYPE)
 
     def _view(
@@ -1023,6 +1028,19 @@ class Presenter:
                 self._tokens,
                 self._translations,
                 self._codepoints,
+            )
+        if self._view_type(node) == BUBBLE_TYPE:
+            return bubble_button_view(
+                node,
+                rect,
+                visible,
+                self._store,
+                self._registries,
+                self._tokens,
+                EvalContext(self._viewport_width, self._user_id),
+                self._translations,
+                self._codepoints,
+                {k[len(path) + 1 :] for k in keep if k.startswith(f"{path}.")},
             )
         if self._view_type(node) == HEADING_TYPE:
             return heading_view(
@@ -1092,15 +1110,30 @@ def _cut_short(model: Dashboard, view: View | None) -> frozenset[str]:
         for match in (_BADGE_CUT.match(entry[len(node.path) + 1 :]),)
         if match
     ]
+    subs = [
+        f"{node.path}.{match.group(1)}"
+        for section in view.sections
+        for card in section.cards
+        for node in iter_nodes(resolve_drawn(card)[0])
+        if node.type == "custom:bubble-card"
+        for entry in model.side_table
+        if entry.startswith(f"{node.path}.")
+        for match in (_SUB_CUT.match(entry[len(node.path) + 1 :]),)
+        if match
+    ]
     return frozenset(
         [o for o in owners if any(e.startswith(f"{o}.visibility") for e in model.side_table)]
         + [m for m in markers if any(e.startswith(m) for e in model.side_table)]
         + badges
+        + subs
     )
 
 
 # A heading badge whose own `visibility` the importer cut short: `badges[2].visibility...`.
 _BADGE_CUT = re.compile(r"(badges|entities)\[(\d{1,4})\]\.visibility")
+# A bubble sub-button whose `visibility` was cut short: `sub_button[1].visibility...` or
+# `sub_button.main[0].visibility...`. The group is the name `bubble_button_view` takes in `keep`.
+_SUB_CUT = re.compile(r"(sub_button(?:\.main|\.bottom)?\[\d{1,4}\])\.visibility")
 
 
 _DRAWN_TYPES = {

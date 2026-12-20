@@ -328,11 +328,22 @@ def test_one_entity_change_notifies_exactly_one_property_set(tmp_path: Path) -> 
     lights = "views[0].sections[4].cards[1].card"
     after_it = [(f"views[0].sections[4].cards[{i}]", "rect") for i in range(2, 13)]
     after_it += [(f"views[0].sections[4].cards[6].cards[{i}]", "rect") for i in range(2)]
+    # The three bubble room buttons on light.fx_beta change colour and icon, nothing else (their
+    # name, state line and sub-buttons do not read the state).
+    rooms = [
+        (path, name)
+        for path in (
+            "views[0].sections[1].cards[9]",
+            "views[0].sections[4].cards[10]",
+            "views[0].sections[5].cards[4]",
+        )
+        for name in ("background", "iconColor", "nameColor", "stateColor", "icon")
+    ]
     assert fired == sorted(
         [
             (BETA, "stateText"), (BETA, "background"), (BETA, "iconColor"),
             (BETA, "nameColor"), (BETA, "stateColor"), (BETA, "icon"),
-            (lights, "rect"), (lights, "items"), *after_it,
+            (lights, "rect"), (lights, "items"), *after_it, *rooms,
         ]
     )
     assert all(spy.count() == 1 for _p, _n, spy in spies if spy.count())

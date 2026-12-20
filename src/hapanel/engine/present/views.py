@@ -48,6 +48,20 @@ visible entity badges as `ItemView`s in config order. Defaults: show_name false,
 show_icon true. Each badge's `CardNode.visibility` is evaluated with its entity as host
 (`badge_shown`); a badge whose visibility the importer cut short stays visible; a placeholder
 badge is skipped and one fixed line is logged. The row is transparent and inert.
+
+`BubbleButtonView` (M3.5 part 3) is the inert bubble-card room button (`card_type: button`, not a
+slider): icon with glyph, name, state line, the card-mod colours of the tile (D40) and
+`sub_buttons`, a bounded tuple of `SubButtonView(icon, icon_glyph, state_text, shown)`. Field rules,
+cited to the local fork `ha_card_bubble` src/: name and icon default to shown (components/base-card/
+changes.js:64-65); the state line shows only what `state_content` or the legacy keys `show_state`,
+`show_attribute`, `show_last_changed` name, and a `button_type: state` card shows its state by
+default (tools/state-content.js:85-143); a sub-button reads its own `entity`, else the card's
+(components/sub-button/utils.js:23-57), shows its icon by default and its `visibility`
+(utils.js:287-289) decides `shown`. Sub-buttons come from a list or the sectioned map `main` then
+`bottom` (sub-button/create.js:28-32). A sub-button that is not shown stays in the
+tuple with `shown` false, so a visibility flip is one delta. `interactive` is true only when the
+model's actions for the card are not all `none` or `refused` and the entity is not unavailable
+(GUI-DESIGN.md 2.4, press feedback); QML draws the overlay and sends nothing.
 """
 
 import logging
@@ -55,7 +69,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, fields
 from typing import Any, Final
 
-from hapanel.engine.format import clean_text, state_text
+from hapanel.engine.format import MAX_TEXT, clean_text, state_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.icons import glyph_for, icon_for
@@ -68,6 +82,7 @@ from hapanel.engine.present.items import (
     ItemView,
     entity_item,
     entity_name,
+    state_content_text,
     visible_items,
 )
 from hapanel.engine.present.rows import build_rows
@@ -82,6 +97,7 @@ HEADING_TYPE: Final = "heading"
 GLANCE_TYPE: Final = "glance"
 BADGES_TYPE: Final = "badges"
 ENTITIES_TYPE: Final = "entities"
+BUBBLE_TYPE: Final = "bubble"
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
 TRANSPARENT: Final = "transparent"
@@ -91,6 +107,7 @@ UNSUPPORTED_TYPE: Final = "unsupported type"
 REASON_NOT_DRAWN: Final = "not drawn in this build"
 UNAVAILABLE: Final = "unavailable"
 MAX_REASON: Final = 120
+MAX_SUB_BUTTONS: Final = 16  # UNVERIFIED: the fork sets no limit; this bounds one card's work
 _BASE_FIELDS: Final = frozenset({"path", "type"})
 _logged: set[str] = set()
 
@@ -189,6 +206,23 @@ class EntitiesView(CardView):
 @dataclass(frozen=True, slots=True)
 class ContainerView(CardView):
     child_paths: tuple[str, ...]  # the direct children's paths, in config order
+
+
+@dataclass(frozen=True, slots=True)
+class SubButtonView:
+    icon: str  # the resolved "mdi:" name, or "" for none
+    icon_glyph: str  # its one-character glyph, or "" when the table has no such name
+    state_text: str  # "" unless the sub-button shows a state line
+    shown: bool  # its `visibility` holds
+
+
+@dataclass(frozen=True, slots=True)
+class BubbleButtonView(CardView):
+    icon: str  # the resolved "mdi:" name, or "" for none
+    icon_glyph: str  # its one-character glyph, or "" when the table has no such name
+    name: str  # "" when `show_name` is false
+    state_text: str  # "" when the card shows no state line
+    sub_buttons: tuple[SubButtonView, ...]  # at most MAX_SUB_BUTTONS, config order
 
 
 @dataclass(frozen=True, slots=True)
@@ -571,4 +605,161 @@ def entities_view(
         icon_glyph=glyph_for(icon, codepoints or {}),
         items=build_rows(fields_.get("entities"), store, registries, tokens, ctx, translations,
                          codepoints),
+    )
+
+
+# --- the bubble-card room button (ha_card_bubble src/) -------------------------------------------
+
+_LEGACY_KEYS: Final = ("show_state", "show_attribute", "attribute", "show_last_changed",
+                       "show_last_updated")
+_ALIASES: Final = {"last-changed": "last_changed", "last-updated": "last_updated"}
+
+
+def _opt(config: Mapping[str, Any], key: str, default: object) -> object:
+    """`config[key] ?? default`."""
+    value = config.get(key)
+    return default if value is None else value
+
+
+def _content_keys(config: Mapping[str, Any], *, card: bool) -> list[str]:
+    """The state line keys of a card or sub-button config, as tools/state-content.js
+    `resolveStateContent` (:134-146): `state_content` wins, else the legacy `show_*` keys, else a
+    `button_type: state` card shows its state (the per-domain defaults are not read: UNVERIFIED).
+    An empty list is no line."""
+    content = config.get("state_content")
+    if content is not None:
+        raw = [content] if isinstance(content, str) else _bounded(content)
+        keys = [item.strip() for item in raw if isinstance(item, str) and item.strip()]
+        return [_ALIASES.get(k, k) for k in keys]
+    if any(config.get(key) is not None for key in _LEGACY_KEYS):
+        state_button = card and config.get("button_type") == "state"
+        out: list[str] = []
+        if _opt(config, "show_state", state_button):
+            out.append("state")
+        attribute = config.get("attribute")
+        attribute = attribute.strip() if isinstance(attribute, str) else ""
+        shown_attribute = _opt(config, "show_attribute", state_button) and attribute
+        changed = ["last_changed"] if _opt(config, "show_last_changed", False) else []
+        updated = ["last_updated"] if _opt(config, "show_last_updated", False) else []
+        if card:  # state-content.js:97-107: attribute, then the times
+            out += ([attribute] if shown_attribute else []) + changed + updated
+        else:  # the times, then the attribute (:108-114)
+            out += changed + updated + ([attribute] if shown_attribute else [])
+        return out
+    return ["state"] if card and config.get("button_type") == "state" else []
+
+
+def _line(
+    config: Mapping[str, Any],
+    entity_id: str,
+    store: EntityStore,
+    registries: Registries,
+    translations: Translations | None,
+    name: str,
+    *,
+    card: bool,
+) -> str:
+    keys = _content_keys(config, card=card)
+    if not keys or not entity_id:
+        return ""
+    state = store.get(entity_id)
+    if state is None:
+        return "Unavailable"
+    return clean_text(
+        state_content_text(state, keys, registries, translations, name), MAX_TEXT
+    )
+
+
+def _sub_button_configs(raw: object) -> list[tuple[str, Mapping[str, Any]]]:
+    """The (name, config) of each sub-button, `main` before `bottom`, at most MAX_SUB_BUTTONS
+    positions looked at. A list is the main section (sub-button/changes.js:15-17); the name is
+    the path under the card (`sub_button[2]`, `sub_button.bottom[0]`), the key the importer's
+    side table uses. A group (`group` key) or a non-map is skipped."""
+    sections: list[tuple[str, object]]
+    if isinstance(raw, Mapping):
+        sections = [(f"sub_button.{key}", raw.get(key)) for key in ("main", "bottom")]
+    else:
+        sections = [("sub_button", raw)]
+    out: list[tuple[str, Mapping[str, Any]]] = []
+    budget = MAX_SUB_BUTTONS
+    for prefix, items in sections:
+        taken = _bounded(items)[:budget]
+        budget -= len(taken)
+        for index, item in enumerate(taken):
+            if isinstance(item, Mapping) and not isinstance(item.get("group"), list | tuple):
+                out.append((f"{prefix}[{index}]", item))
+    return out
+
+
+def _acts(node: CardNode) -> bool:
+    """Whether any action of the card is something other than `none` or `refused`."""
+    return any(entry.spec.kind not in ("none", "refused") for entry in node.actions)
+
+
+def bubble_button_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    registries: Registries,
+    tokens: ThemeTokens,
+    ctx: EvalContext,
+    translations: Translations | None = None,
+    codepoints: Mapping[str, int] | None = None,
+    keep: Collection[str] = (),
+) -> BubbleButtonView:
+    """The view of a bubble-card room button; see the module docstring for the field rules.
+
+    `keep` names sub-buttons whose `visibility` the importer cut short (`sub_button[1]`,
+    `sub_button.main[0]`): such a sub-button stays shown. A card with no `entity` (a name-only
+    button) takes the neutral colours and an empty state line; an entity the store does not know
+    reads unavailable and inert."""
+    fields_ = node.fields
+    entity = fields_.get("entity")
+    entity_id = entity if isinstance(entity, str) else ""
+    state = store.get(entity_id) if entity_id else None
+    entry = registries.entities.get(entity_id)
+    style = card_style(state if entity_id and state is not None else
+                       UNAVAILABLE if entity_id else "unknown", tokens)
+    name = entity_name(fields_.get("name"), state, entity_id)
+    configured = fields_.get("icon")
+    icon = icon_for(configured if isinstance(configured, str) else None, state, entry, entity_id)
+    subs: list[SubButtonView] = []
+    for sub_name, config in _sub_button_configs(fields_.get("sub_button")):
+        own = config.get("entity") if "entity" in config else entity_id
+        sub_id = own if isinstance(own, str) else ""
+        sub_state = store.get(sub_id) if sub_id else None
+        sub_icon = config.get("icon")
+        resolved = icon_for(
+            sub_icon if isinstance(sub_icon, str) else None,
+            sub_state,
+            registries.entities.get(sub_id),
+            sub_id,
+        )
+        show_icon = _flag(config.get("show_icon"))
+        shown = sub_name in keep or evaluate(config.get("visibility"), sub_id or None, store, ctx)
+        subs.append(
+            SubButtonView(
+                icon=resolved if show_icon else "",
+                icon_glyph=glyph_for(resolved, codepoints or {}) if show_icon else "",
+                state_text=_line(
+                    config, sub_id, store, registries, translations,
+                    entity_name(config.get("name"), sub_state, sub_id), card=False,
+                ),
+                shown=shown,
+            )
+        )
+    show_icon = _flag(fields_.get("show_icon"))
+    return BubbleButtonView(
+        path=node.path,
+        type=BUBBLE_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=style.interactive and _acts(node),
+        style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
+        icon=icon if show_icon else "",
+        icon_glyph=glyph_for(icon, codepoints or {}) if show_icon else "",
+        name=name if _flag(fields_.get("show_name")) else "",
+        state_text=_line(fields_, entity_id, store, registries, translations, name, card=True),
+        sub_buttons=tuple(subs),
     )

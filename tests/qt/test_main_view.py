@@ -13,6 +13,7 @@ from hapanel.engine.layer import Content
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.views import (
     BadgesView,
+    BubbleButtonView,
     CardTree,
     CardView,
     ContainerView,
@@ -21,6 +22,7 @@ from hapanel.engine.present.views import (
     HeadingView,
     PlaceholderView,
     Rect,
+    SubButtonView,
     TileView,
     ViewStyle,
 )
@@ -47,6 +49,7 @@ QUARTER_PX = 0.5
 # slice that adds a card component adds its row here.
 INSIDE_BY_TYPE = {
     "tile": "nameText",
+    "bubble": "bubbleBody",
     "heading": "headingText",
     "glance": "glanceGrid",
     "entities": "entitiesRows",
@@ -148,6 +151,20 @@ def _container_view(
         path, "container", rect or Rect(100.0, 200.0, 300.0, 120.0), True, False,
         ViewStyle("transparent", "#44739e", "#f0f0f0", "#b0b0b0"),
         children,
+    )  # fmt: skip
+
+
+def _bubble_view(
+    interactive: bool = True, shown: tuple[bool, ...] = (True, False)
+) -> BubbleButtonView:
+    subs = tuple(
+        SubButtonView("mdi:fan", chr(0xF0210), f"<i>{i}</i>", on) for i, on in enumerate(shown)
+    )
+    return BubbleButtonView(
+        "b0", "bubble", Rect(10.0, 20.0, 249.0, 56.0), True, interactive,
+        ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
+        "mdi:lightbulb", chr(0xF0335), "Room <b>1</b>", "On",
+        subs,
     )  # fmt: skip
 
 
@@ -330,6 +347,47 @@ def test_a_tile_has_press_feedback_only_when_interactive(card: Any) -> None:
     inert = card("Tile.qml", _tile_view(False))
     assert inert.messages == []
     assert inert.find("feedbackLoader").property("item") is None
+
+
+def test_a_bubble_button_draws_the_view_fields_as_plain_text(card: Any) -> None:
+    room = card("BubbleButton.qml", _bubble_view())
+    assert room.messages == []
+    item = room.item
+    assert (item.property("x"), item.property("y")) == (10.0, 20.0)
+    assert (item.property("width"), item.property("height")) == (249.0, 56.0)
+    assert item.property("color").name() == "#242424"
+    name = room.find("nameText")
+    assert name.property("text") == "Room <b>1</b>"
+    assert _qml_true(name, "textFormat === Text.PlainText")
+    assert room.find("stateText").property("text") == "On"
+    glyph = room.find("iconGlyph")
+    assert glyph.property("text") == chr(0xF0335)
+    assert glyph.property("color").name() == "#ffcc00"
+    assert _qml_true(glyph, "textFormat === Text.PlainText")
+
+
+def test_a_bubble_button_draws_a_sub_button_only_while_it_is_shown(card: Any) -> None:
+    room = card("BubbleButton.qml", _bubble_view(shown=(True, False, True)))
+    subs = room.find_all("subButton")
+    assert [bool(s.property("visible")) for s in subs] == [True, False, True]
+    texts = room.find_all("subState")
+    assert [t.property("text") for t in texts] == ["<i>0</i>", "<i>1</i>", "<i>2</i>"]
+    for text in texts + room.find_all("subGlyph"):
+        assert _qml_true(text, "textFormat === Text.PlainText")
+    flipped = tuple(dataclasses.replace(s, shown=not s.shown) for s in _bubble_view().sub_buttons)
+    assert room.proxy.apply([("sub_buttons", flipped)]) == ["subButtons"]
+    assert len(room.find_all("subButton")) == 2
+    assert [bool(s.property("visible")) for s in room.find_all("subButton")] == [False, True]
+    assert room.messages == []
+
+
+def test_a_bubble_button_has_press_feedback_only_when_interactive(card: Any) -> None:
+    live = card("BubbleButton.qml", _bubble_view(True))
+    assert live.find("feedbackLoader").property("item") is not None
+    inert = card("BubbleButton.qml", _bubble_view(False))
+    assert inert.messages == []
+    assert inert.find("feedbackLoader").property("item") is None
+    assert inert.find_all("pressOverlay") == []
 
 
 def test_a_tile_follows_a_delta_on_its_proxy(card: Any) -> None:
@@ -526,7 +584,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert tiles >= 1
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
         assert {
-            "tile", "heading", "glance", "entities", "badges", "container", "placeholder"
+            "tile", "bubble", "heading", "glance", "entities", "badges", "container", "placeholder"
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -566,6 +624,24 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         )
         window.app.processEvents()
         assert knob.x() == knob_x
+        # Press a room button: the overlay shows and nothing is sent (the check on
+        # `runtime.inputs` below allows the viewport report only).
+        room = next(p for p, t in engine_types.items() if t == "bubble" and engine_interactive[p])
+        room_item = view.findChild(QQuickItem, f"card:{room}")
+        room_overlay = room_item.findChild(QQuickItem, "feedbackLoader").property("item")
+        assert room_overlay is not None and room_overlay.property("opacity") == 0
+        spot = room_item.mapToScene(QPointF(room_item.width() / 2, room_item.height() / 2))
+        point = QPoint(round(spot.x()), round(spot.y()))
+        QTest.mousePress(
+            window.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point
+        )
+        window.app.processEvents()
+        assert room_overlay.property("opacity") > 0
+        QTest.mouseRelease(
+            window.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point
+        )
+        window.app.processEvents()
+        assert room_overlay.property("opacity") == 0
     finally:
         runtime.stop()
     assert window.messages == []
@@ -1193,6 +1269,7 @@ def _dummy_view(key: str) -> CardView:
         "entities": lambda: _entities_view((_row("entity", "A", "on"),)),
         "badges": _badges_view,
         "container": _container_view,
+        "bubble": _bubble_view,
         "placeholder": _placeholder_view,
     }[key]()
 

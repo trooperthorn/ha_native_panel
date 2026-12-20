@@ -245,7 +245,7 @@ def test_one_light_change_gives_exactly_one_delta_of_six_fields(rig: Rig) -> Non
     assert [name for name, _ in delta.changes] == [
         "background", "icon_color", "name_color", "state_color", "icon", "state_text",
     ]  # fmt: skip
-    # light.fx_beta is also read by bubble-card placeholders and stack children; none of them moved.
+    # light.fx_beta is also read by bubble room buttons and stack children; none of them moved.
     assert rig.presenter.index.paths_for("light.fx_beta") > {BETA}
 
 
@@ -425,7 +425,7 @@ def test_an_invalid_tile_config_is_a_placeholder_and_its_reason_is_capped() -> N
 
 
 def test_a_placeholder_does_not_move_with_its_entity(rig: Rig) -> None:
-    placeholder = rig.view("views[0].sections[1].cards[9]")  # bubble-card on light.fx_beta
+    placeholder = rig.view("views[0].sections[0].cards[1]")  # the clock, drawn later (M3.5)
     assert isinstance(placeholder, PlaceholderView)
     rig.event("light.fx_beta", s="off", lu=5.0)
     assert placeholder.path not in [d.path for d in rig.deltas()]

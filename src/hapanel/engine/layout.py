@@ -648,6 +648,30 @@ ENTITIES_PAD_BOTTOM = 16.0  # UNVERIFIED: content padding below the last row
 ENTITIES_ROW_HEIGHT = 40.0  # UNVERIFIED: an entity, toggle, attribute or unsupported row
 ENTITIES_DIVIDER_HEIGHT = 17.0  # UNVERIFIED: a divider row
 ENTITIES_SECTION_HEIGHT = 48.0  # UNVERIFIED: a section row with its label
+# The bubble-card room button. With `rows` auto the card is as tall as its container,
+# `.bubble-container { height: 50px }` (ha_card_bubble src/components/base-card/styles.css:84);
+# whether the frontend adds padding around it is UNVERIFIED until the M3.13 browser dump.
+BUBBLE_AUTO_HEIGHT = 50.0
+
+
+def is_bubble_button(node: CardNode) -> bool:
+    """Whether `node` is drawn as the native bubble room button: `custom:bubble-card` with
+    `card_type: button`, not a slider (`button_type: slider`), not a placeholder."""
+    return (
+        node.type == "custom:bubble-card"
+        and node.card_class is not CardClass.PLACEHOLDER
+        and node.fields.get("card_type") == "button"
+        and node.fields.get("button_type") != "slider"
+    )
+
+
+def _bubble_height(node: CardNode) -> float:
+    """A numeric `rows` (grid options, else the card's own `rows`) spans that many rows with the
+    gaps between them; auto is `BUBBLE_AUTO_HEIGHT`."""
+    rows = effective_grid_options(node.type, node.fields, node.grid_options).rows
+    if isinstance(rows, int | float) and not isinstance(rows, bool):
+        return _r(max(rows, 0.0) * (ROW_HEIGHT + GAP) - GAP)
+    return BUBBLE_AUTO_HEIGHT
 _ROW_KIND_HEIGHTS = {"divider": ENTITIES_DIVIDER_HEIGHT, "section": ENTITIES_SECTION_HEIGHT}
 
 
@@ -674,9 +698,10 @@ def content_height(
     """The height of an auto-row card at `width`.
 
     Structural cards have fixed heights and ignore `measured`: a tile, a placeholder (a card of
-    class PLACEHOLDER), a heading and a glance. A glance's height comes from its title, its column
-    count, its entity count and its three show flags (`GLANCE_*`, UNVERIFIED). Every other type
-    takes the height the GUI measured for it (its `implicitHeight`) when one was reported, else
+    class PLACEHOLDER), a heading, a bubble room button (`_bubble_height`) and a glance. A
+    glance's height comes from its title, its column count, its entity count and its three show
+    flags (`GLANCE_*`, UNVERIFIED). Every other type takes the height the GUI measured for it
+    (its `implicitHeight`) when one was reported, else
     `FALLBACK_HEIGHT`. A drawn entities card does not use this: the presenter takes `rows_height`
     of its rows and ignores a measurement. A measured value that is not a finite number of at
     least 0 is ignored.
@@ -709,6 +734,8 @@ def content_height(
         return _r(_arrange(node, width, child_height, visible, None)[1])
     if node.type == "heading":
         return HEADING_HEIGHT
+    if is_bubble_button(node):
+        return _bubble_height(node)
     if node.type == "glance":
         return _r(_glance_height(node.fields))
     if measured is not None and math.isfinite(measured) and measured >= 0:
