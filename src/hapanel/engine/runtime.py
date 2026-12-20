@@ -110,7 +110,7 @@ from hapanel.engine.present.frame import (
     layer_view,
 )
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
-from hapanel.engine.present.views import merge_deltas
+from hapanel.engine.present.views import merge_structure
 from hapanel.engine.switches import HA_URL_VAR, Switches, check_fake_switches, check_live_switches
 from hapanel.engine.theme import ThemeTokens, load_fake_tokens
 from hapanel.engine.translations import Translations
@@ -651,8 +651,11 @@ class PanelRuntime:
         if update.tree is not None or held is None:
             self._outbox = update
         else:
+            deltas, subtrees = merge_structure(
+                held.deltas, held.subtrees, update.deltas, update.subtrees
+            )
             self._outbox = PresenterUpdate(
-                update.model_hash, held.tree, held.views, merge_deltas(held.deltas, update.deltas)
+                update.model_hash, held.tree, held.views, deltas, subtrees
             )
 
     def _stale(self) -> bool:
@@ -725,6 +728,7 @@ class PanelRuntime:
                 update.views if update is not None else (),
                 update.deltas if update is not None else (),
                 self._tokens if update is not None and update.tree is not None else None,
+                update.subtrees if update is not None else (),
             )
         except Exception as error:
             self._gui_has_tree = False

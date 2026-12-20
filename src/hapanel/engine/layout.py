@@ -669,6 +669,7 @@ def content_height(
     *,
     visible: Callable[[CardNode], bool] | None = None,
     depth: int = 0,
+    leaf_height: ChildHeight | None = None,
 ) -> float:
     """The height of an auto-row card at `width`.
 
@@ -686,7 +687,9 @@ def content_height(
     stack, grid) of its visible children's own heights, recursively, and ignores `measured`. A
     child that is a placeholder keeps `ROW_HEIGHT`. A container nested `MAX_CONTAINER_DEPTH`
     deep is not expanded and keeps `ROW_HEIGHT`. `visible` says whether a child shows; a
-    disabled child never does. An empty container is 0 tall."""
+    disabled child never does. An empty container is 0 tall. `leaf_height(child, width)`, when
+    given, is the height of every child that is not itself a drawn container (the presenter knows
+    the row heights of an entities card); containers inside still follow this rule."""
     if node.type == "tile" or node.card_class is CardClass.PLACEHOLDER:
         return ROW_HEIGHT
     if node.type in CONTAINER_TYPES:
@@ -694,7 +697,14 @@ def content_height(
             return ROW_HEIGHT
 
         def child_height(child: CardNode, child_width: float) -> float:
-            return content_height(child, child_width, visible=visible, depth=depth + 1)
+            if (
+                leaf_height is not None
+                and (child.type not in CONTAINER_TYPES or child.card_class is CardClass.PLACEHOLDER)
+            ):
+                return leaf_height(child, child_width)
+            return content_height(
+                child, child_width, visible=visible, depth=depth + 1, leaf_height=leaf_height
+            )
 
         return _r(_arrange(node, width, child_height, visible, None)[1])
     if node.type == "heading":

@@ -229,7 +229,7 @@ def test_the_first_full_frame_carries_the_tree_and_a_change_carries_one_delta(
     assert full.layer.content is Content.FULL
     assert full.model_hash is not None
     assert full.tree is not None
-    assert len(full.views) == len(full.tree.paths) == 51
+    assert len(full.views) == len(full.tree.paths) == 66
     assert full.cards == ()
     assert full.theme is not None
     assert [f.theme for f in sink.frames if f.theme is not None] == [full.theme]
@@ -379,7 +379,7 @@ def test_cards_ride_only_full_frames_and_a_return_to_full_resends_them(
     first, again = with_tree
     assert again.layer.content is Content.FULL
     assert again.tree == first.tree
-    assert len(again.views) == len(first.views) == 51
+    assert len(again.views) == len(first.views) == 66
     off = next(v for v in again.views if v.path == "views[0].sections[1].cards[2]")
     assert isinstance(off, TileView) and off.state_text == "Off"
 
@@ -407,7 +407,7 @@ def test_a_connect_while_locked_sends_no_cards_until_full(
             assert (frame.tree, frame.views, frame.cards) == (None, (), ())
     (full,) = [f for f in sink.frames if f.tree is not None]
     assert full.layer.content is Content.FULL
-    assert len(full.views) == 51
+    assert len(full.views) == 66
 
 
 # --- the state directory --------------------------------------------------------------------

@@ -1,7 +1,8 @@
 import QtQuick
 
-// The fixed registry of card components: tile, heading, glance, entities and the view badges row
-// have their own components, every other type is a Placeholder.
+// The fixed registry of card components: tile, heading, glance, entities, the view badges row and
+// the container (stack, grid, vertical-stack-in-card) have their own components, every other type
+// is a Placeholder.
 // `component(type)` takes the view's component key and never yields a URL; an unknown key gets
 // the Placeholder. MainView creates each card with Component.createObject.
 QtObject {
@@ -19,6 +20,9 @@ QtObject {
     }
     readonly property Component badges: Component {
         BadgesRow {}
+    }
+    readonly property Component container: Component {
+        Container {}
     }
     readonly property Component placeholder: Component {
         Placeholder {}
@@ -39,6 +43,9 @@ QtObject {
         }
         if (type === "badges") {
             return badges
+        }
+        if (type === "container") {
+            return container
         }
         return placeholder
     }

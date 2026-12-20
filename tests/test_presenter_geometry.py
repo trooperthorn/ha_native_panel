@@ -13,8 +13,11 @@ from hapanel.engine.importer.model import CardNode, Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
 from hapanel.engine.layout import (
     BADGES_HEIGHT,
+    CONTAINER_TYPES,
+    Placement,
     content_height,
     place_cards,
+    place_descendants,
     place_sections,
     rows_height,
 )
@@ -121,9 +124,14 @@ def _direct(
         section = next(s for s in view.sections if s.path == placed.path)
         for p in place_cards(section, placed.width, height, lambda n: n.path not in hidden):
             node = next(c for c in section.cards if c.path == p.path)
-            out[drawn_of(node).path] = Rect(
+            drawn = drawn_of(node)
+            out[drawn.path] = rect = Rect(
                 round(placed.x + p.x, 2), round(placed.y + p.y, 2), p.width, p.height
             )
+            if drawn.type in CONTAINER_TYPES:  # every child at its absolute rectangle
+                spot = Placement(drawn.path, rect.x, rect.y, rect.width, rect.height, 0, 0, 1, None)
+                for child in place_descendants(drawn, spot, height):
+                    out[child.path] = Rect(child.x, child.y, child.width, child.height)
     return out
 
 
@@ -707,3 +715,188 @@ def test_an_entities_card_under_a_conditional_follows_its_rows() -> None:
     after = rig.rects()
     assert after[child].height == before[child].height + ENTITIES_ROW_HEIGHT
     assert after[below].y == round(before[below].y + ENTITIES_ROW_HEIGHT, 2)
+
+
+# --- containers: nested rectangles (M3.5 part 2) -----------------------------------------------
+
+GOLDEN_FILE = Path(__file__).parent / "fixtures" / "geometry.golden.json"
+NESTED_WIDTH = 493.5  # one column of a one-column view: 477.5 wide, the width of the golden cases
+
+
+def _tool() -> Any:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "regen_geometry_golden", Path(__file__).parent.parent / "tools" / "regen_geometry_golden.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _golden() -> dict[str, Any]:
+    import json
+
+    nested: dict[str, Any] = json.loads(GOLDEN_FILE.read_text(encoding="ascii"))["nested"]
+    return nested
+
+
+def _one_card(
+    config: dict[str, Any], registries: Registries, states: Any, store: EntityStore
+) -> Rig:
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+        {"type": "grid", "cards": [config]}]}]}
+    model, digest = _import(raw, registries, states)
+    return Rig(model, digest, NESTED_WIDTH, registries, store)
+
+
+def _assert_golden(rig: Rig, root: str, golden: dict[str, Any]) -> None:
+    """The presenter's rectangles below `root` equal the golden ones, moved by the container's
+    own origin (the goldens are relative to a container at 0, 0), within a hundredth."""
+    box = next(v for v in rig.full.views if v.path == root)
+    assert box.rect.width == pytest.approx(golden["width"], abs=0.01)
+    assert box.rect.height == pytest.approx(golden["height"], abs=0.01)
+    shown = [
+        v for v in rig.full.views if v.path.startswith(f"{root}.") and v.visible
+    ]  # tree order is document order, as in the golden list
+    assert len(shown) == len(golden["children"])
+    for view, want in zip(shown, golden["children"], strict=True):
+        assert view.rect.x == pytest.approx(box.rect.x + want["x"], abs=0.01), view.path
+        assert view.rect.y == pytest.approx(box.rect.y + want["y"], abs=0.01), view.path
+        assert view.rect.width == pytest.approx(want["width"], abs=0.01), view.path
+        assert view.rect.height == pytest.approx(want["height"], abs=0.01), view.path
+
+
+@pytest.mark.parametrize(
+    "name", ["grid_clock_weather", "two_deep_stack", "hidden_child_closes_gap"]
+)
+def test_built_nested_rectangles_equal_the_golden_through_the_presenter(name: str) -> None:
+    import copy
+
+    config, _width, hidden = _tool().BUILT[name]
+    config = copy.deepcopy(config)
+    for index in hidden:  # hidden by a condition: the switch below is off
+        config["cards"][index]["visibility"] = [SWITCH_ON]
+    rig = _one_card(config, Registries(), {}, _switch_store("off"))
+    _assert_golden(rig, "views[0].sections[0].cards[0]", _golden()[name])
+
+
+def _raw_card(node: Any, kind: str, columns: int | None = None) -> dict[str, Any] | None:
+    """The first card config of the scenario's raw dashboard with this type (and columns)."""
+    if isinstance(node, dict):
+        if node.get("type") == kind and (columns is None or node.get("columns") == columns):
+            return node
+        node = list(node.values())
+    if isinstance(node, list):
+        for item in node:
+            found = _raw_card(item, kind, columns)
+            if found is not None:
+                return found
+    return None
+
+
+@pytest.mark.parametrize(
+    ("name", "kind", "columns"),
+    [
+        ("scenario_horizontal_stack", "horizontal-stack", None),
+        ("scenario_vertical_stack", "vertical-stack", None),
+        ("scenario_vertical_stack_in_card", "custom:vertical-stack-in-card", None),
+        ("scenario_grid_two_columns_square", "grid", 2),
+    ],
+)
+def test_scenario_nested_rectangles_equal_the_golden_through_the_presenter(
+    name: str, kind: str, columns: int | None
+) -> None:
+    scenario = read_scenario(SCENARIO)
+    config = _raw_card(scenario.dashboard, kind, columns)
+    assert config is not None
+    store = EntityStore()
+    store.replace(scenario.snapshot())
+    rig = _one_card(config, scenario.registries, scenario.states, store)
+    _assert_golden(rig, "views[0].sections[0].cards[0]", _golden()[name])
+
+
+def _nested_hidden_rig(state: str = "on") -> tuple[Rig, str, str, str, str]:
+    """A vertical stack of three tiles whose middle one hides with its own entity (host = its own
+    entity: the condition names no entity), then a tile after the stack."""
+    own = {"condition": "state", "state": "on"}
+    middle = {"type": "tile", "entity": SWITCH, "visibility": [own]}
+    config = {"type": "vertical-stack", "cards": [*_tiles("a"), middle, *_tiles("c")]}
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+        {"type": "grid", "cards": [config, *_tiles("after")]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    rig = Rig(model, digest, 1000.0, Registries(), _switch_store(state))
+    stack = "views[0].sections[0].cards[0]"
+    return rig, stack, f"{stack}.cards[0]", f"{stack}.cards[1]", f"{stack}.cards[2]"
+
+
+def test_a_hidden_nested_child_moves_its_siblings_and_the_cards_below_in_one_update() -> None:
+    rig, stack, a, middle, c = _nested_hidden_rig()
+    after = "views[0].sections[0].cards[1]"
+    before = rig.rects()
+    assert before[middle].height == 56.0 and before[c].y == before[middle].y + 64.0
+    assert rig.presenter.index.paths_for(SWITCH) >= {middle}
+    _flip(rig, "off")
+    assert len(rig.updates) == 1 and rig.updates[0].tree is None  # one update
+    changed = {d.path: dict(d.changes) for d in rig.updates[0].deltas}
+    assert set(changed) == {stack, middle, c, after}
+    assert changed[middle]["visible"] is False and changed[middle]["rect"] == NO_RECT
+    now = rig.rects()
+    assert now[c] == Rect(before[c].x, before[middle].y, before[c].width, 56.0)  # closed the gap
+    assert now[a] == before[a]
+    assert now[stack].height == before[stack].height - 64.0
+    assert now[after].y == before[after].y - 64.0
+    _flip(rig, "on")
+    assert rig.rects() == before
+
+
+def test_a_container_hidden_by_its_own_condition_takes_its_children_with_it() -> None:
+    config = {"type": "vertical-stack", "visibility": [SWITCH_ON], "cards": _tiles("a", "b")}
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+        {"type": "grid", "cards": [config, *_tiles("after")]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    rig = Rig(model, digest, 1000.0, Registries(), _switch_store())
+    stack = "views[0].sections[0].cards[0]"
+    before = rig.rects()
+    _flip(rig, "off")
+    now = rig.rects()
+    assert {now[stack], now[f"{stack}.cards[0]"], now[f"{stack}.cards[1]"]} == {NO_RECT}
+    assert now["views[0].sections[0].cards[1]"].y == before[stack].y
+    _flip(rig, "on")
+    assert rig.rects() == before
+
+
+def test_a_disabled_nested_child_takes_no_cell() -> None:
+    config = {"type": "vertical-stack", "cards": [
+        {"type": "tile", "entity": "light.a", "disabled": True}, *_tiles("b")]}
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+        {"type": "grid", "cards": [config]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    rig = Rig(model, digest, 1000.0, Registries())
+    stack = "views[0].sections[0].cards[0]"
+    first = next(v for v in rig.full.views if v.path == f"{stack}.cards[0]")
+    second = next(v for v in rig.full.views if v.path == f"{stack}.cards[1]")
+    assert not first.visible and first.rect == NO_RECT
+    assert second.visible and second.rect.y == rig.rects()[stack].y
+    assert rig.rects()[stack].height == 56.0
+
+
+def test_a_viewport_change_moves_the_nested_children_with_their_container() -> None:
+    config = {"type": "horizontal-stack", "cards": _tiles("a", "b")}
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+        {"type": "grid", "cards": [config]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    rig = Rig(model, digest, 1000.0, Registries())
+    stack = "views[0].sections[0].cards[0]"
+    first, second = f"{stack}.cards[0]", f"{stack}.cards[1]"
+    before = rig.rects()
+    rig.presenter.set_viewport(400.0)
+    assert rig.moved() == {stack, first, second}
+    now = rig.rects()
+    assert now[stack].width == 384.0
+    assert now[first].width == now[second].width == (now[stack].width - 8.0) / 2
+    assert now[second].x == now[first].x + now[first].width + 8.0
+    rig.presenter.set_viewport(1000.0)
+    assert rig.moved() == {stack, first, second}
+    assert rig.rects() == before

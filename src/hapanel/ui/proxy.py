@@ -4,6 +4,9 @@
 differs, so a delta the engine sent for one field wakes only the bindings that read that field
 (GUI-DESIGN.md 3.2). Values come from the engine's frozen `CardView`: plain strings, numbers and
 flags, and the card rectangle as a `QRectF`. A field name the proxy does not know is ignored.
+A card nested in a container knows its container's path (`parentPath`, constant; "" for a
+top-level card, whose parent is a section) and a container lists its children in `childPaths`;
+the property is not named `children`, which every QObject already has.
 """
 
 from collections.abc import Callable, Iterable
@@ -35,6 +38,7 @@ FIELDS: dict[str, tuple[str, str]] = {
     "title": ("title", "titleChanged"),
     "columns": ("columns", "columnsChanged"),
     "items": ("items", "itemsChanged"),
+    "child_paths": ("childPaths", "childPathsChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -56,6 +60,7 @@ _DEFAULTS: dict[str, Any] = {
     "title": "",
     "columns": 1,
     "items": (),
+    "child_paths": (),
 }
 
 
@@ -84,6 +89,8 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         )
     if field == "items":
         return lambda self: [_item_map(item) for item in self._values["items"]]
+    if field == "child_paths":
+        return lambda self: list(self._values["child_paths"])
     return lambda self: self._values[field]
 
 
@@ -107,11 +114,15 @@ class CardProxy(QObject):
     titleChanged = Signal()  # noqa: N815
     columnsChanged = Signal()  # noqa: N815
     itemsChanged = Signal()  # noqa: N815
+    childPathsChanged = Signal()  # noqa: N815
 
-    def __init__(self, view: CardView, parent: QObject | None = None) -> None:
+    def __init__(
+        self, view: CardView, parent: QObject | None = None, parent_path: str = ""
+    ) -> None:
         super().__init__(parent)
         self._path = view.path
         self._card_type = view.type
+        self._parent_path = parent_path
         self._values: dict[str, Any] = dict(_DEFAULTS)
         self._values.update(view.fields())
 
@@ -121,8 +132,12 @@ class CardProxy(QObject):
     def _get_card_type(self) -> str:
         return self._card_type
 
+    def _get_parent_path(self) -> str:
+        return self._parent_path
+
     path = Property(str, _get_path, constant=True)
     cardType = Property(str, _get_card_type, constant=True)  # noqa: N815
+    parentPath = Property(str, _get_parent_path, constant=True)  # noqa: N815
     rect = Property(QRectF, _getter("rect"), notify=rectChanged)
     visible = Property(bool, _getter("visible"), notify=visibleChanged)
     interactive = Property(bool, _getter("interactive"), notify=interactiveChanged)
@@ -144,6 +159,9 @@ class CardProxy(QObject):
     title = Property(str, _getter("title"), notify=titleChanged)
     columns = Property(int, _getter("columns"), notify=columnsChanged)
     items = Property(list, _getter("items"), notify=itemsChanged)
+    childPaths = Property(  # noqa: N815
+        list, _getter("child_paths"), notify=childPathsChanged
+    )
 
     def apply(self, changes: Iterable[tuple[str, Any]]) -> list[str]:
         """Set the changed fields and notify each once; return the property names that fired."""

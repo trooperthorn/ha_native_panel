@@ -18,6 +18,8 @@ from hapanel.engine.present.views import (
     UNSUPPORTED_TYPE,
     BadgesView,
     CardDelta,
+    CardTree,
+    ContainerView,
     EntitiesView,
     GlanceView,
     HeadingView,
@@ -36,6 +38,14 @@ GLANCE = "views[0].sections[0].cards[3]"  # glance of the three temperature sens
 PLUGS = "views[0].sections[2].cards[2]"  # entities "Plugs": three switches, all off
 AUTO = "views[0].sections[4].cards[1]"  # custom:auto-entities "Lights on", hidden when empty
 LIGHTS = f"{AUTO}.card"  # its generated entities card
+CONTAINERS = (  # the six native containers of the scenario, 15 nested tiles in all
+    "views[0].sections[1].cards[4]",  # horizontal-stack, 2 tiles
+    "views[0].sections[1].cards[7]",  # vertical-stack-in-card, 2 tiles
+    "views[0].sections[2].cards[1]",  # grid, 2 columns, 4 tiles
+    "views[0].sections[3].cards[2]",  # vertical-stack-in-card, 2 tiles
+    "views[0].sections[3].cards[3]",  # vertical-stack, 3 tiles
+    "views[0].sections[4].cards[6]",  # vertical-stack-in-card, 2 tiles
+)
 TEMPERATURE = "views[0].sections[4].cards[7]"  # tile, sensor.fx_beta_temperature
 TOKENS = ThemeTokens()
 GLYPHS = {"lightbulb": 0xF0335, "lightbulb-off": 0xF0336, "thermometer": 0xF050F}  # synthetic
@@ -322,7 +332,7 @@ def test_changes_before_a_model_are_ignored() -> None:
 def test_a_new_model_hash_gives_a_full_tree(rig: Rig) -> None:
     full = rig.full
     assert full.tree is not None
-    assert len(full.views) == len(full.tree.paths) == 51
+    assert len(full.views) == len(full.tree.paths) == 66
     assert full.tree.paths == tuple(v.path for v in full.views)
     assert full.tree.types == tuple(v.type for v in full.views)
     # The conditional's tile is drawn in its place and its parent is the wrapper.
@@ -330,6 +340,7 @@ def test_a_new_model_hash_gives_a_full_tree(rig: Rig) -> None:
         "views[0].sections[1].cards[8]",
         AUTO,  # the auto-entities wrapper; its generated list is drawn in its place
         "views[0]",  # the view badges row
+        *CONTAINERS,  # the stacks, grids and vertical-stack-in-cards: their children's parent
     }
     assert full.deltas == ()
     assert full.model_hash == rig.model_hash
@@ -475,7 +486,7 @@ def test_a_snapshot_carries_the_views_as_last_sent(rig: Rig) -> None:
     rig.event("light.fx_alpha", s="off", lu=5.0)
     snapshot = rig.presenter.snapshot()
     assert snapshot is not None and snapshot.tree == rig.presenter.tree
-    assert len(snapshot.views) == 51 and snapshot.deltas == ()
+    assert len(snapshot.views) == 66 and snapshot.deltas == ()
     alpha = next(v for v in snapshot.views if v.path == ALPHA)
     assert isinstance(alpha, TileView) and alpha.state_text == "Off"
 
@@ -1508,3 +1519,202 @@ def test_a_child_that_changes_kind_is_presented_in_full(monkeypatch: pytest.Monk
     assert update.tree is not None and update.tree.types[0] == "placeholder"
     assert rig.presenter.tree == update.tree
     assert rig.view(CHILD).type == "placeholder"
+
+
+# --- containers: nested cards (M3.5 part 2) ----------------------------------------------------
+
+LOCK_STACK = "views[0].sections[3].cards[2]"  # vertical-stack-in-card: garage cover and front lock
+LOCK = f"{LOCK_STACK}.cards[1]"  # tile, lock.fx_front; no other card reads that lock
+
+
+def test_a_container_is_drawn_with_its_children_as_nested_cards(rig: Rig) -> None:
+    box = rig.view(LOCK_STACK)
+    assert isinstance(box, ContainerView)
+    assert (box.type, box.interactive, box.style.background) == ("container", False, "transparent")
+    assert box.child_paths == (f"{LOCK_STACK}.cards[0]", LOCK)
+    assert isinstance(rig.view(LOCK), TileView)
+    assert rig.full.tree is not None
+    index = rig.full.tree.paths.index(LOCK)
+    assert rig.full.tree.parents[index] == LOCK_STACK
+    first = f"{LOCK_STACK}.cards[0]"
+    assert rig.full.tree.paths[index - 2 : index + 1] == (LOCK_STACK, first, LOCK)
+    assert box.rect.x <= rig.view(LOCK).rect.x < box.rect.x + box.rect.width
+    assert box.rect.y <= rig.view(LOCK).rect.y < box.rect.y + box.rect.height
+
+
+def test_a_nested_tile_change_gives_one_delta_for_that_path_only(rig: Rig) -> None:
+    assert rig.presenter.index.paths_for("lock.fx_front") == {LOCK}
+    rig.event("lock.fx_front", s="unlocked", lu=5.0)
+    assert len(rig.updates) == 1
+    assert rig.updates[0].tree is None and rig.updates[0].subtrees == ()
+    (delta,) = rig.deltas()
+    assert delta.path == LOCK
+    assert dict(delta.changes)["state_text"] == "unlocked"
+    # The container and the cards around it did not move and were not rebuilt.
+    assert rig.deltas_for(LOCK_STACK) == []
+
+
+def test_every_nested_card_of_the_scenario_is_a_view_with_a_rectangle(rig: Rig) -> None:
+    for container in CONTAINERS:
+        box = rig.view(container)
+        assert isinstance(box, ContainerView) and box.visible
+        for path in box.child_paths:
+            child = rig.view(path)
+            assert isinstance(child, TileView) and child.visible
+            assert child.rect.width > 0 and child.rect.height > 0
+
+
+# --- auto-entities whose template is a stack (D42) -------------------------------------------
+
+STACK_FILTER = {"include": [{"domain": "light", "state": "on", "options": {"type": "tile"}}]}
+
+
+def _stack_rig(lights: tuple[str, ...] = ("on", "off", "on")) -> "AutoRig":
+    return AutoRig(
+        card={"type": "vertical-stack"},
+        lights=lights,
+        extra={"card_param": "cards", "filter": STACK_FILTER},
+    )
+
+
+def _cell(index: int) -> str:
+    return f"{CHILD}.cards[{index}]"
+
+
+def test_a_stack_template_is_drawn_as_a_container_with_a_tile_per_member() -> None:
+    rig = _stack_rig()
+    assert rig.full.tree is not None
+    assert rig.full.tree.paths == (CHILD, _cell(0), _cell(1), NEXT)
+    assert rig.full.tree.types == ("container", "tile", "tile", "tile")
+    assert rig.full.tree.parents == (WRAPPER, CHILD, CHILD, "views[0].sections[0]")
+    box = rig.view(CHILD)
+    assert isinstance(box, ContainerView) and box.child_paths == (_cell(0), _cell(1))
+    assert [rig.view(_cell(i)).name for i in range(2)] == ["L0", "L2"]
+
+
+def test_a_member_joining_sends_one_subtree_update_and_no_new_tree() -> None:
+    rig = _stack_rig()
+    shown = rig.view(NEXT).rect
+    rig.turn(1, "on")
+    (update,) = rig.updates  # one update for the whole change
+    assert update.tree is None and update.views == ()
+    (sub,) = update.subtrees
+    assert sub.root == CHILD and sub.removed == ()
+    assert sub.tree == CardTree((_cell(2),), ("tile",), (CHILD,))
+    assert [v.path for v in sub.views] == [_cell(2)]
+    assert sub.views[0].name == "L2" and sub.views[0].visible
+    deltas = {d.path: dict(d.changes) for d in update.deltas}
+    assert _cell(2) not in deltas  # the new view is in the subtree, not in a delta
+    assert deltas[CHILD]["child_paths"] == (_cell(0), _cell(1), _cell(2))
+    assert deltas[CHILD]["rect"].height > rig.full.views[0].rect.height
+    assert deltas[_cell(1)] == {"name": "L1"}  # sorted by name: L1 takes the second place
+    assert deltas[NEXT]["rect"].y > shown.y  # the tile after the stack makes room
+    # The presenter's tree and the views it would send to a new GUI agree with what was sent.
+    snapshot = rig.presenter.snapshot()
+    assert snapshot is not None and snapshot.tree == rig.presenter.tree
+    assert snapshot.tree is not None and snapshot.tree.paths[-3:] == (_cell(1), _cell(2), NEXT)
+    assert next(v for v in snapshot.views if v.path == _cell(2)) == sub.views[0]
+
+
+def test_a_member_leaving_sends_one_subtree_update_with_the_removed_path() -> None:
+    rig = _stack_rig()
+    rig.turn(0, "off")
+    (update,) = rig.updates
+    assert update.tree is None and update.views == ()
+    (sub,) = update.subtrees
+    assert (sub.root, sub.removed, sub.views) == (CHILD, (_cell(1),), ())
+    assert sub.tree == CardTree((), (), ())
+    deltas = {d.path: dict(d.changes) for d in update.deltas}
+    assert deltas[CHILD]["child_paths"] == (_cell(0),)
+    assert deltas[_cell(0)] == {"name": "L2"}
+    snapshot = rig.presenter.snapshot()
+    assert snapshot is not None and snapshot.tree is not None
+    assert _cell(1) not in snapshot.tree.paths
+    assert len(snapshot.views) == len(snapshot.tree.paths) == 3
+
+
+def test_a_change_that_keeps_the_paths_sends_deltas_only() -> None:
+    rig = _stack_rig()
+    changes = rig.store.apply(
+        {"c": {"light.l0": {"+": {"a": {"friendly_name": "Z0"}, "lu": 9.0}}}}
+    )
+    rig.presenter.on_changes(changes)  # L0 now sorts after L2: same paths, other names
+    (update,) = rig.updates
+    assert update.tree is None and update.subtrees == ()
+    deltas = {d.path: dict(d.changes) for d in update.deltas}
+    assert deltas == {_cell(0): {"name": "L2"}, _cell(1): {"name": "Z0"}}
+
+
+def test_a_stack_that_was_empty_gains_its_first_children_in_one_subtree_update() -> None:
+    rig = _stack_rig(("off", "off", "off"))
+    assert rig.full.tree is not None and rig.full.tree.paths == (CHILD, NEXT)
+    assert rig.view(CHILD).visible is False and rig.view(CHILD).child_paths == ()
+    rig.turn(1, "on")
+    (update,) = rig.updates
+    assert update.tree is None
+    (sub,) = update.subtrees
+    assert sub.tree.paths == (_cell(0),) and sub.removed == ()
+    deltas = {d.path: dict(d.changes) for d in update.deltas}
+    assert deltas[CHILD]["visible"] is True and deltas[CHILD]["child_paths"] == (_cell(0),)
+    assert deltas[NEXT]["rect"].y > rig.full.views[1].rect.y
+    rig.updates.clear()
+    rig.turn(1, "off")  # and back: the child leaves and the stack hides again
+    (back,) = rig.updates
+    assert back.subtrees[0].removed == (_cell(0),)
+    assert any(dict(d.changes).get("visible") is False for d in back.deltas)
+    assert rig.presenter.tree == rig.full.tree
+
+
+def test_a_burst_of_membership_changes_is_one_update_and_one_subtree() -> None:
+    rig = _stack_rig(("on", "on", "on"))
+    changes = rig.store.apply(
+        {"c": {f"light.l{i}": {"+": {"s": "off", "lu": 5.0}} for i in (0, 1)}}
+    )
+    rig.presenter.on_changes(changes)
+    (update,) = rig.updates
+    (sub,) = update.subtrees
+    assert sub.removed == (_cell(1), _cell(2))
+    assert update.tree is None
+
+
+def test_the_same_hash_after_a_missed_membership_change_sends_a_subtree_not_a_tree() -> None:
+    rig = _stack_rig()
+    rig.store.apply({"c": {"light.l1": {"+": {"s": "on", "lu": 5.0}}}})  # no on_changes
+    rig.presenter.on_model(rig.model, rig.model_hash)
+    (update,) = rig.updates
+    assert update.tree is None and update.views == ()
+    (sub,) = update.subtrees
+    assert sub.tree.paths == (_cell(2),)
+    assert rig.presenter.tree.paths[-2:] == (_cell(2), NEXT)
+
+
+def test_a_raise_while_a_subtree_is_built_restores_tree_and_views(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _stack_rig()
+    before = rig.presenter.snapshot()
+    real = presenter_module.tile_view
+    armed = [True]
+
+    def failing(*args: Any, **kwargs: Any) -> Any:
+        if armed[0]:
+            armed[0] = False
+            raise RuntimeError("view fault")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(presenter_module, "tile_view", failing)
+    with pytest.raises(RuntimeError):
+        rig.turn(1, "on")
+    assert rig.updates == []
+    assert rig.presenter.snapshot() == before
+    # The store already holds the change; the next batch that names the entity builds from it.
+    rig.presenter.on_changes([Change("light.l1", ChangeKind.CHANGED)])
+    (update,) = rig.updates
+    assert update.tree is None and update.subtrees[0].tree.paths == (_cell(2),)
+    assert rig.presenter.tree.paths[-3:] == (_cell(1), _cell(2), NEXT)
+
+
+def test_a_new_hash_is_still_a_full_update_with_no_subtrees() -> None:
+    rig = _stack_rig()
+    rig.presenter.on_model(rig.model, "another-hash")
+    assert rig.updates[-1].tree is not None and rig.updates[-1].subtrees == ()

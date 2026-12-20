@@ -6,8 +6,8 @@ state text, feature count); `PlaceholderView` carries every other card in M3.2, 
 taken from the registry key set (else the literal "unsupported type") and the model's fixed
 reason, cleaned and capped, so no free Home Assistant text reaches the GUI through either. The
 `type` of a view (and of the tree) is the component key the GUI loads: "tile", "placeholder",
-"heading", "glance" or "entities", never the card's own type, so a card whose tile config is
-invalid loads the placeholder.
+"heading", "glance", "entities", "badges" or "container", never the card's own type, so a card
+whose tile config is invalid loads the placeholder.
 `EntitiesView` (M3.4 part 2) carries the title, the icon with its glyph and the rows from
 `present.rows.build_rows` as `ItemView`s; the presenter draws a native `entities` card with it.
 A reason can name a config word (a condition kind); the GUI draws it as Text.PlainText only.
@@ -17,7 +17,17 @@ A reason can name a config word (a condition kind); the GUI draws it as Text.Pla
 `diff_fields(old, new)` returns the changed names with their new values, in a fixed order.
 `CardDelta(path, changes)` holds those as a tuple of (name, value) pairs so the frame stays
 immutable all the way down. `CardTree` lists every card of a frame as three parallel tuples:
-paths, types and parent paths (a section path for a top-level card).
+paths, types and parent paths (a section path for a top-level card, the container's path for a
+card nested in a stack, grid or vertical-stack-in-card).
+
+`ContainerView` (M3.5 part 2) is a stack, grid or vertical-stack-in-card: its rectangle, no frame
+(transparent), inert, and `child_paths`, the paths of its direct children in config order (at most
+`layout.MAX_CONTAINER_CHILDREN`). It holds no store data: each child has its own view with its own
+absolute rectangle, so the GUI positions nothing itself. `SubtreeUpdate(root, removed, tree, views)`
+is the additive structural update of M3.5 part 2 (D42): the paths below `root` that left the tree,
+and the `CardTree` entries and views of those that joined it, parents first. The root itself stays;
+its own field changes ride as a delta. The receiver removes `removed`, adds `views` (each with its
+parent from `tree`), then applies the frame's deltas.
 
 The `dimmed` flag and the card-mod `text` colour of `CardStyle` are not view fields. The tile's
 name and state colours are (D40): off and unavailable draw both in disabled-text-color, other
@@ -76,6 +86,7 @@ STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
 TRANSPARENT: Final = "transparent"
 PLACEHOLDER_TYPE: Final = "placeholder"
+CONTAINER_TYPE: Final = "container"
 UNSUPPORTED_TYPE: Final = "unsupported type"
 REASON_NOT_DRAWN: Final = "not drawn in this build"
 UNAVAILABLE: Final = "unavailable"
@@ -176,6 +187,11 @@ class EntitiesView(CardView):
 
 
 @dataclass(frozen=True, slots=True)
+class ContainerView(CardView):
+    child_paths: tuple[str, ...]  # the direct children's paths, in config order
+
+
+@dataclass(frozen=True, slots=True)
 class CardDelta:
     path: str
     changes: tuple[tuple[str, Any], ...]  # changed field names with their new values
@@ -186,6 +202,16 @@ class CardTree:
     paths: tuple[str, ...]
     types: tuple[str, ...]
     parents: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SubtreeUpdate:
+    """The paths below `root` that left the tree and those that joined it (D42)."""
+
+    root: str
+    removed: tuple[str, ...]  # paths no longer in the tree
+    tree: CardTree  # the added paths with their types and parents, parents first
+    views: tuple[CardView, ...]  # one per added path, in the same order
 
 
 def safe_type(node_type: object) -> str:
@@ -208,6 +234,20 @@ def merge_deltas(
         target = merged.setdefault(delta.path, {})
         target.update(delta.changes)
     return tuple(CardDelta(path, tuple(changes.items())) for path, changes in merged.items())
+
+
+def merge_structure(
+    deltas: tuple[CardDelta, ...],
+    subtrees: tuple[SubtreeUpdate, ...],
+    new_deltas: tuple[CardDelta, ...],
+    new_subtrees: tuple[SubtreeUpdate, ...],
+) -> tuple[tuple[CardDelta, ...], tuple[SubtreeUpdate, ...]]:
+    """Join a held update with a newer one. A receiver applies the subtrees in order and then the
+    deltas, so a held delta for a path that a newer subtree removed or added again is dropped (the
+    newer view already holds the current values); the newer deltas follow the held ones."""
+    touched = {p for sub in new_subtrees for p in (*sub.removed, *sub.tree.paths)}
+    kept = tuple(d for d in deltas if d.path not in touched)
+    return merge_deltas(kept, new_deltas), (*subtrees, *new_subtrees)
 
 
 def tile_view(
@@ -269,6 +309,22 @@ def placeholder_view(
         ),
         type_name=name,
         reason=clean_text(reason, MAX_REASON),
+    )
+
+
+def container_view(
+    node: CardNode, rect: Rect, visible: bool, tokens: ThemeTokens, child_paths: tuple[str, ...]
+) -> ContainerView:
+    """The view of a stack, grid or vertical-stack-in-card: a transparent, inert rectangle that
+    names its children. Nothing from the store or the config reaches it."""
+    return ContainerView(
+        path=node.path,
+        type=CONTAINER_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=False,
+        style=ViewStyle(TRANSPARENT, tokens.state_icon, tokens.primary_text, tokens.secondary_text),
+        child_paths=child_paths,
     )
 
 

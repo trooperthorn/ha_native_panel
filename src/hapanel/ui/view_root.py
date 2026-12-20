@@ -1,10 +1,13 @@
 """ViewRoot: the CardProxy objects of the main view, kept by card path (GUI-DESIGN.md 1.4, 3.2).
 
 A frame with a tree destroys every proxy and creates new ones from the tree and its views,
-then applies any deltas the same frame carries;
+then applies the frame's subtrees and any deltas the same frame carries;
 a frame with deltas sets the changed fields of the proxies they name; a frame whose layer is
-not FULL destroys every proxy (C30). Proxies are parented to the ViewRoot, which holds them, so
-the Python side owns their whole life; QML never owns one. Destruction is `deleteLater`, so an
+not FULL destroys every proxy (C30). A `SubtreeUpdate` (M3.5 part 2, D42) destroys the proxies of
+its `removed` paths and creates one per added view, with the parent from its tree, and emits
+`subtreeChanged(root, removed, added)` once; the other proxies keep their identity. Proxies are
+parented to the ViewRoot, which holds them, so the Python side owns their whole life; QML never
+owns one. Destruction is `deleteLater`, so an
 item still bound to a proxy is gone before the proxy is.
 """
 
@@ -22,6 +25,7 @@ log = logging.getLogger(__name__)
 class ViewRoot(QObject):
     rebuilt = Signal()
     cleared = Signal()
+    subtreeChanged = Signal(str, list, list)  # noqa: N815  (root, removed paths, added paths)
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -59,7 +63,29 @@ class ViewRoot(QObject):
         elif frame.tree is not None:
             self._rebuild(frame)
         else:
+            self._apply_subtrees(frame)
             self._apply_deltas(frame)
+
+    def _apply_subtrees(self, frame: UiFrame, *, notify: bool = True) -> None:
+        """Remove and add the proxies of each subtree, in order, and tell the view once each
+        (not for a tree frame, which the view builds from scratch)."""
+        for sub in frame.subtrees:
+            gone = [path for path in sub.removed if path in self._proxies]
+            for path in gone:
+                self._proxies.pop(path).deleteLater()
+                self._parents.pop(path, None)
+            by_path = {view.path: view for view in sub.views}
+            added: list[str] = []
+            for path, parent in zip(sub.tree.paths, sub.tree.parents, strict=True):
+                view = by_path.get(path)
+                if view is None:
+                    log.warning("subtree path has no view, no proxy created: %s", path)
+                    continue
+                self._proxies[path] = CardProxy(view, self, parent)
+                self._parents[path] = parent
+                added.append(path)
+            if notify:
+                self.subtreeChanged.emit(sub.root, gone, added)
 
     def _apply_deltas(self, frame: UiFrame) -> None:
         for delta in frame.cards:
@@ -93,9 +119,10 @@ class ViewRoot(QObject):
             if view is None:
                 log.warning("tree path has no view, no proxy created: %s", path)
                 continue
-            self._proxies[path] = CardProxy(view, self)
+            self._proxies[path] = CardProxy(view, self, parent)
             self._parents[path] = parent
-        # A tree frame can carry deltas newer than its views (held and merged frames).
+        # A tree frame can carry subtrees and deltas newer than its views (held and merged frames).
+        self._apply_subtrees(frame, notify=False)
         self._apply_deltas(frame)
         self._hash = frame.model_hash
         self.rebuilt.emit()

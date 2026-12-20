@@ -18,6 +18,7 @@ FILES = (
     "MainView.qml",
     "cards/Tile.qml",
     "cards/Placeholder.qml",
+    "cards/Container.qml",
     "cards/CardRegistry.qml",
     *NEW_CARD_FILES,
 )
@@ -54,6 +55,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "Glance",
         "Entities",
         "BadgesRow",
+        "Container",
         "Placeholder",
     ]
     assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
@@ -62,6 +64,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("glance", "glance"),
         ("entities", "entities"),
         ("badges", "badges"),
+        ("container", "container"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
@@ -221,3 +224,22 @@ def test_the_badges_row_reuses_the_item_badge_and_is_centred_and_inert() -> None
     assert "anchors.horizontalCenter: parent.horizontalCenter" in text
     assert "model: root.card ? root.card.items : []" in text
     assert 'objectName: card ? "card:" + card.path : "card"' in text
+
+
+def test_the_container_holds_no_data_draws_nothing_and_takes_no_touch() -> None:
+    text = _text("cards/Container.qml")
+    assert "Text {" not in text and "Rectangle {" not in text and "Image" not in text
+    assert "Handler" not in text and "MouseArea" not in text
+    assert "property alias body: bodyItem" in text
+    # The body is shifted back by the container's own position, so a nested card keeps the
+    # absolute rectangle the engine sent.
+    assert "x: -root.x" in text and "y: -root.y" in text
+
+
+def test_the_main_view_creates_nested_cards_in_their_container_and_swaps_a_subtree() -> None:
+    text = _text("MainView.qml")
+    assert "cards.parentOf(path)" in text
+    assert "entry.item.body" in text
+    assert "function replaceSubtree(removed, added)" in text
+    assert "function onSubtreeChanged(rootPath, removed, added)" in text
+    assert text.count("createObject(") == 1

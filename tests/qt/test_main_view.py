@@ -1,4 +1,4 @@
-"""The main view: Tile, Heading, Glance, Entities, Placeholder; engine rectangles; inert."""
+"""The main view: Tile, Heading, Glance, Entities, Container, Placeholder; engine geometry."""
 
 import dataclasses
 from collections.abc import Iterator
@@ -15,6 +15,7 @@ from hapanel.engine.present.views import (
     BadgesView,
     CardTree,
     CardView,
+    ContainerView,
     EntitiesView,
     GlanceView,
     HeadingView,
@@ -50,6 +51,7 @@ INSIDE_BY_TYPE = {
     "glance": "glanceGrid",
     "entities": "entitiesRows",
     "badges": "badgeRow",
+    "container": "containerBody",
     "placeholder": "typeText",
 }
 
@@ -134,6 +136,18 @@ def _row(
     return ItemView(
         kind, name, state, "mdi:x" if glyph else "", glyph,
         "#44739e", "#f0f0f0", "#b0b0b0", active,
+    )  # fmt: skip
+
+
+def _container_view(
+    path: str = "c0",
+    rect: Rect | None = None,
+    children: tuple[str, ...] = (),
+) -> ContainerView:
+    return ContainerView(
+        path, "container", rect or Rect(100.0, 200.0, 300.0, 120.0), True, False,
+        ViewStyle("transparent", "#44739e", "#f0f0f0", "#b0b0b0"),
+        children,
     )  # fmt: skip
 
 
@@ -511,7 +525,9 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
             bottom = max(bottom, rect.y + rect.height)
         assert tiles >= 1
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
-        assert {"tile", "heading", "glance", "entities", "badges", "placeholder"} <= seen_types
+        assert {
+            "tile", "heading", "glance", "entities", "badges", "container", "placeholder"
+        } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
         # landed on the tile, and the release must send nothing.
@@ -1176,6 +1192,7 @@ def _dummy_view(key: str) -> CardView:
         "glance": _glance_view,
         "entities": lambda: _entities_view((_row("entity", "A", "on"),)),
         "badges": _badges_view,
+        "container": _container_view,
         "placeholder": _placeholder_view,
     }[key]()
 
@@ -1191,3 +1208,93 @@ def test_every_registry_key_loads_with_a_dummy_view_and_no_qml_warning(
     made = card(_registry_components()[key], _dummy_view(key))
     assert made.messages == []
     assert made.find(INSIDE_BY_TYPE[key]) is not None
+
+
+# --- containers ------------------------------------------------------------------------------
+
+
+def test_a_container_draws_nothing_takes_its_rectangle_and_has_no_touch_handler(card: Any) -> None:
+    container = card("Container.qml", _container_view())
+    assert container.messages == []
+    item = container.item
+    assert (item.property("x"), item.property("y")) == (100.0, 200.0)
+    assert (item.property("width"), item.property("height")) == (300.0, 120.0)
+    body = container.find("containerBody")
+    # The body sits at the origin of the card layer, so a nested card's own rectangle is its place.
+    assert (body.property("x"), body.property("y")) == (-100.0, -200.0)
+    assert container.find_all("typeText") == []
+    assert [i.objectName() for i in container.items()] == ["card:c0", "containerBody"]
+    text = (QML_DIR / "cards" / "Container.qml").read_text(encoding="utf-8")
+    assert "Handler" not in text and "MouseArea" not in text and "Text {" not in text
+    assert container.proxy.apply([("visible", False)]) == ["visible"]
+    assert bool(item.property("visible")) is False
+
+
+def _nested_tile(path: str, y: float) -> TileView:
+    return dataclasses.replace(_tile_view(), path=path, rect=Rect(100.0, y, 300.0, 56.0))
+
+
+def test_nested_cards_sit_at_their_rectangles_and_a_subtree_swaps_only_its_own_cards() -> None:
+    from PySide6.QtCore import QPointF, QUrl, qInstallMessageHandler
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQuick import QQuickItem
+
+    from hapanel.engine.present.frame import ConnView, LayerView, UiFrame
+    from hapanel.engine.present.views import SubtreeUpdate
+    from hapanel.ui.view_root import ViewRoot
+
+    messages: list[str] = []
+    qInstallMessageHandler(lambda _mode, _ctx, message: messages.append(message))
+    app = QGuiApplication.instance() or QGuiApplication([])
+    view_root = ViewRoot()
+    layer = LayerView(Content.FULL, False, False, "normal", False, None, "connected", None)
+    conn = ConnView("connected", False, None)
+    first, second, third = "c0.cards[0]", "c0.cards[1]", "c0.cards[2]"
+    box = _container_view("c0", Rect(100.0, 200.0, 300.0, 120.0), (first, second))
+    views = (box, _nested_tile(first, 200.0), _nested_tile(second, 264.0))
+    tree = CardTree(("c0", first, second), ("container", "tile", "tile"), ("s", "c0", "c0"))
+    view_root.apply(UiFrame(1, 0.0, layer, conn, "h1", tree, (), (), views))
+    assert view_root.parentOf(first) == "c0"
+    assert view_root.proxy(first).property("parentPath") == "c0"
+    engine = QQmlEngine()
+    engine.warnings.connect(lambda ws: messages.extend(w.toString() for w in ws))
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(QML_DIR / "MainView.qml")))
+    try:
+        assert component.status() == QQmlComponent.Status.Ready, component.errorString()
+        made = component.createWithInitialProperties({"cards": view_root})
+        assert made is not None, component.errorString()
+        QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
+        app.processEvents()
+        flick = made.findChild(QQuickItem, "mainFlick")
+        kept = made.findChild(QQuickItem, f"card:{first}")
+        gone = made.findChild(QQuickItem, f"card:{second}")
+        assert flick is not None and kept is not None and gone is not None
+        assert kept.parentItem().objectName() == "containerBody"
+        for item, y in ((kept, 200.0), (gone, 264.0)):
+            origin = item.mapToItem(flick, QPointF(0.0, 0.0))
+            assert abs(origin.x() - 100.0) <= QUARTER_PX
+            assert abs(origin.y() - y) <= QUARTER_PX
+        swap = SubtreeUpdate(
+            "c0", (second,), CardTree((third,), ("tile",), ("c0",)),
+            (_nested_tile(third, 264.0),),
+        )
+        view_root.apply(
+            UiFrame(2, 0.0, layer, conn, "h1", None, (), (), (), None, (swap,))
+        )
+        app.processEvents()
+        _drain()
+        assert made.findChild(QQuickItem, f"card:{first}") is kept  # not rebuilt
+        assert made.findChild(QQuickItem, f"card:{second}") is None
+        added = made.findChild(QQuickItem, f"card:{third}")
+        assert added is not None and added.parentItem().objectName() == "containerBody"
+        origin = added.mapToItem(flick, QPointF(0.0, 0.0))
+        assert abs(origin.y() - 264.0) <= QUARTER_PX
+        assert view_root.paths == ["c0", first, third]
+        assert messages == []
+        made.deleteLater()
+        _drain()
+    finally:
+        qInstallMessageHandler(None)
+        engine.deleteLater()
+        _drain()

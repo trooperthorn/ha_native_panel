@@ -19,7 +19,16 @@ from hapanel.engine.present.frame import (
     conn_view,
     layer_view,
 )
-from hapanel.engine.present.views import NO_RECT, CardDelta, CardTree, CardView, ViewStyle
+from hapanel.engine.present.views import (
+    NO_RECT,
+    CardDelta,
+    CardTree,
+    CardView,
+    PlaceholderView,
+    SubtreeUpdate,
+    ViewStyle,
+    merge_structure,
+)
 from hapanel.engine.theme import ThemeTokens
 
 
@@ -273,3 +282,92 @@ def test_tree_frame_carries_later_deltas() -> None:
     assert frame.tree == tree
     assert frame.views == (view,)
     assert frame.cards == (CardDelta("p", (("x", 2), ("y", 1))),)
+
+
+# --- subtree updates (M3.5 part 2, D42) -----------------------------------------------------------
+
+
+def _sub(root: str, removed: tuple[str, ...] = (), added: tuple[str, ...] = ()) -> SubtreeUpdate:
+    views = tuple(
+        PlaceholderView(
+            p, "placeholder", NO_RECT, True, False, ViewStyle("a", "b", "c", "d"), "x", "y"
+        )
+        for p in added
+    )
+    tree = CardTree(added, ("placeholder",) * len(added), (root,) * len(added))
+    return SubtreeUpdate(root, removed, tree, views)
+
+
+def test_a_frame_carries_subtrees_and_defaults_to_none() -> None:
+    assert UiFrame(1, 0.5, lv(), ConnView("connected", False, 1.0)).subtrees == ()
+    sub = _sub("r", (), ("a",))
+    frame = UiFrame(1, 0.5, lv(), ConnView("connected", False, 1.0), subtrees=(sub,))
+    assert isinstance(hash(frame), int)
+
+
+def test_throttle_sends_subtrees_in_order_and_drops_held_deltas_they_replace() -> None:
+    sink, clock = Recorder(), Clock()
+    throttle = FrameThrottle(sink, clock)
+    conn = ConnView("connected", False, 1.0)
+    assert throttle.offer(lv(), conn, "a") is True
+    clock.now += 0.001
+    held = (
+        CardDelta("r.a", (("x", 1),)), CardDelta("r.b", (("x", 1),)), CardDelta("r", (("y", 1),))
+    )
+    assert throttle.offer(lv(), conn, "a", cards=held) is False
+    first, second = _sub("r", ("r.a",), ("r.c",)), _sub("r", ("r.c",), ("r.d",))
+    assert throttle.offer(lv(), conn, "a", subtrees=(first,)) is False
+    newer = (CardDelta("r.d", (("x", 2),)),)
+    assert throttle.offer(lv(), conn, "a", cards=newer, subtrees=(second,)) is False
+    clock.now += 0.02
+    assert throttle.poll() is True
+    frame = sink.frames[1]
+    assert frame.tree is None and frame.views == ()
+    assert frame.subtrees == (first, second)
+    # r.a was removed and r.c, r.d were added by newer subtrees: their held deltas are gone.
+    assert frame.cards == (
+        CardDelta("r.b", (("x", 1),)),
+        CardDelta("r", (("y", 1),)),
+        CardDelta("r.d", (("x", 2),)),
+    )
+    clock.now += 0.02
+    assert throttle.offer(lv(), conn, "a") is False  # nothing is carried into the next frame
+    assert len(sink.frames) == 2
+
+
+def test_a_held_tree_keeps_the_subtrees_offered_after_it_and_a_newer_tree_drops_them() -> None:
+    sink, clock = Recorder(), Clock()
+    throttle = FrameThrottle(sink, clock)
+    conn = ConnView("connected", False, 1.0)
+    throttle.offer(lv(), conn, "a")
+    clock.now += 0.001
+    tree = CardTree(("r", "r.a"), ("container", "tile"), ("s", "r"))
+    throttle.offer(lv(), conn, "a", tree, (), ())
+    sub = _sub("r", ("r.a",), ("r.b",))
+    throttle.offer(lv(), conn, "a", subtrees=(sub,))
+    clock.now += 0.02
+    assert throttle.poll() is True
+    assert sink.frames[1].tree == tree and sink.frames[1].subtrees == (sub,)
+    clock.now += 0.001
+    throttle.offer(lv(), conn, "a", subtrees=(sub,))  # held: inside the frame interval
+    assert throttle.has_pending
+    throttle.offer(lv(), conn, "a", tree, (), ())  # a newer tree replaces the held subtrees
+    clock.now += 0.02
+    assert throttle.poll() is True
+    assert sink.frames[2].subtrees == ()
+
+
+def test_a_subtree_offered_while_not_full_is_dropped() -> None:
+    sink, clock = Recorder(), Clock()
+    throttle = FrameThrottle(sink, clock)
+    conn = ConnView("connected", False, 1.0)
+    throttle.offer(lv(Content.LIMITED), conn, "a", subtrees=(_sub("r", ("r.a",)),))
+    assert sink.frames[0].subtrees == ()
+
+
+def test_merge_structure_keeps_older_deltas_of_untouched_paths_first() -> None:
+    old = (CardDelta("p", (("x", 1),)), CardDelta("q", (("x", 1),)))
+    sub = _sub("r", ("q",), ())
+    deltas, subtrees = merge_structure(old, (), (CardDelta("p", (("y", 2),)),), (sub,))
+    assert deltas == (CardDelta("p", (("x", 1), ("y", 2))),)
+    assert subtrees == (sub,)
