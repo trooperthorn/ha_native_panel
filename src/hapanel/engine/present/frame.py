@@ -189,6 +189,7 @@ class FrameThrottle:
         elif tree is not None:
             self._tree, self._views, self._cards, self._theme = tree, views, cards, theme
             self._subtrees = subtrees
+            self._stills = {}  # a new tree renumbers slots: held stills belong to the old one
         elif cards or subtrees:
             self._cards, self._subtrees = merge_structure(
                 self._cards, self._subtrees, cards, subtrees

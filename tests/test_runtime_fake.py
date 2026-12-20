@@ -17,8 +17,9 @@ import pytest
 from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.stills import FakeStills
+from hapanel.engine.ha.stills import FakeStills, StillsPoller
 from hapanel.engine.ha.subscriptions import subscription_ids
+from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import UiFrame
 from hapanel.engine.present.views import PICTURE_TYPE, MarkdownView, TileView
@@ -1044,6 +1045,26 @@ def _count_fetches(monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], threadin
     return calls, seen
 
 
+def _count_ticks(
+    monkeypatch: pytest.MonkeyPatch, enough: int
+) -> tuple[Callable[[], None], threading.Event]:
+    """Count finished poller ticks from the moment `arm()` is called; the event is set once
+    `enough` have run."""
+    state = {"armed": 0, "ticks": 0}
+    seen = threading.Event()
+    real = StillsPoller.tick
+
+    async def counting(self: StillsPoller) -> None:
+        await real(self)
+        if state["armed"]:
+            state["ticks"] += 1
+            if state["ticks"] >= enough:
+                seen.set()
+
+    monkeypatch.setattr(StillsPoller, "tick", counting)
+    return (lambda: state.__setitem__("armed", 1)), seen
+
+
 def test_a_fake_scenario_still_arrives_as_a_still_delta(
     tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
 ) -> None:
@@ -1096,6 +1117,7 @@ def test_no_still_is_read_when_stills_are_off_or_the_camera_is_not_allowlisted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls, _seen = _count_fetches(monkeypatch)
+    arm, ticked = _count_ticks(monkeypatch, 3)
     sink = Recorder()
     runtime = _stills_runtime(
         made, clock, _stills_scenario(tmp_path, _still_jpeg()), tmp_path, sink,
@@ -1103,7 +1125,10 @@ def test_no_still_is_read_when_stills_are_off_or_the_camera_is_not_allowlisted(
     )
     runtime.start()
     assert sink.wait_frame(lambda f: f.tree is not None)
+    arm()
     assert runtime.ui_input(WINDOW)
+    if case != "off":
+        assert ticked.wait(WAIT)  # the poller ran, and refused
     runtime.stop()
     assert calls == []
     assert not any(f.stills for f in sink.frames)
@@ -1115,11 +1140,14 @@ def test_without_a_scroll_window_nothing_is_wanted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls, _seen = _count_fetches(monkeypatch)
+    arm, ticked = _count_ticks(monkeypatch, 3)
     sink = Recorder()
     runtime = _stills_runtime(made, clock, _stills_scenario(tmp_path, _still_jpeg()), tmp_path,
                               sink)
     runtime.start()
     assert sink.wait_frame(lambda f: f.tree is not None)
+    arm()
+    assert ticked.wait(WAIT)
     runtime.stop()
     assert calls == [] and not any(f.stills for f in sink.frames)
 
@@ -1129,12 +1157,15 @@ def test_a_window_below_the_card_fetches_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls, _seen = _count_fetches(monkeypatch)
+    arm, ticked = _count_ticks(monkeypatch, 3)
     sink = Recorder()
     runtime = _stills_runtime(made, clock, _stills_scenario(tmp_path, _still_jpeg()), tmp_path,
                               sink)
     runtime.start()
     assert sink.wait_frame(lambda f: f.tree is not None)
+    arm()
     assert runtime.ui_input(ScrollWindow(1.0e9, 100.0))
+    assert ticked.wait(WAIT)
     runtime.stop()
     assert calls == [] and not any(f.stills for f in sink.frames)
 
@@ -1161,3 +1192,99 @@ def test_a_bad_scroll_window_is_dropped_and_a_good_one_is_scaled(
     runtime.stop()
     assert runtime._window == (50.0, 150.0)  # noqa: SLF001  (the bad message changed nothing)
     assert len(runtime.inputs) == 2
+
+
+def test_a_locked_panel_fetches_nothing_and_full_resumes(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The layer is LOCKED from the start until script time 40; 10 s refreshes would fall inside
+    it. Every fetch must happen on a FULL layer, and fetching starts once FULL returns."""
+    layers: list[Content] = []
+    real = FakeStills.fetch
+    resumed = threading.Event()
+    holder: list[PanelRuntime] = []
+
+    async def counting(self: FakeStills, entity: str) -> bytes | None:
+        layers.append(holder[0]._layer_content)  # noqa: SLF001
+        resumed.set()
+        return await real(self, entity)
+
+    monkeypatch.setattr(FakeStills, "fetch", counting)
+    scenario = _stills_scenario(tmp_path, _still_jpeg())
+    script = [
+        _console("away_locked", 0.5), {"at": 1.0, "conn": "CONNECTED"}, _console("normal", 40.0),
+    ]
+    (scenario / "script.jsonl").write_text(
+        "\n".join(json.dumps(entry) for entry in script) + "\n", encoding="utf-8"
+    )
+    sink = Recorder()
+    runtime = _stills_runtime(made, clock, scenario, tmp_path, sink)
+    holder.append(runtime)
+    runtime.start()
+    assert runtime.ui_input(WINDOW)
+    assert sink.wait_for(Content.LOCKED)
+    assert resumed.wait(WAIT)  # only possible once FULL returned
+    runtime.stop()
+    assert layers and all(layer is Content.FULL for layer in layers)
+    contents = sink.contents()
+    assert contents.index(Content.LOCKED) < len(contents) - 1 and contents[-1] is Content.FULL
+    with sink._lock:  # noqa: SLF001
+        assert all(f.layer.content is Content.FULL for f in sink.frames if f.stills)
+
+
+@pytest.mark.parametrize("content", [Content.FULL, Content.LIMITED, Content.LOCKED])
+def test_the_stills_gate_follows_the_layer(
+    content: Content, tmp_path: Path, clock: ManualClock
+) -> None:
+    runtime = PanelRuntime(
+        Config(camera_allowlist=(PORCH,)),
+        _switches(SCENARIO, media_off=False, media_stills=True), tmp_path / "state", Recorder(),
+        clock, sleep=clock.sleep,
+    )
+    runtime._conn = ConnState.CONNECTED  # noqa: SLF001
+    runtime._snapshot_applied = True  # noqa: SLF001
+    runtime._layer_content = content  # noqa: SLF001
+    assert runtime._stills_open() is (content is Content.FULL)  # noqa: SLF001
+    runtime._layer_content = Content.FULL  # noqa: SLF001
+    runtime._conn = ConnState.RECONNECTING  # noqa: SLF001
+    assert runtime._stills_open() is False  # noqa: SLF001
+
+
+def test_a_resync_frame_resends_the_latest_still(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    data = _still_jpeg(16, 9)
+    sink = Recorder()
+    runtime = _stills_runtime(made, clock, _stills_scenario(tmp_path, data), tmp_path, sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: f.tree is not None)
+    assert runtime.ui_input(WINDOW)
+    assert sink.wait_frame(lambda f: bool(f.stills))
+
+    def resync() -> None:
+        runtime._gui_has_tree = False  # noqa: SLF001
+        runtime._evaluate()  # noqa: SLF001
+
+    assert runtime._call(resync)  # noqa: SLF001
+    assert sink.wait_frame(lambda f: f.tree is not None and bool(f.stills))
+    runtime.stop()
+    with sink._lock:  # noqa: SLF001
+        frame = next(f for f in sink.frames if f.tree is not None and f.stills)
+    assert frame.stills[0].data == data and frame.stills[0].generation >= 1
+
+
+def test_a_bad_scroll_window_is_logged_once(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    runtime = PanelRuntime(
+        Config(), _switches(SCENARIO), tmp_path / "state", Recorder(), clock, sleep=clock.sleep
+    )
+    made.append(runtime)
+    runtime.start()
+    with caplog.at_level(logging.WARNING, logger="hapanel.engine.runtime"):
+        for _ in range(3):
+            assert runtime.ui_input(ScrollWindow(-1.0, 1.0))
+        runtime.stop()
+    assert sum("scroll window" in r.getMessage() for r in caplog.records) == 1

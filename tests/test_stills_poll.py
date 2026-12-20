@@ -28,6 +28,7 @@ from hapanel.engine.present.frame import (
     UiFrame,
     layer_view,
 )
+from hapanel.engine.present.views import CardTree
 from test_stills_fetcher import GOOD, PNG, jpeg
 
 A, B, C = "camera.a", "camera.b", "camera.c"
@@ -129,16 +130,16 @@ async def test_a_window_that_moves_during_a_fetch_drops_the_result() -> None:
     assert rig.poller.resend() == ()
 
 
-@pytest.mark.parametrize("content", ["limited", "locked"])
-async def test_a_layer_that_is_not_full_stops_polling_and_full_resumes(content: str) -> None:
+async def test_a_closed_gate_stops_polling_and_an_open_one_resumes() -> None:
+    # The runtime tests cover how LIMITED and LOCKED close this gate.
     rig = Rig()
     rig.wanted = [(0, A)]
     await rig.tick()
     assert rig.poller.resend() != ()
-    rig.open = False  # LIMITED or LOCKED closes the gate; both look the same to the poller
+    rig.open = False
     for _ in range(30):
         await rig.tick()
-    assert len(rig.fetches) == 1, content
+    assert len(rig.fetches) == 1
     assert rig.poller.resend() == ()  # the bytes are gone with the cards (C30)
     rig.open = True
     await rig.tick()
@@ -334,6 +335,29 @@ def test_a_held_still_is_dropped_when_the_layer_leaves_full() -> None:
     clock.now += 1
     assert throttle.offer(_layer(Content.LIMITED), CONN)
     assert [frame.stills for frame in sink.frames] == [(), ()]
+
+
+def test_a_newer_tree_drops_the_stills_held_for_the_old_one() -> None:
+    clock = Clock()
+    sink = Sink()
+    throttle = FrameThrottle(sink, clock)
+    tree = CardTree((), (), ())
+    assert throttle.offer(_layer(Content.FULL), CONN, tree=tree)
+    assert not throttle.offer(_layer(Content.FULL), CONN, stills=(_still(0, 1), _still(1, 1)))
+    assert not throttle.offer(_layer(Content.FULL), CONN, tree=tree, stills=(_still(1, 2),))
+    clock.now += 1
+    assert throttle.poll()
+    assert sink.frames[-1].stills == (_still(1, 2),)
+
+
+async def test_forget_drops_the_held_bytes_at_once() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await rig.tick()
+    assert rig.poller.resend() != ()
+    rig.poller.forget()
+    assert rig.poller.resend() == ()
+    assert len(rig.fetches) == 1
 
 
 def test_the_latest_value_per_slot_wins_and_slots_are_ordered() -> None:

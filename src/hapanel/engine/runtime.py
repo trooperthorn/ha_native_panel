@@ -325,6 +325,7 @@ class PanelRuntime:
         self._poller: StillsPoller | None = None
         self._fetcher: StillsFetcher | None = None
         self._pending_stills: dict[int, StillDelta] = {}
+        self._logged_kinds: set[str] = set()
         # Live-path state (loop thread).
         self._entities: EntitySession | None = None
         self._saved_state: str | None = None
@@ -676,10 +677,19 @@ class PanelRuntime:
         except (ValueError, TypeError):
             top = height = math.nan
         if not (math.isfinite(top) and math.isfinite(height)) or top < 0 or height < 0:
-            log.warning("ignored a scroll window with an unusable value")
+            self._log_once(
+                "scroll_window", logging.WARNING, "ignored a scroll window with an unusable value"
+            )
             return
         scale = self._config.display_scale
         self._window = (top / scale, height / scale)
+
+    def _log_once(self, kind: str, level: int, message: str, *args: object) -> None:
+        """Log a fixed-words line at most once per kind."""
+        if kind in self._logged_kinds:
+            return
+        self._logged_kinds.add(kind)
+        log.log(level, message, *args)
 
     def _wanted_stills(self) -> tuple[tuple[int, str], ...]:
         presenter, window = self._presenter, self._window
@@ -706,7 +716,10 @@ class PanelRuntime:
             presenter.set_still(slot, generation, age)
         except Exception as error:
             self._gui_has_tree = False
-            log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
+            self._log_once(
+                "still_presenter", logging.ERROR,
+                "the presenter raised %s; the next full frame resyncs", type(error).__name__,
+            )
         if data is not None:
             self._pending_stills[slot] = StillDelta(slot, generation, data, age)
         if self._outbox is not None or self._pending_stills:
@@ -722,7 +735,10 @@ class PanelRuntime:
             try:
                 presenter.set_still(slot, generation, age)
             except Exception as error:
-                log.error("the presenter raised %s", type(error).__name__)
+                self._log_once(
+                    "still_presenter", logging.ERROR, "the presenter raised %s",
+                    type(error).__name__,
+                )
                 return
             self._pending_stills[slot] = StillDelta(slot, generation, data, age)
 
@@ -930,6 +946,8 @@ class PanelRuntime:
         if result.journal is not None:
             log.warning("journal %s", result.journal)
         self._layer_content = result.content
+        if self._poller is not None and not self._stills_open():
+            self._poller.forget()  # C30: the held bytes go at once, not at the next tick
         if result.content is Content.FULL and not self._gui_has_tree:
             self._sync_stills()
         update, self._outbox = self._outbox, None

@@ -453,6 +453,10 @@ class StillsPoller:
                     self._logged = True
                     log.error("stills: tick failed (%s)", type(exc).__name__)
 
+    def forget(self) -> None:
+        """Drop every held still now (the gate closed); attempt times stay."""
+        self._held.clear()
+
     def _wanted_now(self) -> list[tuple[int, str]]:
         return list(self._wanted())[:MAX_POLLED_SLOTS]
 
