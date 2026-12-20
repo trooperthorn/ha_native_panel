@@ -490,3 +490,17 @@ async def test_a_theme_sink_that_raises_does_not_stop_startup(
     await fake.wait_command(lambda: "render_template" in types(fake))
     assert rig.seq.startup_complete.is_set()
     assert rig.seq.theme is not None
+
+
+def test_severity_tokens_have_the_frontend_defaults_and_are_not_unknown() -> None:
+    tokens = ThemeTokens()
+    assert (tokens.success_color, tokens.warning_color, tokens.info_color) == (
+        "#43a047", "#ffa600", "#039be5",
+    )
+    read = ThemeTokens.from_theme(
+        {"success-color": "#010203", "warning-color": "rgb(1, 2, 3)", "info-color": "bad;"}
+    )
+    assert read.success_color == "#010203"
+    assert read.warning_color == "#010203"
+    assert read.info_color == tokens.info_color  # not on the allowlist: the default
+    assert read.unknown_keys == () and read.unknown_count == 0

@@ -171,6 +171,7 @@ from hapanel.engine.present.views import (
     CLOCK_TYPE,
     CONTAINER_TYPE,
     ENTITIES_TYPE,
+    GAUGE_TYPE,
     GLANCE_TYPE,
     HEADING_TYPE,
     MARKDOWN_TYPE,
@@ -191,6 +192,7 @@ from hapanel.engine.present.views import (
     container_view,
     diff_fields,
     entities_view,
+    gauge_view,
     glance_view,
     heading_view,
     markdown_view,
@@ -1200,6 +1202,13 @@ class Presenter:
                 node, rect, visible, self._store, self._registries, self._tokens,
                 self._translations, self._codepoints,
             )
+        if self._view_type(node) == GAUGE_TYPE:
+            entity = node.fields.get("entity")
+            return gauge_view(
+                node, rect, visible,
+                self._store.get(entity) if isinstance(entity, str) else None,
+                self._registries, self._tokens,
+            )
         if self._view_type(node) == CONTAINER_TYPE:
             return container_view(
                 node, rect, visible, self._tokens, tuple(child.path for child in node.children)
@@ -1334,6 +1343,7 @@ _DRAWN_TYPES = {
     "markdown": MARKDOWN_TYPE,
     "weather-forecast": WEATHER_TYPE,
     "picture-entity": PICTURE_TYPE,
+    "gauge": GAUGE_TYPE,
     **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }
 

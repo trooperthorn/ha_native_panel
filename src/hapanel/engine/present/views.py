@@ -91,6 +91,8 @@ model's actions for the card are not all `none` or `refused` and the entity is n
 """
 
 import logging
+import math
+import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, fields
 from datetime import datetime
@@ -116,7 +118,7 @@ from hapanel.engine.present.items import (
     visible_items,
 )
 from hapanel.engine.present.rows import build_rows
-from hapanel.engine.theme import ThemeTokens, card_style
+from hapanel.engine.theme import ThemeTokens, card_style, parse_colour
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext, evaluate
 
@@ -132,6 +134,7 @@ CLOCK_TYPE: Final = "clock"
 WEATHER_TYPE: Final = "weather"
 MARKDOWN_TYPE: Final = "markdown"
 PICTURE_TYPE: Final = "picture"
+GAUGE_TYPE: Final = "gauge"
 TEMPLATE_ERROR: Final = "Template error"  # fixed words; the server's text never reaches a view
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
@@ -145,6 +148,8 @@ MAX_REASON: Final = 120
 STILL_AGE_SHOWN: Final = 30.0  # seconds; a younger still carries no age marker (GUI-DESIGN 2.5)
 MAX_STILL_AGE: Final = 1.0e7  # seconds; a larger age is clamped, so the text stays short
 MAX_SUB_BUTTONS: Final = 16  # UNVERIFIED: the fork sets no limit; this bounds one card's work
+MAX_SEGMENTS: Final = 16  # UNVERIFIED: the frontend sets no limit; this bounds one card's work
+MAX_SEGMENT_LABEL: Final = 24  # UNVERIFIED: a longer label is cut
 _BASE_FIELDS: Final = frozenset({"path", "type"})
 _logged: set[str] = set()
 
@@ -302,6 +307,25 @@ class PictureView(CardView):
 
 
 @dataclass(frozen=True, slots=True)
+class GaugeLevel:
+    start: float  # 0..1 along the arc
+    end: float  # 0..1, at least start
+    color: str  # `#rrggbb` or `#aarrggbb`, from the allowlist
+    label: str  # plain text, capped; "" for none
+
+
+@dataclass(frozen=True, slots=True)
+class GaugeView(CardView):
+    name: str
+    value_text: str  # the number with its unit, or the fixed state word when not available
+    fraction: float  # 0..1, the clamped position of the value on the arc
+    needle: bool  # draw a needle with level bands instead of a filled arc
+    value_color: str  # the arc (or needle) colour
+    levels: tuple[GaugeLevel, ...]  # the bands of a needle gauge; () without a needle
+    available: bool  # a real numeric value; false draws the disabled look (D40)
+
+
+@dataclass(frozen=True, slots=True)
 class CardDelta:
     path: str
     changes: tuple[tuple[str, Any], ...]  # changed field names with their new values
@@ -441,6 +465,7 @@ def container_view(
 _LOG_LINES: Final = {
     "view": "views: view badge that is not an entity badge is not drawn; skipped",
     "weather_forecast": "views: weather-forecast forecast not drawn yet; current conditions only",
+    "gauge_range": "views: gauge min is not below max; the needle stays at the start",
     "clock_zone": "views: clock time_zone is not a known zone; using the next zone",
 }
 
@@ -1047,3 +1072,192 @@ def picture_view(
         allowlisted=allowlisted,
         icon_glyph=glyph_for(icon, codepoints or {}),
     )
+
+
+_GAUGE_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_SEVERITY_KEYS: Final = ("green", "yellow", "red")
+
+
+def _finite(value: object) -> float | None:
+    """`value` as a finite float; None for a bool, a non-number or NaN and infinities."""
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if len(text) > MAX_TEXT or not _GAUGE_NUMBER.fullmatch(text):
+            return None
+        value = text
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _fraction(value: float, low: float, high: float) -> float:
+    """Where `value` lies between `low` and `high`, within 0..1; 0 for an empty range."""
+    if not low < high or value <= low:
+        return 0.0
+    if value >= high:
+        return 1.0
+    span = high - low
+    if math.isfinite(span):
+        result = (value - low) / span
+    else:  # the span overflowed: halve every term
+        result = (value / 2 - low / 2) / (high / 2 - low / 2)
+    return min(1.0, max(0.0, result)) if math.isfinite(result) else 0.0
+
+
+def _gauge_segments(raw: object, tokens: ThemeTokens) -> list[tuple[float, str, str]]:
+    """(from, colour, label) of the valid segments, at most MAX_SEGMENTS, sorted by `from`."""
+    variables = {
+        "success-color": tokens.success_color, "warning-color": tokens.warning_color,
+        "info-color": tokens.info_color, "error-color": tokens.error,
+        "primary-color": tokens.primary_color,
+    }
+    out: list[tuple[float, str, str]] = []
+    for segment in _bounded(raw)[:MAX_SEGMENTS]:
+        if not isinstance(segment, Mapping):
+            continue
+        start = _finite(segment.get("from"))
+        if start is None:
+            continue
+        label = segment.get("label")
+        out.append((
+            start,
+            parse_colour(segment.get("color"), tokens.info_color, variables),
+            clean_text(label.strip(), MAX_SEGMENT_LABEL) if isinstance(label, str) else "",
+        ))
+    out.sort(key=lambda item: item[0])
+    return out
+
+
+def _gauge_severity(raw: object, tokens: ThemeTokens) -> list[tuple[float, str]]:
+    """(from, colour) of the severity map, sorted; [] unless every set key is a finite number."""
+    if not isinstance(raw, Mapping):
+        return []
+    colours = {
+        "green": tokens.success_color, "yellow": tokens.warning_color, "red": tokens.error,
+    }
+    out: list[tuple[float, str]] = []
+    for key in _SEVERITY_KEYS:
+        if key in raw:
+            number = _finite(raw[key])
+            if number is None:
+                return []
+            out.append((number, colours[key]))
+    out.sort(key=lambda item: item[0])
+    return out
+
+
+def _gauge_levels(
+    starts: list[tuple[float, str, str]], low: float, high: float, tokens: ThemeTokens
+) -> tuple[GaugeLevel, ...]:
+    """Bands from sorted (from, colour, label); the part below the first `from` is `info`."""
+    levels: list[GaugeLevel] = []
+    fractions = [_fraction(value, low, high) for value, _c, _l in starts]
+    if starts and fractions[0] > 0:
+        levels.append(GaugeLevel(0.0, fractions[0], tokens.info_color, ""))
+    for index, (_value, colour, label) in enumerate(starts):
+        end = fractions[index + 1] if index + 1 < len(starts) else 1.0
+        levels.append(GaugeLevel(fractions[index], end, colour, label))
+    if not levels:
+        levels.append(GaugeLevel(0.0, 1.0, tokens.info_color, ""))
+    return tuple(levels)
+
+
+def _gauge_value_colour(
+    value: float,
+    segments: list[tuple[float, str, str]],
+    severity: list[tuple[float, str]],
+    tokens: ThemeTokens,
+) -> str:
+    """The frontend's order without a needle: segments, then severity, then normal (info)."""
+    if segments:
+        chosen = tokens.info_color
+        for start, colour, _label in segments:
+            if value >= start:
+                chosen = colour
+        return chosen
+    if severity:
+        if value < severity[0][0]:
+            return tokens.info_color
+        chosen = severity[0][1]
+        for start, colour in severity:
+            if value >= start:
+                chosen = colour
+        return chosen
+    return tokens.info_color
+
+
+def gauge_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store_state: EntityState | None,
+    registries: Registries,
+    tokens: ThemeTokens,
+) -> GaugeView:
+    """The view of a gauge card.
+
+    The value is the state, or the `attribute` when set; `min` and `max` default to 0 and 100 and
+    a pair with min >= max gives fraction 0 (logged once). An entity that is missing, unavailable,
+    unknown, off or not numeric is not `available`: the fixed state word, the disabled text colour
+    and the state icon colour for the arc and needle, never red (D40). Severity red applies only to
+    a real number."""
+    config = node.fields
+    entity = config.get("entity")
+    entity_id = entity if isinstance(entity, str) else ""
+    name = entity_name(config.get("name"), store_state, entity_id)
+    raw = store_state.state if store_state is not None else "unavailable"
+    number: float | None = None
+    shown: object = None  # the value as the entity gave it, so "60" does not become "60.0"
+    unit = config.get("unit")
+    if raw not in ("unavailable", "unknown", "off") and store_state is not None:
+        attribute = config.get("attribute")
+        if isinstance(attribute, str) and attribute:
+            shown = store_state.attributes.get(attribute)
+        else:
+            shown = raw
+            if not isinstance(unit, str):
+                unit = store_state.attributes.get("unit_of_measurement")
+        number = _finite(shown)
+    needle = config.get("needle") is True
+    if number is None:
+        word = {"off": "Off", "unknown": "Unknown"}.get(raw, "Unavailable")
+        if raw not in ("unavailable", "unknown", "off") and store_state is not None:
+            word = "Unknown"
+        style = card_style("off" if raw == "off" else UNAVAILABLE, tokens)
+        return GaugeView(
+            path=node.path, type=GAUGE_TYPE, rect=rect, visible=visible, interactive=False,
+            style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
+            name=name, value_text=word, fraction=0.0, needle=needle,
+            value_color=tokens.state_icon, levels=(), available=False,
+        )  # fmt: skip
+    low = _finite(config.get("min"))
+    high = _finite(config.get("max"))
+    low = 0.0 if low is None else low
+    high = 100.0 if high is None else high
+    if not low < high:
+        _log_once("gauge_range")
+    entry = registries.entities.get(entity_id)
+    precision = entry.display_precision if entry is not None else None
+    segments = _gauge_segments(config.get("segments"), tokens)
+    severity = _gauge_severity(config.get("severity"), tokens)
+    if needle:
+        starts = segments or [(value, colour, "") for value, colour in severity]
+        levels = _gauge_levels(starts, low, high, tokens)
+        colour = tokens.info_color
+    else:
+        levels = ()
+        colour = _gauge_value_colour(number, segments, severity, tokens)
+    style = card_style(store_state, tokens)
+    return GaugeView(
+        path=node.path, type=GAUGE_TYPE, rect=rect, visible=visible,
+        interactive=style.interactive and _acts(node),
+        style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
+        name=name,
+        value_text=measure_text(shown, unit, precision) or "Unknown",
+        fraction=_fraction(number, low, high), needle=needle, value_color=colour,
+        levels=levels, available=True,
+    )  # fmt: skip

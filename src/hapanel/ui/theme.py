@@ -59,6 +59,9 @@ class Theme(QObject):
     dialogSurface = Property(str, _getter("dialog_surface"), notify=changed)  # noqa: N815
     dialogScrim = Property(str, _getter("dialog_scrim"), notify=changed)  # noqa: N815
     error = Property(str, _getter("error"), notify=changed)
+    successColor = Property(str, _getter("success_color"), notify=changed)  # noqa: N815
+    warningColor = Property(str, _getter("warning_color"), notify=changed)  # noqa: N815
+    infoColor = Property(str, _getter("info_color"), notify=changed)  # noqa: N815
     gap = Property(float, _getter("gap"), notify=changed)
     cornerRadius = Property(float, _getter("corner_radius"), notify=changed)  # noqa: N815
 
