@@ -1580,10 +1580,20 @@ def _steps_are_a_pixel(heights: list[Any]) -> bool:
     return all(abs(a.height - b.height) >= 1.0 for a, b in zip(heights, heights[1:], strict=False))
 
 
+def _settle(app: Any) -> None:
+    """Deliver events until the window has polished and drawn: a few frame requests, no sleep."""
+    for _ in range(5):
+        app.processEvents()
+        for window in app.topLevelWindows():
+            window.requestUpdate()
+        app.processEvents()
+
+
 def test_a_markdown_card_reports_once_per_change_of_a_pixel_or_more() -> None:
     from PySide6.QtCore import QObject, QUrl, qInstallMessageHandler
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQuick import QQuickWindow
 
     from hapanel.engine.markdown import MdBlock, MdWord
     from hapanel.engine.present.frame import ConnView, LayerView, UiFrame
@@ -1611,7 +1621,12 @@ def test_a_markdown_card_reports_once_per_change_of_a_pixel_or_more() -> None:
         )
         assert made is not None, component.errorString()
         QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
-        app.processEvents()
+        # A Flow lays its words out only when polished, which needs a shown window.
+        window = QQuickWindow()
+        window.resize(800, 600)
+        made.setParentItem(window.contentItem())
+        window.show()
+        _settle(app)
         _drain()
         heights = [m for m in sent if isinstance(m, MeasuredHeight)]
         assert heights and all(m.path == view.path and m.width == 400.0 for m in heights)
@@ -1620,14 +1635,14 @@ def test_a_markdown_card_reports_once_per_change_of_a_pixel_or_more() -> None:
         before = len(heights)
         # An equal blocks delta changes nothing and sends nothing.
         view_root.proxy(view.path).apply([("blocks", view.blocks)])
-        app.processEvents()
+        _settle(app)
         assert len([m for m in sent if isinstance(m, MeasuredHeight)]) == before
         # More blocks make the card taller: a new report, the last one the card's own need.
         more = view.blocks + tuple(
             MdBlock("p", "left", 0, "", (MdWord("line"),)) for _ in range(3)
         )
         view_root.proxy(view.path).apply([("blocks", more)])
-        app.processEvents()
+        _settle(app)
         _drain()
         heights = [m for m in sent if isinstance(m, MeasuredHeight)]
         assert len(heights) > before
@@ -1637,6 +1652,8 @@ def test_a_markdown_card_reports_once_per_change_of_a_pixel_or_more() -> None:
         assert _steps_are_a_pixel(heights)
         assert messages == []
         made.deleteLater()
+        window.close()
+        window.deleteLater()
         _drain()
     finally:
         qInstallMessageHandler(None)
