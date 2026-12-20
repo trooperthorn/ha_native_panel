@@ -64,6 +64,20 @@ WATCHDOG=1 only while the loop tick and the GUI heartbeat (`gui_freshness.fresh`
 notifier (default `SdNotifier.from_env(env)`) gets READY=1 once the tasks run, STATUS= on each
 connection state and STOPPING=1 on stop. `stop()` stops the supervisor (each connection closes its
 aiohttp session), cancels the tasks and joins the thread with a timeout.
+
+Stills (M3.7). With `HAPANEL_MEDIA=stills` (or `on` in fake mode) the loop runs one more helper,
+`StillsPoller` (ha/stills.py), one tick per second on the injected sleep. The GUI reports the
+visible part of the scroll area with `ScrollWindow(top, height)` (physical pixels, divided by
+`[display] scale` on the loop thread; a non-finite or negative value is dropped); until it does,
+no card is wanted. The poller's gate is open only while the layer is FULL, the connection is
+CONNECTED with a fresh snapshot and (live) the fetcher is active, so a 401, which the fetcher
+reports through `ConnectionSupervisor.latch_and_stop`, ends all polling and shows the
+TOKEN_REJECTED screen. A fetched still goes to `Presenter.set_still` and into the next frame as a
+`StillDelta`; a tree frame (first FULL, resync, new model) first resends the latest good still of
+each wanted slot. Live stills come from `StillsFetcher`; fake stills from `stills/<entity>.jpg`
+under the scenario root (`FakeStills`), only for allowlisted cameras and only when stills are
+allowed. The fetcher is told about each connection (`authenticated` on CONNECTED, `disconnected`
+on any other state) and its session is closed on stop.
 """
 
 import asyncio
@@ -71,6 +85,7 @@ import atexit
 import collections
 import functools
 import logging
+import math
 import os
 import shutil
 import tempfile
@@ -96,6 +111,7 @@ from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import ChangeBatcher, EntitySession
 from hapanel.engine.ha.startup import StartupSequence
+from hapanel.engine.ha.stills import FakeStills, StillsFetcher, StillsPoller
 from hapanel.engine.ha.store import Change, EntityStore
 from hapanel.engine.ha.supervisor import ConnectionSupervisor, ConnState
 from hapanel.engine.ha.templates import TemplateResult, TemplateSession
@@ -114,6 +130,7 @@ from hapanel.engine.present.frame import (
     CONSOLE_STATE_ENTITY,
     FRAME_INTERVAL,
     FrameThrottle,
+    StillDelta,
     UiSink,
     conn_view,
     layer_view,
@@ -194,7 +211,18 @@ class MeasuredHeight:
     height: float
 
 
-UiMessage = UiInput | Viewport | MeasuredHeight
+@dataclass(frozen=True, slots=True)
+class ScrollWindow:
+    """The visible part of the scroll area in physical pixels: `top` and `height`.
+
+    The engine divides both by `[display] scale`; a non-finite or negative value is dropped.
+    """
+
+    top: float
+    height: float
+
+
+UiMessage = UiInput | Viewport | MeasuredHeight | ScrollWindow
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,12 +312,19 @@ class PanelRuntime:
         self._layer_store: LayerStore | None = None
         self._last_known = LayerLoad.MISSING
         self._conn = ConnState.CONNECTING
+        self._layer_content = Content.LIMITED
         self._snapshot_applied = False
         self._boot = True
         self._last_fresh: float | None = None
         self._pump: asyncio.Future[None] | None = None
         self._clock_task: asyncio.Future[None] | None = None
         self._clock_seconds = CLOCK_PERIOD  # the period the running ticker sleeps on
+        # Stills (loop thread). `_window` is the logical scroll window; None until reported.
+        self._stills_allowed = switches.stills_allowed
+        self._window: tuple[float, float] | None = None
+        self._poller: StillsPoller | None = None
+        self._fetcher: StillsFetcher | None = None
+        self._pending_stills: dict[int, StillDelta] = {}
         # Live-path state (loop thread).
         self._entities: EntitySession | None = None
         self._saved_state: str | None = None
@@ -480,12 +515,21 @@ class PanelRuntime:
             )
         )
         runner.add_done_callback(_log_source_end)
+        poll_tasks: list[asyncio.Future[None]] = []
+        if self._stills_allowed:
+            poller = self._new_poller(
+                FakeStills(scenario.root, self._config.camera_allowlist).fetch
+            )
+            poll_tasks.append(asyncio.ensure_future(poller.run()))
+            poll_tasks[0].add_done_callback(_log_helper_end)
         self._ready.set()
         try:
             await stop_event.wait()
         finally:
             runner.cancel()
-            await asyncio.gather(runner, self._stop_clock(), return_exceptions=True)
+            for task in poll_tasks:
+                task.cancel()
+            await asyncio.gather(runner, *poll_tasks, self._stop_clock(), return_exceptions=True)
             await batcher.aclose()
             await self._cancel_pump()
 
@@ -521,6 +565,13 @@ class PanelRuntime:
             asyncio.ensure_future(run_ticker(tick, self._clock, self._sleep)),
             asyncio.ensure_future(self._run_live_timer()),
         ]
+        fetcher: StillsFetcher | None = None
+        if self._stills_allowed:
+            fetcher = StillsFetcher(
+                live.url, live.token, self._config.camera_allowlist, supervisor.latch_and_stop
+            )
+            self._fetcher = fetcher
+            tasks.append(asyncio.ensure_future(self._new_poller(fetcher.fetch).run()))
         self._start_clock()
         period = watchdog_interval(live.env, os.getpid())
         if period is not None:
@@ -539,6 +590,8 @@ class PanelRuntime:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, self._stop_clock(), return_exceptions=True)
+            if fetcher is not None:
+                await fetcher.close()
             await entities.close()
             await self._cancel_pump()
 
@@ -606,11 +659,79 @@ class PanelRuntime:
         elif isinstance(message, MeasuredHeight):
             if self._presenter is not None:
                 self._presenter.report_height(message.path, message.width, message.height)
+        elif isinstance(message, ScrollWindow):
+            self._set_window(message)
+            return
         else:
             return
         if not self._relayout_queued and self._loop is not None:
             self._relayout_queued = True
             self._loop.call_soon(self._relayout)
+
+    def _set_window(self, message: ScrollWindow) -> None:
+        """Take the GUI's scroll window; the poller reads it at its next tick (no request is
+        sent for a card that has left it)."""
+        try:
+            top, height = float(message.top), float(message.height)
+        except (ValueError, TypeError):
+            top = height = math.nan
+        if not (math.isfinite(top) and math.isfinite(height)) or top < 0 or height < 0:
+            log.warning("ignored a scroll window with an unusable value")
+            return
+        scale = self._config.display_scale
+        self._window = (top / scale, height / scale)
+
+    def _wanted_stills(self) -> tuple[tuple[int, str], ...]:
+        presenter, window = self._presenter, self._window
+        if presenter is None or window is None:
+            return ()
+        return presenter.wanted_stills(window[0], window[1])
+
+    def _stills_open(self) -> bool:
+        """The poller's gate: FULL, CONNECTED with a fresh snapshot, token not latched."""
+        fetcher = self._fetcher
+        return (
+            self._stills_allowed
+            and self._layer_content is Content.FULL
+            and self._conn is ConnState.CONNECTED
+            and not self._stale()
+            and (fetcher is None or fetcher.active)
+        )
+
+    def _on_still(self, slot: int, generation: int, data: bytes | None, age: float) -> None:
+        presenter = self._presenter
+        if presenter is None:
+            return
+        try:
+            presenter.set_still(slot, generation, age)
+        except Exception as error:
+            self._gui_has_tree = False
+            log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
+        if data is not None:
+            self._pending_stills[slot] = StillDelta(slot, generation, data, age)
+        if self._outbox is not None or self._pending_stills:
+            self._evaluate()
+
+    def _sync_stills(self) -> None:
+        """Before a tree frame: give the presenter and the frame the latest good stills."""
+        poller = self._poller
+        presenter = self._presenter
+        if poller is None or presenter is None:
+            return
+        for slot, generation, data, age in poller.resend():
+            try:
+                presenter.set_still(slot, generation, age)
+            except Exception as error:
+                log.error("the presenter raised %s", type(error).__name__)
+                return
+            self._pending_stills[slot] = StillDelta(slot, generation, data, age)
+
+    def _new_poller(self, fetch: Callable[[str], Awaitable[bytes | None]]) -> StillsPoller:
+        poller = StillsPoller(
+            fetch, self._wanted_stills, self._stills_open, self._on_still, self._clock, self._sleep
+        )
+        self._poller = poller
+        return poller
 
     def _relayout(self) -> None:
         """Place once for every geometry input handled since the last time (one per batch)."""
@@ -661,6 +782,11 @@ class PanelRuntime:
     def _on_live_state(self, state: ConnState) -> None:
         """The startup sequence's state logger: runs after `EntitySession.on_state`."""
         self._conn = state
+        if self._fetcher is not None:
+            if state is ConnState.CONNECTED:
+                self._fetcher.authenticated()
+            else:
+                self._fetcher.disconnected()
         live = self._live
         if live is not None:
             live.notifier.status(state.value)
@@ -731,6 +857,7 @@ class PanelRuntime:
         try:
             self._presenter.set_time_zone(self._ha_time_zone())
             self._presenter.on_model(self._model, self._model_hash)
+            self._sync_stills()
             if (
                 self._clock_task is not None
                 and self._presenter.clock_period() != self._clock_seconds
@@ -802,10 +929,14 @@ class PanelRuntime:
         )
         if result.journal is not None:
             log.warning("journal %s", result.journal)
+        self._layer_content = result.content
+        if result.content is Content.FULL and not self._gui_has_tree:
+            self._sync_stills()
         update, self._outbox = self._outbox, None
         if result.content is not Content.FULL:
             update = None
             self._gui_has_tree = False
+            self._pending_stills.clear()
         elif not self._gui_has_tree:
             try:
                 update = self._presenter.snapshot() if self._presenter is not None else None
@@ -814,6 +945,8 @@ class PanelRuntime:
                 log.error("the presenter raised %s; the next full frame resyncs",
                           type(error).__name__)
             self._gui_has_tree = update is not None
+        stills = tuple(self._pending_stills[slot] for slot in sorted(self._pending_stills))
+        self._pending_stills = {}
         try:
             self._throttle.offer(
                 layer_view(result, self._conn, self._store, self._last_fresh),
@@ -824,6 +957,7 @@ class PanelRuntime:
                 update.deltas if update is not None else (),
                 self._tokens if update is not None and update.tree is not None else None,
                 update.subtrees if update is not None else (),
+                stills,
             )
         except Exception as error:
             self._gui_has_tree = False

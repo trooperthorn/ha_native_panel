@@ -1,16 +1,29 @@
-"""Camera stills: validation before any decode and the fetcher (C36, PLAN.md 8.2, E17).
+"""Camera stills: validation before any decode, the fetcher and the poller (C36, PLAN.md 8.2, E17).
 
 The validation functions are pure. `StillsFetcher` is the only part that touches the network: it
 requests `GET /api/camera_proxy/<entity>` on the Home Assistant host, runs `check_headers` and
-`validate_body` and hands back bytes that passed; it never decodes. No Qt.
+`validate_body` and hands back bytes that passed; it never decodes. `FakeStills` gives the same
+bytes from `stills/<entity>.jpg` under a scenario root, through the same two checks.
+
+`StillsPoller` decides what to fetch and when (M3.7, GUI-DESIGN.md 3.4). It is driven by an
+injected clock and sleep, one tick per second, and takes its inputs as callables: the wanted
+(slot, entity) pairs, a gate and the fetch. A tick fetches nothing while the gate is closed, and
+at most one camera otherwise (one request in flight), each camera at most every
+`STILL_REFRESH_SECONDS`. A slot that has no still takes one under `STILL_REUSE_SECONDS` old from
+another slot of the same camera. A slot that leaves the wanted set is forgotten at once, and all
+held bytes go when the gate closes (C30); the attempt times stay, so the rate bound survives a
+card scrolling out and back. Generations come from one counter that never repeats, so an image
+key is never reused. No Qt.
 """
 
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -25,6 +38,12 @@ MAX_STILL_BYTES = 2 * 1024 * 1024
 MAX_STILL_DIMENSION = 4096
 # UNVERIFIED (default, open to change): the most marker segments read before the frame header.
 MAX_JPEG_MARKERS = 256
+# Default, open to change: each camera is polled this often, and a still younger than the reuse
+# age is handed to another card of the same camera instead of being fetched again.
+STILL_REFRESH_SECONDS = 10.0
+STILL_REUSE_SECONDS = 2.0
+STILL_TICK_SECONDS = 1.0
+MAX_POLLED_SLOTS = 16  # a defensive bound; the presenter offers at most MAX_STILL_SLOTS
 
 _SOF_MARKERS = frozenset(
     {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
@@ -144,6 +163,11 @@ class StillUrlRefused(ValueError):
     """The entity id is malformed or not on the allowlist. Raised before any request."""
 
 
+def still_entity_allowed(entity_id: str, allowlist: Iterable[str]) -> bool:
+    """True for `camera.<lowercase letters, digits, underscores>` that is on `allowlist`."""
+    return _ENTITY_ID.fullmatch(entity_id) is not None and entity_id in set(allowlist)
+
+
 def still_url(ws_url: str, entity_id: str, allowlist: Iterable[str]) -> str:
     """The camera_proxy URL on the host of the already validated Home Assistant WebSocket URL.
 
@@ -151,7 +175,7 @@ def still_url(ws_url: str, entity_id: str, allowlist: Iterable[str]) -> str:
     `camera.<lowercase letters, digits, underscores>` and on `allowlist`. No query string, and no
     token: the token goes only in the Authorization header.
     """
-    if _ENTITY_ID.fullmatch(entity_id) is None or entity_id not in set(allowlist):
+    if not still_entity_allowed(entity_id, allowlist):
         raise StillUrlRefused("entity not allowed")
     if ha_url_problem(ws_url) is not None:
         raise StillUrlRefused("bad Home Assistant url")
@@ -308,3 +332,181 @@ class StillsFetcher:
         if kind not in self._logged:
             self._logged.add(kind)
             log.warning("stills: %s", kind)
+
+
+# ---------------------------------------------------------------------------------------------
+# Fake stills (the HAPANEL_FAKE scenario source)
+
+FAKE_STILLS_DIR = "stills"
+_FAKE_JPEG_HEADERS = {"Content-Type": "image/jpeg"}
+
+
+class FakeStills:
+    """`stills/<entity>.jpg` under a scenario root, validated exactly like a live still.
+
+    The path must resolve inside the root (a link or `..` that leaves it is refused, the rule of
+    the offline YAML loader), be a regular file, and its size is checked before the read. The
+    bytes then go through `check_headers` (as a plain 200 image/jpeg) and `validate_body`. Only
+    allowlisted camera entities are read. A refusal returns None and is logged with a fixed word
+    at most once per kind.
+    """
+
+    def __init__(self, root: Path, allowlist: Iterable[str]) -> None:
+        self._root = root.resolve()
+        self._allowlist = tuple(allowlist)
+        self._logged: set[str] = set()
+
+    async def fetch(self, entity_id: str) -> bytes | None:
+        if not still_entity_allowed(entity_id, self._allowlist):
+            self._note("not_allowed")
+            return None
+        refusal = check_headers(200, _FAKE_JPEG_HEADERS)
+        if refusal is not None:  # cannot happen; the same call as a live still makes
+            self._note(refusal.value)
+            return None
+        body = self._read(entity_id)
+        if body is None:
+            return None
+        refusal = validate_body(body)
+        if refusal is not None:
+            self._note(refusal.value)
+            return None
+        return body
+
+    def _read(self, entity_id: str) -> bytes | None:
+        try:
+            path = (self._root / FAKE_STILLS_DIR / f"{entity_id}.jpg").resolve()
+            if not path.is_relative_to(self._root):
+                self._note("path_escape")
+                return None
+            if not path.is_file():
+                self._note("missing")
+                return None
+            if path.stat().st_size > MAX_STILL_BYTES:
+                self._note(StillRefusal.TOO_LARGE.value)
+                return None
+            with path.open("rb") as handle:
+                return handle.read(MAX_STILL_BYTES + 1)
+        except (OSError, ValueError):
+            self._note("unreadable")
+            return None
+
+    def _note(self, kind: str) -> None:
+        if kind not in self._logged:
+            self._logged.add(kind)
+            log.warning("stills: fake %s", kind)
+
+
+# ---------------------------------------------------------------------------------------------
+# Poller (M3.7)
+
+Fetch = Callable[[str], Awaitable[bytes | None]]
+WantedSlots = Callable[[], Sequence[tuple[int, str]]]
+Gate = Callable[[], bool]
+# (slot, generation, data, age seconds); data is None for an age update of a held still.
+OnStill = Callable[[int, int, bytes | None, float], None]
+Sleep = Callable[[float], Awaitable[None]]
+
+
+@dataclass(slots=True)
+class _Held:
+    entity: str
+    generation: int
+    data: bytes = field(repr=False)
+    fetched_at: float
+
+
+class StillsPoller:
+    """Visibility-driven polling of camera stills; see the module docstring."""
+
+    def __init__(
+        self,
+        fetch: Fetch,
+        wanted: WantedSlots,
+        gate: Gate,
+        on_still: OnStill,
+        clock: Callable[[], float],
+        sleep: Sleep = asyncio.sleep,
+    ) -> None:
+        self._fetch = fetch
+        self._wanted = wanted
+        self._gate = gate
+        self._on_still = on_still
+        self._clock = clock
+        self._sleep = sleep
+        self._held: dict[int, _Held] = {}
+        self._attempts: dict[str, float] = {}
+        self._generation = 0
+        self._logged = False
+
+    def __repr__(self) -> str:
+        return f"StillsPoller(held={len(self._held)})"
+
+    async def run(self) -> None:
+        """Tick once per `STILL_TICK_SECONDS` until cancelled; a failed tick is logged once."""
+        while True:
+            await self._sleep(STILL_TICK_SECONDS)
+            try:
+                await self.tick()
+            except Exception as exc:
+                if not self._logged:
+                    self._logged = True
+                    log.error("stills: tick failed (%s)", type(exc).__name__)
+
+    def _wanted_now(self) -> list[tuple[int, str]]:
+        return list(self._wanted())[:MAX_POLLED_SLOTS]
+
+    def resend(self) -> tuple[tuple[int, int, bytes, float], ...]:
+        """The latest good still of every wanted slot, as (slot, generation, data, age), for a
+        tree frame; empty while the gate is closed."""
+        if not self._gate():
+            return ()
+        wanted = set(self._wanted_now())
+        now = self._clock()
+        return tuple(
+            (slot, held.generation, held.data, max(0.0, now - held.fetched_at))
+            for slot, held in sorted(self._held.items())
+            if (slot, held.entity) in wanted
+        )
+
+    async def tick(self) -> None:
+        wanted = self._wanted_now()
+        if not self._gate():
+            self._held.clear()  # C30: no image bytes outside FULL
+            return
+        wanted_set = set(wanted)
+        self._held = {
+            slot: held for slot, held in self._held.items() if (slot, held.entity) in wanted_set
+        }
+        now = self._clock()
+        for slot, held in sorted(self._held.items()):
+            self._on_still(slot, held.generation, None, max(0.0, now - held.fetched_at))
+        for slot, entity in wanted:
+            if slot not in self._held:
+                self._reuse(slot, entity, now)
+        for _slot, entity in wanted:
+            last = self._attempts.get(entity)
+            if last is None or now - last >= STILL_REFRESH_SECONDS:
+                self._attempts[entity] = now
+                await self._fetch_one(entity)
+                return  # one request per tick
+
+    def _reuse(self, slot: int, entity: str, now: float) -> None:
+        for other in self._held.values():
+            if other.entity == entity and now - other.fetched_at < STILL_REUSE_SECONDS:
+                self._store(slot, entity, other.data, other.fetched_at, now)
+                return
+
+    def _store(self, slot: int, entity: str, data: bytes, fetched_at: float, now: float) -> None:
+        self._generation += 1
+        self._held[slot] = _Held(entity, self._generation, data, fetched_at)
+        self._on_still(slot, self._generation, data, max(0.0, now - fetched_at))
+
+    async def _fetch_one(self, entity: str) -> None:
+        data = await self._fetch(entity)
+        if data is None or not self._gate():
+            return
+        now = self._clock()
+        for slot, wanted_entity in self._wanted_now():  # the window may have moved meanwhile
+            if wanted_entity == entity:
+                self._store(slot, entity, data, now, now)
