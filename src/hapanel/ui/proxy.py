@@ -12,11 +12,18 @@ the property is not named `children`, which every QObject already has.
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from PySide6.QtCore import Property, QObject, QRectF, Signal
+from PySide6.QtCore import Property, QObject, QPointF, QRectF, Signal
 
 from hapanel.engine.markdown import MdBlock
 from hapanel.engine.present.items import ItemView
-from hapanel.engine.present.views import CardView, GaugeLevel, Rect, SubButtonView
+from hapanel.engine.present.views import (
+    CardView,
+    GaugeLevel,
+    GraphSeries,
+    GraphTick,
+    Rect,
+    SubButtonView,
+)
 
 # CardView field name -> (property name, notify signal name). The order is the property order.
 FIELDS: dict[str, tuple[str, str]] = {
@@ -62,6 +69,12 @@ FIELDS: dict[str, tuple[str, str]] = {
     "value_color": ("valueColor", "valueColorChanged"),
     "levels": ("levels", "levelsChanged"),
     "available": ("available", "availableChanged"),
+    "plot": ("plot", "plotChanged"),
+    "series": ("series", "seriesChanged"),
+    "y_labels": ("yLabels", "yLabelsChanged"),
+    "x_ticks": ("xTicks", "xTicksChanged"),
+    "show_legend": ("showLegend", "showLegendChanged"),
+    "has_data": ("hasData", "hasDataChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -106,6 +119,12 @@ _DEFAULTS: dict[str, Any] = {
     "value_color": "",
     "levels": (),
     "available": False,
+    "plot": Rect(0.0, 0.0, 0.0, 0.0),
+    "series": (),
+    "y_labels": (),
+    "x_ticks": (),
+    "show_legend": True,
+    "has_data": False,
 }
 
 
@@ -158,6 +177,23 @@ def _level_map(level: GaugeLevel) -> dict[str, Any]:
     }
 
 
+def _series_map(series: GraphSeries) -> dict[str, Any]:
+    """One graph series as the plain map QML reads: each polyline is a list of QPointF."""
+    return {
+        "name": series.name,
+        "color": series.color,
+        "polylines": [
+            [QPointF(line[i], line[i + 1]) for i in range(0, len(line) - 1, 2)]
+            for line in series.polylines
+        ],
+    }
+
+
+def _tick_map(tick: GraphTick) -> dict[str, Any]:
+    """One graph label or tick as the plain map QML reads."""
+    return {"pos": tick.pos, "text": tick.text}
+
+
 def _getter(field: str) -> Callable[["CardProxy"], Any]:
     if field == "rect":
         return lambda self: QRectF(
@@ -168,6 +204,17 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         )
     if field == "items":
         return lambda self: [_item_map(item) for item in self._values["items"]]
+    if field == "plot":
+        return lambda self: QRectF(
+            self._values["plot"].x,
+            self._values["plot"].y,
+            self._values["plot"].width,
+            self._values["plot"].height,
+        )
+    if field == "series":
+        return lambda self: [_series_map(item) for item in self._values["series"]]
+    if field in ("y_labels", "x_ticks"):
+        return lambda self: [_tick_map(tick) for tick in self._values[field]]
     if field == "child_paths":
         return lambda self: list(self._values["child_paths"])
     if field == "sub_buttons":
@@ -223,6 +270,12 @@ class CardProxy(QObject):
     levelsChanged = Signal()  # noqa: N815
     availableChanged = Signal()  # noqa: N815
     stillGenerationChanged = Signal()  # noqa: N815
+    plotChanged = Signal()  # noqa: N815
+    seriesChanged = Signal()  # noqa: N815
+    yLabelsChanged = Signal()  # noqa: N815
+    xTicksChanged = Signal()  # noqa: N815
+    showLegendChanged = Signal()  # noqa: N815
+    hasDataChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -304,6 +357,12 @@ class CardProxy(QObject):
     valueColor = Property(str, _getter("value_color"), notify=valueColorChanged)  # noqa: N815
     levels = Property(list, _getter("levels"), notify=levelsChanged)
     available = Property(bool, _getter("available"), notify=availableChanged)
+    plot = Property(QRectF, _getter("plot"), notify=plotChanged)
+    series = Property(list, _getter("series"), notify=seriesChanged)
+    yLabels = Property(list, _getter("y_labels"), notify=yLabelsChanged)  # noqa: N815
+    xTicks = Property(list, _getter("x_ticks"), notify=xTicksChanged)  # noqa: N815
+    showLegend = Property(bool, _getter("show_legend"), notify=showLegendChanged)  # noqa: N815
+    hasData = Property(bool, _getter("has_data"), notify=hasDataChanged)  # noqa: N815
 
     def _get_still_generation(self) -> int:
         return self._still_generation

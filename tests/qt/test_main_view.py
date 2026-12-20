@@ -22,6 +22,9 @@ from hapanel.engine.present.views import (
     GaugeLevel,
     GaugeView,
     GlanceView,
+    GraphSeries,
+    GraphTick,
+    GraphView,
     HeadingView,
     MarkdownView,
     PictureView,
@@ -66,13 +69,12 @@ INSIDE_BY_TYPE = {
     "container": "containerBody",
     "picture": "pictureBody",
     "gauge": "gaugeBody",
+    "graph": "graphBody",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
-# Graph now; a slice that adds a view type before its component lists it here.
-NO_COMPONENT_YET: dict[str, str] = {  # until the graph-qml slice
-    "graph": "typeText",
-}
+# Empty now; a slice that adds a view type before its component lists it here.
+NO_COMPONENT_YET: dict[str, str] = {}
 
 
 def _drain() -> None:
@@ -161,6 +163,22 @@ def _gauge_view(
         ViewStyle("#242424", "#44739e", name_color, name_color),
         "Hall <b>gauge</b>", "42 %" if available else "Unavailable", fraction, needle,
         "#43a047" if available else "#5c5c5c", levels, available,
+    )  # fmt: skip
+
+
+def _graph_view(
+    lines: tuple[tuple[float, ...], ...] = ((20.0, 150.0, 120.0, 60.0, 260.0, 100.0),),
+    names: tuple[str, ...] = ("Power <b>one</b>",),
+) -> GraphView:
+    series = tuple(
+        GraphSeries(name, "#44739e", lines if i == 0 else ()) for i, name in enumerate(names)
+    )
+    return GraphView(
+        "gr0", "graph", Rect(0.0, 0.0, 300.0, 240.0), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        "Energy <b>t</b>", Rect(20.0, 48.0, 264.0, 124.0), series,
+        (GraphTick(172.0, "0 <b>W</b>"), GraphTick(48.0, "9 W")),
+        (GraphTick(20.0, "Mon"), GraphTick(284.0, "Tue")), True, True,
     )  # fmt: skip
 
 
@@ -693,7 +711,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
-            "markdown", "container", "placeholder", "picture", "gauge",
+            "markdown", "container", "placeholder", "picture", "gauge", "graph",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -1531,6 +1549,7 @@ def _dummy_view(key: str) -> CardView:
         "bubble": _bubble_view,
         "picture": _picture_view,
         "gauge": _gauge_view,
+        "graph": _graph_view,
         "placeholder": _placeholder_view,
     }[key]()
 
@@ -1970,3 +1989,77 @@ def test_the_height_loop_settles_over_the_synthetic_scenario(tmp_path: Path, loa
     finally:
         runtime.stop()
     assert window.messages == []
+
+
+# --- Statistics graph (M3.8, graph-qml) ---------------------------------------------------------
+
+_TWO_LINES = ((20.0, 150.0, 120.0, 60.0), (160.0, 100.0, 284.0, 48.0))
+
+
+def test_a_graph_draws_plain_text_has_no_touch_handler_and_one_shape_per_polyline(
+    card: Any,
+) -> None:
+    graph = card("StatisticsGraph.qml", _graph_view(_TWO_LINES, ("A <b>a</b>", "B")))
+    assert graph.messages == []
+    assert not any("Handler" in i.metaObject().className() for i in graph.items())
+    assert len(graph.find_all("graphLine")) == len(_TWO_LINES)
+    assert graph.find("graphTitle").property("text") == "Energy <b>t</b>"
+    assert [t.property("text") for t in graph.find_all("yLabel")] == ["0 <b>W</b>", "9 W"]
+    assert [t.property("text") for t in graph.find_all("xTick")] == ["Mon", "Tue"]
+    assert [t.property("text") for t in graph.find_all("legendName")] == ["A <b>a</b>", "B"]
+    assert len(graph.find_all("legendSquare")) == 2
+    for name in ("graphTitle", "yLabel", "xTick", "legendName"):
+        for text in graph.find_all(name):
+            assert _qml_true(text, "textFormat === Text.PlainText")
+    source = (QML_DIR / "cards" / "StatisticsGraph.qml").read_text(encoding="utf-8")
+    assert "PathSvg" not in source and "MouseArea" not in source and "Handler" not in source
+
+
+def test_a_graph_without_data_draws_no_polyline_label_or_tick(card: Any) -> None:
+    view = dataclasses.replace(
+        _graph_view(), series=(), y_labels=(), x_ticks=(), has_data=False
+    )
+    graph = card("StatisticsGraph.qml", view)
+    assert graph.messages == []
+    assert graph.find_all("graphLine") == []
+    assert graph.find_all("yLabel") == [] and graph.find_all("xTick") == []
+
+
+def test_every_polyline_point_lies_inside_the_item_in_a_window(card: Any) -> None:
+    from PySide6.QtQuick import QQuickWindow
+
+    graph = card("StatisticsGraph.qml", _graph_view(_TWO_LINES, ("A", "B")))
+    window = QQuickWindow()
+    try:
+        window.resize(400, 300)
+        graph.item.setParentItem(window.contentItem())
+        window.show()
+        _settle(graph.app)
+        _drain()
+        assert graph.messages == []
+        lines = graph.find_all("graphLine")
+        assert len(lines) == len(_TWO_LINES)
+        width, height = graph.item.width(), graph.item.height()
+        for line in lines:
+            count = _gauge_path_property(line, "data[0].pathElements[0].path.length")
+            assert count >= 2
+            for i in range(int(count)):
+                x = _gauge_path_property(line, f"data[0].pathElements[0].path[{i}].x")
+                y = _gauge_path_property(line, f"data[0].pathElements[0].path[{i}].y")
+                assert 0.0 <= x <= width and 0.0 <= y <= height
+    finally:
+        graph.item.setParentItem(None)
+        window.close()
+        window.deleteLater()
+        _drain()
+
+
+def test_a_series_delta_rebuilds_only_this_graph(card: Any) -> None:
+    first = card("StatisticsGraph.qml", _graph_view())
+    other = card("StatisticsGraph.qml", _graph_view())
+    assert len(first.find_all("graphLine")) == 1
+    assert first.proxy.apply([("series", _graph_view(_TWO_LINES, ("A", "B")).series)]) == ["series"]
+    assert len(first.find_all("graphLine")) == 2
+    assert len(other.find_all("graphLine")) == 1
+    assert first.proxy.apply([("series", _graph_view(_TWO_LINES, ("A", "B")).series)]) == []
+    assert first.messages == [] and other.messages == []
