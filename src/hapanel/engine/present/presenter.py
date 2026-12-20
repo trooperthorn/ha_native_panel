@@ -96,6 +96,14 @@ the clock views and emits `CardDelta`s for the ones whose text changed, none oth
 `clock_period()` says how often to call it (60 s, or 1 s while a clock shows seconds). Without a
 `now` the clock text is empty.
 
+Markdown (M3.6 part 1): a native `markdown` card is drawn as a `MarkdownView`: its `content`
+tokenized by `engine.markdown` into blocks of plain word runs. A templated `content` takes its text
+from `template_lookup(node)` (the constructor argument; the runtime gives the scenario's or the
+startup sequence's `template_result`), keeps the last text while the result is stale, and shows the
+fixed `Template error` (no blocks) after an error; with no result yet it has no blocks and
+`template_stale`. `refresh_templates()` rebuilds only the markdown cards and emits changed fields
+only. A markdown card stays an auto-height card of `layout.content_height`.
+
 The presenter runs on the engine thread only and calls `emit` on that thread.
 """
 
@@ -111,6 +119,7 @@ from types import MappingProxyType
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import validate_entity_ids
 from hapanel.engine.ha.store import Change, EntityStore
+from hapanel.engine.ha.templates import TemplateResult
 from hapanel.engine.importer.auto_entities import (
     empty_child,
     is_live,
@@ -150,6 +159,7 @@ from hapanel.engine.present.views import (
     ENTITIES_TYPE,
     GLANCE_TYPE,
     HEADING_TYPE,
+    MARKDOWN_TYPE,
     NO_RECT,
     PLACEHOLDER_TYPE,
     TILE_TYPE,
@@ -168,6 +178,7 @@ from hapanel.engine.present.views import (
     entities_view,
     glance_view,
     heading_view,
+    markdown_view,
     placeholder_view,
     tile_view,
     weather_view,
@@ -412,8 +423,10 @@ class Presenter:
         codepoints: Mapping[str, int] | None = None,
         now: Callable[[], datetime] | None = None,
         time_zone: str | None = None,
+        template_lookup: Callable[[CardNode], TemplateResult | None] | None = None,
     ) -> None:
         self._now = now
+        self._template_lookup = template_lookup
         self._time_zone = time_zone
         self._store = store
         self._registries = registries
@@ -477,6 +490,18 @@ class Presenter:
         if self._hash is None or self._now is None:
             return False
         paths = self._clock_paths()
+        before = {p: self._sent.get(p) for p in paths}
+        self._refresh(paths, self._hash)
+        return any(self._sent.get(p) is not before[p] for p in paths)
+
+    def refresh_templates(self) -> bool:
+        """Build every markdown card again from the template results; emit changed fields only.
+
+        Nothing is emitted when no result changed what a card shows (or before a model); returns
+        True if a delta went out. The caller offers the update to the frame throttle."""
+        if self._hash is None:
+            return False
+        paths = tuple(p for p, n in self._nodes.items() if self._view_type(n) == MARKDOWN_TYPE)
         before = {p: self._sent.get(p) for p in paths}
         self._refresh(paths, self._hash)
         return any(self._sent.get(p) is not before[p] for p in paths)
@@ -1060,6 +1085,11 @@ class Presenter:
                 node, rect, visible, self._tokens,
                 self._now() if self._now is not None else None, self._time_zone,
             )
+        if self._view_type(node) == MARKDOWN_TYPE:
+            lookup = self._template_lookup
+            return markdown_view(
+                node, rect, visible, self._tokens, lookup(node) if lookup is not None else None
+            )
         if self._view_type(node) == WEATHER_TYPE:
             return weather_view(
                 node, rect, visible, self._store, self._registries, self._tokens,
@@ -1196,6 +1226,7 @@ _DRAWN_TYPES = {
     "entities": ENTITIES_TYPE,
     BADGES_TYPE: BADGES_TYPE,
     "clock": CLOCK_TYPE,
+    "markdown": MARKDOWN_TYPE,
     "weather-forecast": WEATHER_TYPE,
     **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }

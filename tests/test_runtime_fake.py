@@ -18,7 +18,7 @@ from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.subscriptions import subscription_ids
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import UiFrame
-from hapanel.engine.present.views import TileView
+from hapanel.engine.present.views import MarkdownView, TileView
 from hapanel.engine.runtime import (
     FAKE_DIR_PREFIX,
     MeasuredHeight,
@@ -915,3 +915,59 @@ def test_a_clock_with_seconds_wakes_each_second(tmp_path: Path, made: list[Panel
     runtime.stop()
     gaps = {(b - a).total_seconds() for a, b in zip(wall.wakes, wall.wakes[1:], strict=False)}
     assert gaps == {1.0}
+
+
+MARKDOWN_CARD = "views[0].sections[2].cards[4]"
+
+
+def test_the_synthetic_markdown_card_arrives_with_the_scenario_text(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    sink = Recorder()
+    runtime = _runtime(made, clock, SCENARIO, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: f.tree is not None)
+    runtime.stop()
+    full = next(f for f in sink.frames if f.tree is not None)
+    assert full.tree is not None
+    assert full.tree.types[full.tree.paths.index(MARKDOWN_CARD)] == "markdown"
+    view = next(v for v in full.views if v.path == MARKDOWN_CARD)
+    assert isinstance(view, MarkdownView)
+    words = "".join(w.text for b in view.blocks for w in b.words)
+    assert "<script>alert(1)</script>" in words and "![pic](" in words
+    assert view.template_stale is False and view.error_text == ""
+
+
+def test_an_injected_update_leads_to_exactly_one_refresh_per_loop_turn(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    sink = Recorder()
+    runtime = _runtime(made, clock, SCENARIO, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: f.tree is not None)
+    presenter = runtime._presenter  # noqa: SLF001
+    loop = runtime._loop  # noqa: SLF001
+    assert presenter is not None and loop is not None
+    calls: list[int] = []
+    real = presenter.refresh_templates
+    done = threading.Event()
+
+    def counted() -> bool:
+        calls.append(1)
+        return real()
+
+    presenter.refresh_templates = counted  # type: ignore[method-assign]
+
+    def burst() -> None:
+        for _ in range(3):
+            runtime._on_template_update()  # noqa: SLF001
+        loop.call_soon(done.set)  # queued behind the one refresh
+
+    loop.call_soon_threadsafe(burst)
+    assert done.wait(WAIT)
+    assert calls == [1]
+    done.clear()
+    loop.call_soon_threadsafe(burst)  # the flag was cleared: the next turn refreshes once more
+    assert done.wait(WAIT)
+    runtime.stop()
+    assert calls == [1, 1]

@@ -98,7 +98,7 @@ from hapanel.engine.ha.session import ChangeBatcher, EntitySession
 from hapanel.engine.ha.startup import StartupSequence
 from hapanel.engine.ha.store import Change, EntityStore
 from hapanel.engine.ha.supervisor import ConnectionSupervisor, ConnState
-from hapanel.engine.ha.templates import TemplateSession
+from hapanel.engine.ha.templates import TemplateResult, TemplateSession
 from hapanel.engine.health import (
     GuiHeartbeat,
     LoopTick,
@@ -107,7 +107,7 @@ from hapanel.engine.health import (
     run_watchdog,
     watchdog_interval,
 )
-from hapanel.engine.importer.model import Dashboard, PolicyInputs
+from hapanel.engine.importer.model import CardNode, Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
 from hapanel.engine.layer import Content, LayerInputs, LayerLoad, LayerStore, resolve_layer
 from hapanel.engine.present.frame import (
@@ -279,6 +279,7 @@ class PanelRuntime:
             self._presenter = self._new_presenter(self._scenario.registries)
         self._outbox: PresenterUpdate | None = None
         self._relayout_queued = False
+        self._templates_queued = False
         self._gui_has_tree = False
         self._layer_store: LayerStore | None = None
         self._last_known = LayerLoad.MISSING
@@ -306,7 +307,15 @@ class PanelRuntime:
             codepoints=self._codepoints,
             now=self._now,
             time_zone=self._ha_time_zone(),
+            template_lookup=self._template_lookup(),
         )
+
+    def _template_lookup(self) -> Callable[[CardNode], TemplateResult | None] | None:
+        if self._scenario is not None:
+            return self._scenario.template_result
+        if self._sequence is not None:
+            return self._sequence.template_result
+        return None
 
     def _ha_time_zone(self) -> str | None:
         sequence = self._sequence
@@ -491,7 +500,7 @@ class PanelRuntime:
         )
         hooks = _LiveHooks(self)
         sequence = StartupSequence(
-            self._config, entities, TemplateSession(), hooks,
+            self._config, entities, TemplateSession(self._on_template_update), hooks,
             model_path=live.state_dir / MODEL_FILE, state_logger=self._on_live_state,
             sleep=self._sleep, theme_sink=hooks, translation_sink=hooks,
             section_visibility=True,
@@ -614,6 +623,25 @@ class PanelRuntime:
             log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
             moved = True
         if moved:
+            self._evaluate()
+
+    def _on_template_update(self) -> None:
+        """A template result changed (loop thread): queue one refresh for this loop turn."""
+        if not self._templates_queued and self._loop is not None:
+            self._templates_queued = True
+            self._loop.call_soon(self._refresh_templates)
+
+    def _refresh_templates(self) -> None:
+        self._templates_queued = False
+        if self._presenter is None:
+            return
+        try:
+            changed = self._presenter.refresh_templates()
+        except Exception as error:
+            self._gui_has_tree = False
+            log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
+            changed = True
+        if changed:
             self._evaluate()
 
     def _on_heartbeat(self) -> None:

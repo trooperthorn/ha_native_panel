@@ -61,6 +61,9 @@ INSIDE_BY_TYPE = {
     "container": "containerBody",
     "placeholder": "typeText",
 }
+# View types whose component is not in the registry yet: the card is made with the Placeholder.
+# The markdown component arrives with the md-card slice; its row then moves to INSIDE_BY_TYPE.
+NO_COMPONENT_YET = {"markdown": "typeText"}
 
 
 def _drain() -> None:
@@ -580,7 +583,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
             assert abs(item.width() - rect.width) <= QUARTER_PX, path
             assert abs(item.height() - rect.height) <= QUARTER_PX, path
             # The registry: each view type makes its own component (later slices add rows).
-            inside = INSIDE_BY_TYPE[engine_types[path]]
+            inside = (INSIDE_BY_TYPE | NO_COMPONENT_YET)[engine_types[path]]
             assert item.findChild(QObject, inside) is not None, path
             seen_types.add(engine_types[path])
             tiles += engine_types[path] == "tile"

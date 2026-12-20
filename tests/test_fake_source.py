@@ -114,7 +114,7 @@ def test_optional_files_are_read(scenario_copy: Path) -> None:
     assert scenario.theme == {"bg": "#000000"}
     assert scenario.templates == {"k": "text"}
     assert read_scenario(SCENARIO).theme is None
-    assert read_scenario(SCENARIO).templates is None
+    assert read_scenario(SCENARIO).templates is not None  # the markdown card's text
 
 
 def test_translations_file_is_read(scenario_copy: Path) -> None:
@@ -551,8 +551,7 @@ def test_template_result_prefers_the_path_over_the_key() -> None:
 
 def test_template_result_is_none_when_absent() -> None:
     templated, _ = _markdown_node()
-    scenario = read_scenario(SCENARIO)
-    assert scenario.templates is None
+    scenario = dataclasses.replace(read_scenario(SCENARIO), templates=None)
     assert scenario.template_result(templated) is None
     empty = dataclasses.replace(scenario, templates={})
     assert empty.template_result(templated) is None
