@@ -592,7 +592,10 @@ class PanelRuntime:
                 task.cancel()
             await asyncio.gather(*tasks, self._stop_clock(), return_exceptions=True)
             if fetcher is not None:
-                await fetcher.close()
+                try:
+                    await fetcher.close()
+                except Exception as error:  # the WebSocket session below must still close
+                    log.error("closing the stills fetcher raised %s", type(error).__name__)
             await entities.close()
             await self._cancel_pump()
 
@@ -720,13 +723,18 @@ class PanelRuntime:
                 "still_presenter", logging.ERROR,
                 "the presenter raised %s; the next full frame resyncs", type(error).__name__,
             )
+            data = None  # the resync's tree frame carries the held stills instead
         if data is not None:
             self._pending_stills[slot] = StillDelta(slot, generation, data, age)
         if self._outbox is not None or self._pending_stills:
             self._evaluate()
 
     def _sync_stills(self) -> None:
-        """Before a tree frame: give the presenter and the frame the latest good stills."""
+        """Before a tree frame: give the presenter and the frame the latest good stills.
+
+        A tree renumbers the slots, so a still queued under the old tree is dropped here: it
+        could belong to another camera's slot now."""
+        self._pending_stills.clear()
         poller = self._poller
         presenter = self._presenter
         if poller is None or presenter is None:

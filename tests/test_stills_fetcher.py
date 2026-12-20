@@ -388,3 +388,19 @@ async def test_no_token_in_url_query_log_or_repr(
         assert req["has_auth"]
     assert TOKEN not in repr(rig.fetcher)
     assert TOKEN not in caplog.text
+
+
+async def test_latch_and_stop_stops_even_when_the_latch_write_raises_something_else(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await rig.connect()
+
+    def boom(*_args: object) -> None:
+        raise ValueError("not an OSError")
+
+    monkeypatch.setattr(rig.supervisor._latch, "latch", boom)  # noqa: SLF001
+    await rig.supervisor.latch_and_stop()
+    assert rig.supervisor.state is ConnState.LATCHED
+    assert rig.run_task is not None
+    async with asyncio.timeout(TIMEOUT):
+        await rig.run_task

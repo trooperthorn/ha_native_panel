@@ -21,7 +21,7 @@ from hapanel.engine.ha.stills import FakeStills, StillsPoller
 from hapanel.engine.ha.subscriptions import subscription_ids
 from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.layer import Content, LayerStore
-from hapanel.engine.present.frame import UiFrame
+from hapanel.engine.present.frame import StillDelta, UiFrame
 from hapanel.engine.present.views import PICTURE_TYPE, MarkdownView, TileView
 from hapanel.engine.runtime import (
     FAKE_DIR_PREFIX,
@@ -1288,3 +1288,31 @@ def test_a_bad_scroll_window_is_logged_once(
             assert runtime.ui_input(ScrollWindow(-1.0, 1.0))
         runtime.stop()
     assert sum("scroll window" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_a_still_queued_under_an_old_tree_is_dropped_before_the_next_tree(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    # A tree renumbers the slots: a still queued for slot 0 may belong to another camera now.
+    sink = Recorder()
+    runtime = _stills_runtime(made, clock, _stills_scenario(tmp_path, None), tmp_path, sink)
+    stale = StillDelta(0, 1, _still_jpeg(), 0.0)
+    runtime._pending_stills[0] = stale  # noqa: SLF001
+    runtime._sync_stills()  # noqa: SLF001
+    assert runtime._pending_stills == {}  # noqa: SLF001
+
+
+def test_a_still_the_presenter_could_not_record_is_not_queued(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sink = Recorder()
+    runtime = _stills_runtime(made, clock, _stills_scenario(tmp_path, None), tmp_path, sink)
+
+    class Raising:
+        def set_still(self, *_args: object) -> bool:
+            raise RuntimeError("presenter")
+
+    monkeypatch.setattr(runtime, "_presenter", Raising())
+    monkeypatch.setattr(runtime, "_evaluate", lambda: None)
+    runtime._on_still(0, 1, _still_jpeg(), 0.0)  # noqa: SLF001
+    assert runtime._pending_stills == {}  # noqa: SLF001

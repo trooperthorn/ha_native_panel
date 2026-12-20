@@ -131,7 +131,7 @@ class ConnectionSupervisor:
         """
         try:
             self._latch.latch(self._token, self._clock())
-        except OSError as exc:
+        except Exception as exc:  # any failure here must still stop the connection below
             log.error("could not persist the auth latch: %s", type(exc).__name__)
         self._forced_latch = True
         try:
