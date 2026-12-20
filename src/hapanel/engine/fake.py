@@ -42,6 +42,8 @@ from hapanel.engine.ha.store import (
     states_from_get_states,
 )
 from hapanel.engine.ha.supervisor import ConnState
+from hapanel.engine.ha.templates import TemplateResult, markdown_spec
+from hapanel.engine.importer.model import CardNode
 from hapanel.engine.importer.yaml_loader import YamlLoadError, load_dashboard
 from hapanel.engine.translations import Translations
 
@@ -151,6 +153,21 @@ class Scenario:
     theme: Any = field(default=None, repr=False)
     templates: Mapping[str, str] | None = field(default=None, repr=False)
     translations: Translations = field(default_factory=Translations, repr=False)
+
+    def template_result(self, node: CardNode) -> TemplateResult | None:
+        """The fixed text of a markdown card from `templates.json`; None when absent.
+
+        The card path is tried first, then the spec key of the card with no user name.
+        """
+        if self.templates is None:
+            return None
+        text = self.templates.get(node.path)
+        if text is None:
+            spec = markdown_spec(node, None)
+            text = self.templates.get(spec.key) if spec is not None else None
+        if text is None:
+            return None
+        return TemplateResult(text, None, 0, False)
 
     def snapshot(self) -> dict[str, dict[str, Any]]:
         """The states in the `a` shape of the first subscribe_entities event."""

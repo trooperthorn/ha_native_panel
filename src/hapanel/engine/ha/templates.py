@@ -33,7 +33,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -106,19 +106,25 @@ def _templated_fields(node: CardNode) -> list[tuple[str, str]]:
     return out
 
 
+def markdown_spec(node: CardNode, user_name: str | None) -> TemplateSpec | None:
+    """The spec of one markdown card's templated `content`; None for any other card or text."""
+    if node.card_class is CardClass.DROPPED or node.type != "markdown":
+        return None
+    for name, text in _templated_fields(node):
+        if name == "content":
+            config = {**node.fields, "type": node.type}
+            return make_spec(text, {"config": config, "user": user_name})
+    return None
+
+
 def collect_templates(model: Dashboard | None, user_name: str | None) -> list[TemplateSpec]:
     """The distinct specs of every live markdown card, in walk order."""
     specs: dict[str, TemplateSpec] = {}
     if model is None:
         return []
     for node in model.live_nodes():
-        if node.card_class is CardClass.DROPPED or node.type != "markdown":
-            continue
-        for name, text in _templated_fields(node):
-            if name != "content":
-                continue
-            config = {**node.fields, "type": node.type}
-            spec = make_spec(text, {"config": config, "user": user_name})
+        spec = markdown_spec(node, user_name)
+        if spec is not None:
             specs.setdefault(spec.key, spec)
     return list(specs.values())
 
@@ -158,7 +164,8 @@ class _State:
 class TemplateSession:
     """Keeps one render_template subscription per spec for as long as the supervisor reconnects."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_update: Callable[[], None] | None = None) -> None:
+        self._on_update = on_update
         self._specs: dict[str, TemplateSpec] = {}
         self._states: dict[str, _State] = {}
         self._subs: dict[str, int] = {}
@@ -180,6 +187,21 @@ class TemplateSession:
     @property
     def is_stale(self) -> bool:
         return any(state.stale for state in self._states.values())
+
+    def _notify(self) -> None:
+        """Tell the owner that a result changed; runs on the loop thread, never raises."""
+        if self._on_update is None:
+            return
+        try:
+            self._on_update()
+        except Exception as exc:
+            log.error("template update callback raised %s", type(exc).__name__)
+
+    def _mark_stale(self) -> None:
+        for state in self._states.values():
+            state.stale = True
+        if self._states:
+            self._notify()
 
     async def set_specs(self, specs: Iterable[TemplateSpec]) -> None:
         """Replace the set: subscribe new keys, unsubscribe removed ones (when connected)."""
@@ -208,16 +230,14 @@ class TemplateSession:
             async with self._lock:
                 self._conn = conn
                 self._subs.clear()
-                for state in self._states.values():
-                    state.stale = True
+                self._mark_stale()
                 for spec in list(self._specs.values()):
                     await self._subscribe(conn, spec)
             await conn.wait_closed()
         finally:
             self._conn = None
             self._subs.clear()
-            for state in self._states.values():
-                state.stale = True
+            self._mark_stale()
 
     async def _subscribe(self, conn: HAConnection, spec: TemplateSpec) -> None:
         key = spec.key
@@ -225,7 +245,8 @@ class TemplateSession:
 
         def on_event(event: Any) -> None:
             if self._conn is conn and self._states.get(key) is state:
-                self._handle(state, event)
+                if self._handle(state, event):
+                    self._notify()
 
         try:
             self._subs[key] = await conn.subscribe(
@@ -242,25 +263,28 @@ class TemplateSession:
             state.error = ERR_COMMAND_PREFIX + code
             state.stale = False
             log.warning("render_template refused: %r", exc.code[:64])
+            self._notify()
         except HAConnectionError as exc:
             # The connection went away mid-subscribe; the next on_connected resubscribes.
             log.info("render_template subscribe interrupted: %s", type(exc).__name__)
 
     @staticmethod
-    def _handle(state: _State, event: Any) -> None:
+    def _handle(state: _State, event: Any) -> bool:
+        """Apply one event; True when the state changed (a result, an error or a warning)."""
         if not isinstance(event, Mapping):
-            return
+            return False
         if "error" in event:
             if event.get("level") == "WARNING":
                 state.warnings += 1
-                return
+                return True
             state.text, state.error, state.stale = None, ERR_RENDER, False
-            return
+            return True
         if "result" not in event:
-            return
+            return False
         text = js_text(event["result"])
         state.stale = False
         if text is None:
             state.text, state.error = None, ERR_RESULT_TYPE
         else:
             state.text, state.error = text, None
+        return True

@@ -16,6 +16,7 @@ import aiohttp
 import pytest
 
 from fakeha import TIMEOUT, TOKEN, FakeHA
+from hapanel.engine.fake import read_scenario
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.conn import ConnectionClosed, HAConnection
 from hapanel.engine.ha.registries import Registries
@@ -27,14 +28,19 @@ from hapanel.engine.ha.templates import (
     TemplateResult,
     TemplateSession,
     TemplateSpec,
+    _templated_fields,
     collect_templates,
     js_text,
     make_spec,
+    markdown_spec,
     skipped_templates,
 )
+from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import Dashboard, PolicyInputs, build_model
+from hapanel.engine.importer.pipeline import import_dashboard
 
 NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+SCENARIO = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
 SENTINEL = "SENTINEL-unknown-key-value"
 RESULT_TEXT = "RESULT-TEXT-must-not-be-logged"
 
@@ -481,3 +487,141 @@ def test_spec_repr_does_not_show_the_template() -> None:
 
 def test_template_result_repr_hides_text() -> None:
     assert "SECRET" not in repr(TemplateResult("SECRET", None, 0, False))
+
+
+# --- per-card spec and the update notice ------------------------------------------------------
+
+
+def _legacy_collect(model: Dashboard | None, user_name: str | None) -> list[TemplateSpec]:
+    """collect_templates as it was before markdown_spec existed."""
+    specs: dict[str, TemplateSpec] = {}
+    if model is None:
+        return []
+    for node in model.live_nodes():
+        if node.card_class is CardClass.DROPPED or node.type != "markdown":
+            continue
+        for name, text in _templated_fields(node):
+            if name != "content":
+                continue
+            config = {**node.fields, "type": node.type}
+            spec = make_spec(text, {"config": config, "user": user_name})
+            specs.setdefault(spec.key, spec)
+    return list(specs.values())
+
+
+def test_collect_templates_is_unchanged_by_the_markdown_spec_refactor() -> None:
+    scenario = read_scenario(SCENARIO)
+    imported = import_dashboard(
+        scenario.dashboard, scenario.registries, scenario.states, PolicyInputs(_Actions())
+    ).model
+    models = [
+        None,
+        imported,
+        build([md("{{ 1 }}"), md("{{ 1 }}", title="b"), md("plain"), md("{% if x %}")]),
+        build([{"type": "tile", "entity": "light.a", "name": "{{ x }}"}, md("{{ b }}")]),
+    ]
+    for model in models:
+        for user in ("Panel User", None):
+            got = collect_templates(model, user)
+            want = _legacy_collect(model, user)
+            assert [s.key for s in got] == [s.key for s in want]
+            assert [(s.template, s.variables) for s in got] == [
+                (s.template, s.variables) for s in want
+            ]
+
+
+def test_markdown_spec_is_none_for_other_cards_and_plain_text() -> None:
+    model = build([md("{{ 1 }}"), md("plain"), {"type": "tile", "entity": "light.a"}])
+    nodes = list(model.live_nodes())
+    specs = [markdown_spec(n, "u") for n in nodes]
+    assert sum(s is not None for s in specs) == 1
+    one = next(s for s in specs if s is not None)
+    assert one.key == collect_templates(model, "u")[0].key
+
+
+class _Count:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self) -> None:
+        self.calls += 1
+
+
+async def test_on_update_fires_once_per_result_error_warning_and_stale(
+    fake: FakeHA, connect: Callable[[], Any]
+) -> None:
+    spec = make_spec("{{ x }}", {})
+    count = _Count()
+    session = TemplateSession(count)
+    await session.set_specs([spec])
+    assert count.calls == 0
+    running = await start(session, connect)
+    await wait_subscribed(fake, session, 1)
+    assert count.calls == 1  # stale at connect
+    sid = sub_id(fake, "{{ x }}")
+    await fake.push(sid, {"result": "good"})
+    await until(lambda: count.calls == 2)
+    await fake.push(sid, {"error": "careful", "level": "WARNING"})
+    await until(lambda: count.calls == 3)
+    await fake.push(sid, {"error": "boom", "level": "ERROR"})
+    await until(lambda: count.calls == 4)
+    await fake.push(sid, {"listeners": {}})  # no result, no error: no notice
+    await fake.push(sid, {"result": "again"})
+    await until(lambda: count.calls == 5)
+    await running.stop()
+    assert count.calls == 6  # stale at close
+
+
+async def test_on_update_fires_for_a_command_error(
+    fake: FakeHA, connect: Callable[[], Any]
+) -> None:
+    fake.reject = lambda d: (
+        ("template_error", "bad") if d["type"] == "render_template" else None
+    )
+    spec = make_spec("{{ bad }}", {})
+    count = _Count()
+    session = TemplateSession(count)
+    await session.set_specs([spec])
+    running = await start(session, connect)
+    await until(lambda: session.result(spec).error is not None)  # type: ignore[union-attr]
+    assert count.calls == 2  # stale at connect, then the marker
+    await running.stop()
+
+
+async def test_a_raising_callback_is_logged_by_class_only(
+    fake: FakeHA, connect: Callable[[], Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    calls: list[int] = []
+
+    def boom() -> None:
+        calls.append(1)
+        raise ValueError(RESULT_TEXT)
+
+    spec = make_spec("{{ x }}", {})
+    session = TemplateSession(boom)
+    await session.set_specs([spec])
+    running = await start(session, connect)
+    await wait_subscribed(fake, session, 1)
+    await fake.push(sub_id(fake, "{{ x }}"), {"result": "ok"})
+    await until(lambda: session.result(spec).text == "ok")  # type: ignore[union-attr]
+    await running.stop()
+    assert len(calls) >= 3
+    assert "ValueError" in caplog.text
+    assert RESULT_TEXT not in caplog.text
+
+
+async def test_without_a_callback_the_messages_are_the_same(
+    fake: FakeHA, connect: Callable[[], Any]
+) -> None:
+    spec = make_spec("{{ x }}", {"user": "u"})
+    plain, noticed = TemplateSession(), TemplateSession(_Count())
+    sent = []
+    for session in (plain, noticed):
+        fake.commands.clear()
+        await session.set_specs([spec])
+        running = await start(session, connect)
+        await wait_subscribed(fake, session, 1)
+        sent.append([{k: v for k, v in c.items() if k != "id"} for c in renders(fake)])
+        await running.stop()
+    assert sent[0] == sent[1]

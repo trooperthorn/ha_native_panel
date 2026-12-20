@@ -2,6 +2,7 @@
 
 import ast
 import asyncio
+import dataclasses
 import json
 import shutil
 import socket
@@ -21,6 +22,7 @@ from hapanel.engine.fake import (
 )
 from hapanel.engine.ha.store import Change, ChangeKind, EntityStore
 from hapanel.engine.ha.supervisor import ConnState
+from hapanel.engine.ha.templates import TemplateResult, markdown_spec
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
@@ -519,3 +521,38 @@ def test_the_module_imports_no_network_or_qt_code() -> None:
     # The guard raises before any packet leaves, so this opens no socket to the address.
     with pytest.raises(NonLoopbackConnectError):
         socket.create_connection(("192.0.2.1", 80), timeout=1)
+
+
+def _markdown_node(content: str = "{{ 1 }}") -> Any:
+    config = {"views": [{"path": "v", "type": "sections", "sections": [{"cards": [
+        {"type": "markdown", "content": content},
+        {"type": "markdown", "content": "plain"},
+    ]}]}]}
+    model = import_dashboard(
+        config, read_scenario(SCENARIO).registries, {}, PolicyInputs(_NoActions())
+    ).model
+    assert model is not None
+    return [n for n in model.live_nodes() if n.type == "markdown"]
+
+
+def test_template_result_prefers_the_path_over_the_key() -> None:
+    templated, plain = _markdown_node()
+    key = markdown_spec(templated, None).key  # type: ignore[union-attr]
+    scenario = dataclasses.replace(
+        read_scenario(SCENARIO), templates={key: "by key", templated.path: "by path"}
+    )
+    got = scenario.template_result(templated)
+    assert got == TemplateResult("by path", None, 0, False)
+    by_key = dataclasses.replace(scenario, templates={key: "by key"})
+    got = by_key.template_result(templated)
+    assert got is not None and got.text == "by key"
+    assert by_key.template_result(plain) is None
+
+
+def test_template_result_is_none_when_absent() -> None:
+    templated, _ = _markdown_node()
+    scenario = read_scenario(SCENARIO)
+    assert scenario.templates is None
+    assert scenario.template_result(templated) is None
+    empty = dataclasses.replace(scenario, templates={})
+    assert empty.template_result(templated) is None
