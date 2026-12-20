@@ -21,6 +21,7 @@ from hapanel.engine.present.views import (
     EntitiesView,
     GlanceView,
     HeadingView,
+    MarkdownView,
     PlaceholderView,
     Rect,
     SubButtonView,
@@ -28,7 +29,7 @@ from hapanel.engine.present.views import (
     ViewStyle,
     WeatherView,
 )
-from hapanel.engine.runtime import PanelRuntime, Viewport
+from hapanel.engine.runtime import MeasuredHeight, PanelRuntime, Viewport
 from test_runtime_fake import (
     BETA_CARD,
     GAMMA_CARD,
@@ -58,9 +59,12 @@ INSIDE_BY_TYPE = {
     "badges": "badgeRow",
     "clock": "clockBody",
     "weather": "weatherBody",
+    "markdown": "markdownBody",
     "container": "containerBody",
     "placeholder": "typeText",
 }
+# View types whose component is not in the registry yet: the card is made with the Placeholder.
+NO_COMPONENT_YET: dict[str, str] = {}
 
 
 def _drain() -> None:
@@ -562,6 +566,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         QTimer.singleShot(WAIT_MS, loop.quit)
         loop.exec()
         window.app.processEvents()
+        _drain()
         assert engine_rects
         flick = _flick(window)
         view = window.find("mainLoader").property("item")
@@ -571,16 +576,19 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         tiles = 0
         bottom = 0.0
         seen_types: set[str] = set()
-        for path, rect in engine_rects.items():
+        for path in engine_rects:
             item = view.findChild(QQuickItem, f"card:{path}")
             assert item is not None, path
+            # The rectangle the engine sent last: a measured card's height arrives after the tree.
+            sent = view_root.proxy(path).property("rect")
+            rect = Rect(sent.x(), sent.y(), sent.width(), sent.height())
             origin = item.mapToItem(flick, QPointF(0.0, 0.0))
             assert abs(origin.x() - rect.x) <= QUARTER_PX, path
             assert abs(origin.y() - rect.y) <= QUARTER_PX, path
             assert abs(item.width() - rect.width) <= QUARTER_PX, path
             assert abs(item.height() - rect.height) <= QUARTER_PX, path
             # The registry: each view type makes its own component (later slices add rows).
-            inside = INSIDE_BY_TYPE[engine_types[path]]
+            inside = (INSIDE_BY_TYPE | NO_COMPONENT_YET)[engine_types[path]]
             assert item.findChild(QObject, inside) is not None, path
             seen_types.add(engine_types[path])
             tiles += engine_types[path] == "tile"
@@ -589,7 +597,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
-            "container", "placeholder",
+            "markdown", "container", "placeholder",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -613,7 +621,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         window.app.processEvents()
         assert overlay.property("opacity") == 0
         # Click a toggle of the entities card: it is drawn only, so it moves nothing and sends
-        # nothing (the check on `runtime.inputs` below allows the viewport report only).
+        # nothing (the check on `runtime.inputs` below allows the viewport and height reports only).
         entities = next(p for p, t in engine_types.items() if t == "entities")
         card_item = view.findChild(QQuickItem, f"card:{entities}")
         toggles = [
@@ -630,7 +638,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         window.app.processEvents()
         assert knob.x() == knob_x
         # Press a room button: the overlay shows and nothing is sent (the check on
-        # `runtime.inputs` below allows the viewport report only).
+        # `runtime.inputs` below allows the viewport and height reports only).
         room = next(p for p, t in engine_types.items() if t == "bubble" and engine_interactive[p])
         room_item = view.findChild(QQuickItem, f"card:{room}")
         room_overlay = room_item.findChild(QQuickItem, "feedbackLoader").property("item")
@@ -652,7 +660,8 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
     assert window.messages == []
     messages = [record.message for record in runtime.inputs]
     assert messages
-    assert all(isinstance(m, Viewport) for m in messages)
+    # The viewport report and the markdown cards' measured heights are the only inputs.
+    assert all(isinstance(m, Viewport | MeasuredHeight) for m in messages)
     assert Viewport(float(LOGICAL_WIDTH), float(WINDOW_HEIGHT)) in messages
 
 
@@ -1271,6 +1280,21 @@ def _weather_view(interactive: bool = False) -> WeatherView:
     )  # fmt: skip
 
 
+def _markdown_view(
+    words: tuple[str, ...] = ("Hello ", "world"),
+    template_stale: bool = False,
+    error_text: str = "",
+) -> MarkdownView:
+    from hapanel.engine.markdown import MdBlock, MdWord
+
+    block = MdBlock("p", "left", 0, "", tuple(MdWord(w) for w in words))
+    return MarkdownView(
+        "m0", "markdown", Rect(10.0, 20.0, 400.0, 200.0), True, False,
+        ViewStyle("#242424", "#666666", "#f0f0f0", "#b0b0b0"),
+        "Note", (block,), template_stale, error_text,
+    )  # fmt: skip
+
+
 def _registry_components() -> dict[str, str]:
     """The registry's key to the file of its component, read from CardRegistry.qml itself."""
     import re
@@ -1292,6 +1316,7 @@ def _dummy_view(key: str) -> CardView:
         "container": _container_view,
         "clock": _clock_view,
         "weather": _weather_view,
+        "markdown": _markdown_view,
         "bubble": _bubble_view,
         "placeholder": _placeholder_view,
     }[key]()
@@ -1366,8 +1391,7 @@ def test_nested_cards_sit_at_their_rectangles_and_a_subtree_swaps_only_its_own_c
         assert made is not None, component.errorString()
         QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
         app.processEvents()
-        # The view builds its cards when the registry loads and again on completion; the first
-        # generation is only deleted with the deferred deletes, so drain them before looking.
+        # Drain any deferred deletes before looking items up.
         _drain()
         flick = made.findChild(QQuickItem, "mainFlick")
         kept = made.findChild(QQuickItem, f"card:{first}")
@@ -1440,3 +1464,296 @@ def test_an_interactive_weather_card_draws_press_feedback_only(card: Any) -> Non
     weather = card("Weather.qml", _weather_view(interactive=True))
     assert weather.messages == []
     assert weather.find("feedbackLoader").property("item") is not None
+
+
+# --- the markdown card -----------------------------------------------------------------------
+
+
+def test_every_markdown_word_is_plain_text_and_hostile_words_show_literally(card: Any) -> None:
+    md = card("Markdown.qml", _markdown_view(("<img src=x> ", "[a](http://e)", "<b>x</b>")))
+    _drain()
+    assert md.messages == []
+    words = md.find_all("mdWord")
+    assert [w.property("text") for w in words] == ["<img src=x>", "[a](http://e)", "<b>x</b>"]
+    for word in words:
+        assert _qml_true(word, "textFormat === Text.PlainText")
+    assert md.find("titleText").property("text") == "Note"
+    assert _qml_true(md.find("titleText"), "textFormat === Text.PlainText")
+
+
+def test_a_blocks_delta_fires_blocks_changed_once(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.engine.markdown import MdBlock, MdWord
+
+    md = card("Markdown.qml", _markdown_view())
+    spy = QSignalSpy(md.proxy.blocksChanged)
+    block = MdBlock("h1", "center", 0, "", (MdWord("New", bold=True),))
+    assert md.proxy.apply([("blocks", (block,))]) == ["blocks"]
+    assert spy.count() == 1
+    assert md.proxy.apply([("blocks", (block,))]) == []
+    assert spy.count() == 1
+    _drain()
+    assert [w.property("text") for w in md.find_all("mdWord")] == ["New"]
+
+
+def test_the_error_line_and_the_stale_mark_follow_the_fields(card: Any) -> None:
+    md = card("Markdown.qml", _markdown_view())
+    assert md.messages == []
+    assert bool(md.find("errorLine").property("visible")) is False
+    assert bool(md.find("staleMark").property("visible")) is False
+    assert md.proxy.apply([("error_text", "Template error")]) == ["errorText"]
+    assert md.find("errorLine").property("text") == "Template error"
+    assert bool(md.find("errorLine").property("visible")) is True
+    assert md.proxy.apply([("template_stale", True)]) == ["templateStale"]
+    assert bool(md.find("staleMark").property("visible")) is True
+    md.proxy.apply([("template_stale", False)])
+    assert bool(md.find("staleMark").property("visible")) is False
+    md.item.setProperty("stale", True)
+    assert bool(md.find("staleMark").property("visible")) is True
+    assert md.find_all("pressOverlay") == []
+
+
+def test_the_proxy_blocks_map_shape_and_the_word_styles_are_drawn(card: Any) -> None:
+    from hapanel.engine.markdown import MdBlock, MdWord
+
+    block = MdBlock(
+        "li", "left", 1, "-",
+        (MdWord("b ", bold=True), MdWord("i ", italic=True), MdWord("c", code=True)),
+    )  # fmt: skip
+    md = card("Markdown.qml", _markdown_view())
+    md.proxy.apply([("blocks", (block,))])
+    _drain()
+    assert md.messages == []
+    got = md.proxy.property("blocks")
+    assert got[0]["kind"] == "li" and got[0]["align"] == "left"
+    assert got[0]["depth"] == 1 and got[0]["marker"] == "-"
+    assert [(w["text"], w["bold"], w["italic"], w["code"]) for w in got[0]["words"]] == [
+        ("b ", True, False, False), ("i ", False, True, False), ("c", False, False, True),
+    ]  # fmt: skip
+    bold, italic, code = md.find_all("mdWord")
+    assert _qml_true(bold, "font.bold") and not _qml_true(bold, "font.italic")
+    assert _qml_true(italic, "font.italic") and not _qml_true(italic, "font.bold")
+    assert code.property("font").family() == "monospace"
+    assert code.property("font").family() != bold.property("font").family()
+    marker = md.find("mdMarker")
+    assert marker.property("text") == "-" and bool(marker.property("visible"))
+
+
+def test_a_centred_block_with_a_line_break_is_still_centred(card: Any) -> None:
+    from hapanel.engine.markdown import MdBlock, MdWord
+
+    block = MdBlock("p", "center", 0, "", (MdWord("ab "), MdWord("\n"), MdWord("cd")))
+    md = card("Markdown.qml", _markdown_view())
+    md.proxy.apply([("blocks", (block,))])
+    _drain()
+    assert md.messages == []
+    assert float(md.find("mdFlow").property("x")) > 0.0
+
+
+# --- the measured-height loop (M3.6 slice md-height-report) ------------------------------------
+
+
+def test_the_reporter_gates_height_reports_and_drops_unusable_ones() -> None:
+    from hapanel.ui.viewport import ViewportReporter
+
+    sent: list[Any] = []
+    reporter = ViewportReporter(sent.append)
+    reporter.reportHeight("m0", 400.0, 100.0)
+    reporter.reportHeight("m0", 400.0, 100.5)  # a sub-pixel change is not sent
+    reporter.reportHeight("m0", 400.0, 101.0)
+    assert sent == [MeasuredHeight("m0", 400.0, 100.0), MeasuredHeight("m0", 400.0, 101.0)]
+    for path, width, height in [
+        ("m1", 0.0, 10.0), ("m1", 10.0, 0.0), ("m1", 10.0, -1.0), ("m1", float("nan"), 10.0),
+        ("m1", 10.0, float("inf")), ("x" * 513, 10.0, 10.0),
+    ]:  # fmt: skip
+        reporter.reportHeight(path, width, height)
+    assert len(sent) == 2
+    reporter.reportHeight("x" * 512, 10.0, 10.0)
+    assert len(sent) == 3
+    reporter.resetHeights()
+    reporter.reportHeight("m0", 400.0, 101.0)  # the gate forgot it
+    assert len(sent) == 4
+
+
+def _steps_are_a_pixel(heights: list[Any]) -> bool:
+    return all(abs(a.height - b.height) >= 1.0 for a, b in zip(heights, heights[1:], strict=False))
+
+
+def _settle(app: Any) -> None:
+    """Lay out every positioner the way a frame's polish step would, deepest first, then deliver
+    the signals that follow. Positioners (Column, Flow) lay out only when polished, and a plain
+    processEvents does not polish; a few rounds let nested layouts settle. No sleep."""
+
+    def polish(item: Any) -> None:
+        for child in item.childItems():
+            polish(child)
+        item.ensurePolished()
+
+    for _ in range(4):
+        app.processEvents()
+        for window in app.topLevelWindows():
+            content = getattr(window, "contentItem", None)
+            if content is not None:
+                polish(content())
+        app.processEvents()
+
+
+def test_a_markdown_card_reports_once_per_change_of_a_pixel_or_more() -> None:
+    from PySide6.QtCore import QObject, QUrl, qInstallMessageHandler
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQuick import QQuickWindow
+
+    from hapanel.engine.markdown import MdBlock, MdWord
+    from hapanel.engine.present.frame import ConnView, LayerView, UiFrame
+    from hapanel.ui.view_root import ViewRoot
+    from hapanel.ui.viewport import ViewportReporter
+
+    messages: list[str] = []
+    qInstallMessageHandler(lambda _mode, _ctx, message: messages.append(message))
+    app = QGuiApplication.instance() or QGuiApplication([])
+    view_root = ViewRoot()
+    layer = LayerView(Content.FULL, False, False, "normal", False, None, "connected", None)
+    conn = ConnView("connected", False, None)
+    view = _markdown_view()
+    tree = CardTree((view.path,), ("markdown",), ("s",))
+    view_root.apply(UiFrame(1, 0.0, layer, conn, "h1", tree, (), (), (view,)))
+    sent: list[Any] = []
+    reporter = ViewportReporter(sent.append)
+    engine = QQmlEngine()
+    engine.warnings.connect(lambda ws: messages.extend(w.toString() for w in ws))
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(QML_DIR / "MainView.qml")))
+    try:
+        assert component.status() == QQmlComponent.Status.Ready, component.errorString()
+        made = component.createWithInitialProperties(
+            {"cards": view_root, "reporter": reporter}
+        )
+        assert made is not None, component.errorString()
+        QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
+        # A Flow lays its words out only when polished, which needs a shown window.
+        window = QQuickWindow()
+        window.resize(800, 600)
+        made.setParentItem(window.contentItem())
+        window.show()
+        _settle(app)
+        _drain()
+        heights = [m for m in sent if isinstance(m, MeasuredHeight)]
+        assert heights and all(m.path == view.path and m.width == 400.0 for m in heights)
+        # Every report differs from the one before it by a pixel or more.
+        assert _steps_are_a_pixel(heights)
+        before = len(heights)
+        # An equal blocks delta changes nothing and sends nothing.
+        view_root.proxy(view.path).apply([("blocks", view.blocks)])
+        _settle(app)
+        assert len([m for m in sent if isinstance(m, MeasuredHeight)]) == before
+        # More blocks make the card taller: a new report, the last one the card's own need.
+        more = view.blocks + tuple(
+            MdBlock("p", "left", 0, "", (MdWord("line"),)) for _ in range(3)
+        )
+        view_root.proxy(view.path).apply([("blocks", more)])
+        _settle(app)
+        _drain()
+        heights = [m for m in sent if isinstance(m, MeasuredHeight)]
+        assert len(heights) > before
+        item = made.findChild(QObject, f"card:{view.path}")
+        assert item is not None
+        assert heights[-1].height == pytest.approx(float(item.property("wanted")), abs=1.0)
+        assert _steps_are_a_pixel(heights)
+        assert messages == []
+        made.deleteLater()
+        window.close()
+        window.deleteLater()
+        _drain()
+    finally:
+        qInstallMessageHandler(None)
+        engine.deleteLater()
+        _drain()
+
+
+def test_the_height_loop_settles_over_the_synthetic_scenario(tmp_path: Path, loaded: Any) -> None:
+    import threading
+
+    from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Slot
+
+    from hapanel.engine.present.frame import UiFrame
+    from hapanel.ui.bridge import BridgeSink, UiBridge
+    from hapanel.ui.layer_model import LayerModel
+    from hapanel.ui.view_root import ViewRoot
+    from hapanel.ui.viewport import ViewportReporter
+
+    scenario = _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}])
+    clock = ManualClock()
+    bridge = UiBridge()
+    runtime = PanelRuntime(
+        Config(), _switches(scenario), tmp_path / "state", BridgeSink(bridge), clock,
+        sleep=clock.sleep,
+    )  # fmt: skip
+    model = LayerModel()
+    view_root = ViewRoot()
+    measured: list[MeasuredHeight] = []
+
+    def send(message: Any) -> object:
+        if isinstance(message, MeasuredHeight):
+            measured.append(message)
+        return runtime.ui_input(message)
+
+    reporter = ViewportReporter(send)
+    bridge.route(model, None, view_root)
+    window = loaded("Main.qml", model, {"viewRoot": view_root, "viewportReporter": reporter})
+    window.root.setWidth(LOGICAL_WIDTH)
+    window.root.setHeight(WINDOW_HEIGHT)
+    window.app.processEvents()
+    loop = QEventLoop()
+    rect_frames: list[int] = []
+
+    class Watcher(QObject):
+        @Slot(object)
+        def got(self, frame: object) -> None:
+            if not isinstance(frame, UiFrame) or frame.layer.content is not Content.FULL:
+                return
+            if frame.tree is None and any(
+                name == "rect" for delta in frame.cards for name, _v in delta.changes
+            ):
+                rect_frames.append(frame.seq)
+            if model.property("screen") == "main" and view_root.paths:
+                loop.quit()
+
+    def flush() -> None:
+        """Run what the engine has queued (twice: a relayout is queued from an input), then
+        deliver its frames to the view."""
+        for _ in range(2):
+            reached = threading.Event()
+            engine_loop = runtime._loop
+            assert engine_loop is not None
+            engine_loop.call_soon_threadsafe(reached.set)
+            assert reached.wait(WAIT_MS / 1000)
+        window.app.processEvents()
+        _drain()
+
+    watcher = Watcher()
+    bridge.frame.connect(watcher.got, Qt.ConnectionType.QueuedConnection)
+    try:
+        runtime.start()
+        QTimer.singleShot(WAIT_MS, loop.quit)
+        loop.exec()
+        window.app.processEvents()
+        _drain()
+        assert view_root.paths
+        rounds = 0
+        for _ in range(6):
+            sent_before, frames_before = len(measured), len(rect_frames)
+            flush()
+            if len(rect_frames) > frames_before:
+                rounds += 1
+            if len(measured) == sent_before and len(rect_frames) == frames_before:
+                break
+        assert rounds <= 2
+        sent_settled, frames_settled = len(measured), len(rect_frames)
+        flush()
+        flush()
+        assert len(measured) == sent_settled  # no further MeasuredHeight once it has settled
+        assert len(rect_frames) == frames_settled
+    finally:
+        runtime.stop()
+    assert window.messages == []

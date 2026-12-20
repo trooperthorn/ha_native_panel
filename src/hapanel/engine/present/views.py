@@ -37,6 +37,11 @@ attribute with "%". A missing attribute is an empty text. The card asks for no f
 subscription; a config that does not set `show_forecast: false` is drawn current-only and logged
 once (the forecast is M3.11). Press feedback follows the actions rule of the bubble button.
 
+`MarkdownView` (M3.6 part 1) is the markdown card: the cleaned `title`, `blocks` (the
+`engine.markdown` tokenizer's `MdBlock`s, plain word runs only), `template_stale` and `error_text`
+(empty, or the fixed "Template error"; the server's text never reaches a view). Inert; `text_only`
+makes the background transparent.
+
 `ClockView` (M3.5 part 4) is the clock card: `time_text`, `date_text` and `show_seconds`, formatted
 here by `engine.clocktext` from the `now` the presenter was given, in the card's `time_zone`, else
 Home Assistant's, else the host's (D43). It is inert and holds nothing from the store.
@@ -86,10 +91,12 @@ from hapanel.engine.clocktext import date_text, load_zone, local_time, resolve_z
 from hapanel.engine.format import MAX_TEXT, clean_text, measure_text, state_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
+from hapanel.engine.ha.templates import TemplateResult, has_template
 from hapanel.engine.icons import glyph_for, icon_for
 from hapanel.engine.importer.cards import REGISTRY, CardClass
 from hapanel.engine.importer.model import CardNode
 from hapanel.engine.layout import glance_columns, glance_elements
+from hapanel.engine.markdown import MdBlock, tokenize
 from hapanel.engine.present.items import (
     MAX_ITEMS,
     MAX_NAME,
@@ -114,6 +121,8 @@ ENTITIES_TYPE: Final = "entities"
 BUBBLE_TYPE: Final = "bubble"
 CLOCK_TYPE: Final = "clock"
 WEATHER_TYPE: Final = "weather"
+MARKDOWN_TYPE: Final = "markdown"
+TEMPLATE_ERROR: Final = "Template error"  # fixed words; the server's text never reaches a view
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
 TRANSPARENT: Final = "transparent"
@@ -256,6 +265,14 @@ class WeatherView(CardView):
     state_text: str  # the condition, translated
     temperature_text: str  # "" without a temperature attribute
     humidity_text: str  # "" without a humidity attribute
+
+
+@dataclass(frozen=True, slots=True)
+class MarkdownView(CardView):
+    title: str  # cleaned and capped, or "" for none
+    blocks: tuple[MdBlock, ...]  # the tokenized content: plain word runs, never markup
+    template_stale: bool  # a templated card with no result yet, or whose last result is stale
+    error_text: str  # "" or the fixed TEMPLATE_ERROR
 
 
 @dataclass(frozen=True, slots=True)
@@ -843,6 +860,55 @@ def clock_view(
         time_text=time,
         date_text=date,
         show_seconds=seconds,
+    )
+
+
+def markdown_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    tokens: ThemeTokens,
+    result: TemplateResult | None,
+) -> MarkdownView:
+    """The view of a markdown card: `content` tokenized into blocks of plain word runs.
+
+    Content without Jinja is tokenized as given and `result` is not read. Templated content is the
+    last text of `result` (kept while `result.stale`, which sets `template_stale`). A result with an
+    error gives no blocks and the fixed `TEMPLATE_ERROR`; no result yet gives no blocks and
+    `template_stale`. `text_only` draws on a transparent background. `show_empty` is not evaluated
+    (default, open to change: the card stays visible). The card is inert."""
+    config = node.fields
+    content = config.get("content")
+    stale = False
+    error = ""
+    text = ""
+    if isinstance(content, str) and has_template(content):
+        if result is None:
+            stale = True
+        elif result.error:
+            error = TEMPLATE_ERROR
+        else:
+            stale = result.stale
+            text = result.text or ""
+    elif isinstance(content, str):
+        text = content
+    title = config.get("title")
+    return MarkdownView(
+        path=node.path,
+        type=MARKDOWN_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=False,
+        style=ViewStyle(
+            TRANSPARENT if config.get("text_only") is True else tokens.card_background,
+            tokens.state_icon,
+            tokens.primary_text,
+            tokens.secondary_text,
+        ),
+        title=clean_text(title.strip(), MAX_NAME) if isinstance(title, str) else "",
+        blocks=tokenize(text).blocks if text else (),
+        template_stale=stale,
+        error_text=error,
     )
 
 

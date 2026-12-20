@@ -1,0 +1,3 @@
+{
+  "views[0].sections[2].cards[4]": "# Console <b>state</b>\n\nConsole is **normal** and <i>fine</i>.\n\n- <script>alert(1)</script> item\n- ![pic](http://127.0.0.1/x.png) and [link](http://127.0.0.1/y)\n- <a href=\"http://127.0.0.1/z\">anchor</a> &lt;b&gt; <img src=x onerror=y>\n\n```\n<style>*{}</style>\n```"
+}

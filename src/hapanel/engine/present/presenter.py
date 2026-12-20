@@ -46,7 +46,9 @@ auto-row card is `layout.content_height(node, width, measured)` (E21), where `me
 GUI's last reported height for that card at that width. `CardView.rect` is the section offset plus
 the card offset. `set_viewport` and `report_height` only record the input; `relayout()` then
 places everything once, rebuilds the cards whose rectangle moved and emits deltas for them. A
-reported height within 1 px of the height in use is ignored. An entities card is as tall as its
+reported height within 1 px of the height in use, or above `MAX_MEASURED_HEIGHT`, is ignored;
+`measure.HeightGate` is the GUI side's send gate (width beyond `WIDTH_EPSILON` or height by
+1 px). An entities card is as tall as its
 drawn rows (`layout.rows_height` over the row kinds `rows.build_rows` gives now); those kinds are
 the engine's height input next to the hidden set, so `_reevaluate` and `relayout` place again when
 either differs, and a conditional row that appears or goes moves the cards below in the same
@@ -96,6 +98,14 @@ the clock views and emits `CardDelta`s for the ones whose text changed, none oth
 `clock_period()` says how often to call it (60 s, or 1 s while a clock shows seconds). Without a
 `now` the clock text is empty.
 
+Markdown (M3.6 part 1): a native `markdown` card is drawn as a `MarkdownView`: its `content`
+tokenized by `engine.markdown` into blocks of plain word runs. A templated `content` takes its text
+from `template_lookup(node)` (the constructor argument; the runtime gives the scenario's or the
+startup sequence's `template_result`), keeps the last text while the result is stale, and shows the
+fixed `Template error` (no blocks) after an error; with no result yet it has no blocks and
+`template_stale`. `refresh_templates()` rebuilds only the markdown cards and emits changed fields
+only. A markdown card stays an auto-height card of `layout.content_height`.
+
 The presenter runs on the engine thread only and calls `emit` on that thread.
 """
 
@@ -111,6 +121,7 @@ from types import MappingProxyType
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import validate_entity_ids
 from hapanel.engine.ha.store import Change, EntityStore
+from hapanel.engine.ha.templates import TemplateResult
 from hapanel.engine.importer.auto_entities import (
     empty_child,
     is_live,
@@ -141,6 +152,7 @@ from hapanel.engine.layout import (
     place_sections,
     rows_height,
 )
+from hapanel.engine.present.measure import MEASURE_EPSILON, WIDTH_EPSILON
 from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.views import (
     BADGES_TYPE,
@@ -150,6 +162,7 @@ from hapanel.engine.present.views import (
     ENTITIES_TYPE,
     GLANCE_TYPE,
     HEADING_TYPE,
+    MARKDOWN_TYPE,
     NO_RECT,
     PLACEHOLDER_TYPE,
     TILE_TYPE,
@@ -168,6 +181,7 @@ from hapanel.engine.present.views import (
     entities_view,
     glance_view,
     heading_view,
+    markdown_view,
     placeholder_view,
     tile_view,
     weather_view,
@@ -184,8 +198,7 @@ _Entry = tuple[str, str, str]  # a tree entry: path, type, parent
 
 
 MAX_CONDITIONAL_DEPTH = 8  # wrappers followed down to the drawn card; a deeper one is a placeholder
-MEASURE_EPSILON = 1.0  # a reported height closer than this to the one in use is ignored
-WIDTH_EPSILON = 0.5  # a measurement counts for a card at this width or within this much of it
+MAX_MEASURED_HEIGHT = 20000.0  # UNVERIFIED, default open to change: a taller report is ignored
 REASON_TOO_DEEP = "nested too deep"  # the fixed reason of a container past MAX_CONTAINER_DEPTH
 
 
@@ -412,8 +425,10 @@ class Presenter:
         codepoints: Mapping[str, int] | None = None,
         now: Callable[[], datetime] | None = None,
         time_zone: str | None = None,
+        template_lookup: Callable[[CardNode], TemplateResult | None] | None = None,
     ) -> None:
         self._now = now
+        self._template_lookup = template_lookup
         self._time_zone = time_zone
         self._store = store
         self._registries = registries
@@ -481,6 +496,18 @@ class Presenter:
         self._refresh(paths, self._hash)
         return any(self._sent.get(p) is not before[p] for p in paths)
 
+    def refresh_templates(self) -> bool:
+        """Build every markdown card again from the template results; emit changed fields only.
+
+        Nothing is emitted when no result changed what a card shows (or before a model); returns
+        True if a delta went out. The caller offers the update to the frame throttle."""
+        if self._hash is None:
+            return False
+        paths = tuple(p for p, n in self._nodes.items() if self._view_type(n) == MARKDOWN_TYPE)
+        before = {p: self._sent.get(p) for p in paths}
+        self._refresh(paths, self._hash)
+        return any(self._sent.get(p) is not before[p] for p in paths)
+
     def _drawn_height(
         self,
         drawn: CardNode,
@@ -527,12 +554,15 @@ class Presenter:
     def report_height(self, path: str, width: float, height: float) -> None:
         """Record the GUI's measured height of a card at `width`; `relayout` applies it.
 
-        Unknown paths, non-finite or negative numbers, and a height within 1 px of the one in use
+        Unknown paths, non-finite or negative numbers, a height above `MAX_MEASURED_HEIGHT` and a
+        height within 1 px of the one in use
         (the stored measurement at this width, else the engine's own height) are ignored."""
         node = self._nodes.get(path)
         if node is None or node.type == BADGES_TYPE or is_container(node):
             return
         if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height < 0:
+            return
+        if height > MAX_MEASURED_HEIGHT:
             return
         if abs(self._drawn_height(node, width) - max(height, 0.0)) < MEASURE_EPSILON:
             return
@@ -1060,6 +1090,11 @@ class Presenter:
                 node, rect, visible, self._tokens,
                 self._now() if self._now is not None else None, self._time_zone,
             )
+        if self._view_type(node) == MARKDOWN_TYPE:
+            lookup = self._template_lookup
+            return markdown_view(
+                node, rect, visible, self._tokens, lookup(node) if lookup is not None else None
+            )
         if self._view_type(node) == WEATHER_TYPE:
             return weather_view(
                 node, rect, visible, self._store, self._registries, self._tokens,
@@ -1196,6 +1231,7 @@ _DRAWN_TYPES = {
     "entities": ENTITIES_TYPE,
     BADGES_TYPE: BADGES_TYPE,
     "clock": CLOCK_TYPE,
+    "markdown": MARKDOWN_TYPE,
     "weather-forecast": WEATHER_TYPE,
     **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }

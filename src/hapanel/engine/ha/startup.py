@@ -76,8 +76,13 @@ from hapanel.engine.ha.session import EntitySession
 from hapanel.engine.ha.store import states_from_get_states
 from hapanel.engine.ha.subscriptions import subscription_ids
 from hapanel.engine.ha.supervisor import ConnState
-from hapanel.engine.ha.templates import TemplateSession, collect_templates
-from hapanel.engine.importer.model import Dashboard, PolicyInputs
+from hapanel.engine.ha.templates import (
+    TemplateResult,
+    TemplateSession,
+    collect_templates,
+    markdown_spec,
+)
+from hapanel.engine.importer.model import CardNode, Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import (
     DEFAULT_MODEL_PATH,
     LoadStatus,
@@ -206,6 +211,7 @@ class StartupSequence:
         self._translations: Translations | None = None
         self._section_visibility = section_visibility
         self._user_id: str | None = None
+        self._user_name: str | None = None  # never logged, not in repr
         self._time_zone: str | None = None
         self._theme: ThemeTokens | None = None
         self._pending: set[str] = set()
@@ -237,6 +243,16 @@ class StartupSequence:
         """
         return self._user_id
 
+    def template_result(self, node: CardNode) -> TemplateResult | None:
+        """The session's result for a markdown card's template; None for any other node.
+
+        Built from the connection's user name, so the key equals the subscribed one.
+        """
+        spec = markdown_spec(node, self._user_name)
+        if spec is None:
+            return None
+        return self._templates.result(spec)
+
     @property
     def time_zone(self) -> str | None:
         """Home Assistant's `time_zone` from the latest `get_config`; None before the first.
@@ -262,6 +278,7 @@ class StartupSequence:
     async def on_connected(self, conn: HAConnection) -> None:
         """Supervisor on_connected: fetch, import, hand off, then hold until the socket closes."""
         self._user_id = conn.user_id
+        self._user_name = conn.user_name
         self.load_last_good()
         self._pending = set()
         self._wake = asyncio.Event()

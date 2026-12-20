@@ -18,6 +18,7 @@ Item {
     property string reconnectText: ""
     property bool dataStale: false
     property var entries: []
+    property bool completed: false
     property real contentBottom: 0
     readonly property real bottomPadding: 8
     // [display] scale, from the reporter (1.0 without one). The card layer is scaled by it, so
@@ -74,14 +75,29 @@ Item {
             return null
         }
         item.stale = root.dataStale
+        if (item.heightMeasured) {
+            item.heightMeasured.connect(root.reportHeight)
+            // What it measured while it was being created went out before the connection.
+            root.reportHeight(path, item.width, item.wanted)
+        }
         item.yChanged.connect(updateBottom)
         item.heightChanged.connect(updateBottom)
         item.visibleChanged.connect(updateBottom)
         return {"path": path, "item": item}
     }
 
+    // A card's measured height, on its way to the engine (the reporter gates it).
+    function reportHeight(path, width, height) {
+        if (reporter) {
+            reporter.reportHeight(path, width, height)
+        }
+    }
+
     function rebuild() {
         clearCards()
+        if (reporter) {
+            reporter.resetHeights()
+        }
         if (!cards || !registry.item) {
             return
         }
@@ -132,7 +148,8 @@ Item {
         objectName: "cardRegistry"
         source: "cards/CardRegistry.qml"
 
-        onLoaded: root.rebuild()
+        // Build once: here when the registry loads after the view completed, else on completion.
+        onLoaded: if (root.completed) root.rebuild()
     }
 
     Connections {
@@ -188,6 +205,7 @@ Item {
     }
 
     Component.onCompleted: {
+        root.completed = true
         root.report()
         root.rebuild()
     }

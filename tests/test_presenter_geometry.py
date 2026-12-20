@@ -900,3 +900,116 @@ def test_a_viewport_change_moves_the_nested_children_with_their_container() -> N
     rig.presenter.set_viewport(1000.0)
     assert rig.moved() == {stack, first, second}
     assert rig.rects() == before
+
+
+def _md_height(width: float, chars: int) -> float:
+    """A fake GUI's `implicitHeight` for a markdown card: 20 px lines plus 40 px padding."""
+    per_line = max(1, int(width // 8))
+    lines = -(-chars // per_line)
+    return 40.0 + 20.0 * lines  # one line is 60: above the 56 px track minimum
+
+
+class _FakeGui:
+    """Measures every markdown card and posts `MeasuredHeight` through the runtime's input."""
+
+    def __init__(self, rig: Rig, paths: dict[str, int], tmp_path: Path) -> None:
+        from hapanel.engine.config import Config
+        from hapanel.engine.runtime import PanelRuntime
+        from hapanel.engine.switches import Switches
+
+        class _Sink:
+            def on_frame(self, frame: Any) -> None:
+                pass
+
+        switches = Switches(readonly=True, actions_off=True, bridge_off=True, media_off=True,
+                            ha_url=None, fake=SCENARIO)
+        self.runtime = PanelRuntime(Config(), switches, tmp_path / "state", _Sink())
+        self.runtime._presenter = rig.presenter
+        self.rig = rig
+        self.paths = paths
+
+    def round(self) -> bool:
+        """One GUI measurement pass; True when the engine sent any rectangle delta back."""
+        from hapanel.engine.runtime import MeasuredHeight
+
+        rects = self.rig.rects()
+        start = len(self.rig.updates)  # rects() folds every update, so keep them
+        for path, chars in self.paths.items():
+            width = rects[path].width
+            self.runtime._on_input(MeasuredHeight(path, width, _md_height(width, chars)))
+        self.runtime._relayout()
+        new = self.rig.updates[start:]
+        return any(n == "rect" for u in new for d in u.deltas for n, _v in d.changes)
+
+    def settle(self, limit: int = 6) -> int:
+        for rounds in range(limit + 1):
+            if not self.round():
+                return rounds
+        raise AssertionError("the height loop did not settle")
+
+
+def _md_rig(chars: list[int]) -> tuple[Rig, dict[str, int]]:
+    cards = [{"type": "markdown", "content": "x"} for _ in chars]
+    raw = {"views": [{"type": "sections", "max_columns": 2, "sections": [
+        {"type": "grid", "cards": [{"type": "tile", "entity": "light.a"}, *cards]},
+        {"type": "grid", "cards": [{"type": "tile", "entity": "light.z"}]},
+    ]}]}
+    model, digest = _import(raw, Registries(), {})
+    rig = Rig(model, digest, 1000.0, Registries())
+    paths = {c.path: n for c, n in zip(model.views[0].sections[0].cards[1:], chars, strict=True)}
+    return rig, paths
+
+
+@pytest.mark.parametrize("viewport", [400.0, 700.0, 1000.0, 1600.0])
+@pytest.mark.parametrize("chars", [[10], [400, 2500], [5000, 10, 900]])
+def test_the_height_loop_settles_in_two_rounds(
+    tmp_path: Path, viewport: float, chars: list[int]
+) -> None:
+    rig, paths = _md_rig(chars)
+    gui = _FakeGui(rig, paths, tmp_path)
+    rig.presenter.set_viewport(viewport)
+    rig.presenter.relayout()
+    assert gui.settle() <= 2
+    rects = rig.rects()
+    for path, count in paths.items():
+        assert rects[path].height == _md_height(rects[path].width, count)
+    assert gui.round() is False  # a repeat report emits nothing
+
+
+def test_the_loop_settles_again_after_a_viewport_change(tmp_path: Path) -> None:
+    rig, paths = _md_rig([3000, 700])
+    gui = _FakeGui(rig, paths, tmp_path)
+    assert gui.settle() <= 2
+    widths = {rig.rects()[p].width for p in paths}
+    rig.presenter.set_viewport(500.0)
+    rig.presenter.relayout()
+    assert {rig.rects()[p].width for p in paths} != widths  # the measured height changes with it
+    assert gui.settle() <= 2
+    for path, count in paths.items():
+        assert rig.rects()[path].height == _md_height(rig.rects()[path].width, count)
+    assert gui.round() is False
+
+
+def test_a_height_above_the_cap_is_ignored() -> None:
+    from hapanel.engine.present.presenter import MAX_MEASURED_HEIGHT
+
+    model, digest = _sectioned([{"type": "tile", "entity": "light.b"}])
+    rig = Rig(model, digest, 1000.0, Registries())
+    md = model.views[0].sections[0].cards[1].path
+    width = rig.rects()[md].width
+    before = rig.rects()
+    rig.presenter.report_height(md, width, MAX_MEASURED_HEIGHT + 1.0)
+    rig.presenter.report_height(md, width, float("inf"))
+    assert rig.moved() == set()
+    assert rig.rects() == before
+    rig.presenter.report_height(md, width, MAX_MEASURED_HEIGHT)  # the cap itself is allowed
+    assert rig.moved()
+    assert rig.rects()[md].height == MAX_MEASURED_HEIGHT
+
+
+def test_two_reports_in_one_batch_give_one_relayout(tmp_path: Path) -> None:
+    rig, paths = _md_rig([400, 2500])
+    gui = _FakeGui(rig, paths, tmp_path)
+    assert gui.round() is True
+    assert len(rig.updates) == 1  # both cards, one update
+    assert gui.round() is False

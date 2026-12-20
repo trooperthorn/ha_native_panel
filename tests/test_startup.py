@@ -756,3 +756,25 @@ async def test_a_failed_refetch_keeps_the_last_table(
     await conn.ping()
     assert not task.done()
     assert len(recorder.tables) == 1
+
+
+async def test_template_result_follows_the_session_and_hides_the_user_name(
+    fake: FakeHA, make_rig: Callable[..., Rig], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    model = rig.sink.models[-1][0]
+    nodes = {n.type: n for n in model.live_nodes()}
+    assert rig.seq.template_result(nodes["tile"]) is None
+    pending = rig.seq.template_result(nodes["markdown"])
+    assert pending is not None
+    assert pending.stale and pending.text is None
+    await until(lambda: rig.templates.subscription_count == 1)
+    await fake.push(fake.of_type("render_template")[0]["id"], {"result": "hello"})
+    await until(lambda: (rig.seq.template_result(nodes["markdown"]) or pending).text == "hello")
+    done = rig.seq.template_result(nodes["markdown"])
+    assert done is not None and not done.stale
+    assert "Panel User" not in repr(rig.seq)
+    assert "Panel User" not in caplog.text
