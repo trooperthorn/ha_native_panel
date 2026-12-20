@@ -213,6 +213,28 @@ async def test_chunked_over_cap(rig: Rig) -> None:
     assert await rig.fetcher.fetch(CAMERA) == GOOD  # the one socket was freed
 
 
+class _Content:
+    def __init__(self, counter: list[int]) -> None:
+        self.counter = counter
+
+    async def iter_chunked(self, size: int) -> AsyncIterator[bytes]:
+        while True:  # an endless body: only the cap can end the read
+            self.counter[0] += 1
+            yield b"\x00" * size
+
+
+class _Resp:
+    def __init__(self, counter: list[int]) -> None:
+        self.content = _Content(counter)
+
+
+async def test_read_stops_at_the_cap() -> None:
+    counter = [0]
+    data = await StillsFetcher._read(_Resp(counter))  # type: ignore[arg-type]
+    assert len(data) == MAX_STILL_BYTES + 1
+    assert counter[0] == MAX_STILL_BYTES // (64 * 1024) + 1
+
+
 async def test_lying_content_length(rig: Rig) -> None:
     await rig.connect()
     rig.fake.still_declared_length = MAX_STILL_BYTES + 1
@@ -228,7 +250,8 @@ async def test_gzip_refused(rig: Rig) -> None:
 async def test_redirect_not_followed(rig: Rig) -> None:
     await rig.connect()
     rig.fake.still_status = 302
-    rig.fake.still_headers = {"Location": "/elsewhere", "Content-Type": "image/jpeg"}
+    rig.fake.still_headers = {"Location": f"/api/camera_proxy/{CAMERA}"}
+    # The target is a recorded route: a followed redirect would show as a second request.
     assert await rig.fetcher.fetch(CAMERA) is None
     assert len(rig.fake.still_requests) == 1
 
@@ -245,6 +268,59 @@ async def test_hang_ends_through_injected_timeout(rig: Rig) -> None:
     async with asyncio.timeout(TIMEOUT):
         assert await task is None
     assert rig.fetcher.active  # a timeout is not terminal
+
+
+async def test_queued_fetch_sends_nothing_after_a_401(rig: Rig) -> None:
+    await rig.connect()
+    rig.fake.still_status = 401
+    first, second = await asyncio.gather(rig.fetcher.fetch(CAMERA), rig.fetcher.fetch(CAMERA))
+    assert first is None and second is None
+    assert len(rig.fake.still_requests) == 1
+
+
+async def test_latch_during_connect_closes_the_new_connection(tmp_path: Path) -> None:
+    fake = FakeHA()
+    await fake.start()
+    states: list[ConnState] = []
+    closed: list[str] = []
+    tasks: list[asyncio.Task[None]] = []
+
+    async def sleep(_delay: float) -> None:
+        await asyncio.sleep(0)
+
+    def on_state(state: ConnState) -> None:
+        states.append(state)
+        if state is ConnState.CONNECTING:
+            tasks.append(asyncio.create_task(sup.latch_and_stop()))
+
+    sup = ConnectionSupervisor(
+        fake.url, TOKEN, AuthLatch(tmp_path / "state" / "auth-latch.json"),
+        aiohttp.ClientSession, lambda: NOW, on_state, on_closed=closed.append, sleep=sleep,
+    )
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            await sup.run()
+            await asyncio.gather(*tasks)
+    finally:
+        await sup.stop()
+        await fake.stop()
+    assert states == [ConnState.CONNECTING, ConnState.LATCHED]  # nothing after LATCHED
+    assert sup.state is ConnState.LATCHED
+    assert closed == ["closed"]
+
+
+async def test_latch_and_stop_closes_even_when_on_state_raises(rig: Rig) -> None:
+    await rig.connect()
+
+    def boom(_state: ConnState) -> None:
+        raise RuntimeError("callback")
+
+    rig.supervisor._on_state = boom  # noqa: SLF001
+    with pytest.raises(RuntimeError):
+        await rig.supervisor.latch_and_stop()
+    assert rig.run_task is not None
+    async with asyncio.timeout(TIMEOUT):
+        await rig.run_task
 
 
 async def test_403_stops_until_next_connection(rig: Rig) -> None:

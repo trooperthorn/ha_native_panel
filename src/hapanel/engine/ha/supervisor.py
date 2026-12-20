@@ -134,8 +134,10 @@ class ConnectionSupervisor:
         except OSError as exc:
             log.error("could not persist the auth latch: %s", type(exc).__name__)
         self._forced_latch = True
-        self._set_state(ConnState.LATCHED)
-        await self.stop()
+        try:
+            self._set_state(ConnState.LATCHED)
+        finally:
+            await self.stop()
 
     async def _wait(self, delay: float) -> None:
         """Sleep for `delay`, returning early when stop() is called."""

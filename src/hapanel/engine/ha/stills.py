@@ -205,6 +205,9 @@ class StillsFetcher:
         self._latched = False
         self._closed = False
         self._logged: set[str] = set()
+        # One request at a time, and `active` is checked again inside: a fetch queued behind a
+        # 401 or 403 must not send the rejected token again.
+        self._lock = asyncio.Lock()
 
     def __repr__(self) -> str:
         return f"StillsFetcher(url={self._url!r}, active={self.active})"
@@ -233,6 +236,12 @@ class StillsFetcher:
         """The validated JPEG bytes for the camera, or None. Never raises for a network failure."""
         if not self.active:
             return None
+        async with self._lock:
+            if not self.active:
+                return None
+            return await self._fetch_locked(entity_id)
+
+    async def _fetch_locked(self, entity_id: str) -> bytes | None:
         try:
             url = still_url(self._url, entity_id, self._allowlist)
         except StillUrlRefused:
