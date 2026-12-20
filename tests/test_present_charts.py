@@ -1,6 +1,7 @@
 """E20 chart points (C56): every coordinate finite and inside the box, bounds hold."""
 
 import math
+from datetime import datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -137,9 +138,14 @@ def test_polyline_cap() -> None:
 
 def test_y_range_rules() -> None:
     assert y_range([NAN, INF, 2.0, 4.0], fit=True) == (2.0, 4.0)
-    assert y_range([2.0, 4.0]) == (0.0, 4.0)
+    assert y_range([2.0, 4.0]) == (2.0, 4.0)  # a line chart does not include 0
+    assert y_range([2.0, 4.0], include_zero=True) == (0.0, 4.0)  # bar charts do
+    assert y_range([2.0, 4.0], min_y=1.0, include_zero=True) == (1.0, 4.0)  # a bound disables it
     assert y_range([5.0, 5.0], fit=True) == (4.0, 6.0)
     assert y_range([1.0, 9.0], min_y=-5.0, max_y=20.0) == (-5.0, 20.0)
+    assert y_range([1.0, 9.0], min_y=3.0, max_y=6.0) == (3.0, 6.0)  # clips without fit
+    assert y_range([1.0, 9.0], min_y=3.0, max_y=6.0, fit=True) == (1.0, 9.0)  # fit widens
+    assert y_range([1.0, 9.0], min_y=-5.0, max_y=20.0, fit=True) == (-5.0, 20.0)
     assert y_range([1.0, 9.0], min_y=NAN, max_y=INF, fit=True) == (1.0, 9.0)
     assert y_range([1.0, 9.0], min_y=1e300, fit=True) == (1.0, 9.0)
     lo, hi = y_range([1.0], min_y=5.0, max_y=3.0)
@@ -150,12 +156,108 @@ def test_y_range_rules() -> None:
     assert (lo, hi) == (-MAX_ABS_VALUE, MAX_ABS_VALUE)
 
 
+@pytest.mark.parametrize(
+    ("min_y", "max_y"),
+    [(5.0, 5.0), (5.0, 1.0), (NAN, 1.0), (1.0, INF), (-INF, INF), (NAN, NAN), (1e300, None)],
+)
+@pytest.mark.parametrize("fit", [False, True])
+def test_bounds_through_y_range_stay_inside(min_y, max_y, fit) -> None:
+    values = [1.0, 2.0, 1e300, NAN]
+    span = y_range(values, min_y, max_y, fit)
+    assert math.isfinite(span[0]) and math.isfinite(span[1]) and span[0] < span[1]
+    _inside(series_polylines(_pts(values), T, span, BOX))
+
+
+def test_huge_ints_dropped_not_raised() -> None:
+    big = 10**400
+    assert y_range([big, 2.0, 4.0]) == (2.0, 4.0)
+    assert y_range([1.0, 9.0], min_y=big, max_y=-big) == (1.0, 9.0)
+    lines = series_polylines(
+        [StatPoint(big, 1.0), StatPoint(1500.0, big), StatPoint(1600.0, 2.0)], T, (0.0, big), BOX
+    )
+    _inside(lines)
+    _inside(series_polylines(_pts([1.0, 2.0]), (0.0, big), (0.0, 3.0), BOX))
+    assert time_ticks((0.0, big), BOX, "UTC") == ()
+
+
+@pytest.mark.parametrize(
+    "box",
+    [
+        ChartBox(1e308, 1e308, 1e308, 1e308),
+        ChartBox(-1e308, -1e308, 1e308, 1e308),
+        ChartBox(1e308, 0.0, 1e308, 1.0),
+    ],
+)
+def test_huge_boxes_stay_finite(box) -> None:
+    for line in series_polylines(_pts([1.0, 2.0]), T, (0.0, 3.0), box):
+        assert all(math.isfinite(c) for c in line.points)
+    for x, _text in time_ticks((0.0, 6 * 3600.0), box, "UTC"):
+        assert math.isfinite(x)
+
+
 def test_ticks_hours_and_weekdays() -> None:
     hour = time_ticks((0.0, 6 * 3600.0), BOX, "UTC")
     assert [t for _, t in hour][:3] == ["00:00", "01:00", "02:00"]
     days = time_ticks((0.0, 20 * 86400.0), BOX, "UTC")
     assert days and all(t in {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"} for _, t in days)
     assert days[0][1] == "Thu"  # 1970-01-01 was a Thursday
+
+
+class _Chicago2026(tzinfo):
+    """US Central time for 2026 only, so the DST tests need no tz database."""
+
+    _SPRING = datetime(2026, 3, 8, 3, 0)  # wall clock, first moment of CDT
+    _FALL = datetime(2026, 11, 1, 2, 0)  # wall clock, first moment of CST again
+
+    def utcoffset(self, dt):
+        naive = dt.replace(tzinfo=None)
+        dst = self._SPRING <= naive < self._FALL
+        if datetime(2026, 11, 1, 1, 0) <= naive < self._FALL:
+            dst = dt.fold == 0
+        return timedelta(hours=-5 if dst else -6)
+
+    def dst(self, dt):
+        return timedelta(hours=1) if self.utcoffset(dt) == timedelta(hours=-5) else timedelta(0)
+
+    def tzname(self, dt):
+        return "CDT" if self.dst(dt) else "CST"
+
+    def fromutc(self, dt):
+        naive = dt.replace(tzinfo=None)
+        spring = datetime(2026, 3, 8, 8, 0)
+        fall = datetime(2026, 11, 1, 7, 0)
+        if spring <= naive < fall:
+            return (naive + timedelta(hours=-5)).replace(tzinfo=self)
+        out = (naive + timedelta(hours=-6)).replace(tzinfo=self)
+        return out.replace(fold=1) if naive >= fall and naive < fall + timedelta(hours=1) else out
+
+
+@pytest.fixture
+def chicago(monkeypatch):
+    zone = _Chicago2026()
+    monkeypatch.setattr(charts, "_zone", lambda tz: zone)
+    return zone
+
+
+def test_day_ticks_survive_dst_fall_back(chicago) -> None:
+    start = datetime(2026, 10, 28, tzinfo=chicago).timestamp()  # 00:00 CDT, a Wednesday
+    ticks = time_ticks((start, start + 7 * 86400.0), BOX, "x")
+    assert [t for _, t in ticks] == ["Wed", "Thu", "Fri", "Sat", "Sun", "Mon", "Tue"]
+    xs = [x for x, _ in ticks]
+    assert xs == sorted(set(xs))
+
+
+def test_hour_ticks_survive_dst_spring_forward(chicago) -> None:
+    start = datetime(2026, 3, 8, tzinfo=chicago).timestamp()  # 00:00 CST
+    ticks = time_ticks((start, start + 12 * 3600.0), BOX, "x")
+    labels = [t for _, t in ticks]
+    assert labels == ["00:00", "03:00", "04:00", "06:00", "08:00", "10:00", "12:00"]
+
+
+def test_long_spans_cover_the_axis() -> None:
+    ticks = time_ticks((0.0, 400 * 86400.0), BOX, "UTC")
+    assert len(ticks) >= MAX_TICKS - 1
+    assert ticks[-1][0] > BOX.x + BOX.width * 0.8
 
 
 @pytest.mark.parametrize("tz", ["UTC", "", "No/Such_Zone", "../etc", "x" * 5000])
