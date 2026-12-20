@@ -7,6 +7,7 @@ import logging
 import shutil
 import threading
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -332,6 +333,7 @@ class _Sequence:
     def __init__(self, registries: Registries, user_id: str | None) -> None:
         self.registries = registries
         self.user_id = user_id
+        self.time_zone: str | None = None
 
 
 def test_the_live_presenter_takes_the_sequence_user_id_and_rebuilds_when_it_changes(
@@ -812,3 +814,104 @@ def test_the_codepoint_table_reaches_the_tiles(
     full = next(f for f in sink.frames if f.tree is not None)
     glyphs = {getattr(v, "icon_glyph", "") for v in full.views}
     assert chr(0xF0335) in glyphs
+
+
+# --- the clock tick -------------------------------------------------------------------------
+
+
+class WallClock:
+    """An injected wall clock and sleep in one. A sleep of a second or more is a ticker wake: it
+    moves the wall time at once. After `limit` wakes the ticker parks, so the test sees a fixed
+    span. The frame pump's short sleeps only move the monotonic clock, so wake times stay exact."""
+
+    def __init__(self, limit: int) -> None:
+        self.at = datetime(2026, 12, 20, 18, 5, 0, tzinfo=UTC)
+        self.extra = 0.0
+        self.limit = limit
+        self.wakes: list[datetime] = []
+        self.parked = threading.Event()
+        self.full = threading.Event()  # set once the first FULL frame is out
+
+    def now(self) -> datetime:
+        return self.at
+
+    def monotonic(self) -> float:
+        return self.at.timestamp() + self.extra
+
+    async def sleep(self, seconds: float) -> None:
+        if seconds >= 1.0:
+            while not self.full.is_set():
+                await asyncio.sleep(0)  # the first minute starts once the model is on screen
+            if len(self.wakes) >= self.limit:
+                self.parked.set()
+                await asyncio.Event().wait()  # until the runtime cancels the task
+            self.at += timedelta(seconds=seconds)
+            self.wakes.append(self.at)
+        else:
+            self.extra += seconds
+        await asyncio.sleep(0)
+
+
+class FullRecorder(Recorder):
+    def __init__(self, wall: WallClock) -> None:
+        super().__init__()
+        self._wall = wall
+
+    def on_frame(self, frame: UiFrame) -> None:
+        super().on_frame(frame)
+        if frame.tree is not None:
+            self._wall.full.set()
+
+
+def test_an_idle_panel_ticks_once_a_minute_and_draws_one_frame_per_minute(
+    tmp_path: Path, made: list[PanelRuntime]
+) -> None:
+    wall = WallClock(limit=10)
+    sink = FullRecorder(wall)
+    runtime = PanelRuntime(
+        Config(), _switches(_scenario(tmp_path, [])), tmp_path / "state", sink,
+        wall.monotonic, sleep=wall.sleep, now=wall.now,
+    )
+    made.append(runtime)
+    runtime.start()
+    assert wall.parked.wait(WAIT)
+    runtime.stop()
+    # Ten wakes, one per wall minute, each on a minute boundary.
+    assert len(wall.wakes) == 10
+    assert {w.second for w in wall.wakes} == {0}
+    gaps = {(b - a).total_seconds() for a, b in zip(wall.wakes, wall.wakes[1:], strict=False)}
+    assert gaps == {60.0}
+    # The frames after the first full one: exactly ten, each a single clock delta.
+    first = next(i for i, f in enumerate(sink.frames) if f.tree is not None)
+    ticks = sink.frames[first + 1 :]
+    assert len(ticks) == 10
+    clock_path = "views[0].sections[0].cards[1]"
+    texts = []
+    for frame in ticks:
+        assert frame.tree is None and frame.subtrees == ()
+        (delta,) = frame.cards
+        assert delta.path == clock_path
+        texts.append(dict(delta.changes)["time_text"])
+    assert len(set(texts)) == 10  # a new minute every time
+
+
+def test_a_clock_with_seconds_wakes_each_second(tmp_path: Path, made: list[PanelRuntime]) -> None:
+    scenario = _scenario(tmp_path, [])
+    yaml_file = scenario / "dashboard" / "overview.yaml"
+    text = yaml_file.read_text(encoding="utf-8")
+    assert "show_seconds: false" in text
+    yaml_file.write_text(text.replace("show_seconds: false", "show_seconds: true"),
+                         encoding="utf-8")
+    wall = WallClock(limit=3)
+    sink = FullRecorder(wall)
+    runtime = PanelRuntime(
+        Config(), _switches(scenario), tmp_path / "state", sink,
+        wall.monotonic, sleep=wall.sleep, now=wall.now,
+    )
+    made.append(runtime)
+    runtime.start()
+    # Sleeps of one second or more count as wakes: a seconds clock sleeps exactly one.
+    assert wall.parked.wait(WAIT)
+    runtime.stop()
+    gaps = {(b - a).total_seconds() for a, b in zip(wall.wakes, wall.wakes[1:], strict=False)}
+    assert gaps == {1.0}

@@ -29,6 +29,10 @@ and the `CardTree` entries and views of those that joined it, parents first. The
 its own field changes ride as a delta. The receiver removes `removed`, adds `views` (each with its
 parent from `tree`), then applies the frame's deltas.
 
+`ClockView` (M3.5 part 4) is the clock card: `time_text`, `date_text` and `show_seconds`, formatted
+here by `engine.clocktext` from the `now` the presenter was given, in the card's `time_zone`, else
+Home Assistant's, else the host's (D43). It is inert and holds nothing from the store.
+
 The `dimmed` flag and the card-mod `text` colour of `CardStyle` are not view fields. The tile's
 name and state colours are (D40): off and unavailable draw both in disabled-text-color, other
 states use primary-text-color and secondary-text-color, all from the theme.
@@ -67,8 +71,10 @@ model's actions for the card are not all `none` or `refused` and the entity is n
 import logging
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, fields
+from datetime import datetime
 from typing import Any, Final
 
+from hapanel.engine.clocktext import date_text, load_zone, local_time, resolve_zone, time_text
 from hapanel.engine.format import MAX_TEXT, clean_text, state_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
@@ -98,6 +104,7 @@ GLANCE_TYPE: Final = "glance"
 BADGES_TYPE: Final = "badges"
 ENTITIES_TYPE: Final = "entities"
 BUBBLE_TYPE: Final = "bubble"
+CLOCK_TYPE: Final = "clock"
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
 TRANSPARENT: Final = "transparent"
@@ -223,6 +230,13 @@ class BubbleButtonView(CardView):
     name: str  # "" when `show_name` is false
     state_text: str  # "" when the card shows no state line
     sub_buttons: tuple[SubButtonView, ...]  # at most MAX_SUB_BUTTONS, config order
+
+
+@dataclass(frozen=True, slots=True)
+class ClockView(CardView):
+    time_text: str  # "5:05 PM", or "17:05" for time_format "24"; seconds when show_seconds
+    date_text: str  # the long date, e.g. "Monday, December 14"
+    show_seconds: bool  # the engine ticks once a second instead of once a minute
 
 
 @dataclass(frozen=True, slots=True)
@@ -362,14 +376,22 @@ def container_view(
     )
 
 
+_LOG_LINES: Final = {
+    "view": "views: view badge that is not an entity badge is not drawn; skipped",
+    "clock_zone": "views: clock time_zone is not a known zone; using the next zone",
+}
+
+
 def _log_once(kind: str) -> None:
     if kind in _logged:
         return
     _logged.add(kind)
-    if kind == "view":
-        log.warning("views: view badge that is not an entity badge is not drawn; skipped")
-    else:
-        log.warning("views: heading badge of a type other than entity is not drawn; skipped")
+    log.warning(
+        "%s",
+        _LOG_LINES.get(
+            kind, "views: heading badge of a type other than entity is not drawn; skipped"
+        ),
+    )
 
 
 def _bounded(value: object) -> list[object]:
@@ -762,4 +784,43 @@ def bubble_button_view(
         name=name if _flag(fields_.get("show_name")) else "",
         state_text=_line(fields_, entity_id, store, registries, translations, name, card=True),
         sub_buttons=tuple(subs),
+    )
+
+
+def clock_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    tokens: ThemeTokens,
+    now: datetime | None,
+    ha_zone: str | None = None,
+) -> ClockView:
+    """The view of a clock card: the text only, formatted here from the injected `now`.
+
+    The zone is the card's own `time_zone` if it names a known zone, else `ha_zone` (Home
+    Assistant's, once known), else the host's local zone (D43). An unknown card zone is logged
+    once with fixed words and skipped. With no `now` the texts are empty. The card is inert."""
+    config = node.fields
+    card_zone = config.get("time_zone")
+    if card_zone not in (None, "") and load_zone(card_zone) is None:
+        _log_once("clock_zone")
+    seconds = config.get("show_seconds") is True
+    if now is None:
+        time, date = "", ""
+    else:
+        local = local_time(now, resolve_zone(card_zone, ha_zone))
+        time = time_text(local, config.get("time_format"), seconds)
+        date = date_text(local)
+    return ClockView(
+        path=node.path,
+        type=CLOCK_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=False,
+        style=ViewStyle(
+            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+        ),
+        time_text=time,
+        date_text=date,
+        show_seconds=seconds,
     )

@@ -16,6 +16,7 @@ from hapanel.engine.present.views import (
     BubbleButtonView,
     CardTree,
     CardView,
+    ClockView,
     ContainerView,
     EntitiesView,
     GlanceView,
@@ -54,6 +55,7 @@ INSIDE_BY_TYPE = {
     "glance": "glanceGrid",
     "entities": "entitiesRows",
     "badges": "badgeRow",
+    "clock": "clockBody",
     "container": "containerBody",
     "placeholder": "typeText",
 }
@@ -584,7 +586,8 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert tiles >= 1
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
         assert {
-            "tile", "bubble", "heading", "glance", "entities", "badges", "container", "placeholder"
+            "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "container",
+            "placeholder",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -1250,6 +1253,14 @@ def test_a_scripted_membership_change_updates_the_rows_and_moves_the_neighbour(
     assert window.messages == []
 
 
+def _clock_view() -> ClockView:
+    return ClockView(
+        "c0", "clock", Rect(10.0, 20.0, 300.0, 100.0), True, False,
+        ViewStyle("#242424", "#666666", "#f0f0f0", "#b0b0b0"),
+        "9:05 AM", "Sunday, December 20", False,
+    )  # fmt: skip
+
+
 def _registry_components() -> dict[str, str]:
     """The registry's key to the file of its component, read from CardRegistry.qml itself."""
     import re
@@ -1269,6 +1280,7 @@ def _dummy_view(key: str) -> CardView:
         "entities": lambda: _entities_view((_row("entity", "A", "on"),)),
         "badges": _badges_view,
         "container": _container_view,
+        "clock": _clock_view,
         "bubble": _bubble_view,
         "placeholder": _placeholder_view,
     }[key]()
@@ -1375,3 +1387,18 @@ def test_nested_cards_sit_at_their_rectangles_and_a_subtree_swaps_only_its_own_c
         qInstallMessageHandler(None)
         engine.deleteLater()
         _drain()
+
+
+# --- the clock -------------------------------------------------------------------------------
+
+
+def test_a_clock_shows_the_engine_text_as_plain_text_and_follows_a_delta(card: Any) -> None:
+    clock = card("Clock.qml", _clock_view())
+    assert clock.messages == []
+    assert clock.find("timeText").property("text") == "9:05 AM"
+    assert clock.find("dateText").property("text") == "Sunday, December 20"
+    assert clock.proxy.apply([("time_text", "9:06 AM")]) == ["timeText"]
+    assert clock.find("timeText").property("text") == "9:06 AM"
+    text = (QML_DIR / "cards" / "Clock.qml").read_text(encoding="utf-8")
+    assert "Timer" not in text and "Handler" not in text and "MouseArea" not in text
+    assert text.count("Text.PlainText") == text.count("Text {")

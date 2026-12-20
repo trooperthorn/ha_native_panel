@@ -40,6 +40,9 @@ FIELDS: dict[str, tuple[str, str]] = {
     "items": ("items", "itemsChanged"),
     "child_paths": ("childPaths", "childPathsChanged"),
     "sub_buttons": ("subButtons", "subButtonsChanged"),
+    "time_text": ("timeText", "timeTextChanged"),
+    "date_text": ("dateText", "dateTextChanged"),
+    "show_seconds": ("showSeconds", "showSecondsChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -63,6 +66,9 @@ _DEFAULTS: dict[str, Any] = {
     "items": (),
     "child_paths": (),
     "sub_buttons": (),
+    "time_text": "",
+    "date_text": "",
+    "show_seconds": False,
 }
 
 
@@ -130,6 +136,9 @@ class CardProxy(QObject):
     itemsChanged = Signal()  # noqa: N815
     childPathsChanged = Signal()  # noqa: N815
     subButtonsChanged = Signal()  # noqa: N815
+    timeTextChanged = Signal()  # noqa: N815
+    dateTextChanged = Signal()  # noqa: N815
+    showSecondsChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -181,6 +190,10 @@ class CardProxy(QObject):
     subButtons = Property(  # noqa: N815
         list, _getter("sub_buttons"), notify=subButtonsChanged
     )
+
+    timeText = Property(str, _getter("time_text"), notify=timeTextChanged)  # noqa: N815
+    dateText = Property(str, _getter("date_text"), notify=dateTextChanged)  # noqa: N815
+    showSeconds = Property(bool, _getter("show_seconds"), notify=showSecondsChanged)  # noqa: N815
 
     def apply(self, changes: Iterable[tuple[str, Any]]) -> list[str]:
         """Set the changed fields and notify each once; return the property names that fired."""

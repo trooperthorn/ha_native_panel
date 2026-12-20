@@ -208,6 +208,16 @@ async def test_user_id_is_taken_from_the_connection(
     assert rig.seq.user_id == "abc123"
 
 
+async def test_the_sequence_keeps_the_get_config_time_zone(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    rig = make_rig()
+    assert rig.seq.time_zone is None
+    await rig.start()
+    await fake.wait_command(lambda: "subscribe_entities" in types(fake))
+    assert rig.seq.time_zone == "America/Chicago"
+
+
 async def test_message_order_ids_and_handoff_payloads(
     fake: FakeHA, make_rig: Callable[..., Rig]
 ) -> None:

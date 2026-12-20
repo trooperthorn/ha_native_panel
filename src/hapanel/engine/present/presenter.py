@@ -88,6 +88,14 @@ untouched) next to the plain deltas of the other cards, in one `PresenterUpdate`
 change that keeps the paths sends deltas only. A change anywhere else in the tree (the root's own
 type, another card) is still presented in full.
 
+Clock (M3.5 part 4): a native `clock` card is drawn as a `ClockView` with its time and date text
+formatted in the engine from the injected `now` (`Presenter(now=...)`; the runtime gives the wall
+clock, a test a fake) in the card's `time_zone`, else the zone `set_time_zone` was given (Home
+Assistant's), else the host's (D43). Nothing in the store changes it, so `tick_clock()` rebuilds
+the clock views and emits `CardDelta`s for the ones whose text changed, none otherwise;
+`clock_period()` says how often to call it (60 s, or 1 s while a clock shows seconds). Without a
+`now` the clock text is empty.
+
 The presenter runs on the engine thread only and calls `emit` on that thread.
 """
 
@@ -97,6 +105,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType
 
 from hapanel.engine.ha.registries import Registries
@@ -136,6 +145,7 @@ from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.views import (
     BADGES_TYPE,
     BUBBLE_TYPE,
+    CLOCK_TYPE,
     CONTAINER_TYPE,
     ENTITIES_TYPE,
     GLANCE_TYPE,
@@ -151,6 +161,7 @@ from hapanel.engine.present.views import (
     badge_shown,
     badges_view,
     bubble_button_view,
+    clock_view,
     container_view,
     diff_fields,
     entities_view,
@@ -397,7 +408,11 @@ class Presenter:
         user_id: str | None = None,
         translations: Translations | None = None,
         codepoints: Mapping[str, int] | None = None,
+        now: Callable[[], datetime] | None = None,
+        time_zone: str | None = None,
     ) -> None:
+        self._now = now
+        self._time_zone = time_zone
         self._store = store
         self._registries = registries
         self._tokens = tokens
@@ -437,6 +452,32 @@ class Presenter:
     @property
     def tree(self) -> CardTree:
         return self._tree
+
+    def set_time_zone(self, name: str | None) -> None:
+        """Record Home Assistant's `time_zone` (D43); the next tick or view build uses it."""
+        self._time_zone = name if isinstance(name, str) and name else None
+
+    def _clock_paths(self) -> tuple[str, ...]:
+        return tuple(p for p, n in self._nodes.items() if self._view_type(n) == CLOCK_TYPE)
+
+    def clock_period(self) -> int:
+        """Seconds between clock ticks: 1 while any clock card shows seconds, else 60."""
+        seconds = any(
+            self._nodes[p].fields.get("show_seconds") is True for p in self._clock_paths()
+        )
+        return 1 if seconds else 60
+
+    def tick_clock(self) -> bool:
+        """Build every clock card again from `now`; emit a delta for each whose text changed.
+
+        Nothing is emitted when no text changed (or before a model); returns True if a delta went
+        out. The caller offers the update to the frame throttle."""
+        if self._hash is None or self._now is None:
+            return False
+        paths = self._clock_paths()
+        before = {p: self._sent.get(p) for p in paths}
+        self._refresh(paths, self._hash)
+        return any(self._sent.get(p) is not before[p] for p in paths)
 
     def _drawn_height(
         self,
@@ -1012,6 +1053,11 @@ class Presenter:
                 self._codepoints,
                 keep,
             )
+        if self._view_type(node) == CLOCK_TYPE:
+            return clock_view(
+                node, rect, visible, self._tokens,
+                self._now() if self._now is not None else None, self._time_zone,
+            )
         if self._view_type(node) == CONTAINER_TYPE:
             return container_view(
                 node, rect, visible, self._tokens, tuple(child.path for child in node.children)
@@ -1142,6 +1188,7 @@ _DRAWN_TYPES = {
     "glance": GLANCE_TYPE,
     "entities": ENTITIES_TYPE,
     BADGES_TYPE: BADGES_TYPE,
+    "clock": CLOCK_TYPE,
     **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }
 

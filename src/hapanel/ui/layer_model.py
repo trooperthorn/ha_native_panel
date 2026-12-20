@@ -12,6 +12,7 @@ from datetime import datetime, timedelta
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
+from hapanel.engine import clocktext
 from hapanel.engine.layer import Content
 from hapanel.engine.present.frame import CONSOLE_UNKNOWN, UiFrame
 
@@ -33,21 +34,16 @@ _NO_DATA_KINDS = {
     Content.BANNED: "banned",
     Content.ADMIN_REFUSED: "admin_refused",
 }
-_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-_MONTHS = (
-    "January", "February", "March", "April", "May", "June",
-    "July", "August", "September", "October", "November", "December",
-)  # fmt: skip
 
 
 def clock_text(now: datetime) -> str:
     """The time as 12-hour text without a leading zero, e.g. "2:41 PM"."""
-    return f"{now.hour % 12 or 12}:{now.minute:02d} {'AM' if now.hour < 12 else 'PM'}"
+    return clocktext.time_text(now)
 
 
 def date_text(now: datetime) -> str:
     """The long date in English, independent of the locale, e.g. "Monday, December 14"."""
-    return f"{_DAYS[now.weekday()]}, {_MONTHS[now.month - 1]} {now.day}"
+    return clocktext.date_text(now)
 
 
 def since_text(now: datetime, age_seconds: float) -> str:

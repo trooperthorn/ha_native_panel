@@ -13,6 +13,7 @@ NEW_CARD_FILES = (
     "cards/Entities.qml",
     "cards/ItemBadge.qml",
     "cards/BadgesRow.qml",
+    "cards/Clock.qml",
 )
 FILES = (
     "MainView.qml",
@@ -57,6 +58,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "Glance",
         "Entities",
         "BadgesRow",
+        "Clock",
         "Container",
         "Placeholder",
     ]
@@ -67,6 +69,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("glance", "glance"),
         ("entities", "entities"),
         ("badges", "badges"),
+        ("clock", "clock"),
         ("container", "container"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
