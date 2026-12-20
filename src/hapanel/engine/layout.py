@@ -416,6 +416,160 @@ def place_sections(
 
 
 # ---------------------------------------------------------------------------------------------
+# Children of stacks, grid and vertical-stack-in-card
+# ---------------------------------------------------------------------------------------------
+
+CONTAINER_TYPES = frozenset(
+    {"vertical-stack", "horizontal-stack", "grid", "custom:vertical-stack-in-card"}
+)
+# hui-vertical-stack-card, hui-horizontal-stack-card and hui-grid-card all style their #root with
+# a gap of var(--vertical-stack-card-gap, var(--stack-card-gap, 8px)), the horizontal variant,
+# and var(--grid-card-gap, 8px). Read in the minified hass_frontend 20260930.5, files
+# frontend_latest/3489.e9d1f8ab2d1b9d81.js, 34515.07054f03314116bb.js and
+# 32425.69983054c1ddb489.js (the pinned 20261125.5 was not available). Whether the Overview theme
+# sets --stack-card-gap or --grid-card-gap is UNVERIFIED (the section gaps of 2 px come from it).
+STACK_GAP = 8.0
+GRID_GAP = 8.0
+# hui-grid-card (32425.69983054c1ddb489.js): `get columns() { return config.columns || 3 }` and
+# `get square() { return config.square !== false }`.
+GRID_DEFAULT_COLUMNS = 3
+# Bounds, ours: the frontend has none. Children past the cap and a column count past the cap are
+# cut, a container nested this deep is not expanded (like presenter.MAX_CONDITIONAL_DEPTH).
+MAX_CONTAINER_CHILDREN = 200
+MAX_GRID_COLUMNS = 100
+MAX_CONTAINER_DEPTH = 8
+# custom:vertical-stack-in-card draws its children with no gap and no card frame (the README of
+# ofekashery/vertical-stack-in-card; the source was not found locally): UNVERIFIED. The `horizontal`
+# flag lays them out like horizontal-stack.
+IN_CARD_GAP = 0.0
+
+ChildHeight = Callable[[CardNode, float], float]
+
+_Cell = tuple[CardNode, float, float, float, float, int, int]  # node, x, y, width, height, col, row
+
+
+def _finite(value: float) -> float:
+    return max(0.0, value) if math.isfinite(value) else 0.0
+
+
+def grid_columns(fields: Mapping[str, Any]) -> int:
+    """The grid card's column count: a whole number of at least 1 (cut to `MAX_GRID_COLUMNS`),
+    else `GRID_DEFAULT_COLUMNS`."""
+    value = _num(fields.get("columns"))
+    if value is None or value < 1:
+        return GRID_DEFAULT_COLUMNS
+    return min(int(value), MAX_GRID_COLUMNS)
+
+
+def _shown_children(node: CardNode, visible: Callable[[CardNode], bool] | None) -> list[CardNode]:
+    shown = [
+        child for child in node.children
+        if not child.disabled and (visible is None or visible(child))
+    ]
+    return shown[:MAX_CONTAINER_CHILDREN]
+
+
+def _arrange(
+    node: CardNode,
+    width: float,
+    child_height: ChildHeight,
+    visible: Callable[[CardNode], bool] | None,
+    stretch_to: float | None,
+) -> tuple[list[_Cell], float]:
+    """Child cells (relative to the container) and the container's own content height."""
+    width = _finite(width)
+    children = _shown_children(node, visible)
+    if not children:
+        return [], 0.0
+    in_card = node.type == "custom:vertical-stack-in-card"
+    horizontal = node.type == "horizontal-stack" or (
+        in_card and node.fields.get("horizontal") is True
+    )
+    if node.type == "grid":
+        columns = grid_columns(node.fields)
+        gap = GRID_GAP
+    else:
+        columns = len(children) if horizontal else 1
+        gap = IN_CARD_GAP if in_card else STACK_GAP
+    cell_w = max(0.0, (width - gap * (columns - 1)) / columns)
+    vertical = node.type != "grid" and not horizontal
+    square = node.type == "grid" and node.fields.get("square") is not False
+
+    cells: list[_Cell] = []
+    y = 0.0
+    for start in range(0, len(children), columns):
+        row_nodes = children[start:start + columns]
+        if vertical:  # each child keeps its own height
+            row_h = child_height(row_nodes[0], cell_w)
+        elif square:  # every cell is as tall as it is wide; the child heights are not asked
+            row_h = cell_w
+        else:
+            row_h = max((child_height(c, cell_w) for c in row_nodes), default=0.0)
+            if horizontal and stretch_to is not None:
+                row_h = max(row_h, stretch_to)  # flex children stretch to the container
+        for col, child in enumerate(row_nodes):
+            cells.append((child, col * (cell_w + gap), y, cell_w, row_h, col, start // columns))
+        y += row_h + gap
+    return cells, max(0.0, y - gap)
+
+
+def place_children(
+    node: CardNode,
+    rect: Placement,
+    content_height: ChildHeight,
+    visible: Callable[[CardNode], bool] | None = None,
+    *,
+    depth: int = 0,
+) -> tuple[Placement, ...]:
+    """Rectangles of a container's direct children inside `rect` (absolute, 0.01 px).
+
+    vertical-stack: children at full width, one under the other, `STACK_GAP` between, each its
+    own `content_height(child, width)`. horizontal-stack: equal-width columns with `STACK_GAP`,
+    every child as tall as the tallest (or the container, when that is taller; flex stretch).
+    grid: `columns` columns (default 3) of equal width with `GRID_GAP`, row-major; with `square`
+    (the default) every row is as tall as a cell is wide, else as tall as its tallest cell.
+    custom:vertical-stack-in-card: vertical, or horizontal with `horizontal: true`, with no gap.
+    A hidden or disabled child takes no cell and closes the gap. A container at or beyond
+    `MAX_CONTAINER_DEPTH`, a node that is not a container and a placeholder container give no
+    rectangles. `visible=None` shows every enabled child."""
+    if (
+        node.type not in CONTAINER_TYPES
+        or node.card_class is CardClass.PLACEHOLDER
+        or depth >= MAX_CONTAINER_DEPTH
+    ):
+        return ()
+    cells, _total = _arrange(node, rect.width, content_height, visible, rect.height)
+    return tuple(
+        Placement(
+            path=child.path,
+            x=_r(rect.x + x), y=_r(rect.y + y), width=_r(w), height=_r(h),
+            column=col, row=row, columns=1, rows=None,
+        )
+        for child, x, y, w, h, col, row in cells
+    )
+
+
+def place_descendants(
+    node: CardNode,
+    rect: Placement,
+    content_height: ChildHeight,
+    visible: Callable[[CardNode], bool] | None = None,
+    *,
+    depth: int = 0,
+) -> tuple[Placement, ...]:
+    """`place_children` for the container and, recursively, for every container among them, in
+    document order, down to `MAX_CONTAINER_DEPTH`."""
+    out: list[Placement] = []
+    by_path = {child.path: child for child in node.children}
+    for placed in place_children(node, rect, content_height, visible, depth=depth):
+        out.append(placed)
+        child = by_path[placed.path]
+        if child.type in CONTAINER_TYPES:
+            out.extend(place_descendants(child, placed, content_height, visible, depth=depth + 1))
+    return tuple(out)
+
+
+# ---------------------------------------------------------------------------------------------
 # Content height of an auto-row card (E21)
 # ---------------------------------------------------------------------------------------------
 
@@ -494,6 +648,30 @@ ENTITIES_PAD_BOTTOM = 16.0  # UNVERIFIED: content padding below the last row
 ENTITIES_ROW_HEIGHT = 40.0  # UNVERIFIED: an entity, toggle, attribute or unsupported row
 ENTITIES_DIVIDER_HEIGHT = 17.0  # UNVERIFIED: a divider row
 ENTITIES_SECTION_HEIGHT = 48.0  # UNVERIFIED: a section row with its label
+# The bubble-card room button. With `rows` auto the card is as tall as its container,
+# `.bubble-container { height: 50px }` (ha_card_bubble src/components/base-card/styles.css:84);
+# whether the frontend adds padding around it is UNVERIFIED until the M3.13 browser dump.
+BUBBLE_AUTO_HEIGHT = 50.0
+
+
+def is_bubble_button(node: CardNode) -> bool:
+    """Whether `node` is drawn as the native bubble room button: `custom:bubble-card` with
+    `card_type: button`, not a slider (`button_type: slider`), not a placeholder."""
+    return (
+        node.type == "custom:bubble-card"
+        and node.card_class is not CardClass.PLACEHOLDER
+        and node.fields.get("card_type") == "button"
+        and node.fields.get("button_type") != "slider"
+    )
+
+
+def _bubble_height(node: CardNode) -> float:
+    """A numeric `rows` (grid options, else the card's own `rows`) spans that many rows with the
+    gaps between them; auto is `BUBBLE_AUTO_HEIGHT`."""
+    rows = effective_grid_options(node.type, node.fields, node.grid_options).rows
+    if isinstance(rows, int | float) and not isinstance(rows, bool):
+        return _r(max(rows, 0.0) * (ROW_HEIGHT + GAP) - GAP)
+    return BUBBLE_AUTO_HEIGHT
 _ROW_KIND_HEIGHTS = {"divider": ENTITIES_DIVIDER_HEIGHT, "section": ENTITIES_SECTION_HEIGHT}
 
 
@@ -508,22 +686,56 @@ def rows_height(title: object, kinds: Iterable[str]) -> float:
     return _r(top + body + ENTITIES_PAD_BOTTOM)
 
 
-def content_height(node: CardNode, width: float, measured: float | None = None) -> float:
+def content_height(
+    node: CardNode,
+    width: float,
+    measured: float | None = None,
+    *,
+    visible: Callable[[CardNode], bool] | None = None,
+    depth: int = 0,
+    leaf_height: ChildHeight | None = None,
+) -> float:
     """The height of an auto-row card at `width`.
 
     Structural cards have fixed heights and ignore `measured`: a tile, a placeholder (a card of
-    class PLACEHOLDER), a heading and a glance. A glance's height comes from its title, its column
-    count, its entity count and its three show flags (`GLANCE_*`, UNVERIFIED). Every other type
-    takes the height the GUI measured for it (its `implicitHeight`) when one was reported, else
+    class PLACEHOLDER), a heading, a bubble room button (`_bubble_height`) and a glance. A
+    glance's height comes from its title, its column count, its entity count and its three show
+    flags (`GLANCE_*`, UNVERIFIED). Every other type takes the height the GUI measured for it
+    (its `implicitHeight`) when one was reported, else
     `FALLBACK_HEIGHT`. A drawn entities card does not use this: the presenter takes `rows_height`
     of its rows and ignores a measurement. A measured value that is not a finite number of at
     least 0 is ignored.
     `width` is part of the contract (the GUI measures for a width) and does not change a fixed
-    height."""
+    height.
+
+    A container (`CONTAINER_TYPES`) is the sum (vertical stack) or the tallest row (horizontal
+    stack, grid) of its visible children's own heights, recursively, and ignores `measured`. A
+    child that is a placeholder keeps `ROW_HEIGHT`. A container nested `MAX_CONTAINER_DEPTH`
+    deep is not expanded and keeps `ROW_HEIGHT`. `visible` says whether a child shows; a
+    disabled child never does. An empty container is 0 tall. `leaf_height(child, width)`, when
+    given, is the height of every child that is not itself a drawn container (the presenter knows
+    the row heights of an entities card); containers inside still follow this rule."""
     if node.type == "tile" or node.card_class is CardClass.PLACEHOLDER:
         return ROW_HEIGHT
+    if node.type in CONTAINER_TYPES:
+        if depth >= MAX_CONTAINER_DEPTH:
+            return ROW_HEIGHT
+
+        def child_height(child: CardNode, child_width: float) -> float:
+            if (
+                leaf_height is not None
+                and (child.type not in CONTAINER_TYPES or child.card_class is CardClass.PLACEHOLDER)
+            ):
+                return leaf_height(child, child_width)
+            return content_height(
+                child, child_width, visible=visible, depth=depth + 1, leaf_height=leaf_height
+            )
+
+        return _r(_arrange(node, width, child_height, visible, None)[1])
     if node.type == "heading":
         return HEADING_HEIGHT
+    if is_bubble_button(node):
+        return _bubble_height(node)
     if node.type == "glance":
         return _r(_glance_height(node.fields))
     if measured is not None and math.isfinite(measured) and measured >= 0:

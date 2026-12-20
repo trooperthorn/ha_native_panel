@@ -320,17 +320,30 @@ def test_one_entity_change_notifies_exactly_one_property_set(tmp_path: Path) -> 
     finally:
         runtime.stop()
     assert state["deltas"] == 1
-    assert len(root.proxies) == 51  # 50 cards and the badges row
+    assert len(root.proxies) == 66  # 50 cards, 15 stack children and the badges row
     fired = sorted((path, name) for path, name, spy in spies if spy.count())
     # The beta light also leaves the "Lights on" list: the list loses a row and is shorter, so
-    # the eleven cards after it in its section move up (one `rect` each).
+    # the eleven cards after it in its section move up (one `rect` each), and so do the two tiles
+    # of the vertical-stack-in-card among them.
     lights = "views[0].sections[4].cards[1].card"
     after_it = [(f"views[0].sections[4].cards[{i}]", "rect") for i in range(2, 13)]
+    after_it += [(f"views[0].sections[4].cards[6].cards[{i}]", "rect") for i in range(2)]
+    # The three bubble room buttons on light.fx_beta change colour and icon, nothing else (their
+    # name, state line and sub-buttons do not read the state).
+    rooms = [
+        (path, name)
+        for path in (
+            "views[0].sections[1].cards[9]",
+            "views[0].sections[4].cards[10]",
+            "views[0].sections[5].cards[4]",
+        )
+        for name in ("background", "iconColor", "nameColor", "stateColor", "icon")
+    ]
     assert fired == sorted(
         [
             (BETA, "stateText"), (BETA, "background"), (BETA, "iconColor"),
             (BETA, "nameColor"), (BETA, "stateColor"), (BETA, "icon"),
-            (lights, "rect"), (lights, "items"), *after_it,
+            (lights, "rect"), (lights, "items"), *after_it, *rooms,
         ]
     )
     assert all(spy.count() == 1 for _p, _n, spy in spies if spy.count())
@@ -375,7 +388,7 @@ def test_leaving_full_through_the_runtime_destroys_every_proxy(tmp_path: Path) -
     finally:
         runtime.stop()
     _drain()
-    assert len(gone) == 51
+    assert len(gone) == 66
     assert all(spy.count() == 1 for spy in gone)
     assert root.proxies == {}
     assert layer_model.property("screen") == "locked"
@@ -416,3 +429,48 @@ def test_run_builds_one_view_root_under_the_published_name() -> None:
     finally:
         app.ViewRoot = real
     assert len(seen) == 1
+
+
+def test_a_subtree_replaces_only_the_proxies_below_its_root() -> None:
+    from hapanel.engine.present.views import ContainerView, SubtreeUpdate
+    from hapanel.ui.view_root import ViewRoot
+
+    _app()
+    root = ViewRoot()
+    box = ContainerView(
+        "c", "container", Rect(0.0, 0.0, 30.0, 40.0), True, False,
+        ViewStyle("transparent", "#ffffff", "#fefefe", "#bcbcbc"), ("c.cards[0]", "c.cards[1]"),
+    )  # fmt: skip
+    tree = CardTree(
+        ("c", "c.cards[0]", "c.cards[1]", "t"), ("container", "tile", "tile", "tile"),
+        ("s", "c", "c", "s"),
+    )
+    views = (box, _tile("c.cards[0]"), _tile("c.cards[1]"), _tile("t"))
+    root.apply(UiFrame(
+        1, 0.0, _layer(), ConnView("connected", False, None), "h1", tree, (), (), views
+    ))
+    assert root.proxy("c.cards[0]").property("parentPath") == "c"
+    assert root.proxy("c").property("childPaths") == ["c.cards[0]", "c.cards[1]"]
+    kept, other = root.proxy("c.cards[0]"), root.proxy("t")
+    seen: list[Any] = []
+    root.subtreeChanged.connect(lambda r, g, a: seen.append((r, g, a)))
+    swap = SubtreeUpdate(
+        "c", ("c.cards[1]",), CardTree(("c.cards[2]",), ("tile",), ("c",)), (_tile("c.cards[2]"),)
+    )
+    delta = CardDelta("c", (("child_paths", ("c.cards[0]", "c.cards[2]")),))
+    root.apply(UiFrame(
+        2, 0.0, _layer(), ConnView("connected", False, None), "h1", None, (delta,), (), (),
+        None, (swap,),
+    ))
+    assert list(root.proxies) == ["c", "c.cards[0]", "t", "c.cards[2]"]
+    assert root.proxy("c.cards[0]") is kept and root.proxy("t") is other
+    assert root.parentOf("c.cards[2]") == "c" and root.parentOf("c.cards[1]") == ""
+    assert root.proxy("c").property("childPaths") == ["c.cards[0]", "c.cards[2]"]
+    assert seen == [("c", ["c.cards[1]"], ["c.cards[2]"])]
+    # A tree frame builds from scratch and does not announce its subtrees.
+    root.apply(UiFrame(
+        3, 0.0, _layer(), ConnView("connected", False, None), "h2", tree, (), (), views,
+        None, (swap,),
+    ))
+    assert len(seen) == 1
+    _drain()

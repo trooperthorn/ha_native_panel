@@ -1,4 +1,4 @@
-"""The main view: Tile, Heading, Glance, Entities, Placeholder; engine rectangles; inert."""
+"""The main view: Tile, Heading, Glance, Entities, Container, Placeholder; engine geometry."""
 
 import dataclasses
 from collections.abc import Iterator
@@ -13,15 +13,20 @@ from hapanel.engine.layer import Content
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.views import (
     BadgesView,
+    BubbleButtonView,
     CardTree,
     CardView,
+    ClockView,
+    ContainerView,
     EntitiesView,
     GlanceView,
     HeadingView,
     PlaceholderView,
     Rect,
+    SubButtonView,
     TileView,
     ViewStyle,
+    WeatherView,
 )
 from hapanel.engine.runtime import PanelRuntime, Viewport
 from test_runtime_fake import (
@@ -46,10 +51,14 @@ QUARTER_PX = 0.5
 # slice that adds a card component adds its row here.
 INSIDE_BY_TYPE = {
     "tile": "nameText",
+    "bubble": "bubbleBody",
     "heading": "headingText",
     "glance": "glanceGrid",
     "entities": "entitiesRows",
     "badges": "badgeRow",
+    "clock": "clockBody",
+    "weather": "weatherBody",
+    "container": "containerBody",
     "placeholder": "typeText",
 }
 
@@ -134,6 +143,32 @@ def _row(
     return ItemView(
         kind, name, state, "mdi:x" if glyph else "", glyph,
         "#44739e", "#f0f0f0", "#b0b0b0", active,
+    )  # fmt: skip
+
+
+def _container_view(
+    path: str = "c0",
+    rect: Rect | None = None,
+    children: tuple[str, ...] = (),
+) -> ContainerView:
+    return ContainerView(
+        path, "container", rect or Rect(100.0, 200.0, 300.0, 120.0), True, False,
+        ViewStyle("transparent", "#44739e", "#f0f0f0", "#b0b0b0"),
+        children,
+    )  # fmt: skip
+
+
+def _bubble_view(
+    interactive: bool = True, shown: tuple[bool, ...] = (True, False)
+) -> BubbleButtonView:
+    subs = tuple(
+        SubButtonView("mdi:fan", chr(0xF0210), f"<i>{i}</i>", on) for i, on in enumerate(shown)
+    )
+    return BubbleButtonView(
+        "b0", "bubble", Rect(10.0, 20.0, 249.0, 56.0), True, interactive,
+        ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
+        "mdi:lightbulb", chr(0xF0335), "Room <b>1</b>", "On",
+        subs,
     )  # fmt: skip
 
 
@@ -316,6 +351,47 @@ def test_a_tile_has_press_feedback_only_when_interactive(card: Any) -> None:
     inert = card("Tile.qml", _tile_view(False))
     assert inert.messages == []
     assert inert.find("feedbackLoader").property("item") is None
+
+
+def test_a_bubble_button_draws_the_view_fields_as_plain_text(card: Any) -> None:
+    room = card("BubbleButton.qml", _bubble_view())
+    assert room.messages == []
+    item = room.item
+    assert (item.property("x"), item.property("y")) == (10.0, 20.0)
+    assert (item.property("width"), item.property("height")) == (249.0, 56.0)
+    assert item.property("color").name() == "#242424"
+    name = room.find("nameText")
+    assert name.property("text") == "Room <b>1</b>"
+    assert _qml_true(name, "textFormat === Text.PlainText")
+    assert room.find("stateText").property("text") == "On"
+    glyph = room.find("iconGlyph")
+    assert glyph.property("text") == chr(0xF0335)
+    assert glyph.property("color").name() == "#ffcc00"
+    assert _qml_true(glyph, "textFormat === Text.PlainText")
+
+
+def test_a_bubble_button_draws_a_sub_button_only_while_it_is_shown(card: Any) -> None:
+    room = card("BubbleButton.qml", _bubble_view(shown=(True, False, True)))
+    subs = room.find_all("subButton")
+    assert [bool(s.property("visible")) for s in subs] == [True, False, True]
+    texts = room.find_all("subState")
+    assert [t.property("text") for t in texts] == ["<i>0</i>", "<i>1</i>", "<i>2</i>"]
+    for text in texts + room.find_all("subGlyph"):
+        assert _qml_true(text, "textFormat === Text.PlainText")
+    flipped = tuple(dataclasses.replace(s, shown=not s.shown) for s in _bubble_view().sub_buttons)
+    assert room.proxy.apply([("sub_buttons", flipped)]) == ["subButtons"]
+    assert len(room.find_all("subButton")) == 2
+    assert [bool(s.property("visible")) for s in room.find_all("subButton")] == [False, True]
+    assert room.messages == []
+
+
+def test_a_bubble_button_has_press_feedback_only_when_interactive(card: Any) -> None:
+    live = card("BubbleButton.qml", _bubble_view(True))
+    assert live.find("feedbackLoader").property("item") is not None
+    inert = card("BubbleButton.qml", _bubble_view(False))
+    assert inert.messages == []
+    assert inert.find("feedbackLoader").property("item") is None
+    assert inert.find_all("pressOverlay") == []
 
 
 def test_a_tile_follows_a_delta_on_its_proxy(card: Any) -> None:
@@ -511,7 +587,10 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
             bottom = max(bottom, rect.y + rect.height)
         assert tiles >= 1
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
-        assert {"tile", "heading", "glance", "entities", "badges", "placeholder"} <= seen_types
+        assert {
+            "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
+            "container", "placeholder",
+        } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
         # landed on the tile, and the release must send nothing.
@@ -550,6 +629,24 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         )
         window.app.processEvents()
         assert knob.x() == knob_x
+        # Press a room button: the overlay shows and nothing is sent (the check on
+        # `runtime.inputs` below allows the viewport report only).
+        room = next(p for p, t in engine_types.items() if t == "bubble" and engine_interactive[p])
+        room_item = view.findChild(QQuickItem, f"card:{room}")
+        room_overlay = room_item.findChild(QQuickItem, "feedbackLoader").property("item")
+        assert room_overlay is not None and room_overlay.property("opacity") == 0
+        spot = room_item.mapToScene(QPointF(room_item.width() / 2, room_item.height() / 2))
+        point = QPoint(round(spot.x()), round(spot.y()))
+        QTest.mousePress(
+            window.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point
+        )
+        window.app.processEvents()
+        assert room_overlay.property("opacity") > 0
+        QTest.mouseRelease(
+            window.root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point
+        )
+        window.app.processEvents()
+        assert room_overlay.property("opacity") == 0
     finally:
         runtime.stop()
     assert window.messages == []
@@ -1158,6 +1255,22 @@ def test_a_scripted_membership_change_updates_the_rows_and_moves_the_neighbour(
     assert window.messages == []
 
 
+def _clock_view() -> ClockView:
+    return ClockView(
+        "c0", "clock", Rect(10.0, 20.0, 300.0, 100.0), True, False,
+        ViewStyle("#242424", "#666666", "#f0f0f0", "#b0b0b0"),
+        "9:05 AM", "Sunday, December 20", False,
+    )  # fmt: skip
+
+
+def _weather_view(interactive: bool = False) -> WeatherView:
+    return WeatherView(
+        "w0", "weather", Rect(10.0, 20.0, 400.0, 114.0), True, interactive,
+        ViewStyle("#242424", "#666666", "#f0f0f0", "#b0b0b0"),
+        "mdi:weather-sunny", "\U000F0599", "Home", "Sunny", "21.5 C", "40%",
+    )  # fmt: skip
+
+
 def _registry_components() -> dict[str, str]:
     """The registry's key to the file of its component, read from CardRegistry.qml itself."""
     import re
@@ -1176,6 +1289,10 @@ def _dummy_view(key: str) -> CardView:
         "glance": _glance_view,
         "entities": lambda: _entities_view((_row("entity", "A", "on"),)),
         "badges": _badges_view,
+        "container": _container_view,
+        "clock": _clock_view,
+        "weather": _weather_view,
+        "bubble": _bubble_view,
         "placeholder": _placeholder_view,
     }[key]()
 
@@ -1191,3 +1308,135 @@ def test_every_registry_key_loads_with_a_dummy_view_and_no_qml_warning(
     made = card(_registry_components()[key], _dummy_view(key))
     assert made.messages == []
     assert made.find(INSIDE_BY_TYPE[key]) is not None
+
+
+# --- containers ------------------------------------------------------------------------------
+
+
+def test_a_container_draws_nothing_takes_its_rectangle_and_has_no_touch_handler(card: Any) -> None:
+    container = card("Container.qml", _container_view())
+    assert container.messages == []
+    item = container.item
+    assert (item.property("x"), item.property("y")) == (100.0, 200.0)
+    assert (item.property("width"), item.property("height")) == (300.0, 120.0)
+    body = container.find("containerBody")
+    # The body sits at the origin of the card layer, so a nested card's own rectangle is its place.
+    assert (body.property("x"), body.property("y")) == (-100.0, -200.0)
+    assert container.find_all("typeText") == []
+    assert [i.objectName() for i in container.items()] == ["card:c0", "containerBody"]
+    text = (QML_DIR / "cards" / "Container.qml").read_text(encoding="utf-8")
+    assert "Handler" not in text and "MouseArea" not in text and "Text {" not in text
+    assert container.proxy.apply([("visible", False)]) == ["visible"]
+    assert bool(item.property("visible")) is False
+
+
+def _nested_tile(path: str, y: float) -> TileView:
+    return dataclasses.replace(_tile_view(), path=path, rect=Rect(100.0, y, 300.0, 56.0))
+
+
+def test_nested_cards_sit_at_their_rectangles_and_a_subtree_swaps_only_its_own_cards() -> None:
+    from PySide6.QtCore import QPointF, QUrl, qInstallMessageHandler
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQuick import QQuickItem
+
+    from hapanel.engine.present.frame import ConnView, LayerView, UiFrame
+    from hapanel.engine.present.views import SubtreeUpdate
+    from hapanel.ui.view_root import ViewRoot
+
+    messages: list[str] = []
+    qInstallMessageHandler(lambda _mode, _ctx, message: messages.append(message))
+    app = QGuiApplication.instance() or QGuiApplication([])
+    view_root = ViewRoot()
+    layer = LayerView(Content.FULL, False, False, "normal", False, None, "connected", None)
+    conn = ConnView("connected", False, None)
+    first, second, third = "c0.cards[0]", "c0.cards[1]", "c0.cards[2]"
+    box = _container_view("c0", Rect(100.0, 200.0, 300.0, 120.0), (first, second))
+    views = (box, _nested_tile(first, 200.0), _nested_tile(second, 264.0))
+    tree = CardTree(("c0", first, second), ("container", "tile", "tile"), ("s", "c0", "c0"))
+    view_root.apply(UiFrame(1, 0.0, layer, conn, "h1", tree, (), (), views))
+    assert view_root.parentOf(first) == "c0"
+    assert view_root.proxy(first).property("parentPath") == "c0"
+    engine = QQmlEngine()
+    engine.warnings.connect(lambda ws: messages.extend(w.toString() for w in ws))
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(QML_DIR / "MainView.qml")))
+    try:
+        assert component.status() == QQmlComponent.Status.Ready, component.errorString()
+        made = component.createWithInitialProperties({"cards": view_root})
+        assert made is not None, component.errorString()
+        QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
+        app.processEvents()
+        # The view builds its cards when the registry loads and again on completion; the first
+        # generation is only deleted with the deferred deletes, so drain them before looking.
+        _drain()
+        flick = made.findChild(QQuickItem, "mainFlick")
+        kept = made.findChild(QQuickItem, f"card:{first}")
+        gone = made.findChild(QQuickItem, f"card:{second}")
+        assert flick is not None and kept is not None and gone is not None
+        assert kept.parentItem().objectName() == "containerBody"
+        for item, y in ((kept, 200.0), (gone, 264.0)):
+            origin = item.mapToItem(flick, QPointF(0.0, 0.0))
+            assert abs(origin.x() - 100.0) <= QUARTER_PX
+            assert abs(origin.y() - y) <= QUARTER_PX
+        swap = SubtreeUpdate(
+            "c0", (second,), CardTree((third,), ("tile",), ("c0",)),
+            (_nested_tile(third, 264.0),),
+        )
+        view_root.apply(
+            UiFrame(2, 0.0, layer, conn, "h1", None, (), (), (), None, (swap,))
+        )
+        app.processEvents()
+        _drain()
+        assert made.findChild(QQuickItem, f"card:{first}") is kept  # not rebuilt
+        assert made.findChild(QQuickItem, f"card:{second}") is None
+        added = made.findChild(QQuickItem, f"card:{third}")
+        assert added is not None and added.parentItem().objectName() == "containerBody"
+        origin = added.mapToItem(flick, QPointF(0.0, 0.0))
+        assert abs(origin.y() - 264.0) <= QUARTER_PX
+        assert view_root.paths == ["c0", first, third]
+        assert messages == []
+        made.deleteLater()
+        _drain()
+    finally:
+        qInstallMessageHandler(None)
+        engine.deleteLater()
+        _drain()
+
+
+# --- the clock -------------------------------------------------------------------------------
+
+
+def test_a_clock_shows_the_engine_text_as_plain_text_and_follows_a_delta(card: Any) -> None:
+    clock = card("Clock.qml", _clock_view())
+    assert clock.messages == []
+    assert clock.find("timeText").property("text") == "9:05 AM"
+    assert clock.find("dateText").property("text") == "Sunday, December 20"
+    assert clock.proxy.apply([("time_text", "9:06 AM")]) == ["timeText"]
+    assert clock.find("timeText").property("text") == "9:06 AM"
+    text = (QML_DIR / "cards" / "Clock.qml").read_text(encoding="utf-8")
+    assert "Timer" not in text and "Handler" not in text and "MouseArea" not in text
+    assert text.count("Text.PlainText") == text.count("Text {")
+
+
+# --- the weather card ------------------------------------------------------------------------
+
+
+def test_a_weather_card_shows_the_engine_text_as_plain_text_and_follows_a_delta(card: Any) -> None:
+    weather = card("Weather.qml", _weather_view())
+    assert weather.messages == []
+    assert weather.find("temperatureText").property("text") == "21.5 C"
+    assert weather.find("stateText").property("text") == "Sunny"
+    assert weather.find("humidityText").property("text") == "40%"
+    assert weather.find("nameText").property("text") == "Home"
+    assert weather.find("feedbackLoader").property("item") is None  # no handler exists
+    assert weather.find_all("pressOverlay") == []
+    assert weather.proxy.apply([("temperature_text", "22 C")]) == ["temperatureText"]
+    assert weather.find("temperatureText").property("text") == "22 C"
+    assert weather.proxy.apply([("humidity_text", "")]) == ["humidityText"]
+    assert bool(weather.find("humidityText").property("visible")) is False
+
+
+def test_an_interactive_weather_card_draws_press_feedback_only(card: Any) -> None:
+    weather = card("Weather.qml", _weather_view(interactive=True))
+    assert weather.messages == []
+    assert weather.find("feedbackLoader").property("item") is not None

@@ -8,11 +8,17 @@ also carries every `CardView` in `views`. A tree is sent on a new model hash or 
 carry `cards` deltas newer than those views, so a receiver applies the views first and then the
 cards. A frame without a tree carries `cards`, the `CardDelta`s of the changed fields only. A
 frame with a `tree` also carries the `ThemeTokens` in `theme`, which the GUI applies once.
+`subtrees` (M3.5 part 2, additive, D42) are the structural updates below an auto-entities
+container: a receiver applies the tree and views first, then each subtree in order (remove its
+`removed` paths, add its views with their parents), then `cards`. A frame never has a new tree for
+a membership change.
 `stills` is typed for M3.7 and is empty before.
 
 `FrameThrottle` emits at most one frame per 16 ms on an injected clock and drops a frame that
 would change nothing. A tree or deltas offered while a frame is held are kept: deltas merge by
-path (a later value of a field wins) and a newer tree replaces the older tree and deltas.
+path (a later value of a field wins) and a newer tree replaces the older tree, deltas and subtrees.
+Subtrees offered while a frame is held are appended in order, and a held delta for a path a newer
+subtree removed or added again is dropped (`views.merge_structure`).
 """
 
 from collections.abc import Callable
@@ -22,7 +28,13 @@ from typing import Protocol
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.layer import Content, LayerResult
-from hapanel.engine.present.views import CardDelta, CardTree, CardView, merge_deltas
+from hapanel.engine.present.views import (
+    CardDelta,
+    CardTree,
+    CardView,
+    SubtreeUpdate,
+    merge_structure,
+)
 from hapanel.engine.theme import ThemeTokens
 
 CONSOLE_STATE_ENTITY = "input_select.console_state"
@@ -68,6 +80,7 @@ class UiFrame:
     stills: tuple[()] = ()  # StillRef tuple in M3.7
     views: tuple[CardView, ...] = ()  # every CardView in full, with `tree`
     theme: ThemeTokens | None = None  # the tokens, with `tree`; None when unchanged
+    subtrees: tuple[SubtreeUpdate, ...] = ()  # after the views, before `cards`; see the docstring
 
 
 class UiSink(Protocol):
@@ -127,6 +140,7 @@ class FrameThrottle:
         self._tree: CardTree | None = None
         self._views: tuple[CardView, ...] = ()
         self._cards: tuple[CardDelta, ...] = ()
+        self._subtrees: tuple[SubtreeUpdate, ...] = ()
         self._theme: ThemeTokens | None = None
 
     @property
@@ -143,6 +157,7 @@ class FrameThrottle:
         views: tuple[CardView, ...] = (),
         cards: tuple[CardDelta, ...] = (),
         theme: ThemeTokens | None = None,
+        subtrees: tuple[SubtreeUpdate, ...] = (),
     ) -> bool:
         """Record the newest content; return True if a frame was emitted.
 
@@ -152,11 +167,20 @@ class FrameThrottle:
         content = (layer, conn, model_hash)
         if layer.content is not Content.FULL:
             self._tree, self._views, self._cards, self._theme = None, (), (), None
+            self._subtrees = ()
         elif tree is not None:
             self._tree, self._views, self._cards, self._theme = tree, views, cards, theme
-        elif cards:
-            self._cards = merge_deltas(self._cards, cards)
-        if content == self._last and self._tree is None and not self._cards:
+            self._subtrees = subtrees
+        elif cards or subtrees:
+            self._cards, self._subtrees = merge_structure(
+                self._cards, self._subtrees, cards, subtrees
+            )
+        if (
+            content == self._last
+            and self._tree is None
+            and not self._cards
+            and not self._subtrees
+        ):
             self._pending = None
             return False
         if self._pending is None:
@@ -175,11 +199,12 @@ class FrameThrottle:
         self._seq += 1
         frame = UiFrame(
             self._seq, self._pending_since, layer, conn, model_hash,
-            self._tree, self._cards, (), self._views, self._theme,
+            self._tree, self._cards, (), self._views, self._theme, self._subtrees,
         )
         self._last = self._pending
         self._pending = None
         self._tree, self._views, self._cards, self._theme = None, (), (), None
+        self._subtrees = ()
         self._last_emit = now
         try:
             self._sink.on_frame(frame)

@@ -206,6 +206,7 @@ class StartupSequence:
         self._translations: Translations | None = None
         self._section_visibility = section_visibility
         self._user_id: str | None = None
+        self._time_zone: str | None = None
         self._theme: ThemeTokens | None = None
         self._pending: set[str] = set()
         self._wake = asyncio.Event()
@@ -235,6 +236,14 @@ class StartupSequence:
         Never logged. Visibility conditions compare it with a `user` condition.
         """
         return self._user_id
+
+    @property
+    def time_zone(self) -> str | None:
+        """Home Assistant's `time_zone` from the latest `get_config`; None before the first.
+
+        Kept as the string HA sent (at most 64 characters); the clock card validates it (D43).
+        """
+        return self._time_zone
 
     @property
     def model_unreadable(self) -> bool:
@@ -333,6 +342,8 @@ class StartupSequence:
             result = await conn.send_command("get_config")
             if not isinstance(result, Mapping):
                 raise StartupError("get_config result is not a map")
+            zone = result.get("time_zone")
+            self._time_zone = zone if isinstance(zone, str) and 0 < len(zone) <= 64 else None
             log.info(
                 "get_config: time_zone=%s unit_system=%s version=%s",
                 _safe_text(result.get("time_zone")),

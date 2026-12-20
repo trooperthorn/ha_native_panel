@@ -13,11 +13,14 @@ NEW_CARD_FILES = (
     "cards/Entities.qml",
     "cards/ItemBadge.qml",
     "cards/BadgesRow.qml",
+    "cards/Clock.qml",
 )
 FILES = (
     "MainView.qml",
     "cards/Tile.qml",
+    "cards/BubbleButton.qml",
     "cards/Placeholder.qml",
+    "cards/Container.qml",
     "cards/CardRegistry.qml",
     *NEW_CARD_FILES,
 )
@@ -50,18 +53,26 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
     text = _text("cards/CardRegistry.qml")
     assert re.findall(r"Component \{\s+(\w+) \{\}", text) == [
         "Tile",
+        "BubbleButton",
         "Heading",
         "Glance",
         "Entities",
         "BadgesRow",
+        "Clock",
+        "Weather",
+        "Container",
         "Placeholder",
     ]
     assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
         ("tile", "tile"),
+        ("bubble", "bubble"),
         ("heading", "heading"),
         ("glance", "glance"),
         ("entities", "entities"),
         ("badges", "badges"),
+        ("clock", "clock"),
+        ("weather", "weather"),
+        ("container", "container"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
@@ -77,6 +88,28 @@ def test_the_tile_feedback_is_an_overlay_only_and_absent_when_not_interactive() 
     assert re.search(r"onLongPressed:\s*\{\}", text)
     assert "Placeholder" not in text
     assert "TapHandler" not in _text("cards/Placeholder.qml")
+
+
+def test_the_bubble_button_feedback_is_an_overlay_only_and_absent_when_not_interactive() -> None:
+    text = _text("cards/BubbleButton.qml")
+    assert "active: root.card ? root.card.interactive : false" in text
+    assert text.count("TapHandler {") == 1
+    assert re.search(r"onTapped:\s*\{\}", text)
+    assert re.search(r"onLongPressed:\s*\{\}", text)
+    assert "MouseArea" not in text and "Handler {" not in text.replace("TapHandler {", "")
+
+
+def test_no_card_file_calls_a_bridge_method() -> None:
+    """A card file calls nothing but Math and array helpers: no reporter, bridge, runtime or model
+    method (the one report to the engine, the viewport and measured height, is MainView's)."""
+    for path in sorted(CARDS.glob("*.qml")):
+        text = re.sub(r"//[^\n]*", "", path.read_text(encoding="ascii"))
+        for owner, method in re.findall(r"\b(\w+)\.(\w+)\(", text):
+            assert owner == "Math" or method in {"some", "every", "indexOf"}, (
+                path.name, owner, method
+            )
+        assert not re.search(r"\b(reporter|bridge|runtime|layerModel|Qt)\b", text), path.name
+        assert "report" not in text, path.name
 
 
 def test_every_text_item_of_the_cards_is_plain_text() -> None:
@@ -221,3 +254,31 @@ def test_the_badges_row_reuses_the_item_badge_and_is_centred_and_inert() -> None
     assert "anchors.horizontalCenter: parent.horizontalCenter" in text
     assert "model: root.card ? root.card.items : []" in text
     assert 'objectName: card ? "card:" + card.path : "card"' in text
+
+
+def test_the_container_holds_no_data_draws_nothing_and_takes_no_touch() -> None:
+    text = _text("cards/Container.qml")
+    assert "Text {" not in text and "Rectangle {" not in text and "Image" not in text
+    assert "Handler" not in text and "MouseArea" not in text
+    assert "property alias body: bodyItem" in text
+    # The body is shifted back by the container's own position, so a nested card keeps the
+    # absolute rectangle the engine sent.
+    assert "x: -root.x" in text and "y: -root.y" in text
+
+
+def test_the_main_view_creates_nested_cards_in_their_container_and_swaps_a_subtree() -> None:
+    text = _text("MainView.qml")
+    assert "cards.parentOf(path)" in text
+    assert "entry.item.body" in text
+    assert "function replaceSubtree(removed, added)" in text
+    assert "function onSubtreeChanged(rootPath, removed, added)" in text
+    assert text.count("createObject(") == 1
+
+
+def test_the_weather_card_has_feedback_only_and_one_line_plain_text() -> None:
+    text = _text("cards/Weather.qml")
+    assert "MouseArea" not in text and "Timer" not in text and "wrapMode" not in text
+    assert text.count("onTapped: {}") == 1 and text.count("onLongPressed: {}") == 1
+    for block in _text_blocks(text):
+        glyph = 'font.family: "Material Design Icons"' in block
+        assert glyph or ("maximumLineCount: 1" in block and "elide: Text.ElideRight" in block)

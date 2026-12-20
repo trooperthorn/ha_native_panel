@@ -31,6 +31,15 @@ Cards only ride FULL frames: while the layer is not FULL the runtime offers none
 FULL frame after that (or after a UI sink error or a presenter error, which may leave the GUI
 out of step) carries a fresh snapshot of the tree and every view.
 
+Clock (M3.5 part 4). The runtime takes `now: Callable[[], datetime]` (default
+`datetime.now(UTC)`, the only place a default wall clock exists). One helper task, in the fake and
+the live path, sleeps (through the injected `sleep`) until the next wall minute boundary of `now`
+(each second while a clock card shows seconds, `Presenter.clock_period`) and calls
+`Presenter.tick_clock`; the deltas of the clock cards whose text changed go through the same
+throttle as any change, so an idle panel draws at most one frame a minute. The time zone is the
+card's own, else the sequence's `time_zone` (Home Assistant's `get_config`, read at each tick),
+else the host's (D43).
+
 The layer inputs follow layer.py: the first frame is LIMITED (boot, no data, no layer.json) or
 LOCKED from the persisted state; the scenario snapshot is the first fresh data. The fake path
 never writes layer.json and has no offline timer.
@@ -110,7 +119,7 @@ from hapanel.engine.present.frame import (
     layer_view,
 )
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
-from hapanel.engine.present.views import merge_deltas
+from hapanel.engine.present.views import merge_structure
 from hapanel.engine.switches import HA_URL_VAR, Switches, check_fake_switches, check_live_switches
 from hapanel.engine.theme import ThemeTokens, load_fake_tokens
 from hapanel.engine.translations import Translations
@@ -124,6 +133,7 @@ LIVE_TICK_SECONDS = 1.0  # the live loop re-resolves the layer at least this oft
 FAKE_DIR_PREFIX = "hapanel-fake-"
 START_TIMEOUT = 10.0
 STOP_TIMEOUT = 5.0
+CLOCK_PERIOD = 60  # seconds between clock ticks when no clock card shows seconds
 INPUT_HISTORY = 256
 THREAD_NAME = "hapanel-runtime"
 FAKE_VIEWPORT_WIDTH = 1920.0  # physical pixels; the panel size is not known yet (Q2)
@@ -208,6 +218,7 @@ class PanelRuntime:
         env: Mapping[str, str] | None = None,
         notifier: PanelNotifier | None = None,
         codepoints: Mapping[str, int] | None = None,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         live: _Live | None = None
         if switches.fake is None:
@@ -221,6 +232,7 @@ class PanelRuntime:
         self._sink = sink
         self._clock = clock
         self._sleep = sleep
+        self._now = now
         self._given_dir = state_dir
         self._state_dir: Path | None = state_dir
         self._made_dir = False
@@ -258,6 +270,7 @@ class PanelRuntime:
         self._codepoints: Mapping[str, int] = codepoints or {}
         self._presenter_registries: Registries | None = None
         self._presenter: Presenter | None = None
+        self._sequence: StartupSequence | None = None
         self._presenter_user_id: str | None = None  # fake mode has none; never logged
         if self._scenario is not None:
             self._tokens = load_fake_tokens(self._scenario.root)
@@ -274,9 +287,10 @@ class PanelRuntime:
         self._boot = True
         self._last_fresh: float | None = None
         self._pump: asyncio.Future[None] | None = None
+        self._clock_task: asyncio.Future[None] | None = None
+        self._clock_seconds = CLOCK_PERIOD  # the period the running ticker sleeps on
         # Live-path state (loop thread).
         self._entities: EntitySession | None = None
-        self._sequence: StartupSequence | None = None
         self._saved_state: str | None = None
         self._save_failed = False
 
@@ -290,7 +304,13 @@ class PanelRuntime:
             user_id=user_id,
             translations=self._translations,
             codepoints=self._codepoints,
+            now=self._now,
+            time_zone=self._ha_time_zone(),
         )
+
+    def _ha_time_zone(self) -> str | None:
+        sequence = self._sequence
+        return sequence.time_zone if sequence is not None else None
 
     # -- the caller's thread --------------------------------------------------------------
 
@@ -442,6 +462,7 @@ class PanelRuntime:
             raise PanelRuntimeError("the fake source is not set up")
         batcher = ChangeBatcher(_Changes(self), self._clock, self._sleep)
         self._evaluate()
+        self._start_clock()
         source = FakeSource(scenario)
         runner = asyncio.ensure_future(
             source.run(
@@ -454,7 +475,7 @@ class PanelRuntime:
             await stop_event.wait()
         finally:
             runner.cancel()
-            await asyncio.gather(runner, return_exceptions=True)
+            await asyncio.gather(runner, self._stop_clock(), return_exceptions=True)
             await batcher.aclose()
             await self._cancel_pump()
 
@@ -490,6 +511,7 @@ class PanelRuntime:
             asyncio.ensure_future(run_ticker(tick, self._clock, self._sleep)),
             asyncio.ensure_future(self._run_live_timer()),
         ]
+        self._start_clock()
         period = watchdog_interval(live.env, os.getpid())
         if period is not None:
             tasks.append(asyncio.ensure_future(run_watchdog(
@@ -506,7 +528,7 @@ class PanelRuntime:
             await supervisor.stop()
             for task in tasks:
                 task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*tasks, self._stop_clock(), return_exceptions=True)
             await entities.close()
             await self._cancel_pump()
 
@@ -520,6 +542,44 @@ class PanelRuntime:
         """Re-resolve the layer on a timer: the offline limit has no event of its own."""
         while True:
             await self._sleep(LIVE_TICK_SECONDS)
+            self._evaluate()
+
+    def _start_clock(self) -> None:
+        """Start the clock ticker, replacing a running one (its period may have changed)."""
+        old = self._clock_task
+        if old is not None:
+            old.cancel()
+        self._clock_task = asyncio.ensure_future(self._run_clock())
+        self._clock_task.add_done_callback(_log_helper_end)
+
+    async def _stop_clock(self) -> None:
+        task, self._clock_task = self._clock_task, None
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def _run_clock(self) -> None:
+        """Wake once per wall minute boundary (per second while a clock shows seconds) and tick
+        the presenter's clock cards. The delay comes from the injected wall clock, the wait from
+        the injected sleep; a tick that changes no text sends nothing."""
+        while True:
+            presenter = self._presenter
+            period = presenter.clock_period() if presenter is not None else CLOCK_PERIOD
+            self._clock_seconds = period
+            await self._sleep(period - self._now().timestamp() % period)
+            self._tick_clock()
+
+    def _tick_clock(self) -> None:
+        presenter = self._presenter
+        if presenter is None:
+            return
+        try:
+            presenter.set_time_zone(self._ha_time_zone())
+            presenter.tick_clock()
+        except Exception as error:
+            self._gui_has_tree = False
+            log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
+        if self._outbox is not None:
             self._evaluate()
 
     def _on_input(self, message: UiMessage) -> None:
@@ -640,7 +700,13 @@ class PanelRuntime:
         if self._presenter is None or self._model is None or self._model_hash is None:
             return
         try:
+            self._presenter.set_time_zone(self._ha_time_zone())
             self._presenter.on_model(self._model, self._model_hash)
+            if (
+                self._clock_task is not None
+                and self._presenter.clock_period() != self._clock_seconds
+            ):
+                self._start_clock()  # a model that shows seconds, or stopped showing them
         except Exception as error:
             self._gui_has_tree = False
             log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
@@ -651,8 +717,11 @@ class PanelRuntime:
         if update.tree is not None or held is None:
             self._outbox = update
         else:
+            deltas, subtrees = merge_structure(
+                held.deltas, held.subtrees, update.deltas, update.subtrees
+            )
             self._outbox = PresenterUpdate(
-                update.model_hash, held.tree, held.views, merge_deltas(held.deltas, update.deltas)
+                update.model_hash, held.tree, held.views, deltas, subtrees
             )
 
     def _stale(self) -> bool:
@@ -725,6 +794,7 @@ class PanelRuntime:
                 update.views if update is not None else (),
                 update.deltas if update is not None else (),
                 self._tokens if update is not None and update.tree is not None else None,
+                update.subtrees if update is not None else (),
             )
         except Exception as error:
             self._gui_has_tree = False

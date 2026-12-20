@@ -10,9 +10,9 @@ the changed entity ids up in the index, rebuilds only those cards, compares each
 last sent field by field and emits a `CardDelta` of the changed fields only. A change that alters
 no field emits nothing.
 
-M3.2 draws tiles, M3.4 part 2 adds headings, glances, entities cards and the view badges row; every
-other card is a `PlaceholderView`. Cards nested inside a stack get no
-view yet; their rectangles come with the containers (M3.5). A native `conditional` card draws its
+M3.2 draws tiles, M3.4 part 2 adds headings, glances, entities cards and the view badges row, M3.5
+part 2 adds the four containers (`ContainerView`); every other card is a `PlaceholderView`. A native
+`conditional` card draws its
 one child instead of itself (`resolve_drawn`, M3.4 part 2): the view, the rectangle and the
 measured height belong to the child's path (`<path>.card`, parent = the wrapper), the wrapper has
 no view, and `place_cards` still runs on the wrapper, so its grid options apply. The first view
@@ -65,14 +65,47 @@ template is outside the hash, and builds every child from the store again, so a 
 while disconnected is picked up. A child that would change its view type, and a same-hash model
 whose tree differs, are presented in full.
 
+Containers (M3.5 part 2): a native `vertical-stack`, `horizontal-stack`, `grid` or
+`custom:vertical-stack-in-card` is drawn as a `ContainerView` (type key `container`) and every child
+in `node.children` is drawn too, recursively, each with its own view, parent = the container's path
+(`<path>.cards[n]`) and an absolute rectangle: the section origin plus the card offset plus the
+offsets `layout.place_descendants` gives. `prepare(node)` is the node as drawn: at most
+`MAX_CONTAINER_CHILDREN` children, and a container nested `MAX_CONTAINER_DEPTH` deep becomes a
+placeholder with the fixed reason `nested too deep`. A nested `conditional`, auto-entities or
+decluttering wrapper stays the placeholder it is (only section cards resolve). A container's height
+is `layout.content_height` over its visible children, each leaf as tall as `_leaf_height` says (an
+entities card its drawn rows, a measured height for the others), so a hidden nested child (its own
+`visibility`, host = its own entity; a disabled one takes no cell) closes its gap and moves its
+siblings, the container's height and the cards below in the one update that placed everything
+again. A nested change rebuilds only the nested card: the dependency index already holds every node
+below a section card, so a state change gives one `CardDelta` for that path.
+An auto-entities wrapper whose template is a stack or grid draws its generated child as a container
+and the generated grandchildren (`<wrapper>.card.cards[n]`) as its children. A candidate change
+builds the child again; every path below it is refreshed. When the set of (path, type, parent)
+entries below `<wrapper>.card` differs, the update carries one `SubtreeUpdate` for that root
+(D42: removed paths, added views with their parents; the root itself and the rest of the tree are
+untouched) next to the plain deltas of the other cards, in one `PresenterUpdate`; a membership
+change that keeps the paths sends deltas only. A change anywhere else in the tree (the root's own
+type, another card) is still presented in full.
+
+Clock (M3.5 part 4): a native `clock` card is drawn as a `ClockView` with its time and date text
+formatted in the engine from the injected `now` (`Presenter(now=...)`; the runtime gives the wall
+clock, a test a fake) in the card's `time_zone`, else the zone `set_time_zone` was given (Home
+Assistant's), else the host's (D43). Nothing in the store changes it, so `tick_clock()` rebuilds
+the clock views and emits `CardDelta`s for the ones whose text changed, none otherwise;
+`clock_period()` says how often to call it (60 s, or 1 s while a clock shows seconds). Without a
+`now` the clock text is empty.
+
 The presenter runs on the engine thread only and calls `emit` on that thread.
 """
 
+import dataclasses
 import logging
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType
 
 from hapanel.engine.ha.registries import Registries
@@ -87,36 +120,57 @@ from hapanel.engine.importer.auto_entities import (
 )
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.entities import extract_visibility
-from hapanel.engine.importer.model import CardNode, Dashboard, GridOptions, Section, View
+from hapanel.engine.importer.model import (
+    CardNode,
+    Dashboard,
+    GridOptions,
+    Section,
+    View,
+    iter_nodes,
+)
 from hapanel.engine.layout import (
     BADGES_HEIGHT,
+    CONTAINER_TYPES,
+    MAX_CONTAINER_CHILDREN,
+    MAX_CONTAINER_DEPTH,
     Placement,
     content_height,
+    is_bubble_button,
     place_cards,
+    place_descendants,
     place_sections,
     rows_height,
 )
 from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.views import (
     BADGES_TYPE,
+    BUBBLE_TYPE,
+    CLOCK_TYPE,
+    CONTAINER_TYPE,
     ENTITIES_TYPE,
     GLANCE_TYPE,
     HEADING_TYPE,
     NO_RECT,
     PLACEHOLDER_TYPE,
     TILE_TYPE,
+    WEATHER_TYPE,
     CardDelta,
     CardTree,
     CardView,
     Rect,
+    SubtreeUpdate,
     badge_shown,
     badges_view,
+    bubble_button_view,
+    clock_view,
+    container_view,
     diff_fields,
     entities_view,
     glance_view,
     heading_view,
     placeholder_view,
     tile_view,
+    weather_view,
 )
 from hapanel.engine.theme import ThemeTokens
 from hapanel.engine.translations import Translations
@@ -126,11 +180,13 @@ log = logging.getLogger(__name__)
 
 ContentHeight = Callable[[CardNode, float], float]
 RowKinds = Mapping[str, tuple[str, ...]]  # entities card path -> the kinds of its drawn rows
+_Entry = tuple[str, str, str]  # a tree entry: path, type, parent
 
 
 MAX_CONDITIONAL_DEPTH = 8  # wrappers followed down to the drawn card; a deeper one is a placeholder
 MEASURE_EPSILON = 1.0  # a reported height closer than this to the one in use is ignored
 WIDTH_EPSILON = 0.5  # a measurement counts for a card at this width or within this much of it
+REASON_TOO_DEEP = "nested too deep"  # the fixed reason of a container past MAX_CONTAINER_DEPTH
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,6 +197,9 @@ class PresenterUpdate:
     tree: CardTree | None
     views: tuple[CardView, ...]
     deltas: tuple[CardDelta, ...]
+    # Additive (D42): the structural change below an auto-entities container. A receiver applies
+    # them in order after any tree and before the deltas. Never set together with a full tree.
+    subtrees: tuple[SubtreeUpdate, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +212,15 @@ class _Live:
     empty: frozenset[str] = frozenset()
     wrappers: Mapping[str, CardNode] = field(default_factory=dict)
     matched: Mapping[str, frozenset[str]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class _Restructure:
+    """The paths below `root` that left the tree and those that joined it."""
+
+    root: str
+    removed: tuple[str, ...]
+    added: tuple[str, ...]
 
 
 class DependencyIndex:
@@ -288,6 +356,30 @@ def resolve_drawn(
     return node, tuple(wrappers)
 
 
+def is_container(node: CardNode) -> bool:
+    """Whether `node` is drawn as a container: a native stack, grid or vertical-stack-in-card."""
+    return node.type in CONTAINER_TYPES and node.card_class is not CardClass.PLACEHOLDER
+
+
+def prepare(node: CardNode, depth: int = 0) -> CardNode:
+    """The node as drawn: a container keeps at most `MAX_CONTAINER_CHILDREN` children, and one
+    nested `MAX_CONTAINER_DEPTH` deep becomes a placeholder with no children (the layout gives it
+    `ROW_HEIGHT`). Returns `node` itself when nothing changes, so a prepared tree is stable."""
+    if not is_container(node):
+        return node
+    if depth >= MAX_CONTAINER_DEPTH:
+        return dataclasses.replace(
+            node, card_class=CardClass.PLACEHOLDER, reason=REASON_TOO_DEEP, children=()
+        )
+    kept = node.children[:MAX_CONTAINER_CHILDREN]
+    children = tuple(prepare(child, depth + 1) for child in kept)
+    if len(children) == len(node.children) and all(
+        a is b for a, b in zip(children, node.children, strict=True)
+    ):
+        return node
+    return dataclasses.replace(node, children=children)
+
+
 def _valid_ids(raw: Iterable[str]) -> tuple[str, ...]:
     """The valid ids of `raw`, each checked on its own so one bad id drops only itself."""
     out: list[str] = []
@@ -318,7 +410,11 @@ class Presenter:
         user_id: str | None = None,
         translations: Translations | None = None,
         codepoints: Mapping[str, int] | None = None,
+        now: Callable[[], datetime] | None = None,
+        time_zone: str | None = None,
     ) -> None:
+        self._now = now
+        self._time_zone = time_zone
         self._store = store
         self._registries = registries
         self._tokens = tokens
@@ -359,10 +455,56 @@ class Presenter:
     def tree(self) -> CardTree:
         return self._tree
 
-    def _drawn_height(self, drawn: CardNode, width: float, kinds: RowKinds | None = None) -> float:
-        """The height of a drawn card. An entities card is as tall as its drawn rows
-        (`layout.rows_height`; the QML rows have those fixed heights, so a measured height does
-        not apply to it); the others follow `layout.content_height`."""
+    def set_time_zone(self, name: str | None) -> None:
+        """Record Home Assistant's `time_zone` (D43); the next tick or view build uses it."""
+        self._time_zone = name if isinstance(name, str) and name else None
+
+    def _clock_paths(self) -> tuple[str, ...]:
+        return tuple(p for p, n in self._nodes.items() if self._view_type(n) == CLOCK_TYPE)
+
+    def clock_period(self) -> int:
+        """Seconds between clock ticks: 1 while any clock card shows seconds, else 60."""
+        seconds = any(
+            self._nodes[p].fields.get("show_seconds") is True for p in self._clock_paths()
+        )
+        return 1 if seconds else 60
+
+    def tick_clock(self) -> bool:
+        """Build every clock card again from `now`; emit a delta for each whose text changed.
+
+        Nothing is emitted when no text changed (or before a model); returns True if a delta went
+        out. The caller offers the update to the frame throttle."""
+        if self._hash is None or self._now is None:
+            return False
+        paths = self._clock_paths()
+        before = {p: self._sent.get(p) for p in paths}
+        self._refresh(paths, self._hash)
+        return any(self._sent.get(p) is not before[p] for p in paths)
+
+    def _drawn_height(
+        self,
+        drawn: CardNode,
+        width: float,
+        kinds: RowKinds | None = None,
+        hidden: frozenset[str] | None = None,
+    ) -> float:
+        """The height of a drawn card or nested child. A container is as tall as its visible
+        children (`layout.content_height` with `_leaf_height` for the leaves; a measured height
+        does not apply to it); every other card is `_leaf_height`."""
+        if not is_container(drawn):
+            return self._leaf_height(drawn, width, kinds)
+        gone = self._hidden if hidden is None else hidden
+        return content_height(
+            prepare(drawn),
+            width,
+            visible=lambda node: node.path not in gone,
+            leaf_height=lambda node, w: self._leaf_height(node, w, kinds),
+        )
+
+    def _leaf_height(self, drawn: CardNode, width: float, kinds: RowKinds | None = None) -> float:
+        """The height of a card that is not a container. An entities card is as tall as its drawn
+        rows (`layout.rows_height`; the QML rows have those fixed heights, so a measured height
+        does not apply to it); the others follow `layout.content_height`."""
         if self._height_override is not None:
             return self._height_override(drawn, width)
         rows = (self._kinds if kinds is None else kinds).get(drawn.path)
@@ -388,7 +530,7 @@ class Presenter:
         Unknown paths, non-finite or negative numbers, and a height within 1 px of the one in use
         (the stored measurement at this width, else the engine's own height) are ignored."""
         node = self._nodes.get(path)
-        if node is None or node.type == BADGES_TYPE:
+        if node is None or node.type == BADGES_TYPE or is_container(node):
             return
         if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height < 0:
             return
@@ -456,17 +598,48 @@ class Presenter:
         view = model.views[0] if model.views else None
         live = self._build_live(view)
         nodes, tree = self._shape(view, live)
-        if tree != self._tree:
+        structure = self._restructure(tree, tuple(c.path for c in live.children.values()))
+        if structure is None:
             return False
-        old = (self._model, self._index, self._view_model, self._live, self._nodes)
+        old = (self._model, self._index, self._view_model, self._live, self._nodes, self._tree)
         self._model, self._index = model, DependencyIndex.build(model)
-        self._view_model, self._live, self._nodes = view, live, nodes
+        self._view_model, self._live, self._nodes, self._tree = view, live, nodes, tree
         try:
-            self._reevaluate(tuple(self._nodes), model_hash)
+            self._reevaluate(tuple(self._nodes), model_hash, structure)
         except Exception:
-            self._model, self._index, self._view_model, self._live, self._nodes = old
+            (self._model, self._index, self._view_model, self._live, self._nodes,
+             self._tree) = old
             raise
         return True
+
+    def _restructure(
+        self, new: CardTree, roots: tuple[str, ...]
+    ) -> tuple[_Restructure, ...] | None:
+        """What changed between the sent tree and `new` below each of `roots`, one entry per root
+        that changed; None when the trees also differ anywhere else (then it is a full update).
+        An entry whose type or parent changed counts as removed and added."""
+        prefixes = {root: f"{root}." for root in roots}
+
+        def split(tree: CardTree) -> tuple[list[_Entry], dict[str, list[_Entry]]]:
+            outside: list[_Entry] = []
+            inside: dict[str, list[_Entry]] = {root: [] for root in roots}
+            for entry in zip(tree.paths, tree.types, tree.parents, strict=True):
+                owner = next((r for r, pre in prefixes.items() if entry[0].startswith(pre)), None)
+                (outside if owner is None else inside[owner]).append(entry)
+            return outside, inside
+
+        old_outside, old_inside = split(self._tree)
+        new_outside, new_inside = split(new)
+        if old_outside != new_outside:
+            return None
+        changes: list[_Restructure] = []
+        for root in roots:
+            before, after = set(old_inside[root]), set(new_inside[root])
+            removed = tuple(e[0] for e in old_inside[root] if e not in after)
+            added = tuple(e[0] for e in new_inside[root] if e not in before)
+            if removed or added:
+                changes.append(_Restructure(root, removed, added))
+        return tuple(changes)
 
     def snapshot(self) -> PresenterUpdate | None:
         """The tree and every view as last sent, for a GUI that has none; None before a model."""
@@ -480,8 +653,10 @@ class Presenter:
 
         A change to a candidate of a live auto-entities wrapper (`candidate_sets.matched`) builds
         that wrapper's child again, once per wrapper per batch (`live_child`), and the cards are
-        placed again through `_reevaluate`; a raise restores the previous child. If the new child
-        is drawn as another kind the model is presented in full instead."""
+        placed again through `_reevaluate`; every card below the child is refreshed too. When the
+        paths below the child differ, the update carries a `SubtreeUpdate` for it (D42). A raise
+        restores the previous child. If the child is drawn as another kind, or anything outside
+        the subtrees would differ, the model is presented in full instead."""
         if self._hash is None:
             return
         affected: set[str] = set()
@@ -492,64 +667,108 @@ class Presenter:
         stale = tuple(
             path for path, ids in self._live.matched.items() if not ids.isdisjoint(changed)
         )
-        old_live, old_nodes = self._live, self._nodes
+        old_live, old_nodes, old_tree = self._live, self._nodes, self._tree
         try:
+            structure: tuple[_Restructure, ...] = ()
             if stale:
                 live = self._rebuild_live(stale)
-                nodes = dict(self._nodes)
-                for path in stale:
-                    nodes[live.children[path].path] = live.children[path]
-                    affected.add(live.children[path].path)
+                nodes, tree = self._shape(self._view_model, live)
+                roots = tuple(live.children[p].path for p in stale)
                 kinds = dict(zip(self._tree.paths, self._tree.types, strict=True))
-                if any(
-                    kinds.get(live.children[p].path) != self._view_type(live.children[p])
-                    for p in stale
-                ):
+                shape = dict(zip(tree.paths, tree.types, strict=True))
+                restructure = (
+                    None
+                    if any(kinds.get(r) != shape.get(r) for r in roots)
+                    else self._restructure(tree, roots)
+                )
+                if restructure is None:
                     self._live, self._nodes = live, nodes
                     if self._model is not None:
                         self._present_full(self._model, self._hash, keep_measured=True)
                     return
-                self._live, self._nodes = live, nodes
+                structure = restructure
+                self._live, self._nodes, self._tree = live, nodes, tree
+                for root in roots:
+                    affected |= {
+                        path for path in nodes if path == root or path.startswith(f"{root}.")
+                    }
             paths = tuple(path for path in self._nodes if path in affected)
-            self._reevaluate(paths, self._hash)
+            self._reevaluate(paths, self._hash, structure)
         except Exception:
-            self._live, self._nodes = old_live, old_nodes
+            self._live, self._nodes, self._tree = old_live, old_nodes, old_tree
             raise
 
-    def _reevaluate(self, paths: tuple[str, ...], model_hash: str) -> None:
-        """Evaluate visibility and the drawn row kinds again; place again when the hidden set or
-        a height input differs (a conditional row that appears or goes changes its card's height),
-        then refresh the given cards plus the ones that moved. A raise restores the old
-        rectangles, hidden set and row kinds."""
+    def _reevaluate(
+        self,
+        paths: tuple[str, ...],
+        model_hash: str,
+        structure: tuple[_Restructure, ...] = (),
+    ) -> None:
+        """Evaluate visibility and the drawn row kinds again; place again when the hidden set, a
+        height input or the tree below a container differs (a conditional row that appears or goes
+        changes its card's height, so does a stack that gains a child),
+        then refresh the given cards plus the ones that moved. `structure` names the subtrees whose
+        paths changed (already in `_nodes` and `_tree`): their added cards are sent as views in
+        a `SubtreeUpdate`, the others as deltas. A raise restores the old rectangles, hidden set
+        and row kinds."""
         old_rects, old_hidden, old_kinds = self._rects, self._hidden, self._kinds
         try:
             hidden = self._evaluate_hidden(self._view_model)
             # Only the cards that read a changed entity can change their rows; the rest keep theirs.
             kinds = {**old_kinds, **self._row_kinds({p: self._nodes[p] for p in paths})}
-            if hidden != old_hidden or kinds != old_kinds:
+            if hidden != old_hidden or kinds != old_kinds or structure:
                 self._hidden, self._kinds = hidden, kinds
                 self._rects = self._place(self._view_model)
                 moved = {p for p in self._nodes if old_rects.get(p) != self._rects.get(p)}
                 paths = tuple(p for p in self._nodes if p in moved or p in paths)
-            if paths:
-                self._refresh(paths, model_hash)
+            if paths or structure:
+                self._refresh(paths, model_hash, structure)
         except Exception:
             self._rects, self._hidden, self._kinds = old_rects, old_hidden, old_kinds
             raise
 
-    def _refresh(self, paths: tuple[str, ...], model_hash: str) -> None:
+    def _refresh(
+        self,
+        paths: tuple[str, ...],
+        model_hash: str,
+        structure: tuple[_Restructure, ...] = (),
+    ) -> None:
         # Build and diff every view before recording any, so a raise leaves `_sent` unchanged.
         deltas: list[CardDelta] = []
         fresh: dict[str, CardView] = {}
+        added = {path for change in structure for path in change.added}
         for path in paths:
+            if path in added:
+                continue
             new = self._view(self._nodes[path], self._rects)
             changed = diff_fields(self._sent[path], new)
             if changed:
                 fresh[path] = new
                 deltas.append(CardDelta(path, changed))
+        subtrees: list[SubtreeUpdate] = []
+        entries = list(zip(self._tree.paths, self._tree.types, self._tree.parents, strict=True))
+        for change in structure:
+            joined = set(change.added)
+            rows = [entry for entry in entries if entry[0] in joined]
+            views = tuple(self._view(self._nodes[row[0]], self._rects) for row in rows)
+            fresh.update({view.path: view for view in views})
+            subtrees.append(
+                SubtreeUpdate(
+                    change.root,
+                    change.removed,
+                    CardTree(
+                        tuple(r[0] for r in rows), tuple(r[1] for r in rows),
+                        tuple(r[2] for r in rows),
+                    ),
+                    views,
+                )
+            )
+        for change in structure:
+            for path in change.removed:
+                self._sent.pop(path, None)
         self._sent.update(fresh)
-        if deltas:
-            self._emit(PresenterUpdate(model_hash, None, (), tuple(deltas)))
+        if deltas or subtrees:
+            self._emit(PresenterUpdate(model_hash, None, (), tuple(deltas), tuple(subtrees)))
 
     def _child_of(self, wrapper: CardNode) -> tuple[CardNode, bool]:
         """The generated child of a live wrapper, and whether it is empty and hidden (no member
@@ -603,13 +822,20 @@ class Presenter:
                 paths.append(row.path)
                 types.append(BADGES_TYPE)
                 parents.append(view.node_path)
+
+            def add(node: CardNode, parent: str) -> None:
+                nodes[node.path] = node
+                paths.append(node.path)
+                types.append(self._view_type(node))
+                parents.append(parent)
+                if is_container(node):
+                    for child in node.children:
+                        add(child, node.path)
+
             for section in view.sections:
                 for card in section.cards:
                     drawn, wrappers = resolve_drawn(card, live.children)
-                    nodes[drawn.path] = drawn
-                    paths.append(drawn.path)
-                    types.append(self._view_type(drawn))
-                    parents.append(wrappers[-1].path if wrappers else section.path)
+                    add(prepare(drawn), wrappers[-1].path if wrappers else section.path)
         return nodes, CardTree(tuple(paths), tuple(types), tuple(parents))
 
     def _load(
@@ -670,6 +896,10 @@ class Presenter:
             for card, ok in zip(section.cards, shown, strict=True):
                 if not ok:
                     hidden.add(card.path)
+                else:
+                    self._hide_nested(
+                        prepare(resolve_drawn(card, live.children)[0]), keep, ctx, hidden
+                    )
             # hui-card hides a disabled card, so it does not keep a section shown (hui-section.ts
             # hides the section when every card is hidden); it is not in the hidden set itself.
             alive = [ok and not c.disabled for c, ok in zip(section.cards, shown, strict=True)]
@@ -680,6 +910,26 @@ class Presenter:
             if not badge_shown(badge, self._store, ctx, keep):
                 hidden.add(badge.path)
         return frozenset(hidden)
+
+    def _hide_nested(
+        self, node: CardNode, keep: frozenset[str], ctx: EvalContext, hidden: set[str]
+    ) -> None:
+        """Add the paths of the nested children of a shown container that its children's own
+        `visibility` hides (host = the child's own `entity`; a cut-short list keeps the child). A
+        disabled child takes no cell without being in the set; a hidden container's children are
+        not looked at, they have no cell either."""
+        if not is_container(node):
+            return
+        for child in node.children:
+            if child.disabled:
+                continue
+            host = child.fields.get("entity")
+            if child.path not in keep and not evaluate(
+                child.visibility, host if isinstance(host, str) else None, self._store, ctx
+            ):
+                hidden.add(child.path)
+            else:
+                self._hide_nested(child, keep, ctx, hidden)
 
     def _card_shown(
         self, card: CardNode, keep: frozenset[str], ctx: EvalContext, live: _Live
@@ -722,7 +972,7 @@ class Presenter:
         children = (self._live if live is None else live).children
 
         def height(node: CardNode, width: float) -> float:
-            return self._drawn_height(resolve_drawn(node, children)[0], width, kinds)
+            return self._drawn_height(resolve_drawn(node, children)[0], width, kinds, hidden)
 
         header = BADGES_HEIGHT if any(b.path not in hidden for b in view.badges) else 0.0
         if view.badges:
@@ -745,21 +995,43 @@ class Presenter:
             }
             for node in section.cards:
                 spot = placed.get(node.path)
-                if spot is not None:
-                    rects[resolve_drawn(node, children)[0].path] = Rect(
-                        round(origin.x + spot.x, 2),
-                        round(origin.y + spot.y, 2),
-                        spot.width,
-                        spot.height,
-                    )
+                if spot is None:
+                    continue
+                drawn = prepare(resolve_drawn(node, children)[0])
+                rect = Rect(
+                    round(origin.x + spot.x, 2),
+                    round(origin.y + spot.y, 2),
+                    spot.width,
+                    spot.height,
+                )
+                rects[drawn.path] = rect
+                if is_container(drawn):
+                    rects.update(self._place_nested(drawn, rect, kinds, hidden))
         return rects
+
+    def _place_nested(
+        self, container: CardNode, rect: Rect, kinds: RowKinds | None, hidden: frozenset[str]
+    ) -> dict[str, Rect]:
+        """Absolute rectangles of every shown descendant of a placed container."""
+        spot = Placement(
+            container.path, rect.x, rect.y, rect.width, rect.height, 0, 0, 1, None
+        )
+        placed = place_descendants(
+            container,
+            spot,
+            lambda node, width: self._drawn_height(node, width, kinds, hidden),
+            lambda node: node.path not in hidden,
+        )
+        return {p.path: Rect(p.x, p.y, p.width, p.height) for p in placed}
 
     @staticmethod
     def _view_type(node: CardNode) -> str:
-        """The component key: "tile", "heading", "glance" or "entities" for a drawn card, else
-        "placeholder"."""
+        """The component key: "tile", "heading", "glance", "entities", "bubble" or "container" for a
+        drawn card, else "placeholder"."""
         if node.card_class is CardClass.PLACEHOLDER:
             return PLACEHOLDER_TYPE
+        if node.type == "custom:bubble-card":
+            return BUBBLE_TYPE if is_bubble_button(node) else PLACEHOLDER_TYPE
         return _DRAWN_TYPES.get(node.type, PLACEHOLDER_TYPE)
 
     def _view(
@@ -783,6 +1055,20 @@ class Presenter:
                 self._codepoints,
                 keep,
             )
+        if self._view_type(node) == CLOCK_TYPE:
+            return clock_view(
+                node, rect, visible, self._tokens,
+                self._now() if self._now is not None else None, self._time_zone,
+            )
+        if self._view_type(node) == WEATHER_TYPE:
+            return weather_view(
+                node, rect, visible, self._store, self._registries, self._tokens,
+                self._translations, self._codepoints,
+            )
+        if self._view_type(node) == CONTAINER_TYPE:
+            return container_view(
+                node, rect, visible, self._tokens, tuple(child.path for child in node.children)
+            )
         if _is_tile(node):
             entity = node.fields.get("entity")
             state = self._store.get(entity) if isinstance(entity, str) else None
@@ -795,6 +1081,19 @@ class Presenter:
                 self._tokens,
                 self._translations,
                 self._codepoints,
+            )
+        if self._view_type(node) == BUBBLE_TYPE:
+            return bubble_button_view(
+                node,
+                rect,
+                visible,
+                self._store,
+                self._registries,
+                self._tokens,
+                EvalContext(self._viewport_width, self._user_id),
+                self._translations,
+                self._codepoints,
+                {k[len(path) + 1 :] for k in keep if k.startswith(f"{path}.")},
             )
         if self._view_type(node) == HEADING_TYPE:
             return heading_view(
@@ -848,7 +1147,8 @@ def _cut_short(model: Dashboard, view: View | None) -> frozenset[str]:
     for section in view.sections:
         for card in section.cards:
             drawn, wrappers = resolve_drawn(card)
-            owners += [node.path for node in (*wrappers, drawn)]
+            owners += [node.path for node in wrappers]
+            owners += [node.path for node in iter_nodes(drawn)]
             if is_live(drawn):
                 owners.append(child_path(drawn))
             markers += [f"{wrapper.path}.conditions" for wrapper in wrappers]
@@ -863,15 +1163,30 @@ def _cut_short(model: Dashboard, view: View | None) -> frozenset[str]:
         for match in (_BADGE_CUT.match(entry[len(node.path) + 1 :]),)
         if match
     ]
+    subs = [
+        f"{node.path}.{match.group(1)}"
+        for section in view.sections
+        for card in section.cards
+        for node in iter_nodes(resolve_drawn(card)[0])
+        if node.type == "custom:bubble-card"
+        for entry in model.side_table
+        if entry.startswith(f"{node.path}.")
+        for match in (_SUB_CUT.match(entry[len(node.path) + 1 :]),)
+        if match
+    ]
     return frozenset(
         [o for o in owners if any(e.startswith(f"{o}.visibility") for e in model.side_table)]
         + [m for m in markers if any(e.startswith(m) for e in model.side_table)]
         + badges
+        + subs
     )
 
 
 # A heading badge whose own `visibility` the importer cut short: `badges[2].visibility...`.
 _BADGE_CUT = re.compile(r"(badges|entities)\[(\d{1,4})\]\.visibility")
+# A bubble sub-button whose `visibility` was cut short: `sub_button[1].visibility...` or
+# `sub_button.main[0].visibility...`. The group is the name `bubble_button_view` takes in `keep`.
+_SUB_CUT = re.compile(r"(sub_button(?:\.main|\.bottom)?\[\d{1,4}\])\.visibility")
 
 
 _DRAWN_TYPES = {
@@ -880,6 +1195,9 @@ _DRAWN_TYPES = {
     "glance": GLANCE_TYPE,
     "entities": ENTITIES_TYPE,
     BADGES_TYPE: BADGES_TYPE,
+    "clock": CLOCK_TYPE,
+    "weather-forecast": WEATHER_TYPE,
+    **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }
 
 

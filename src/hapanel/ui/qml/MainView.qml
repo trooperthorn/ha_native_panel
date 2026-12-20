@@ -3,7 +3,11 @@ import QtQuick
 // The main view: a Flickable that flicks vertically only and stops at its bounds, with no pinch
 // handler. Each card item sits at its engine rectangle. `cards` is the ViewRoot (one CardProxy
 // per card), `reporter` the ViewportReporter that tells the engine the viewport size. Cards are
-// created from the fixed registry with Component.createObject and destroyed on every rebuild.
+// created from the fixed registry with Component.createObject and destroyed on every rebuild. A
+// card whose tree parent is a container is created inside that container's `body`, so it keeps the
+// absolute rectangle the engine sent; when the engine replaces a subtree (`subtreeChanged`) only
+// the removed cards are destroyed and the added ones created. `entries` holds one {path, item}
+// pair per card, parents before their children.
 // `reconnectText` is the fixed status line ("reconnecting since HH:MM", empty when not drawn) and
 // `dataStale` marks every card: the values stay on screen while the socket is down.
 Item {
@@ -13,7 +17,7 @@ Item {
     property QtObject reporter: null
     property string reconnectText: ""
     property bool dataStale: false
-    property var items: []
+    property var entries: []
     property real contentBottom: 0
     readonly property real bottomPadding: 8
     // [display] scale, from the reporter (1.0 without one). The card layer is scaled by it, so
@@ -23,27 +27,57 @@ Item {
     objectName: "mainView"
 
     function clearCards() {
-        items.forEach(function(item) {
-            item.destroy()
+        entries.forEach(function(entry) {
+            entry.item.destroy()
         })
-        items = []
+        entries = []
         contentBottom = 0
     }
 
     onDataStaleChanged: {
-        items.forEach(function(item) {
-            item.stale = dataStale
+        entries.forEach(function(entry) {
+            entry.item.stale = dataStale
         })
     }
 
     function updateBottom() {
         var low = 0
-        items.forEach(function(item) {
-            if (item.visible) {
-                low = Math.max(low, item.y + item.height)
+        entries.forEach(function(entry) {
+            if (entry.item.visible) {
+                low = Math.max(low, entry.item.y + entry.item.height)
             }
         })
         contentBottom = low
+    }
+
+    // The item a card is created in: the `body` of its container when its tree parent is one of
+    // `made`, else the card layer.
+    function holderOf(made, path) {
+        var parentPath = cards.parentOf(path)
+        var holder = flick.contentItem
+        made.forEach(function(entry) {
+            if (entry.path === parentPath && entry.item.body) {
+                holder = entry.item.body
+            }
+        })
+        return holder
+    }
+
+    function makeEntry(made, path) {
+        var proxy = cards.proxy(path)
+        if (!proxy) {
+            return null
+        }
+        var item = registry.item.component(proxy.cardType).createObject(
+            holderOf(made, path), {"card": proxy})
+        if (!item) {
+            return null
+        }
+        item.stale = root.dataStale
+        item.yChanged.connect(updateBottom)
+        item.heightChanged.connect(updateBottom)
+        item.visibleChanged.connect(updateBottom)
+        return {"path": path, "item": item}
     }
 
     function rebuild() {
@@ -53,22 +87,36 @@ Item {
         }
         var made = []
         cards.paths.forEach(function(path) {
-            var proxy = cards.proxy(path)
-            if (!proxy) {
-                return
+            var entry = makeEntry(made, path)
+            if (entry) {
+                made = made.concat([entry])
             }
-            var item = registry.item.component(proxy.cardType).createObject(
-                flick.contentItem, {"card": proxy})
-            if (!item) {
-                return
-            }
-            item.stale = root.dataStale
-            item.yChanged.connect(updateBottom)
-            item.heightChanged.connect(updateBottom)
-            item.visibleChanged.connect(updateBottom)
-            made = made.concat([item])
         })
-        items = made
+        entries = made
+        updateBottom()
+    }
+
+    // The engine replaced the cards below a container: destroy the removed ones, create the added
+    // ones (parents first). Every other card keeps its item.
+    function replaceSubtree(removed, added) {
+        if (!cards || !registry.item) {
+            return
+        }
+        var kept = []
+        entries.forEach(function(entry) {
+            if (removed.indexOf(entry.path) >= 0) {
+                entry.item.destroy()
+            } else {
+                kept = kept.concat([entry])
+            }
+        })
+        added.forEach(function(path) {
+            var entry = makeEntry(kept, path)
+            if (entry) {
+                kept = kept.concat([entry])
+            }
+        })
+        entries = kept
         updateBottom()
     }
 
@@ -96,6 +144,10 @@ Item {
 
         function onCleared() {
             root.clearCards()
+        }
+
+        function onSubtreeChanged(rootPath, removed, added) {
+            root.replaceSubtree(removed, added)
         }
     }
 

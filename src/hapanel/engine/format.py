@@ -45,6 +45,20 @@ def _number(text: str, precision: int | None) -> str | None:
     return shown
 
 
+def measure_text(value: object, unit: object, precision: int | None = None) -> str:
+    """An attribute number with its unit, e.g. 21.5 and "C" give "21.5 C"; "" when `value` is not
+    a finite number (a bool is not one). `precision` rounds as for a state; "%" takes no blank."""
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        return ""
+    number = _number(str(value).strip(), precision)
+    if number is None:
+        return ""
+    if not isinstance(unit, str) or not unit.strip():
+        return number
+    unit = clean_text(unit.strip(), MAX_UNIT)
+    return clean_text(number + ("" if unit in _NO_BLANK_UNITS else " ") + unit, MAX_TEXT)
+
+
 def state_text(
     state: EntityState,
     registry_entry: EntityEntry | None = None,
