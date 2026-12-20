@@ -576,9 +576,12 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         tiles = 0
         bottom = 0.0
         seen_types: set[str] = set()
-        for path, rect in engine_rects.items():
+        for path in engine_rects:
             item = view.findChild(QQuickItem, f"card:{path}")
             assert item is not None, path
+            # The rectangle the engine sent last: a measured card's height arrives after the tree.
+            sent = view_root.proxy(path).property("rect")
+            rect = Rect(sent.x(), sent.y(), sent.width(), sent.height())
             origin = item.mapToItem(flick, QPointF(0.0, 0.0))
             assert abs(origin.x() - rect.x) <= QUARTER_PX, path
             assert abs(origin.y() - rect.y) <= QUARTER_PX, path
@@ -1388,8 +1391,7 @@ def test_nested_cards_sit_at_their_rectangles_and_a_subtree_swaps_only_its_own_c
         assert made is not None, component.errorString()
         QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
         app.processEvents()
-        # The view builds its cards when the registry loads and again on completion; the first
-        # generation is only deleted with the deferred deletes, so drain them before looking.
+        # Drain any deferred deletes before looking items up.
         _drain()
         flick = made.findChild(QQuickItem, "mainFlick")
         kept = made.findChild(QQuickItem, f"card:{first}")

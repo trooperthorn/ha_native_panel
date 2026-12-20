@@ -18,6 +18,7 @@ Item {
     property string reconnectText: ""
     property bool dataStale: false
     property var entries: []
+    property bool completed: false
     property real contentBottom: 0
     readonly property real bottomPadding: 8
     // [display] scale, from the reporter (1.0 without one). The card layer is scaled by it, so
@@ -147,7 +148,8 @@ Item {
         objectName: "cardRegistry"
         source: "cards/CardRegistry.qml"
 
-        onLoaded: root.rebuild()
+        // Build once: here when the registry loads after the view completed, else on completion.
+        onLoaded: if (root.completed) root.rebuild()
     }
 
     Connections {
@@ -203,6 +205,7 @@ Item {
     }
 
     Component.onCompleted: {
+        root.completed = true
         root.report()
         root.rebuild()
     }
