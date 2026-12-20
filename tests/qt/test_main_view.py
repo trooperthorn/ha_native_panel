@@ -1581,11 +1581,21 @@ def _steps_are_a_pixel(heights: list[Any]) -> bool:
 
 
 def _settle(app: Any) -> None:
-    """Deliver events until the window has polished and drawn: a few frame requests, no sleep."""
-    for _ in range(5):
+    """Lay out every positioner the way a frame's polish step would, deepest first, then deliver
+    the signals that follow. Positioners (Column, Flow) lay out only when polished, and a plain
+    processEvents does not polish; a few rounds let nested layouts settle. No sleep."""
+
+    def polish(item: Any) -> None:
+        for child in item.childItems():
+            polish(child)
+        item.ensurePolished()
+
+    for _ in range(4):
         app.processEvents()
         for window in app.topLevelWindows():
-            window.requestUpdate()
+            content = getattr(window, "contentItem", None)
+            if content is not None:
+                polish(content())
         app.processEvents()
 
 
