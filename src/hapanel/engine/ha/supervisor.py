@@ -106,6 +106,7 @@ class ConnectionSupervisor:
         self._state: ConnState | None = None
         self._stopping = False
         self._current: HAConnection | None = None
+        self._forced_latch = False
 
     def __repr__(self) -> str:
         return f"ConnectionSupervisor(url={self._url!r}, state={self._state})"
@@ -121,6 +122,20 @@ class ConnectionSupervisor:
         current = self._current
         if current is not None:
             await current.close()
+
+    async def latch_and_stop(self) -> None:
+        """Latch the token, set LATCHED, close the connection and end run() with no retry.
+
+        For a rejection seen outside the WebSocket (the stills fetcher's HTTP 401). The shadow
+        never calls it.
+        """
+        try:
+            self._latch.latch(self._token, self._clock())
+        except OSError as exc:
+            log.error("could not persist the auth latch: %s", type(exc).__name__)
+        self._forced_latch = True
+        self._set_state(ConnState.LATCHED)
+        await self.stop()
 
     async def _wait(self, delay: float) -> None:
         """Sleep for `delay`, returning early when stop() is called."""
@@ -206,6 +221,11 @@ class ConnectionSupervisor:
                 self._set_state(ConnState.RECONNECTING)
                 continue
             banned = False
+            if self._forced_latch:
+                # latch_and_stop() ran while this attempt was in flight.
+                await conn.close()
+                self._report_closed("closed")
+                return
             connected_at = self._monotonic()
             self._current = conn
             self._set_state(ConnState.CONNECTED)
@@ -248,6 +268,8 @@ class ConnectionSupervisor:
             log.error("on_closed raised %s", type(exc).__name__)
 
     def _set_state(self, state: ConnState) -> None:
+        if self._forced_latch and state is not ConnState.LATCHED:
+            return
         if state is not self._state:
             self._state = state
             self._on_state(state)

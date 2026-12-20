@@ -40,20 +40,60 @@ class FakeHA:
         self.results: dict[str, Result] = {}
         self.ws: web.WebSocketResponse | None = None
         self.url = ""
+        # GET /api/camera_proxy/{entity}: status, extra headers, body, framing and hang flag.
+        self.still_status = 200
+        self.still_headers: dict[str, str] = {"Content-Type": "image/jpeg"}
+        self.still_body = b""
+        self.still_chunked = False  # no Content-Length; the body is sent in chunks
+        self.still_declared_length: int | None = None  # announced Content-Length, if not len(body)
+        self.still_hang = False  # never answer; `still_hung` is set when a request arrives
+        self.still_hung = asyncio.Event()
+        # One entry per request: path, query, has_auth.
+        self.still_requests: list[dict[str, Any]] = []
         self._runner: web.AppRunner | None = None
+        self._release = asyncio.Event()
         self._arrived = asyncio.Condition()
 
     async def start(self) -> None:
         app = web.Application()
         app.router.add_get("/api/websocket", self._handler)
+        app.router.add_get("/api/camera_proxy/{entity}", self._still)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         await web.TCPSite(self._runner, "127.0.0.1", 0).start()
         self.url = f"ws://127.0.0.1:{self._runner.addresses[0][1]}/api/websocket"
 
     async def stop(self) -> None:
+        self._release.set()
         if self._runner is not None:
             await self._runner.cleanup()
+
+    async def _still(self, request: web.Request) -> web.StreamResponse:
+        self.still_requests.append(
+            {
+                "path": request.path,
+                "query": request.query_string,
+                "has_auth": "Authorization" in request.headers,
+            }
+        )
+        if self.still_hang:
+            self.still_hung.set()
+            await self._release.wait()  # until the test stops the fake
+        resp = web.StreamResponse(status=self.still_status, headers=self.still_headers)
+        if self.still_chunked:
+            resp.enable_chunked_encoding()
+        else:
+            resp.content_length = (
+                self.still_declared_length
+                if self.still_declared_length is not None
+                else len(self.still_body)
+            )
+        await resp.prepare(request)
+        step = 16 * 1024
+        for start in range(0, len(self.still_body), step):
+            await resp.write(self.still_body[start : start + step])
+        await resp.write_eof()
+        return resp
 
     async def _handler(self, request: web.Request) -> web.StreamResponse:
         if self.upgrade_status is not None:
