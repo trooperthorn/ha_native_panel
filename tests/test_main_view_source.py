@@ -219,7 +219,16 @@ def test_registry_loader_has_onloaded() -> None:
     text = _text("MainView.qml")
     block = text[text.index("id: registry") :]
     block = block[: block.index("\n    }\n")]
-    assert "onLoaded: root.rebuild()" in block
+    assert "onLoaded: if (root.completed) root.rebuild()" in block
+
+
+def test_the_cards_are_built_once_at_startup() -> None:
+    # onLoaded builds only after completion and onCompleted builds once, so a registry that
+    # loads during construction gives one build, not two (each build resets the height gate).
+    text = _text("MainView.qml")
+    done = text[text.index("Component.onCompleted: {") :]
+    assert done.index("root.completed = true") < done.index("root.rebuild()")
+    assert text.count("root.rebuild()") == 3  # onLoaded, onRebuilt, onCompleted
 
 
 def test_the_card_layer_is_scaled_by_the_display_scale() -> None:
