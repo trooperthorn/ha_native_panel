@@ -285,6 +285,7 @@ def test_deep_list_is_capped() -> None:
     source = "".join(" " * k + "- item\n" for k in range(500))
     doc = tokenize(source)
     _check_bounds(doc)
+    assert doc.truncated
     assert max(b.depth for b in doc.blocks) == md.MAX_LIST_DEPTH
     shallow = tokenize("".join(" " * (2 * k) + "- i\n" for k in range(12)))
     assert [b.depth for b in shallow.blocks][:6] == [0, 1, 2, 3, 4, 4]
@@ -306,9 +307,10 @@ def test_long_word_is_split() -> None:
 def test_word_and_block_budgets_set_truncated() -> None:
     doc = tokenize("a " * 3000)
     assert doc.truncated
-    assert len(words_of(doc)) == md.MAX_WORDS or len(text_of(doc)) <= md.MAX_SOURCE_CHARS
+    assert len(words_of(doc)) == md.MAX_WORDS
     doc = tokenize("w " * 2500)
-    assert len(words_of(doc)) <= md.MAX_WORDS
+    assert len(words_of(doc)) == md.MAX_WORDS
+    assert doc.truncated
     doc = tokenize("\n\n".join(["p"] * 500))
     assert len(doc.blocks) == md.MAX_BLOCKS
     assert doc.truncated
@@ -317,6 +319,25 @@ def test_word_and_block_budgets_set_truncated() -> None:
     assert doc.truncated
     doc = tokenize("<br>" * 3000 + "a")
     _check_bounds(doc)
+
+
+def test_tabs_count_against_the_source_cap() -> None:
+    doc = tokenize("\t" * 5000 + "x")
+    assert doc.truncated
+    assert len(text_of(doc)) <= md.MAX_SOURCE_CHARS
+
+
+def test_code_line_cut_by_indent_sets_truncated() -> None:
+    doc = tokenize("```\n" + " " * 16 + "z" * 250 + "\n```")
+    assert doc.truncated
+    _check_bounds(doc)
+    assert not tokenize("```\n  ab\n```").truncated
+
+
+def test_source_has_no_non_ascii() -> None:
+    assert md.__file__ is not None
+    with open(md.__file__, "rb") as fh:
+        fh.read().decode("ascii")
 
 
 def test_short_inputs_are_not_truncated() -> None:

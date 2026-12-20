@@ -3,7 +3,8 @@
 Pure and standard-library only. `tokenize(text)` is one forward scan: a line pass finds the
 blocks (ATX headings `#` to `###`, blank-line paragraphs, `-`, `*`, `+` and `N.` lists nested by
 indentation, fenced code) and an inline pass walks each block once. No regular expression
-backtracks; the only look-ahead is a bounded `str.find` for a closing delimiter inside one block.
+backtracks; the only look-ahead is the check that an emphasis delimiter has a closer later in
+the block, computed once per block and delimiter, so the work stays linear.
 
 The result is data, never markup. Nothing here builds HTML or QML, and nothing is parsed by a
 rich-text engine. Only the C16 tags are consumed: `h1` to `h3`, `p`, `center`, `br`, `b`,
@@ -44,7 +45,7 @@ MAX_LIST_DEPTH = 4  # default, open to change: deepest list indent level (0 to t
 _MAX_CODE_INDENT = 16
 _MAX_ENTITY_CHARS = 10
 _RUN = MAX_WORD_CHARS - 1  # longest visible run: the trailing space still fits
-_BULLET = "•"
+_BULLET = "\u2022"
 _BREAK = "\n"
 _PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
 _HEADINGS = frozenset({"h1", "h2", "h3"})
@@ -218,6 +219,8 @@ class _Tokenizer:
     def __init__(self) -> None:
         self.blocks: list[MdBlock] = []
         self.truncated = False
+        self._closer_src: str | None = None
+        self._closer_last: dict[tuple[str, int], int] = {}
         self.full = False
         self.nwords = 0
         self.cur: _Open | None = None
@@ -389,13 +392,22 @@ class _Tokenizer:
     # --- inline --------------------------------------------------------------------------
 
     def _closer_exists(self, s: str, start: int, ch: str, d: int) -> bool:
-        delim = ch * d
-        k = s.find(delim, start)
-        while k != -1:
-            if k > 0 and s[k - 1] not in " \n":
-                return True
-            k = s.find(delim, k + 1)
-        return False
+        if self._closer_src is not s:
+            self._closer_src = s
+            self._closer_last = {}
+        key = (ch, d)
+        last = self._closer_last.get(key)
+        if last is None:
+            # One pass per (block, delimiter): the last position that can close.
+            delim = ch * d
+            last = -1
+            k = s.find(delim)
+            while k != -1:
+                if k > 0 and s[k - 1] not in " \n":
+                    last = k
+                k = s.find(delim, k + 1)
+            self._closer_last[key] = last
+        return last >= start
 
     def _emphasis(self, s: str, i: int) -> int:
         ch = s[i]
@@ -523,16 +535,17 @@ class _Tokenizer:
             first = cur.words[0]
             if len(str(first[0])) > MAX_WORD_CHARS:
                 first[0] = str(first[0])[:MAX_WORD_CHARS]
+                self.truncated = True
         else:
             self._append_word(cur, " ", False, False, True)
         self._flush_block()
 
     def run(self, text: str) -> MarkdownDoc:
+        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ")
+        text = text.translate(_CLEAN)
         if len(text) > MAX_SOURCE_CHARS:
             text = text[:MAX_SOURCE_CHARS]
             self.truncated = True
-        text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ")
-        text = text.translate(_CLEAN)
         fence: tuple[str, int] | None = None
         tb: tuple[str, int, str, list[str]] | None = None
         indents: list[int] = []
