@@ -64,7 +64,8 @@ INSIDE_BY_TYPE = {
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
-NO_COMPONENT_YET: dict[str, str] = {}
+# `picture` (M3.7 picture-view) waits for the stills-ui slice, which moves it to INSIDE_BY_TYPE.
+NO_COMPONENT_YET: dict[str, str] = {"picture": "typeText"}
 
 
 def _drain() -> None:
@@ -597,7 +598,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
-            "markdown", "container", "placeholder",
+            "markdown", "container", "placeholder", "picture",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click

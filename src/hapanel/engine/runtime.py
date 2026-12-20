@@ -308,6 +308,7 @@ class PanelRuntime:
             now=self._now,
             time_zone=self._ha_time_zone(),
             template_lookup=self._template_lookup(),
+            camera_allowlist=self._config.camera_allowlist,
         )
 
     def _template_lookup(self) -> Callable[[CardNode], TemplateResult | None] | None:

@@ -106,6 +106,16 @@ fixed `Template error` (no blocks) after an error; with no result yet it has no 
 `template_stale`. `refresh_templates()` rebuilds only the markdown cards and emits changed fields
 only. A markdown card stays an auto-height card of `layout.content_height`.
 
+Stills (M3.7, picture-view slice): a native `picture-entity` of a `camera.*` entity is drawn as a
+`PictureView` (an image or person entity stays a placeholder, a stated gap). Each picture card gets
+an integer slot in model order, kept while the model hash is the same and never an entity id; a
+new hash starts again at 0 and forgets the still state. `set_still(slot, generation, age_seconds)`
+records the still state the fetcher reports and emits only the `has_still`, `generation` and
+`age_text` deltas that changed. `wanted_stills(top, height)` is the (slot, entity id) pairs the
+fetcher may poll now: cards that are shown, not hidden, not disabled, on the camera allowlist and
+whose rectangle intersects the logical window `[top, top + height)`, at most `MAX_STILL_SLOTS`
+(default, open to change), in slot order. The presenter never touches the network or image bytes.
+
 The presenter runs on the engine thread only and calls `emit` on that thread.
 """
 
@@ -147,6 +157,7 @@ from hapanel.engine.layout import (
     Placement,
     content_height,
     is_bubble_button,
+    is_camera_picture,
     place_cards,
     place_descendants,
     place_sections,
@@ -164,6 +175,7 @@ from hapanel.engine.present.views import (
     HEADING_TYPE,
     MARKDOWN_TYPE,
     NO_RECT,
+    PICTURE_TYPE,
     PLACEHOLDER_TYPE,
     TILE_TYPE,
     WEATHER_TYPE,
@@ -182,6 +194,7 @@ from hapanel.engine.present.views import (
     glance_view,
     heading_view,
     markdown_view,
+    picture_view,
     placeholder_view,
     tile_view,
     weather_view,
@@ -199,6 +212,7 @@ _Entry = tuple[str, str, str]  # a tree entry: path, type, parent
 
 MAX_CONDITIONAL_DEPTH = 8  # wrappers followed down to the drawn card; a deeper one is a placeholder
 MAX_MEASURED_HEIGHT = 20000.0  # UNVERIFIED, default open to change: a taller report is ignored
+MAX_STILL_SLOTS = 8  # default, open to change: at most this many cameras are polled at once
 REASON_TOO_DEEP = "nested too deep"  # the fixed reason of a container past MAX_CONTAINER_DEPTH
 
 
@@ -426,7 +440,11 @@ class Presenter:
         now: Callable[[], datetime] | None = None,
         time_zone: str | None = None,
         template_lookup: Callable[[CardNode], TemplateResult | None] | None = None,
+        camera_allowlist: Iterable[str] = (),
     ) -> None:
+        self._cameras = frozenset(camera_allowlist)
+        self._slots: dict[str, int] = {}  # picture card path -> slot, per model hash
+        self._stills: dict[int, tuple[int, float]] = {}  # slot -> (generation, age seconds)
         self._now = now
         self._template_lookup = template_lookup
         self._time_zone = time_zone
@@ -606,6 +624,11 @@ class Presenter:
         # Build everything into locals and record it only once every view exists, so a raise
         # leaves the previous model, hash and sent views intact (`snapshot` never misses a path).
         old_measured, old_dirty = self._measured, self._dirty
+        old_slots, old_stills = self._slots, self._stills
+        if model_hash != self._hash:
+            self._slots, self._stills = {}, {}
+        else:
+            self._slots = dict(self._slots)
         if not keep_measured:
             self._measured = {}
         self._dirty = False
@@ -614,6 +637,7 @@ class Presenter:
             views = tuple(self._view(nodes[path], rects, keep) for path in nodes)
         except Exception:
             self._measured, self._dirty = old_measured, old_dirty
+            self._slots, self._stills = old_slots, old_stills
             raise
         self._index, self._nodes, self._view_model = index, nodes, view_model
         self._rects, self._tree, self._hash = rects, tree, model_hash
@@ -799,6 +823,69 @@ class Presenter:
         self._sent.update(fresh)
         if deltas or subtrees:
             self._emit(PresenterUpdate(model_hash, None, (), tuple(deltas), tuple(subtrees)))
+
+    def _slot_of(self, path: str) -> int:
+        """The slot of a picture card: the next free integer the first time it is built."""
+        slot = self._slots.get(path)
+        if slot is None:
+            slot = self._slots[path] = len(self._slots)
+        return slot
+
+    def _picture_nodes(self) -> dict[int, CardNode]:
+        return {
+            self._slots[path]: node
+            for path, node in self._nodes.items()
+            if path in self._slots and self._view_type(node) == PICTURE_TYPE
+        }
+
+    def set_still(self, slot: int, generation: int, age_seconds: float) -> bool:
+        """Record the still state of a slot and emit the changed `has_still`, `generation` and
+        `age_text` fields of its card; False for an unknown slot or when nothing changed."""
+        node = self._picture_nodes().get(slot)
+        if node is None or self._hash is None:
+            return False
+        if not isinstance(generation, int) or isinstance(generation, bool) or generation < 0:
+            return False
+        if not isinstance(age_seconds, int | float) or isinstance(age_seconds, bool):
+            return False
+        before = self._stills.get(slot)
+        self._stills[slot] = (generation, float(age_seconds))
+        sent = self._sent.get(node.path)
+        try:
+            self._refresh((node.path,), self._hash)
+        except Exception:
+            if before is None:
+                self._stills.pop(slot, None)
+            else:
+                self._stills[slot] = before
+            raise
+        return self._sent.get(node.path) is not sent
+
+    def wanted_stills(self, top: float, height: float) -> tuple[tuple[int, str], ...]:
+        """The (slot, entity id) pairs to poll now, in slot order, at most `MAX_STILL_SLOTS`: the
+        picture cards that are shown (they have a rectangle: not hidden, not disabled), on the
+        camera allowlist and whose rectangle intersects the logical window `[top, top + height)`."""
+        if not (math.isfinite(top) and math.isfinite(height)) or height <= 0:
+            return ()
+        wanted: list[tuple[int, str]] = []
+        for slot, node in sorted(self._picture_nodes().items()):
+            entity = node.fields.get("entity")
+            rect = self._rects.get(node.path)
+            if (
+                rect is None
+                or node.disabled
+                or node.path in self._hidden
+                or not isinstance(entity, str)
+                or entity not in self._cameras
+                or rect.height <= 0
+                or rect.y >= top + height
+                or rect.y + rect.height <= top
+            ):
+                continue
+            wanted.append((slot, entity))
+            if len(wanted) == MAX_STILL_SLOTS:
+                break
+        return tuple(wanted)
 
     def _child_of(self, wrapper: CardNode) -> tuple[CardNode, bool]:
         """The generated child of a live wrapper, and whether it is empty and hidden (no member
@@ -1062,6 +1149,8 @@ class Presenter:
             return PLACEHOLDER_TYPE
         if node.type == "custom:bubble-card":
             return BUBBLE_TYPE if is_bubble_button(node) else PLACEHOLDER_TYPE
+        if node.type == "picture-entity" and not is_camera_picture(node):
+            return PLACEHOLDER_TYPE
         return _DRAWN_TYPES.get(node.type, PLACEHOLDER_TYPE)
 
     def _view(
@@ -1084,6 +1173,17 @@ class Presenter:
                 self._translations,
                 self._codepoints,
                 keep,
+            )
+        if self._view_type(node) == PICTURE_TYPE:
+            entity = node.fields.get("entity")
+            entity_id = entity if isinstance(entity, str) else ""
+            slot = self._slot_of(path)
+            generation, age = self._stills.get(slot, (0, 0.0))
+            return picture_view(
+                node, rect, visible, self._store.get(entity_id), self._registries, self._tokens,
+                self._translations, self._codepoints,
+                slot=slot, generation=generation, age_seconds=age,
+                allowlisted=entity_id in self._cameras,
             )
         if self._view_type(node) == CLOCK_TYPE:
             return clock_view(
@@ -1233,6 +1333,7 @@ _DRAWN_TYPES = {
     "clock": CLOCK_TYPE,
     "markdown": MARKDOWN_TYPE,
     "weather-forecast": WEATHER_TYPE,
+    "picture-entity": PICTURE_TYPE,
     **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }
 

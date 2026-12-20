@@ -574,6 +574,8 @@ def place_descendants(
 # ---------------------------------------------------------------------------------------------
 
 FALLBACK_HEIGHT = ROW_HEIGHT  # an auto card nobody has measured yet
+PICTURE_ASPECT = 9 / 16  # UNVERIFIED, default open to change: height over width of a camera
+# picture-entity with auto rows (the frontend default 16:9; `aspect_ratio` parsing is a stated gap)
 HEADING_HEIGHT = 32.0  # UNVERIFIED against a browser dump; a track is at least ROW_HEIGHT anyway
 # The view badges row above the sections (hui-view-badges). Not checked against the frontend or a
 # browser dump (the minified hass_frontend 20260930.5 was not read for it): UNVERIFIED until the
@@ -686,6 +688,17 @@ def rows_height(title: object, kinds: Iterable[str]) -> float:
     return _r(top + body + ENTITIES_PAD_BOTTOM)
 
 
+def is_camera_picture(node: CardNode) -> bool:
+    """A drawn `picture-entity` whose entity is a camera (the only picture the panel draws)."""
+    entity = node.fields.get("entity")
+    return (
+        node.type == "picture-entity"
+        and node.card_class is not CardClass.PLACEHOLDER
+        and isinstance(entity, str)
+        and entity.startswith("camera.")
+    )
+
+
 def content_height(
     node: CardNode,
     width: float,
@@ -704,7 +717,8 @@ def content_height(
     (its `implicitHeight`) when one was reported, else
     `FALLBACK_HEIGHT`. A drawn entities card does not use this: the presenter takes `rows_height`
     of its rows and ignores a measurement. A measured value that is not a finite number of at
-    least 0 is ignored.
+    least 0 is ignored. A camera `picture-entity` is `width * PICTURE_ASPECT` tall (ignores
+    `measured`).
     `width` is part of the contract (the GUI measures for a width) and does not change a fixed
     height.
 
@@ -738,6 +752,8 @@ def content_height(
         return _bubble_height(node)
     if node.type == "glance":
         return _r(_glance_height(node.fields))
+    if is_camera_picture(node):
+        return _r(width * PICTURE_ASPECT)
     if measured is not None and math.isfinite(measured) and measured >= 0:
         return float(measured)
     return FALLBACK_HEIGHT
