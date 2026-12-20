@@ -59,6 +59,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "Entities",
         "BadgesRow",
         "Clock",
+        "Weather",
         "Container",
         "Placeholder",
     ]
@@ -70,6 +71,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("entities", "entities"),
         ("badges", "badges"),
         ("clock", "clock"),
+        ("weather", "weather"),
         ("container", "container"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
@@ -271,3 +273,12 @@ def test_the_main_view_creates_nested_cards_in_their_container_and_swaps_a_subtr
     assert "function replaceSubtree(removed, added)" in text
     assert "function onSubtreeChanged(rootPath, removed, added)" in text
     assert text.count("createObject(") == 1
+
+
+def test_the_weather_card_has_feedback_only_and_one_line_plain_text() -> None:
+    text = _text("cards/Weather.qml")
+    assert "MouseArea" not in text and "Timer" not in text and "wrapMode" not in text
+    assert text.count("onTapped: {}") == 1 and text.count("onLongPressed: {}") == 1
+    for block in _text_blocks(text):
+        glyph = 'font.family: "Material Design Icons"' in block
+        assert glyph or ("maximumLineCount: 1" in block and "elide: Text.ElideRight" in block)

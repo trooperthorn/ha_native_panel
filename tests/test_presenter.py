@@ -25,6 +25,7 @@ from hapanel.engine.present.views import (
     HeadingView,
     PlaceholderView,
     TileView,
+    WeatherView,
 )
 from hapanel.engine.theme import ThemeTokens
 from hapanel.engine.translations import Translations
@@ -398,14 +399,12 @@ def test_an_unknown_type_is_a_placeholder_with_a_fixed_reason() -> None:
         "placeholder", UNSUPPORTED_TYPE, "unsupported type"
     )
     assert hostile not in repr(updates[0])
-    assert isinstance(native, PlaceholderView)
-    assert (native.type, native.type_name, native.reason) == (
-        "placeholder", "weather-forecast", "not drawn in this build"
-    )
+    assert isinstance(native, WeatherView)
+    assert (native.type, native.state_text) == ("weather", "Unavailable")
     assert isinstance(gap, PlaceholderView)
     assert gap.reason == "radar not available on this display"
     assert updates[0].tree is not None
-    assert updates[0].tree.types == ("placeholder", "placeholder", "placeholder")
+    assert updates[0].tree.types == ("placeholder", "weather", "placeholder")
     assert not any(v.interactive for v in updates[0].views)
 
 
@@ -425,7 +424,7 @@ def test_an_invalid_tile_config_is_a_placeholder_and_its_reason_is_capped() -> N
 
 
 def test_a_placeholder_does_not_move_with_its_entity(rig: Rig) -> None:
-    placeholder = rig.view("views[0].sections[0].cards[2]")  # weather-forecast, drawn later (M3.5)
+    placeholder = rig.view("views[0].sections[0].cards[4]")  # a card not drawn natively
     assert isinstance(placeholder, PlaceholderView)
     rig.event("light.fx_beta", s="off", lu=5.0)
     assert placeholder.path not in [d.path for d in rig.deltas()]

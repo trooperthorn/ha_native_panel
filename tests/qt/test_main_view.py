@@ -26,6 +26,7 @@ from hapanel.engine.present.views import (
     SubButtonView,
     TileView,
     ViewStyle,
+    WeatherView,
 )
 from hapanel.engine.runtime import PanelRuntime, Viewport
 from test_runtime_fake import (
@@ -56,6 +57,7 @@ INSIDE_BY_TYPE = {
     "entities": "entitiesRows",
     "badges": "badgeRow",
     "clock": "clockBody",
+    "weather": "weatherBody",
     "container": "containerBody",
     "placeholder": "typeText",
 }
@@ -586,8 +588,8 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert tiles >= 1
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
         assert {
-            "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "container",
-            "placeholder",
+            "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
+            "container", "placeholder",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -1261,6 +1263,14 @@ def _clock_view() -> ClockView:
     )  # fmt: skip
 
 
+def _weather_view(interactive: bool = False) -> WeatherView:
+    return WeatherView(
+        "w0", "weather", Rect(10.0, 20.0, 400.0, 114.0), True, interactive,
+        ViewStyle("#242424", "#666666", "#f0f0f0", "#b0b0b0"),
+        "mdi:weather-sunny", "\U000F0599", "Home", "Sunny", "21.5 C", "40%",
+    )  # fmt: skip
+
+
 def _registry_components() -> dict[str, str]:
     """The registry's key to the file of its component, read from CardRegistry.qml itself."""
     import re
@@ -1281,6 +1291,7 @@ def _dummy_view(key: str) -> CardView:
         "badges": _badges_view,
         "container": _container_view,
         "clock": _clock_view,
+        "weather": _weather_view,
         "bubble": _bubble_view,
         "placeholder": _placeholder_view,
     }[key]()
@@ -1402,3 +1413,27 @@ def test_a_clock_shows_the_engine_text_as_plain_text_and_follows_a_delta(card: A
     text = (QML_DIR / "cards" / "Clock.qml").read_text(encoding="utf-8")
     assert "Timer" not in text and "Handler" not in text and "MouseArea" not in text
     assert text.count("Text.PlainText") == text.count("Text {")
+
+
+# --- the weather card ------------------------------------------------------------------------
+
+
+def test_a_weather_card_shows_the_engine_text_as_plain_text_and_follows_a_delta(card: Any) -> None:
+    weather = card("Weather.qml", _weather_view())
+    assert weather.messages == []
+    assert weather.find("temperatureText").property("text") == "21.5 C"
+    assert weather.find("stateText").property("text") == "Sunny"
+    assert weather.find("humidityText").property("text") == "40%"
+    assert weather.find("nameText").property("text") == "Home"
+    assert weather.find("feedbackLoader").property("item") is None  # no handler exists
+    assert weather.find_all("pressOverlay") == []
+    assert weather.proxy.apply([("temperature_text", "22 C")]) == ["temperatureText"]
+    assert weather.find("temperatureText").property("text") == "22 C"
+    assert weather.proxy.apply([("humidity_text", "")]) == ["humidityText"]
+    assert bool(weather.find("humidityText").property("visible")) is False
+
+
+def test_an_interactive_weather_card_draws_press_feedback_only(card: Any) -> None:
+    weather = card("Weather.qml", _weather_view(interactive=True))
+    assert weather.messages == []
+    assert weather.find("feedbackLoader").property("item") is not None

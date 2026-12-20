@@ -153,6 +153,7 @@ from hapanel.engine.present.views import (
     NO_RECT,
     PLACEHOLDER_TYPE,
     TILE_TYPE,
+    WEATHER_TYPE,
     CardDelta,
     CardTree,
     CardView,
@@ -169,6 +170,7 @@ from hapanel.engine.present.views import (
     heading_view,
     placeholder_view,
     tile_view,
+    weather_view,
 )
 from hapanel.engine.theme import ThemeTokens
 from hapanel.engine.translations import Translations
@@ -1058,6 +1060,11 @@ class Presenter:
                 node, rect, visible, self._tokens,
                 self._now() if self._now is not None else None, self._time_zone,
             )
+        if self._view_type(node) == WEATHER_TYPE:
+            return weather_view(
+                node, rect, visible, self._store, self._registries, self._tokens,
+                self._translations, self._codepoints,
+            )
         if self._view_type(node) == CONTAINER_TYPE:
             return container_view(
                 node, rect, visible, self._tokens, tuple(child.path for child in node.children)
@@ -1189,6 +1196,7 @@ _DRAWN_TYPES = {
     "entities": ENTITIES_TYPE,
     BADGES_TYPE: BADGES_TYPE,
     "clock": CLOCK_TYPE,
+    "weather-forecast": WEATHER_TYPE,
     **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }
 

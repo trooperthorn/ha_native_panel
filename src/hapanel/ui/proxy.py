@@ -43,6 +43,8 @@ FIELDS: dict[str, tuple[str, str]] = {
     "time_text": ("timeText", "timeTextChanged"),
     "date_text": ("dateText", "dateTextChanged"),
     "show_seconds": ("showSeconds", "showSecondsChanged"),
+    "temperature_text": ("temperatureText", "temperatureTextChanged"),
+    "humidity_text": ("humidityText", "humidityTextChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -69,6 +71,8 @@ _DEFAULTS: dict[str, Any] = {
     "time_text": "",
     "date_text": "",
     "show_seconds": False,
+    "temperature_text": "",
+    "humidity_text": "",
 }
 
 
@@ -139,6 +143,8 @@ class CardProxy(QObject):
     timeTextChanged = Signal()  # noqa: N815
     dateTextChanged = Signal()  # noqa: N815
     showSecondsChanged = Signal()  # noqa: N815
+    temperatureTextChanged = Signal()  # noqa: N815
+    humidityTextChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -194,6 +200,10 @@ class CardProxy(QObject):
     timeText = Property(str, _getter("time_text"), notify=timeTextChanged)  # noqa: N815
     dateText = Property(str, _getter("date_text"), notify=dateTextChanged)  # noqa: N815
     showSeconds = Property(bool, _getter("show_seconds"), notify=showSecondsChanged)  # noqa: N815
+    temperatureText = Property(  # noqa: N815
+        str, _getter("temperature_text"), notify=temperatureTextChanged
+    )
+    humidityText = Property(str, _getter("humidity_text"), notify=humidityTextChanged)  # noqa: N815
 
     def apply(self, changes: Iterable[tuple[str, Any]]) -> list[str]:
         """Set the changed fields and notify each once; return the property names that fired."""

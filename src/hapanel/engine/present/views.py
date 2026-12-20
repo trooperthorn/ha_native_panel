@@ -29,6 +29,14 @@ and the `CardTree` entries and views of those that joined it, parents first. The
 its own field changes ride as a delta. The receiver removes `removed`, adds `views` (each with its
 parent from `tree`), then applies the frame's deltas.
 
+`WeatherView` (M3.5 part 5) is the weather-forecast card, current conditions only: the condition
+icon (the `weather` row of the icon table, the frontend's weather states) with its glyph, the
+translated condition, the `temperature` attribute with its `temperature_unit` (rounded to 0 places
+when `round_temperature` is true, as the frontend's `maximumFractionDigits`) and the `humidity`
+attribute with "%". A missing attribute is an empty text. The card asks for no forecast
+subscription; a config that does not set `show_forecast: false` is drawn current-only and logged
+once (the forecast is M3.11). Press feedback follows the actions rule of the bubble button.
+
 `ClockView` (M3.5 part 4) is the clock card: `time_text`, `date_text` and `show_seconds`, formatted
 here by `engine.clocktext` from the `now` the presenter was given, in the card's `time_zone`, else
 Home Assistant's, else the host's (D43). It is inert and holds nothing from the store.
@@ -75,7 +83,7 @@ from datetime import datetime
 from typing import Any, Final
 
 from hapanel.engine.clocktext import date_text, load_zone, local_time, resolve_zone, time_text
-from hapanel.engine.format import MAX_TEXT, clean_text, state_text
+from hapanel.engine.format import MAX_TEXT, clean_text, measure_text, state_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.icons import glyph_for, icon_for
@@ -105,6 +113,7 @@ BADGES_TYPE: Final = "badges"
 ENTITIES_TYPE: Final = "entities"
 BUBBLE_TYPE: Final = "bubble"
 CLOCK_TYPE: Final = "clock"
+WEATHER_TYPE: Final = "weather"
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
 TRANSPARENT: Final = "transparent"
@@ -237,6 +246,16 @@ class ClockView(CardView):
     time_text: str  # "5:05 PM", or "17:05" for time_format "24"; seconds when show_seconds
     date_text: str  # the long date, e.g. "Monday, December 14"
     show_seconds: bool  # the engine ticks once a second instead of once a minute
+
+
+@dataclass(frozen=True, slots=True)
+class WeatherView(CardView):
+    icon: str  # the resolved "mdi:weather-..." name, or "" for none
+    icon_glyph: str  # its one-character glyph, or "" when the table has no such name
+    name: str
+    state_text: str  # the condition, translated
+    temperature_text: str  # "" without a temperature attribute
+    humidity_text: str  # "" without a humidity attribute
 
 
 @dataclass(frozen=True, slots=True)
@@ -378,6 +397,7 @@ def container_view(
 
 _LOG_LINES: Final = {
     "view": "views: view badge that is not an entity badge is not drawn; skipped",
+    "weather_forecast": "views: weather-forecast forecast not drawn yet; current conditions only",
     "clock_zone": "views: clock time_zone is not a known zone; using the next zone",
 }
 
@@ -823,4 +843,53 @@ def clock_view(
         time_text=time,
         date_text=date,
         show_seconds=seconds,
+    )
+
+
+def weather_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    registries: Registries,
+    tokens: ThemeTokens,
+    translations: Translations | None = None,
+    codepoints: Mapping[str, int] | None = None,
+) -> WeatherView:
+    """The view of a weather-forecast card: current conditions only (see the module docstring).
+
+    An entity the store does not know, or one that is unavailable, reads as "Unavailable" with no
+    temperature or humidity and takes the unavailable colours."""
+    config = node.fields
+    entity = config.get("entity")
+    entity_id = entity if isinstance(entity, str) else ""
+    state = store.get(entity_id) if entity_id else None
+    entry = registries.entities.get(entity_id)
+    if config.get("show_forecast") is not False:
+        _log_once("weather_forecast")
+    if state is None:
+        style = card_style(UNAVAILABLE, tokens)
+        condition = "Unavailable"
+        attributes: Mapping[str, Any] = {}
+    else:
+        style = card_style(state, tokens)
+        condition = state_text(state, entry, translations)
+        attributes = state.attributes
+    icon = icon_for(None, state, entry, entity_id)
+    rounded = 0 if config.get("round_temperature") is True else None
+    return WeatherView(
+        path=node.path,
+        type=WEATHER_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=style.interactive and _acts(node),
+        style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
+        icon=icon,
+        icon_glyph=glyph_for(icon, codepoints or {}),
+        name=entity_name(config.get("name"), state, entity_id),
+        state_text=condition,
+        temperature_text=measure_text(
+            attributes.get("temperature"), attributes.get("temperature_unit"), rounded
+        ),
+        humidity_text=measure_text(attributes.get("humidity"), "%"),
     )
