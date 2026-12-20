@@ -715,8 +715,9 @@ def content_height(
     placeholder (a card of class PLACEHOLDER), a heading, a bubble room button (`_bubble_height`)
     and a glance. A glance's height comes from its title, its column count, its entity count and
     its three show flags (`GLANCE_*`, UNVERIFIED). Every other type takes the height the GUI
-    measured for it (its `implicitHeight`) when one was reported, else `FALLBACK_HEIGHT`. A drawn entities card does not use this: the presenter takes `rows_height`
-    of its rows and ignores a measurement. A measured value that is not a finite number of at
+    measured for it (its `implicitHeight`) when one was reported, else `FALLBACK_HEIGHT`. A drawn
+    entities card does not use this: the presenter takes `rows_height` of its rows and ignores a
+    measurement. A measured value that is not a finite number of at
     least 0 is ignored. A camera `picture-entity` is `width * PICTURE_ASPECT` tall (ignores
     `measured`).
     `width` is part of the contract (the GUI measures for a width) and does not change a fixed
