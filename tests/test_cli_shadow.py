@@ -98,6 +98,7 @@ async def test_once_completes_with_env_url(
     assert (tmp_path / "state" / "model.json").exists()
     # Read-only: the run sends no service call.
     assert fake.of_type("call_service") == []
+    assert not [c for c in fake.commands if c["type"].startswith("recorder/")]
     assert_no_secrets(caplog, capsys)
 
 

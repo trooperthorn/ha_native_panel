@@ -8,14 +8,16 @@ the requested ids and types, dropping every non-finite or non-number value and b
 entries kept per series. Ids and values are never logged: a refusal logs a fixed word once.
 """
 
+import asyncio
 import logging
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 
+from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection, HAConnectionError
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import Dashboard
 from hapanel.engine.present.charts import StatPoint
@@ -34,6 +36,10 @@ MAX_IDS_PER_REQUEST = 32  # (default, open to change)
 MAX_REQUESTS = 8  # (default, open to change)
 MAX_POINTS_PER_SERIES = 2048  # points kept per series, the newest kept (default, open to change)
 MAX_ID_LENGTH = 255
+FETCH_MINUTE = 20  # hourly fetch at HH:20:00 on the injected wall clock
+FAST_SECONDS = 300.0  # while any request uses the 5minute period (default, open to change)
+MAX_LOGGED_CODES = 16
+_CODE = re.compile(r"[a-z0-9_]{1,64}")
 # week and month count as one point per day (a deliberate overcount; default, open to change)
 _POINTS_PER_DAY = {"5minute": 288, "hour": 24, "day": 1, "week": 1, "month": 1}
 _ID_RE = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
@@ -188,3 +194,129 @@ def parse_statistics(
                 newest = sorted(points, key=lambda p: p.t)[-MAX_POINTS_PER_SERIES:]
                 out[(sid, stat_type)] = tuple(newest)
     return out
+
+
+Snapshot = Mapping[tuple[str, str], tuple[StatPoint, ...]]
+
+
+class StatisticsSink(Protocol):
+    """Receives the merged series whenever they change."""
+
+    def on_statistics(self, snapshot: Snapshot) -> None: ...
+
+
+def next_fetch_delay(now: datetime) -> float:
+    """Seconds from `now` (aware) to the next HH:20:00, strictly later than `now`."""
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    target = now.replace(minute=FETCH_MINUTE, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(hours=1)
+    return (target - now).total_seconds()
+
+
+class StatisticsFetcher:
+    """Polls `recorder/statistics_during_period` over the live connection (E18, M3.8).
+
+    One fetch right after the hand-off on every connection, then at HH:20:00 (every 300 s while
+    a request uses the 5minute period), and again when `set_requests` changes the set. Requests
+    go one at a time, so it never adds more than one outstanding command. A CommandError keeps
+    that request's last series and logs its code once per code; a malformed result is logged
+    with a fixed word once. Neither ends the session; only the socket closing does. Statistic
+    ids come only from `set_requests` (the model); values are never logged.
+    """
+
+    def __init__(
+        self,
+        sink: StatisticsSink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._requests: tuple[StatRequest, ...] = ()
+        self._results: dict[StatRequest, Snapshot] = {}
+        self._published: Snapshot = {}
+        self._codes: set[str] = set()
+        self._wake = asyncio.Event()
+        self._connected = False
+
+    def set_requests(self, requests: tuple[StatRequest, ...]) -> None:
+        requests = tuple(requests)
+        if requests == self._requests:
+            return
+        self._requests = requests
+        keep = set(requests)
+        self._results = {r: v for r, v in self._results.items() if r in keep}
+        if self._connected:
+            self._wake.set()
+
+    def _interval(self) -> float:
+        if any(r.period == "5minute" for r in self._requests):
+            return FAST_SECONDS
+        return next_fetch_delay(self._now())
+
+    async def on_connected(self, conn: HAConnection) -> None:
+        """Supervisor-side task: fetch, wait for the next time, until the socket closes."""
+        self._connected = True
+        try:
+            while True:
+                self._wake.clear()
+                try:
+                    await self._fetch_all(conn)
+                except ConnectionClosed:
+                    return
+                self._publish()
+                if not await self._wait(conn, self._interval()):
+                    return
+        finally:
+            self._connected = False
+
+    async def _wait(self, conn: HAConnection, delay: float) -> bool:
+        """True when the delay passed or the set changed; False when the socket closed."""
+        tasks = [
+            asyncio.ensure_future(self._sleep(delay)),
+            asyncio.ensure_future(self._wake.wait()),
+            asyncio.ensure_future(conn.wait_closed()),
+        ]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            return not tasks[2].done()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _fetch_all(self, conn: HAConnection) -> None:
+        for request in tuple(self._requests):
+            command = statistics_command(request, self._now())
+            kind = command.pop("type")
+            try:
+                result = await conn.send_command(kind, **command)
+            except CommandError as exc:
+                self._log_code(exc.code)
+                continue
+            except ConnectionClosed:
+                raise
+            except HAConnectionError:
+                _log_once("statistics request failed")
+                continue
+            if not isinstance(result, Mapping):
+                _log_once("statistics result malformed")
+                continue
+            self._results[request] = parse_statistics(result, request)
+
+    def _log_code(self, code: str) -> None:
+        text = code if _CODE.fullmatch(code) else "unknown"
+        if text not in self._codes and len(self._codes) < MAX_LOGGED_CODES:
+            self._codes.add(text)
+            log.warning("history: statistics request refused: %s", text)
+
+    def _publish(self) -> None:
+        merged: dict[tuple[str, str], tuple[StatPoint, ...]] = {}
+        for request in self._requests:
+            merged.update(self._results.get(request, {}))
+        if merged != self._published:
+            self._published = merged
+            self._sink.on_statistics(merged)
