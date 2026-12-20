@@ -166,6 +166,7 @@ class TemplateSession:
 
     def __init__(self, on_update: Callable[[], None] | None = None) -> None:
         self._on_update = on_update
+        self._callback_logged = False
         self._specs: dict[str, TemplateSpec] = {}
         self._states: dict[str, _State] = {}
         self._subs: dict[str, int] = {}
@@ -195,7 +196,9 @@ class TemplateSession:
         try:
             self._on_update()
         except Exception as exc:
-            log.error("template update callback raised %s", type(exc).__name__)
+            if not self._callback_logged:
+                self._callback_logged = True
+                log.error("template update callback raised %s", type(exc).__name__)
 
     def _mark_stale(self) -> None:
         for state in self._states.values():

@@ -625,3 +625,15 @@ async def test_without_a_callback_the_messages_are_the_same(
         sent.append([{k: v for k, v in c.items() if k != "id"} for c in renders(fake)])
         await running.stop()
     assert sent[0] == sent[1]
+
+
+def test_a_raising_update_callback_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+    def boom() -> None:
+        raise RuntimeError("secret text")
+
+    session = TemplateSession(on_update=boom)
+    with caplog.at_level(logging.ERROR):
+        for _ in range(5):
+            session._notify()
+    lines = [r.getMessage() for r in caplog.records if "callback raised" in r.getMessage()]
+    assert lines == ["template update callback raised RuntimeError"]

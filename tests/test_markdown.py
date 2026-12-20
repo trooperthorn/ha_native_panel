@@ -3,7 +3,7 @@
 import pytest
 
 from hapanel.engine import markdown as md
-from hapanel.engine.markdown import MarkdownDoc, MdBlock, MdWord, tokenize
+from hapanel.engine.markdown import MAX_SOURCE_CHARS, MarkdownDoc, MdBlock, MdWord, tokenize
 
 BULLET = "\u2022"
 ALLOWED = (
@@ -375,3 +375,10 @@ def test_no_pathological_blowup() -> None:
         "<b>*" * 2000,
     ):
         _check_bounds(tokenize(source))
+
+
+def test_huge_input_is_cut_before_it_is_cleaned() -> None:
+    # Cleaning works on a bounded prefix, so a huge template costs no more than a big one.
+    doc = tokenize("a\r\n" * 5_000_000)
+    assert doc.truncated is True
+    assert sum(len(w.text) for b in doc.blocks for w in b.words) <= MAX_SOURCE_CHARS

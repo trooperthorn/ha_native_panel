@@ -541,6 +541,10 @@ class _Tokenizer:
         self._flush_block()
 
     def run(self, text: str) -> MarkdownDoc:
+        # Clean only a bounded prefix, so a huge template costs no more memory than a big one.
+        if len(text) > 2 * MAX_SOURCE_CHARS:
+            text = text[: 2 * MAX_SOURCE_CHARS]
+            self.truncated = True
         text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", "    ")
         text = text.translate(_CLEAN)
         if len(text) > MAX_SOURCE_CHARS:
