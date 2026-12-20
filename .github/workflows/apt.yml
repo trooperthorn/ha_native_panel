@@ -1,0 +1,161 @@
+name: Publish apt repository
+
+# After CI passes on a push to main, publish that run's .deb to the signed apt repository on the
+# gh-pages branch (served by GitHub Pages). The Pi adds the repository once and updates with
+# `sudo apt update && sudo apt upgrade`. Nothing here installs anything anywhere.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apt-publish
+  cancel-in-progress: false
+
+env:
+  KEEP: 10 # how many versions the repository keeps, so an older one can be reinstalled
+
+jobs:
+  publish:
+    # Only a successful CI run on a push to main of this repository: never a pull request,
+    # another branch or a fork.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # push the gh-pages branch
+      actions: read # download the CI run's artifact
+      attestations: read
+    steps:
+      - name: Download the .deb from the CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -eu
+          mkdir -p "$RUNNER_TEMP/deb"
+          gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name hapanel-deb --dir "$RUNNER_TEMP/deb"
+          ls -l "$RUNNER_TEMP/deb"
+          test "$(ls "$RUNNER_TEMP"/deb/hapanel_*_all.deb | wc -l)" -eq 1
+
+      - name: Verify its build provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh attestation verify "$RUNNER_TEMP"/deb/hapanel_*_all.deb --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml"
+
+      - name: Install the repository tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils gnupg
+
+      - name: Check out gh-pages, or start it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          site="$RUNNER_TEMP/site"
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code --heads "$url" gh-pages > /dev/null; then
+            git clone --quiet --depth 1 --branch gh-pages "$url" "$site"
+          else
+            git init --quiet -b gh-pages "$site"
+            git -C "$site" remote add origin "$url"
+          fi
+
+      - name: Add the package and prune old versions
+        run: |
+          set -eu
+          pool="$RUNNER_TEMP/site/pool/main/h/hapanel"
+          mkdir -p "$pool"
+          cp "$RUNNER_TEMP"/deb/hapanel_*_all.deb "$pool/"
+          # Keep the newest $KEEP by Debian version order.
+          ls "$pool"/hapanel_*_all.deb | while read -r f; do
+            printf '%s %s\n' "$(dpkg-deb -f "$f" Version)" "$f"
+          done > "$RUNNER_TEMP/versions.txt"
+          sort -k1,1V "$RUNNER_TEMP/versions.txt" | head -n "-$KEEP" | cut -d' ' -f2 | while read -r old; do
+            echo "pruning $(basename "$old")"
+            rm -f "$old"
+          done
+          ls -l "$pool"
+
+      - name: Build and sign the repository
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          set -eu
+          test -n "$APT_SIGNING_KEY" || { echo "the APT_SIGNING_KEY secret is not set"; exit 1; }
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --quiet --import
+          fpr=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1=="fpr"{print $10; exit}')
+          test -n "$fpr"
+          cd "$RUNNER_TEMP/site"
+          rm -rf dists
+          for arch in arm64 amd64; do
+            dir="dists/trixie/main/binary-$arch"
+            mkdir -p "$dir"
+            apt-ftparchive packages pool > "$dir/Packages"
+            gzip -9nk "$dir/Packages"
+          done
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin=hapanel \
+            -o APT::FTPArchive::Release::Label=hapanel \
+            -o APT::FTPArchive::Release::Suite=trixie \
+            -o APT::FTPArchive::Release::Codename=trixie \
+            -o APT::FTPArchive::Release::Architectures="arm64 amd64" \
+            -o APT::FTPArchive::Release::Components=main \
+            -o APT::FTPArchive::Release::Description="hapanel builds from main" \
+            release dists/trixie > "$RUNNER_TEMP/Release"
+          mv "$RUNNER_TEMP/Release" dists/trixie/Release
+          gpg --batch --yes --local-user "$fpr" --clearsign -o dists/trixie/InRelease dists/trixie/Release
+          gpg --batch --yes --local-user "$fpr" --armor --detach-sign -o dists/trixie/Release.gpg dists/trixie/Release
+          gpg --batch --armor --export "$fpr" > hapanel-archive-keyring.asc
+          gpg --batch --export "$fpr" > "$RUNNER_TEMP/keyring.gpg"
+          echo "$fpr" > KEY-FINGERPRINT.txt
+          touch .nojekyll
+          rm -rf "$GNUPGHOME"
+          echo "signing key fingerprint: $fpr"
+
+      - name: Check that apt on trixie accepts it
+        # A clean Debian trixie reads the new repository from disk, verifies its signature with
+        # the published key and finds the new version, before anything is pushed.
+        run: |
+          set -eu
+          ver=$(dpkg-deb -f "$RUNNER_TEMP"/deb/hapanel_*_all.deb Version)
+          # apt reads file: sources as its _apt user, so everything must be world-readable.
+          chmod -R a+rX "$RUNNER_TEMP/site"
+          chmod a+r "$RUNNER_TEMP/keyring.gpg"
+          docker run --rm \
+            -v "$RUNNER_TEMP/site:/repo:ro" -v "$RUNNER_TEMP/keyring.gpg:/k.gpg:ro" \
+            -e VER="$ver" \
+            debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2 \
+            sh -euc '
+              rm -f /etc/apt/sources.list.d/* /etc/apt/sources.list
+              echo "deb [signed-by=/k.gpg] file:/repo trixie main" > /etc/apt/sources.list.d/hapanel.list
+              apt-get update 2>&1 | tee /tmp/update.txt
+              ! grep -qE "^(W|E):" /tmp/update.txt
+              apt-cache policy hapanel
+              apt-cache madison hapanel | grep -F " $VER "
+            '
+
+      - name: Push gh-pages
+        env:
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP/site"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit --quiet -m "Publish hapanel from ${SHA}"
+          git push --quiet origin gh-pages

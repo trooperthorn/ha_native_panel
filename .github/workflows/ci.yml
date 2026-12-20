@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    # gh-pages holds only the published apt repository (apt.yml).
+    branches-ignore: [gh-pages]
   pull_request:
 
 permissions:
@@ -110,6 +112,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/src"
           cp -a "$GITHUB_WORKSPACE/." "$RUNNER_TEMP/src/"
           cd "$RUNNER_TEMP/src"
+          # Every build gets a version apt sees as newer than the last one: the changelog
+          # version plus this workflow's run number and the commit. The copy is changed, never
+          # the checkout.
+          sha=$(printf '%s' "$GITHUB_SHA" | cut -c1-7)
+          sed -i "1s/^hapanel (\([^)]*\))/hapanel (\1+ci${GITHUB_RUN_NUMBER}.g${sha})/" debian/changelog
+          head -1 debian/changelog
           dpkg-buildpackage -us -uc -b
           ls -l "$RUNNER_TEMP"/hapanel_*.deb
           # The upload action takes a path as an input. runner.temp evaluates to the

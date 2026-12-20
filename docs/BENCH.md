@@ -11,12 +11,27 @@ changed, and nothing here changes it.
 Run the steps in this order. The address drop-in comes before the config url,
 and both come before the token and enable.
 
-1. Verify the package. Download the `.deb` artifact from the CI run and check
-   its build provenance before installing:
-   `gh attestation verify hapanel_*.deb --repo trooperthorn/ha_native_panel`.
-   Do not install a package that fails this check.
-2. Install it: `sudo apt install ./hapanel_*.deb`. The unit is installed but
-   neither enabled nor started, and the `hapanel` user is created.
+1. Add the apt repository once. After CI passes on a push to `main`,
+   `.github/workflows/apt.yml` checks the build provenance of that run's `.deb`
+   and publishes it to a signed apt repository on GitHub Pages, at
+   `https://trooperthorn.github.io/ha_native_panel/`. Fetch the signing key,
+   compare its fingerprint with the one you recorded when you created the key
+   (also published as `KEY-FINGERPRINT.txt`), then add the source:
+
+   ```
+   curl -fsSLo /tmp/hapanel.asc https://trooperthorn.github.io/ha_native_panel/hapanel-archive-keyring.asc
+   gpg --show-keys /tmp/hapanel.asc
+   sudo gpg --dearmor -o /usr/share/keyrings/hapanel-archive-keyring.gpg /tmp/hapanel.asc
+   printf 'Types: deb\nURIs: https://trooperthorn.github.io/ha_native_panel/\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/hapanel-archive-keyring.gpg\n' | sudo tee /etc/apt/sources.list.d/hapanel.sources
+   ```
+
+   Stop if the fingerprint differs. apt checks every later update against
+   this key.
+2. Install it: `sudo apt update && sudo apt install hapanel`. The unit is
+   installed but neither enabled nor started, and the `hapanel` user is
+   created. To install one CI artifact by hand instead, verify it first with
+   `gh attestation verify hapanel_*.deb --repo trooperthorn/ha_native_panel`,
+   then `sudo apt install ./hapanel_*.deb`.
 3. Copy the address drop-in and reload. The unit ships `IPAddressDeny=any` with
    no allow, so it cannot reach anything until this exists:
    `sudo mkdir -p /etc/systemd/system/hapanel-shadow.service.d`, then
@@ -43,6 +58,15 @@ and both come before the token and enable.
    with the soak notes. The `PrivateDevices`, `MemoryDenyWriteExecute` and
    `AF_NETLINK` settings in the unit stay UNVERIFIED until this run (PLAN.md
    12.4, pi-platform.md 12).
+
+### Updating
+
+Nothing updates on its own. To take the newest build from `main`:
+`sudo apt update && sudo apt upgrade`. An upgrade restarts the shadow, which
+resets its counters and `memory_peak`, so note it in the soak notes or wait
+until the soak ends. The version shows the CI run and the commit, for example
+`0.0.1+ci812.g6b07b99`. The repository keeps the last 10 versions; to go back
+to one, `apt list -a hapanel`, then `sudo apt install hapanel=<version>`.
 
 ## 2. Soak evidence (D21, D37)
 
@@ -108,7 +132,8 @@ attributable to the panel user.
 ## 3. Rollback (Sean-only)
 
 1. `sudo systemctl disable --now hapanel-shadow`.
-2. Optional: `sudo apt purge hapanel`.
+2. Optional: `sudo apt purge hapanel`, and remove the source with
+   `sudo rm /etc/apt/sources.list.d/hapanel.sources /usr/share/keyrings/hapanel-archive-keyring.gpg`.
 3. `sudo rm -f /etc/credstore/hapanel-ha-token`.
 4. `sudo rm -rf /etc/systemd/system/hapanel-shadow.service.d && sudo systemctl daemon-reload`.
 5. In Home Assistant, as the panel user, delete the long-lived access token by
