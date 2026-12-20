@@ -29,7 +29,7 @@ from hapanel.engine.present.views import (
     ViewStyle,
     WeatherView,
 )
-from hapanel.engine.runtime import PanelRuntime, Viewport
+from hapanel.engine.runtime import MeasuredHeight, PanelRuntime, Viewport
 from test_runtime_fake import (
     BETA_CARD,
     GAMMA_CARD,
@@ -618,7 +618,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         window.app.processEvents()
         assert overlay.property("opacity") == 0
         # Click a toggle of the entities card: it is drawn only, so it moves nothing and sends
-        # nothing (the check on `runtime.inputs` below allows the viewport report only).
+        # nothing (the check on `runtime.inputs` below allows the viewport and height reports only).
         entities = next(p for p, t in engine_types.items() if t == "entities")
         card_item = view.findChild(QQuickItem, f"card:{entities}")
         toggles = [
@@ -635,7 +635,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         window.app.processEvents()
         assert knob.x() == knob_x
         # Press a room button: the overlay shows and nothing is sent (the check on
-        # `runtime.inputs` below allows the viewport report only).
+        # `runtime.inputs` below allows the viewport and height reports only).
         room = next(p for p, t in engine_types.items() if t == "bubble" and engine_interactive[p])
         room_item = view.findChild(QQuickItem, f"card:{room}")
         room_overlay = room_item.findChild(QQuickItem, "feedbackLoader").property("item")
@@ -657,7 +657,8 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
     assert window.messages == []
     messages = [record.message for record in runtime.inputs]
     assert messages
-    assert all(isinstance(m, Viewport) for m in messages)
+    # The viewport report and the markdown cards' measured heights are the only inputs.
+    assert all(isinstance(m, Viewport | MeasuredHeight) for m in messages)
     assert Viewport(float(LOGICAL_WIDTH), float(WINDOW_HEIGHT)) in messages
 
 
@@ -1546,3 +1547,184 @@ def test_a_centred_block_with_a_line_break_is_still_centred(card: Any) -> None:
     _drain()
     assert md.messages == []
     assert float(md.find("mdFlow").property("x")) > 0.0
+
+
+# --- the measured-height loop (M3.6 slice md-height-report) ------------------------------------
+
+
+def test_the_reporter_gates_height_reports_and_drops_unusable_ones() -> None:
+    from hapanel.ui.viewport import ViewportReporter
+
+    sent: list[Any] = []
+    reporter = ViewportReporter(sent.append)
+    reporter.reportHeight("m0", 400.0, 100.0)
+    reporter.reportHeight("m0", 400.0, 100.5)  # a sub-pixel change is not sent
+    reporter.reportHeight("m0", 400.0, 101.0)
+    assert sent == [MeasuredHeight("m0", 400.0, 100.0), MeasuredHeight("m0", 400.0, 101.0)]
+    for path, width, height in [
+        ("m1", 0.0, 10.0), ("m1", 10.0, 0.0), ("m1", 10.0, -1.0), ("m1", float("nan"), 10.0),
+        ("m1", 10.0, float("inf")), ("x" * 513, 10.0, 10.0),
+    ]:  # fmt: skip
+        reporter.reportHeight(path, width, height)
+    assert len(sent) == 2
+    reporter.reportHeight("x" * 512, 10.0, 10.0)
+    assert len(sent) == 3
+    reporter.resetHeights()
+    reporter.reportHeight("m0", 400.0, 101.0)  # the gate forgot it
+    assert len(sent) == 4
+
+
+def _steps_are_a_pixel(heights: list[Any]) -> bool:
+    return all(abs(a.height - b.height) >= 1.0 for a, b in zip(heights, heights[1:], strict=False))
+
+
+def test_a_markdown_card_reports_once_per_change_of_a_pixel_or_more() -> None:
+    from PySide6.QtCore import QObject, QUrl, qInstallMessageHandler
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+
+    from hapanel.engine.markdown import MdBlock, MdWord
+    from hapanel.engine.present.frame import ConnView, LayerView, UiFrame
+    from hapanel.ui.view_root import ViewRoot
+    from hapanel.ui.viewport import ViewportReporter
+
+    messages: list[str] = []
+    qInstallMessageHandler(lambda _mode, _ctx, message: messages.append(message))
+    app = QGuiApplication.instance() or QGuiApplication([])
+    view_root = ViewRoot()
+    layer = LayerView(Content.FULL, False, False, "normal", False, None, "connected", None)
+    conn = ConnView("connected", False, None)
+    view = _markdown_view()
+    tree = CardTree((view.path,), ("markdown",), ("s",))
+    view_root.apply(UiFrame(1, 0.0, layer, conn, "h1", tree, (), (), (view,)))
+    sent: list[Any] = []
+    reporter = ViewportReporter(sent.append)
+    engine = QQmlEngine()
+    engine.warnings.connect(lambda ws: messages.extend(w.toString() for w in ws))
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(QML_DIR / "MainView.qml")))
+    try:
+        assert component.status() == QQmlComponent.Status.Ready, component.errorString()
+        made = component.createWithInitialProperties(
+            {"cards": view_root, "reporter": reporter}
+        )
+        assert made is not None, component.errorString()
+        QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
+        app.processEvents()
+        _drain()
+        heights = [m for m in sent if isinstance(m, MeasuredHeight)]
+        assert heights and all(m.path == view.path and m.width == 400.0 for m in heights)
+        # Every report differs from the one before it by a pixel or more.
+        assert _steps_are_a_pixel(heights)
+        before = len(heights)
+        # An equal blocks delta changes nothing and sends nothing.
+        view_root.proxy(view.path).apply([("blocks", view.blocks)])
+        app.processEvents()
+        assert len([m for m in sent if isinstance(m, MeasuredHeight)]) == before
+        # More blocks make the card taller: a new report, the last one the card's own need.
+        more = view.blocks + tuple(
+            MdBlock("p", "left", 0, "", (MdWord("line"),)) for _ in range(3)
+        )
+        view_root.proxy(view.path).apply([("blocks", more)])
+        app.processEvents()
+        _drain()
+        heights = [m for m in sent if isinstance(m, MeasuredHeight)]
+        assert len(heights) > before
+        item = made.findChild(QObject, f"card:{view.path}")
+        assert item is not None
+        assert heights[-1].height == pytest.approx(float(item.property("wanted")), abs=1.0)
+        assert _steps_are_a_pixel(heights)
+        assert messages == []
+        made.deleteLater()
+        _drain()
+    finally:
+        qInstallMessageHandler(None)
+        engine.deleteLater()
+        _drain()
+
+
+def test_the_height_loop_settles_over_the_synthetic_scenario(tmp_path: Path, loaded: Any) -> None:
+    import threading
+
+    from PySide6.QtCore import QEventLoop, QObject, Qt, QTimer, Slot
+
+    from hapanel.engine.present.frame import UiFrame
+    from hapanel.ui.bridge import BridgeSink, UiBridge
+    from hapanel.ui.layer_model import LayerModel
+    from hapanel.ui.view_root import ViewRoot
+    from hapanel.ui.viewport import ViewportReporter
+
+    scenario = _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}])
+    clock = ManualClock()
+    bridge = UiBridge()
+    runtime = PanelRuntime(
+        Config(), _switches(scenario), tmp_path / "state", BridgeSink(bridge), clock,
+        sleep=clock.sleep,
+    )  # fmt: skip
+    model = LayerModel()
+    view_root = ViewRoot()
+    measured: list[MeasuredHeight] = []
+
+    def send(message: Any) -> object:
+        if isinstance(message, MeasuredHeight):
+            measured.append(message)
+        return runtime.ui_input(message)
+
+    reporter = ViewportReporter(send)
+    bridge.route(model, None, view_root)
+    window = loaded("Main.qml", model, {"viewRoot": view_root, "viewportReporter": reporter})
+    window.root.setWidth(LOGICAL_WIDTH)
+    window.root.setHeight(WINDOW_HEIGHT)
+    window.app.processEvents()
+    loop = QEventLoop()
+    rect_frames: list[int] = []
+
+    class Watcher(QObject):
+        @Slot(object)
+        def got(self, frame: object) -> None:
+            if not isinstance(frame, UiFrame) or frame.layer.content is not Content.FULL:
+                return
+            if frame.tree is None and any(
+                name == "rect" for delta in frame.cards for name, _v in delta.changes
+            ):
+                rect_frames.append(frame.seq)
+            if model.property("screen") == "main" and view_root.paths:
+                loop.quit()
+
+    def flush() -> None:
+        """Run what the engine has queued (twice: a relayout is queued from an input), then
+        deliver its frames to the view."""
+        for _ in range(2):
+            reached = threading.Event()
+            engine_loop = runtime._loop
+            assert engine_loop is not None
+            engine_loop.call_soon_threadsafe(reached.set)
+            assert reached.wait(WAIT_MS / 1000)
+        window.app.processEvents()
+        _drain()
+
+    watcher = Watcher()
+    bridge.frame.connect(watcher.got, Qt.ConnectionType.QueuedConnection)
+    try:
+        runtime.start()
+        QTimer.singleShot(WAIT_MS, loop.quit)
+        loop.exec()
+        window.app.processEvents()
+        _drain()
+        assert view_root.paths
+        rounds = 0
+        for _ in range(6):
+            sent_before, frames_before = len(measured), len(rect_frames)
+            flush()
+            if len(rect_frames) > frames_before:
+                rounds += 1
+            if len(measured) == sent_before and len(rect_frames) == frames_before:
+                break
+        assert rounds <= 2
+        sent_settled, frames_settled = len(measured), len(rect_frames)
+        flush()
+        flush()
+        assert len(measured) == sent_settled  # no further MeasuredHeight once it has settled
+        assert len(rect_frames) == frames_settled
+    finally:
+        runtime.stop()
+    assert window.messages == []

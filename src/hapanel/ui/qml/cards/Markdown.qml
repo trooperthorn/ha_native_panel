@@ -9,11 +9,15 @@ import QtQuick
 // block, or one with line breaks, keeps its lines left-aligned inside it), because per-line
 // centring would need a rich-text layout. The one regex test (`/ $/`) and `slice` only strip the
 // word's trailing space. Pixel sizes the design does not give are UNVERIFIED.
+// `heightMeasured(path, width, height)` reports the card height the content needs (the body's
+// implicit height plus the top padding twice) for the width the engine gave the card, in logical
+// pixels; the main view hands it to the reporter, which gates it and sends it to the engine.
 Rectangle {
     id: root
 
     property QtObject card: null
     property bool stale: false  // set by the main view; a small mark while the data is stale
+    signal heightMeasured(string path, real width, real height)
     // Pixel values the design does not give (UNVERIFIED against a browser dump).
     readonly property real sidePadding: 12
     readonly property real topPadding: 8
@@ -31,6 +35,13 @@ Rectangle {
     readonly property color markColor: "#ffcc00"
     readonly property string codeFamily: "monospace"
     readonly property bool templateStale: card ? card.templateStale : false
+
+    // The card height the content needs; `wanted` changing, or the card's width changing, is the
+    // measurement (written without a dotted call: a card file calls no method on any object).
+    readonly property real wanted: body.implicitHeight + 2 * topPadding
+
+    onWantedChanged: if (card && width > 0) heightMeasured(card.path, width, wanted)
+    onWidthChanged: if (card && width > 0) heightMeasured(card.path, width, wanted)
 
     objectName: card ? "card:" + card.path : "card"
     x: card ? card.rect.x : 0
@@ -50,6 +61,8 @@ Rectangle {
     }
 
     Column {
+        id: body
+
         objectName: "markdownBody"
         x: root.sidePadding
         y: root.topPadding

@@ -16,19 +16,24 @@ from collections.abc import Callable
 
 from PySide6.QtCore import Property, QObject, Slot
 
-from hapanel.engine.runtime import Viewport
+from hapanel.engine.present.measure import HeightGate
+from hapanel.engine.runtime import MeasuredHeight, Viewport
+
+MAX_PATH_CHARS = 512  # a longer card path is dropped
+MAX_GATED_PATHS = 1024  # the height gate's own bound; it clears itself when full
 
 
 class ViewportReporter(QObject):
     def __init__(
         self,
-        send: Callable[[Viewport], object],
+        send: Callable[[Viewport | MeasuredHeight], object],
         display_scale: float = 1.0,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
         self._send = send
         self._scale = float(display_scale)
+        self._gate = HeightGate(MAX_GATED_PATHS)
 
     def _get_display_scale(self) -> float:
         return self._scale
@@ -40,3 +45,18 @@ class ViewportReporter(QObject):
         if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height <= 0:
             return
         self._send(Viewport(float(width), float(height)))
+
+    @Slot(str, float, float)
+    def reportHeight(self, path: str, width: float, height: float) -> None:  # noqa: N802
+        """A measured card height: bad values are dropped, then the gate decides."""
+        if len(path) > MAX_PATH_CHARS or not (math.isfinite(width) and math.isfinite(height)):
+            return
+        if width <= 0 or height <= 0:
+            return
+        if self._gate.should_send(path, float(width), float(height)):
+            self._send(MeasuredHeight(path, float(width), float(height)))
+
+    @Slot()
+    def resetHeights(self) -> None:  # noqa: N802
+        """Forget what was sent (the main view calls it when it rebuilds its cards)."""
+        self._gate.reset()

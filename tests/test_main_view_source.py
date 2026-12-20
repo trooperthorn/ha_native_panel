@@ -297,3 +297,21 @@ def test_the_markdown_card_is_plain_text_words_with_no_touch_and_named_marks() -
     assert "root.stale || root.templateStale" in text
     assert "textFormat: Text.PlainText" in text
     assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+
+
+def test_the_main_view_connects_height_reports_only_to_the_reporter() -> None:
+    view = _text("MainView.qml")
+    assert view.count("heightMeasured") == 2  # the guard and the one connection
+    assert "item.heightMeasured.connect(root.reportHeight)" in view
+    body = view[view.index("function reportHeight(") :]
+    body = body[: body.index("\n    }\n")]
+    assert "reporter.reportHeight(path, width, height)" in body
+    assert body.count("reporter.") == 1
+    rebuild = view[view.index("function rebuild()") :]
+    assert "reporter.resetHeights()" in rebuild[: rebuild.index("\n    }\n")]
+    # Only the markdown card measures itself; the entities card's height is the engine's table.
+    assert "heightMeasured" in _text("cards/Markdown.qml")
+    for path in sorted(CARDS.glob("*.qml")):
+        if path.name != "Markdown.qml":
+            assert "heightMeasured" not in path.read_text(encoding="ascii"), path.name
+    assert "implicitHeight" not in _text("cards/Entities.qml")

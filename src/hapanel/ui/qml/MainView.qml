@@ -74,14 +74,29 @@ Item {
             return null
         }
         item.stale = root.dataStale
+        if (item.heightMeasured) {
+            item.heightMeasured.connect(root.reportHeight)
+            // What it measured while it was being created went out before the connection.
+            root.reportHeight(path, item.width, item.wanted)
+        }
         item.yChanged.connect(updateBottom)
         item.heightChanged.connect(updateBottom)
         item.visibleChanged.connect(updateBottom)
         return {"path": path, "item": item}
     }
 
+    // A card's measured height, on its way to the engine (the reporter gates it).
+    function reportHeight(path, width, height) {
+        if (reporter) {
+            reporter.reportHeight(path, width, height)
+        }
+    }
+
     function rebuild() {
         clearCards()
+        if (reporter) {
+            reporter.resetHeights()
+        }
         if (!cards || !registry.item) {
             return
         }

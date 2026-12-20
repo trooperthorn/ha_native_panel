@@ -625,6 +625,24 @@ def test_inputs_bounded(
     assert inputs[0].message == Viewport(1044.0, 800.0)
 
 
+def test_a_measured_height_is_recorded_and_reaches_the_presenter_only(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    sink = Recorder()
+    runtime = _runtime(made, clock, _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}]),
+                       tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: f.layer.content is Content.FULL and bool(f.views))
+    with sink._lock:
+        path = next(f for f in sink.frames if f.views).views[0].path
+    message = MeasuredHeight(path, 1000.0, 300.0)
+    assert runtime.ui_input(message)
+    runtime.stop()  # callbacks run in order, so the input was handled once stop() has joined
+    assert [record.message for record in runtime.inputs] == [message]
+    # The runtime has no sender to Home Assistant at all; the report only feeds the geometry.
+    assert not hasattr(runtime, "send") and not hasattr(runtime, "_sender")
+
+
 def test_one_relayout_per_batch(
     tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], monkeypatch: pytest.MonkeyPatch
 ) -> None:
