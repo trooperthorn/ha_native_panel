@@ -54,6 +54,14 @@ class ViewRoot(QObject):
     def parentOf(self, path: str) -> str:  # noqa: N802
         return self._parents.get(path, "")
 
+    @Slot(int, int)
+    def set_still_ready(self, slot: int, generation: int) -> None:
+        """The stills provider holds `image://stills/<slot>/<generation>`: tell the picture cards
+        of that slot (a card of another type has no slot)."""
+        for proxy in self._proxies.values():
+            if proxy.cardType == "picture" and proxy.stillSlot == slot:
+                proxy.set_still_generation(generation)
+
     @Slot(object)
     def apply(self, frame: object) -> None:
         if not isinstance(frame, UiFrame):

@@ -1,0 +1,76 @@
+"""The stills UI module, checked as source without Qt (C57, GUI-DESIGN.md 3.4)."""
+
+import ast
+from pathlib import Path
+
+from hapanel._qmllint import QML_ROOT
+
+STILLS = Path(__file__).resolve().parents[1] / "src" / "hapanel" / "ui" / "stills.py"
+BANNED_CALLS = {"loadFromData", "fromData", "loadFromData2"}
+
+
+def _tree() -> ast.Module:
+    return ast.parse(STILLS.read_text(encoding="utf-8"))
+
+
+def _calls(tree: ast.AST) -> list[ast.Call]:
+    return [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
+
+
+def _name(call: ast.Call) -> str:
+    func = call.func
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return func.id if isinstance(func, ast.Name) else ""
+
+
+def test_the_module_never_sniffs_a_format() -> None:
+    tree = _tree()
+    assert not {_name(call) for call in _calls(tree)} & BANNED_CALLS
+    # No alias or reference either: the words appear nowhere as a name, attribute or import.
+    words: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute):
+            words.add(node.attr)
+        elif isinstance(node, ast.Name):
+            words.add(node.id)
+        elif isinstance(node, ast.alias):
+            words.add(node.name)
+    assert not words & BANNED_CALLS
+
+
+def test_the_reader_is_told_the_format_and_never_guesses() -> None:
+    tree = _tree()
+    by_name = {_name(call): call for call in _calls(tree)}
+    for setter in ("setAutoDetectImageFormat", "setDecideFormatFromContent"):
+        call = by_name[setter]
+        assert len(call.args) == 1
+        assert isinstance(call.args[0], ast.Constant) and call.args[0].value is False
+    assert "setAllocationLimit" in by_name
+    assert "QImageReader" in by_name
+    # The format given to the reader is the fixed jpeg constant.
+    constants = [
+        n for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value == b"jpeg"
+    ]
+    assert constants
+
+
+def test_the_provider_does_no_network_access() -> None:
+    text = STILLS.read_text(encoding="utf-8")
+    for word in ("urllib", "http.client", "aiohttp", "socket", "QNetwork", "requests"):
+        assert word not in text
+
+
+def test_the_main_view_reports_the_scroll_window_when_a_movement_ends() -> None:
+    text = (QML_ROOT / "MainView.qml").read_text(encoding="ascii")
+    assert "onMovementEnded: root.reportScroll()" in text
+    assert "reporter.reportScroll(flick.contentY, flick.height)" in text
+
+
+def test_the_picture_card_reads_its_image_only_from_the_stills_provider() -> None:
+    text = (QML_ROOT / "cards" / "PictureEntity.qml").read_text(encoding="ascii")
+    assert text.count("Image {") == 1
+    assert "image://stills/' + root.card.stillSlot + root.slash + root.card.stillGeneration" in text
+    assert "fillMode: Image.PreserveAspectCrop" in text and "cache: false" in text
+    assert "Handler" not in text and "MouseArea" not in text
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText")

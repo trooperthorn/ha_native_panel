@@ -46,6 +46,15 @@ makes the background transparent.
 here by `engine.clocktext` from the `now` the presenter was given, in the card's `time_zone`, else
 Home Assistant's, else the host's (D43). It is inert and holds nothing from the store.
 
+`PictureView` (M3.7, picture-view slice) is a `picture-entity` card of a `camera.*` entity (any
+other entity stays a placeholder, a stated gap): the cleaned `name`, the `state_text`, the
+`show_name` and `show_state` flags (both default true, as hui-picture-entity-card), the camera
+`icon_glyph` and the still state the presenter owns: `slot` (an integer the presenter assigns per
+card, never an entity id), `generation` (0 until a still arrived), `has_still` and `age_text`
+(`still_age_text`, empty while the still is under 30 s old). `allowlisted` says whether the entity
+is on the camera allowlist; the card never asks for a still otherwise. It is inert (a tap does
+nothing before the live view of M5) and holds no image bytes: they travel apart from the frame.
+
 The `dimmed` flag and the card-mod `text` colour of `CardStyle` are not view fields. The tile's
 name and state colours are (D40): off and unavailable draw both in disabled-text-color, other
 states use primary-text-color and secondary-text-color, all from the theme.
@@ -122,6 +131,7 @@ BUBBLE_TYPE: Final = "bubble"
 CLOCK_TYPE: Final = "clock"
 WEATHER_TYPE: Final = "weather"
 MARKDOWN_TYPE: Final = "markdown"
+PICTURE_TYPE: Final = "picture"
 TEMPLATE_ERROR: Final = "Template error"  # fixed words; the server's text never reaches a view
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
@@ -132,6 +142,8 @@ UNSUPPORTED_TYPE: Final = "unsupported type"
 REASON_NOT_DRAWN: Final = "not drawn in this build"
 UNAVAILABLE: Final = "unavailable"
 MAX_REASON: Final = 120
+STILL_AGE_SHOWN: Final = 30.0  # seconds; a younger still carries no age marker (GUI-DESIGN 2.5)
+MAX_STILL_AGE: Final = 1.0e7  # seconds; a larger age is clamped, so the text stays short
 MAX_SUB_BUTTONS: Final = 16  # UNVERIFIED: the fork sets no limit; this bounds one card's work
 _BASE_FIELDS: Final = frozenset({"path", "type"})
 _logged: set[str] = set()
@@ -273,6 +285,20 @@ class MarkdownView(CardView):
     blocks: tuple[MdBlock, ...]  # the tokenized content: plain word runs, never markup
     template_stale: bool  # a templated card with no result yet, or whose last result is stale
     error_text: str  # "" or the fixed TEMPLATE_ERROR
+
+
+@dataclass(frozen=True, slots=True)
+class PictureView(CardView):
+    slot: int  # assigned by the presenter in model order, per model hash; never an entity id
+    generation: int  # 0 until the first still arrived, then the fetcher's counter
+    has_still: bool  # generation > 0
+    age_text: str  # "" under 30 s, else "N s", "N min" or "N h" (`still_age_text`)
+    name: str
+    state_text: str
+    show_name: bool  # default true
+    show_state: bool  # default true
+    allowlisted: bool  # the entity is on the camera allowlist
+    icon_glyph: str  # the camera icon's one-character glyph, or "" when the table has none
 
 
 @dataclass(frozen=True, slots=True)
@@ -958,4 +984,66 @@ def weather_view(
             attributes.get("temperature"), attributes.get("temperature_unit"), rounded
         ),
         humidity_text=measure_text(attributes.get("humidity"), "%"),
+    )
+
+
+def still_age_text(age_seconds: float) -> str:
+    """The age marker of a still: "" under 30 s, "N s" under 60 s, then "N min", then "N h".
+    Fixed words; a negative or non-finite age reads as fresh."""
+    if not isinstance(age_seconds, int | float) or isinstance(age_seconds, bool):
+        return ""
+    if not age_seconds == age_seconds or age_seconds < STILL_AGE_SHOWN:  # NaN or young
+        return ""
+    age = min(age_seconds, MAX_STILL_AGE)
+    if age < 60:
+        return f"{int(age)} s"
+    if age < 3600:
+        return f"{int(age // 60)} min"
+    return f"{int(age // 3600)} h"
+
+
+def picture_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store_state: EntityState | None,
+    registries: Registries,
+    tokens: ThemeTokens,
+    translations: Translations | None = None,
+    codepoints: Mapping[str, int] | None = None,
+    *,
+    slot: int = 0,
+    generation: int = 0,
+    age_seconds: float = 0.0,
+    allowlisted: bool = False,
+) -> PictureView:
+    """The view of a picture-entity card of a camera. A missing entity reads as unavailable."""
+    config = node.fields
+    entity = config.get("entity")
+    entity_id = entity if isinstance(entity, str) else ""
+    if store_state is None:
+        style = card_style(UNAVAILABLE, tokens)
+        text = "Unavailable"
+    else:
+        style = card_style(store_state, tokens)
+        text = state_text(store_state, registries.entities.get(entity_id), translations)
+    icon = icon_for(None, store_state, registries.entities.get(entity_id), entity_id)
+    generation = generation if isinstance(generation, int) and generation > 0 else 0
+    return PictureView(
+        path=node.path,
+        type=PICTURE_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=False,
+        style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
+        slot=slot,
+        generation=generation,
+        has_still=generation > 0,
+        age_text=still_age_text(age_seconds) if generation > 0 else "",
+        name=entity_name(config.get("name"), store_state, entity_id),
+        state_text=text,
+        show_name=config.get("show_name") is not False,
+        show_state=config.get("show_state") is not False,
+        allowlisted=allowlisted,
+        icon_glyph=glyph_for(icon, codepoints or {}),
     )

@@ -1013,3 +1013,26 @@ def test_two_reports_in_one_batch_give_one_relayout(tmp_path: Path) -> None:
     assert gui.round() is True
     assert len(rig.updates) == 1  # both cards, one update
     assert gui.round() is False
+
+
+def test_an_auto_rows_camera_picture_is_sixteen_by_nine_and_a_numeric_row_count_is_kept() -> None:
+    def raw(**options: Any) -> dict[str, Any]:
+        card = {"type": "picture-entity", "entity": "camera.porch", "grid_options": options}
+        return {"views": [{"type": "sections", "max_columns": 1, "sections": [
+            {"type": "grid", "cards": [card]}]}]}
+
+    model, digest = _import(raw(rows="auto", columns="full"), Registries(), {})
+    node = model.views[0].sections[0].cards[0]
+    assert content_height(node, 320.0, 999.0) == 180.0  # the measured height is ignored
+    rig = Rig(model, digest, 1000.0, Registries())
+    rect = rig.rects()[node.path]
+    assert rect.height == pytest.approx(rect.width * 9 / 16, abs=0.01)
+    numeric, digest = _import(raw(rows=4, columns="full"), Registries(), {})
+    fixed = Rig(numeric, digest, 1000.0, Registries()).rects()[node.path]
+    assert fixed.height == pytest.approx(4 * 56.0 + 3 * 2.0, abs=0.01)
+    # an image entity is not a camera: it keeps the measured-or-fallback height
+    other, _ = _import(
+        {"views": [{"type": "sections", "sections": [{"type": "grid", "cards": [
+            {"type": "picture-entity", "entity": "image.photo"}]}]}]}, Registries(), {}
+    )
+    assert content_height(other.views[0].sections[0].cards[0], 320.0, None) == 56.0

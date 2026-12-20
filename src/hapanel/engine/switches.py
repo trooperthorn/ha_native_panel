@@ -22,7 +22,10 @@ FAKE_VAR = "HAPANEL_FAKE"
 
 @dataclass(frozen=True)
 class Switches:
-    """The parsed switches. The *_off fields are True when the feature is disabled."""
+    """The parsed switches. The *_off fields are True when the feature is disabled.
+
+    HAPANEL_MEDIA is off (media_off), stills (media_stills) or on (neither); never both flags.
+    """
 
     readonly: bool
     actions_off: bool
@@ -30,19 +33,31 @@ class Switches:
     media_off: bool
     ha_url: str | None
     fake: Path | None = None
+    media_stills: bool = False
+
+    def __post_init__(self) -> None:
+        if self.media_off and self.media_stills:
+            raise ValueError("media_off and media_stills are mutually exclusive")
+
+    @property
+    def stills_allowed(self) -> bool:
+        """True for HAPANEL_MEDIA=stills or on (stills or on, and not off)."""
+        return not self.media_off
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "Switches":
         fake = _parse_fake(env)
+        media = _parse_media(env)
         if fake is not None and HA_URL_VAR in env:
             raise ValueError(f"{FAKE_VAR} and {HA_URL_VAR} must not be set together")
         return cls(
             readonly=_parse_readonly(env),
             actions_off=_parse_on_off(env, ACTIONS_VAR),
             bridge_off=_parse_on_off(env, BRIDGE_VAR),
-            media_off=_parse_on_off(env, MEDIA_VAR),
+            media_off=media == "off",
             ha_url=_parse_ha_url(env),
             fake=fake,
+            media_stills=media == "stills",
         )
 
 
@@ -63,6 +78,16 @@ def _parse_on_off(env: Mapping[str, str], name: str) -> bool:
     if value == "on":
         return False
     raise ValueError(f"{name} must be unset, 'on' or 'off'")
+
+
+def _parse_media(env: Mapping[str, str]) -> str:
+    """Return 'off' (the default when unset), 'stills' or 'on'. The value is never echoed."""
+    value = env.get(MEDIA_VAR)
+    if value is None or value == "off":
+        return "off"
+    if value in ("stills", "on"):
+        return value
+    raise ValueError(f"{MEDIA_VAR} must be unset, 'off', 'stills' or 'on'")
 
 
 def _parse_ha_url(env: Mapping[str, str]) -> str | None:
@@ -113,7 +138,10 @@ def check_live_switches(switches: Switches) -> None:
             ("HAPANEL_READONLY must be 1 or unset", switches.readonly),
             ("HAPANEL_ACTIONS must be off or unset", switches.actions_off),
             ("HAPANEL_BRIDGE must be off or unset", switches.bridge_off),
-            ("HAPANEL_MEDIA must be off or unset", switches.media_off),
+            (
+                "HAPANEL_MEDIA must be off, stills or unset",
+                switches.media_off or switches.media_stills,
+            ),
             ("HAPANEL_FAKE must be unset", switches.fake is None),
         )
         if not safe

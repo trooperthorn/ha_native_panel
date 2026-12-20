@@ -25,13 +25,20 @@ from hapanel.engine.config import Config
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import CONSOLE_STATE_ENTITY, UiFrame
-from hapanel.engine.runtime import PanelRuntime, PanelRuntimeError
+from hapanel.engine.runtime import PanelRuntime, PanelRuntimeError, ScrollWindow
 from hapanel.engine.switches import Switches
 
 DASHBOARD = {
     "views": [{
         "path": "home", "type": "sections",
         "sections": [{"cards": [{"type": "tile", "entity": "light.kitchen"}]}],
+    }]
+}
+CAMERA = "camera.porch"
+PICTURE_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{"type": "picture-entity", "entity": CAMERA}]}],
     }]
 }
 CONFIG_RESULT = {"state": "RUNNING", "time_zone": "America/Chicago", "version": "2026.12.0"}
@@ -225,10 +232,12 @@ def switches(url: str | None, **over: Any) -> Switches:
 
 def build(
     fake: FakeHA, tmp_path: Path, creds: Path, time_: FakeTime, notifier: Notifier,
-    frames: Frames, *, limit: int | None = LIMIT,
+    frames: Frames, *, limit: int | None = LIMIT, stills: bool = False,
 ) -> PanelRuntime:
+    config = Config(limited_after_seconds=limit, camera_allowlist=(CAMERA,) if stills else ())
+    media = {"media_off": False, "media_stills": True} if stills else {}
     return PanelRuntime(
-        Config(limited_after_seconds=limit), switches(fake.url), tmp_path / "state", frames,
+        config, switches(fake.url, **media), tmp_path / "state", frames,
         time_.clock, sleep=time_.sleep,
         env={"CREDENTIALS_DIRECTORY": str(creds), "WATCHDOG_USEC": WATCHDOG_USEC},
         notifier=notifier,
@@ -237,11 +246,11 @@ def build(
 
 @contextlib.asynccontextmanager
 async def running(
-    fake: FakeHA, tmp_path: Path, creds: Path, *, limit: int | None = LIMIT
+    fake: FakeHA, tmp_path: Path, creds: Path, *, limit: int | None = LIMIT, stills: bool = False
 ) -> AsyncIterator[Live]:
     """A started runtime; stopped and joined with a timeout on the way out."""
     time_, notifier, frames = FakeTime(), Notifier(), Frames(fake)
-    runtime = build(fake, tmp_path, creds, time_, notifier, frames, limit=limit)
+    runtime = build(fake, tmp_path, creds, time_, notifier, frames, limit=limit, stills=stills)
     await asyncio.to_thread(runtime.start)
     time_.loop = runtime._loop  # noqa: SLF001  (the tests drive the runtime's own loop)
     try:
@@ -519,6 +528,19 @@ def test_unsafe_switches_are_refused(
         )
 
 
+def test_media_on_is_refused_and_stills_is_accepted(tmp_path: Path, creds: Path) -> None:
+    url = "ws://127.0.0.1:1/api/websocket"
+    env = {"CREDENTIALS_DIRECTORY": str(creds)}
+    with pytest.raises(ValueError, match="HAPANEL_MEDIA must be off, stills or unset"):
+        PanelRuntime(
+            Config(), switches(url, media_off=False), tmp_path, Frames(FakeHA()), env=env
+        )
+    PanelRuntime(
+        Config(), switches(url, media_off=False, media_stills=True), tmp_path,
+        Frames(FakeHA()), env=env,
+    )
+
+
 @pytest.mark.parametrize(
     ("url", "env_ok", "state_dir_ok", "text"),
     [
@@ -574,3 +596,94 @@ async def test_the_first_full_frame_after_the_translation_fetch_holds_translated
         assert [c["category"] for c in live.fake.of_type("frontend/get_translations")] == [
             "entity_component", "entity",
         ]
+
+
+# -- stills (M3.7 stills-poll) --------------------------------------------------------------
+
+STILL = (
+    b"\xff\xd8\xff\xe0\x00\x04JF\xff\xc0\x00\x0b\x08\x00\x08\x00\x08\x01\x01\x11\x00"
+    b"\xff\xda\x00\x03\x00\xff\xd9"
+)
+
+
+@contextlib.asynccontextmanager
+async def stills_panel(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> AsyncIterator[Live]:
+    """A live panel with stills allowed, showing one camera, FULL and with a window over it."""
+    fake.results["lovelace/config"] = lambda _d: PICTURE_DASHBOARD
+    fake.still_body = STILL
+    async with running(fake, tmp_path, creds, stills=True) as live:
+        await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+        sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+        await live.fake.push(sub_id, {"a": {
+            CONSOLE_STATE_ENTITY: rec("normal"), CAMERA: rec("idle", friendly_name="Porch"),
+        }})
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        assert live.runtime.ui_input(ScrollWindow(0.0, 100000.0))
+        yield live
+
+
+async def test_a_live_still_is_fetched_with_the_bearer_header_and_sent_as_a_still_delta(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    async with stills_panel(fake, tmp_path, creds) as live:
+        await live.advance_until(lambda: live.frames.has(lambda f: bool(f.stills)))
+        frame = next(f for f in live.frames.frames if f.stills)
+        assert frame.layer.content is Content.FULL
+        assert frame.stills[0].data == STILL and frame.stills[0].generation == 1
+        assert fake.still_requests == [
+            {"path": f"/api/camera_proxy/{CAMERA}", "query": "", "has_auth": True}
+        ]
+        await live.time.advance(5.0)  # inside the refresh interval: no second request
+        assert len(fake.still_requests) == 1
+        await live.advance_until(lambda: len(fake.still_requests) == 2)
+        await live.advance_until(lambda: sum(bool(f.stills) for f in live.frames.frames) == 2)
+        assert [f.stills[0].generation for f in live.frames.frames if f.stills] == [1, 2]
+        fetcher = live.runtime._fetcher  # noqa: SLF001
+    assert fetcher is not None and fetcher._session is None  # noqa: SLF001  (closed on stop)
+
+
+async def test_a_wrong_content_type_is_refused_and_sends_no_still(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.still_headers = {"Content-Type": "text/html"}
+    async with stills_panel(fake, tmp_path, creds) as live:
+        await live.advance_until(lambda: bool(fake.still_requests))
+        await live.time.advance(3.0)
+        assert not live.frames.has(lambda f: bool(f.stills))
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+async def test_a_401_on_a_still_latches_shows_the_token_screen_and_stops_all_traffic(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.still_status = 401
+    async with stills_panel(fake, tmp_path, creds) as live:
+        await live.advance_until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+        assert AuthLatch(live.state_dir / "auth-latch.json").is_latched_for(TOKEN)
+        assert len(fake.still_requests) == 1
+        await live.time.advance(60.0)
+        assert len(fake.still_requests) == 1
+        assert live.runtime.ui_input(runtime_module.UiInput("probe"))  # no exit
+        assert "STOPPING=1" not in live.notifier.events
+        assert live.frames.frames[-1].layer.content is Content.TOKEN_REJECTED
+        assert not live.frames.has(lambda f: bool(f.stills))
+
+
+async def test_a_still_is_never_requested_while_stills_are_off(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: PICTURE_DASHBOARD
+    fake.still_body = STILL
+    async with running(fake, tmp_path, creds) as live:
+        await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+        sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+        await live.fake.push(sub_id, {"a": {CONSOLE_STATE_ENTITY: rec("normal")}})
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        assert live.runtime.ui_input(ScrollWindow(0.0, 100000.0))
+        await live.time.advance(30.0)
+        assert fake.still_requests == []
+        assert live.runtime._fetcher is None  # noqa: SLF001

@@ -7,7 +7,9 @@ Qt event loop on the main thread. The root QML binds to the `layerModel` context
 `LayerModel` fed by the bridge); the bridge also feeds the `theme` and `viewRoot` context
 properties (`viewRoot` is a `ViewRoot` holding one `CardProxy` per live card); the
 `viewportReporter` context property sends the main view's physical size to
-`PanelRuntime.ui_input` and carries `[display] scale` for the main view to draw by.
+`PanelRuntime.ui_input` and carries `[display] scale` for the main view to draw by. The
+`stills` image provider is added before the QML loads (Python keeps the reference; no
+`qmlRegister*`); a `StillDecoder` fed by the bridge decodes each frame's stills in one worker.
 The runtime is stopped and joined on every way out.
 """
 
@@ -28,6 +30,7 @@ from hapanel.engine.runtime import PanelRuntime
 from hapanel.engine.switches import Switches
 from hapanel.ui.bridge import BridgeSink, UiBridge
 from hapanel.ui.layer_model import LayerModel
+from hapanel.ui.stills import PROVIDER_ID, StillDecoder, StillsProvider
 from hapanel.ui.theme import NAME as THEME_NAME
 from hapanel.ui.theme import Theme
 from hapanel.ui.view_root import ViewRoot
@@ -41,6 +44,7 @@ MAIN_QML = UI_DIR / "qml" / "Main.qml"
 CONTROLS_CONF = UI_DIR / "qtquickcontrols2.conf"
 CONF_VAR = "QT_QUICK_CONTROLS_CONF"
 CLOCK_MS = 1000
+DECODER_WAIT_MS = 2000  # at most this long for the decode worker on the way out
 LAYER_MODEL_NAME = "layerModel"
 VIEW_ROOT_NAME = "viewRoot"
 REPORTER_NAME = "viewportReporter"
@@ -101,7 +105,10 @@ def run(
     theme = Theme()
     view_root = ViewRoot()
     reporter = ViewportReporter(runtime.ui_input, config.display_scale)
-    bridge.route(layer_model, theme, view_root)
+    provider = StillsProvider()  # the engine owns it once added; Python keeps its own reference
+    decoder = StillDecoder(provider)
+    decoder.ready.connect(view_root.set_still_ready)
+    bridge.route(layer_model, theme, view_root, decoder)
     clock_timer = QTimer()
     clock_timer.setInterval(CLOCK_MS)
     clock_timer.timeout.connect(layer_model.refresh_clock)
@@ -112,6 +119,7 @@ def run(
     engine.rootContext().setContextProperty(VIEW_ROOT_NAME, view_root)
     engine.rootContext().setContextProperty(REPORTER_NAME, reporter)
     engine.setNetworkAccessManagerFactory(factory)
+    engine.addImageProvider(PROVIDER_ID, provider)
     engine.load(QUrl.fromLocalFile(str(MAIN_QML)))
     if not engine.rootObjects():
         log.error(LOAD_FAILED)
@@ -126,6 +134,9 @@ def run(
             try:
                 clock_timer.stop()
             finally:
-                bridge.stop_heartbeat()
+                try:
+                    bridge.stop_heartbeat()
+                finally:
+                    decoder.wait(DECODER_WAIT_MS)
     finally:
         runtime.stop()

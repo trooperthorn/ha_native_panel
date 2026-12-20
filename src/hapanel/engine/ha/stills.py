@@ -1,0 +1,516 @@
+"""Camera stills: validation before any decode, the fetcher and the poller (C36, PLAN.md 8.2, E17).
+
+The validation functions are pure. `StillsFetcher` is the only part that touches the network: it
+requests `GET /api/camera_proxy/<entity>` on the Home Assistant host, runs `check_headers` and
+`validate_body` and hands back bytes that passed; it never decodes. `FakeStills` gives the same
+bytes from `stills/<entity>.jpg` under a scenario root, through the same two checks.
+
+`StillsPoller` decides what to fetch and when (M3.7, GUI-DESIGN.md 3.4). It is driven by an
+injected clock and sleep, one tick per second, and takes its inputs as callables: the wanted
+(slot, entity) pairs, a gate and the fetch. A tick fetches nothing while the gate is closed, and
+at most one camera otherwise (one request in flight), each camera at most every
+`STILL_REFRESH_SECONDS`. A slot that has no still takes one under `STILL_REUSE_SECONDS` old from
+another slot of the same camera. A slot that leaves the wanted set is forgotten at once, and all
+held bytes go when the gate closes (C30); the attempt times stay, so the rate bound survives a
+card scrolling out and back. Generations come from one counter that never repeats, so an image
+key is never reused. No Qt.
+"""
+
+import asyncio
+import logging
+import re
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, field
+from enum import StrEnum
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import aiohttp
+
+from hapanel.engine.ha_url import ha_url_problem
+
+log = logging.getLogger(__name__)
+
+# Default, open to change: one request, connect to last body byte.
+STILL_TIMEOUT_SECONDS = 5.0
+MAX_STILL_BYTES = 2 * 1024 * 1024
+MAX_STILL_DIMENSION = 4096
+# UNVERIFIED (default, open to change): the most marker segments read before the frame header.
+MAX_JPEG_MARKERS = 256
+# Default, open to change: each camera is polled this often, and a still younger than the reuse
+# age is handed to another card of the same camera instead of being fetched again.
+STILL_REFRESH_SECONDS = 10.0
+STILL_REUSE_SECONDS = 2.0
+STILL_TICK_SECONDS = 1.0
+MAX_POLLED_SLOTS = 16  # a defensive bound; the presenter offers at most MAX_STILL_SLOTS
+
+_SOF_MARKERS = frozenset(
+    {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+)
+_STANDALONE_MARKERS = frozenset({0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7})
+_SOS = 0xDA
+_EOI = 0xD9
+_MAX_LENGTH_DIGITS = 10
+
+
+class StillRefusal(StrEnum):
+    """Why a still was refused. Fixed words only; they go into logs once per kind."""
+
+    STATUS = "status"
+    CONTENT_TYPE = "content_type"
+    CONTENT_ENCODING = "content_encoding"
+    CONTENT_LENGTH = "content_length"
+    DUPLICATE_HEADER = "duplicate_header"
+    TOO_LARGE = "too_large"
+    NOT_JPEG = "not_jpeg"
+    DIMENSIONS = "dimensions"
+
+
+def jpeg_size(data: bytes) -> tuple[int, int] | None:
+    """(width, height) from the first frame header, or None when the bytes are not a usable JPEG."""
+    if data[:3] != b"\xff\xd8\xff":
+        return None
+    size = len(data)
+    pos = 2
+    for _ in range(MAX_JPEG_MARKERS):
+        if pos >= size or data[pos] != 0xFF:
+            return None
+        while pos < size and data[pos] == 0xFF:  # fill bytes
+            pos += 1
+        if pos >= size:
+            return None
+        marker = data[pos]
+        pos += 1
+        if marker == 0x00 or marker == _SOS or marker == _EOI:
+            return None
+        if marker in _STANDALONE_MARKERS:
+            continue
+        if pos + 2 > size:
+            return None
+        length = (data[pos] << 8) | data[pos + 1]
+        if length < 2 or pos + length > size:
+            return None
+        if marker in _SOF_MARKERS:
+            if length < 8:
+                return None
+            height = (data[pos + 3] << 8) | data[pos + 4]
+            width = (data[pos + 5] << 8) | data[pos + 6]
+            if width == 0 or height == 0:
+                return None
+            return width, height
+        pos += length
+    return None
+
+
+def _pairs(headers: Mapping[str, str] | Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    items = headers.items() if isinstance(headers, Mapping) else headers
+    return [(name.lower(), value) for name, value in items]
+
+
+def check_headers(
+    status: int, headers: Mapping[str, str] | Iterable[tuple[str, str]]
+) -> StillRefusal | None:
+    """Refusal for a response's status and headers, or None. Only a plain 200 passes."""
+    if status != 200:
+        return StillRefusal.STATUS
+    pairs = _pairs(headers)
+    types = [v for n, v in pairs if n == "content-type"]
+    lengths = [v for n, v in pairs if n == "content-length"]
+    if len(types) > 1 or len(lengths) > 1:
+        return StillRefusal.DUPLICATE_HEADER
+    if not types or types[0].split(";", 1)[0].strip().lower() != "image/jpeg":
+        return StillRefusal.CONTENT_TYPE
+    for n, v in pairs:
+        if n == "content-encoding" and v.strip().lower() not in ("", "identity"):
+            return StillRefusal.CONTENT_ENCODING
+    if lengths:
+        text = lengths[0].strip()
+        if not (text.isascii() and text.isdecimal()) or len(text) > _MAX_LENGTH_DIGITS:
+            return StillRefusal.CONTENT_LENGTH
+        if int(text) > MAX_STILL_BYTES:
+            return StillRefusal.CONTENT_LENGTH
+    return None
+
+
+def validate_body(body: bytes) -> StillRefusal | None:
+    """Refusal for a still's bytes (size, then the JPEG header's dimensions), or None."""
+    if len(body) > MAX_STILL_BYTES:
+        return StillRefusal.TOO_LARGE
+    dims = jpeg_size(body)
+    if dims is None:
+        return StillRefusal.NOT_JPEG
+    if dims[0] > MAX_STILL_DIMENSION or dims[1] > MAX_STILL_DIMENSION:
+        return StillRefusal.DIMENSIONS
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# Fetcher (E17)
+
+_ENTITY_ID = re.compile(r"camera\.[a-z0-9_]+")
+_CAMERA_PATH = "/api/camera_proxy/"
+_SCHEMES = {"ws": "http", "wss": "https"}
+_READ_CHUNK = 64 * 1024
+_HTTP_UNAUTHORIZED = 401
+_HTTP_FORBIDDEN = 403
+
+TimeoutFactory = Callable[[float], AbstractAsyncContextManager[object]]
+AuthFailureCallback = Callable[[], Awaitable[None]]
+
+
+class StillUrlRefused(ValueError):
+    """The entity id is malformed or not on the allowlist. Raised before any request."""
+
+
+def still_entity_allowed(entity_id: str, allowlist: Iterable[str]) -> bool:
+    """True for `camera.<lowercase letters, digits, underscores>` that is on `allowlist`."""
+    return _ENTITY_ID.fullmatch(entity_id) is not None and entity_id in set(allowlist)
+
+
+def still_url(ws_url: str, entity_id: str, allowlist: Iterable[str]) -> str:
+    """The camera_proxy URL on the host of the already validated Home Assistant WebSocket URL.
+
+    ws maps to http and wss to https; host and port are those of `ws_url`. The entity id must be
+    `camera.<lowercase letters, digits, underscores>` and on `allowlist`. No query string, and no
+    token: the token goes only in the Authorization header.
+    """
+    if not still_entity_allowed(entity_id, allowlist):
+        raise StillUrlRefused("entity not allowed")
+    if ha_url_problem(ws_url) is not None:
+        raise StillUrlRefused("bad Home Assistant url")
+    parts = urlsplit(ws_url)
+    return f"{_SCHEMES[parts.scheme]}://{parts.netloc}{_CAMERA_PATH}{entity_id}"
+
+
+def make_still_session() -> aiohttp.ClientSession:
+    """The fetcher's own session: no decompression, no cookies, no proxy or netrc, one socket."""
+    return aiohttp.ClientSession(
+        auto_decompress=False,
+        cookie_jar=aiohttp.DummyCookieJar(),
+        trust_env=False,
+        connector=aiohttp.TCPConnector(limit=1),
+    )
+
+
+class StillsFetcher:
+    """Fetches one still at a time from Home Assistant and returns only bytes that passed C36.
+
+    Enabled only between `authenticated()` and `disconnected()`. A 401 calls `on_auth_failure`
+    once and disables the fetcher for the rest of the process. A 403 stops stills until the next
+    `authenticated()` (default, open to change). Every other failure returns None and is logged
+    with a fixed word at most once per kind. The token is never logged, never in an error and
+    never in `repr`.
+    """
+
+    def __init__(
+        self,
+        url: str,
+        token: str,
+        allowlist: Iterable[str],
+        on_auth_failure: AuthFailureCallback,
+        session_factory: Callable[[], aiohttp.ClientSession] = make_still_session,
+        *,
+        timeout: float = STILL_TIMEOUT_SECONDS,
+        timeout_factory: TimeoutFactory = asyncio.timeout,
+    ) -> None:
+        if ha_url_problem(url) is not None:
+            raise ValueError("bad Home Assistant url")
+        self._url = url
+        self._token = token
+        self._allowlist = tuple(allowlist)
+        self._on_auth_failure = on_auth_failure
+        self._session_factory = session_factory
+        self._timeout = timeout
+        self._timeout_factory = timeout_factory
+        self._session: aiohttp.ClientSession | None = None
+        self._enabled = False
+        self._forbidden = False
+        self._latched = False
+        self._closed = False
+        self._logged: set[str] = set()
+        # One request at a time, and `active` is checked again inside: a fetch queued behind a
+        # 401 or 403 must not send the rejected token again.
+        self._lock = asyncio.Lock()
+
+    def __repr__(self) -> str:
+        return f"StillsFetcher(url={self._url!r}, active={self.active})"
+
+    @property
+    def active(self) -> bool:
+        return self._enabled and not (self._forbidden or self._latched or self._closed)
+
+    def authenticated(self) -> None:
+        """The current connection is CONNECTED: requests may start. Lifts a 403 stop."""
+        self._forbidden = False
+        self._enabled = True
+
+    def disconnected(self) -> None:
+        """The connection ended: no request until the next `authenticated()`."""
+        self._enabled = False
+
+    async def close(self) -> None:
+        self._closed = True
+        self._enabled = False
+        session, self._session = self._session, None
+        if session is not None:
+            await session.close()
+
+    async def fetch(self, entity_id: str) -> bytes | None:
+        """The validated JPEG bytes for the camera, or None. Never raises for a network failure."""
+        if not self.active:
+            return None
+        async with self._lock:
+            if not self.active:
+                return None
+            return await self._fetch_locked(entity_id)
+
+    async def _fetch_locked(self, entity_id: str) -> bytes | None:
+        try:
+            url = still_url(self._url, entity_id, self._allowlist)
+        except StillUrlRefused:
+            self._note("not_allowed")
+            return None
+        status = 0
+        body = b""
+        try:
+            async with self._timeout_factory(self._timeout):
+                if self._session is None:
+                    self._session = self._session_factory()
+                headers = {"Authorization": f"Bearer {self._token}"}
+                async with self._session.get(url, headers=headers, allow_redirects=False) as resp:
+                    status = resp.status
+                    if status in (_HTTP_UNAUTHORIZED, _HTTP_FORBIDDEN):
+                        pass
+                    else:
+                        refusal = check_headers(status, resp.headers.items())
+                        if refusal is not None:
+                            self._note(refusal.value)
+                            return None
+                        body = await self._read(resp)
+        except TimeoutError:
+            self._note("timeout")
+            return None
+        except (aiohttp.ClientError, OSError):
+            self._note("request_failed")
+            return None
+        if status == _HTTP_UNAUTHORIZED:
+            await self._latch()
+            return None
+        if status == _HTTP_FORBIDDEN:
+            self._forbidden = True
+            self._note("forbidden")
+            return None
+        refusal = validate_body(body)
+        if refusal is not None:
+            self._note(refusal.value)
+            return None
+        return body
+
+    @staticmethod
+    async def _read(resp: aiohttp.ClientResponse) -> bytes:
+        """Read at most MAX_STILL_BYTES + 1 bytes; one more than the cap is enough to refuse."""
+        buf = bytearray()
+        async for chunk in resp.content.iter_chunked(_READ_CHUNK):
+            buf += chunk
+            if len(buf) > MAX_STILL_BYTES:
+                break
+        return bytes(buf[: MAX_STILL_BYTES + 1])
+
+    async def _latch(self) -> None:
+        if self._latched:
+            return
+        self._latched = True
+        self._enabled = False
+        self._note("unauthorized")
+        try:
+            await self._on_auth_failure()
+        except Exception as exc:
+            log.error("stills: auth failure callback raised %s", type(exc).__name__)
+
+    def _note(self, kind: str) -> None:
+        if kind not in self._logged:
+            self._logged.add(kind)
+            log.warning("stills: %s", kind)
+
+
+# ---------------------------------------------------------------------------------------------
+# Fake stills (the HAPANEL_FAKE scenario source)
+
+FAKE_STILLS_DIR = "stills"
+_FAKE_JPEG_HEADERS = {"Content-Type": "image/jpeg"}
+
+
+class FakeStills:
+    """`stills/<entity>.jpg` under a scenario root, validated exactly like a live still.
+
+    The path must resolve inside the root (a link or `..` that leaves it is refused, the rule of
+    the offline YAML loader), be a regular file, and its size is checked before the read. The
+    bytes then go through `check_headers` (as a plain 200 image/jpeg) and `validate_body`. Only
+    allowlisted camera entities are read. A refusal returns None and is logged with a fixed word
+    at most once per kind.
+    """
+
+    def __init__(self, root: Path, allowlist: Iterable[str]) -> None:
+        self._root = root.resolve()
+        self._allowlist = tuple(allowlist)
+        self._logged: set[str] = set()
+
+    async def fetch(self, entity_id: str) -> bytes | None:
+        if not still_entity_allowed(entity_id, self._allowlist):
+            self._note("not_allowed")
+            return None
+        refusal = check_headers(200, _FAKE_JPEG_HEADERS)
+        if refusal is not None:  # cannot happen; the same call as a live still makes
+            self._note(refusal.value)
+            return None
+        body = self._read(entity_id)
+        if body is None:
+            return None
+        refusal = validate_body(body)
+        if refusal is not None:
+            self._note(refusal.value)
+            return None
+        return body
+
+    def _read(self, entity_id: str) -> bytes | None:
+        try:
+            path = (self._root / FAKE_STILLS_DIR / f"{entity_id}.jpg").resolve()
+            if not path.is_relative_to(self._root):
+                self._note("path_escape")
+                return None
+            if not path.is_file():
+                self._note("missing")
+                return None
+            if path.stat().st_size > MAX_STILL_BYTES:
+                self._note(StillRefusal.TOO_LARGE.value)
+                return None
+            with path.open("rb") as handle:
+                return handle.read(MAX_STILL_BYTES + 1)
+        except (OSError, ValueError):
+            self._note("unreadable")
+            return None
+
+    def _note(self, kind: str) -> None:
+        if kind not in self._logged:
+            self._logged.add(kind)
+            log.warning("stills: fake %s", kind)
+
+
+# ---------------------------------------------------------------------------------------------
+# Poller (M3.7)
+
+Fetch = Callable[[str], Awaitable[bytes | None]]
+WantedSlots = Callable[[], Sequence[tuple[int, str]]]
+Gate = Callable[[], bool]
+# (slot, generation, data, age seconds); data is None for an age update of a held still.
+OnStill = Callable[[int, int, bytes | None, float], None]
+Sleep = Callable[[float], Awaitable[None]]
+
+
+@dataclass(slots=True)
+class _Held:
+    entity: str
+    generation: int
+    data: bytes = field(repr=False)
+    fetched_at: float
+
+
+class StillsPoller:
+    """Visibility-driven polling of camera stills; see the module docstring."""
+
+    def __init__(
+        self,
+        fetch: Fetch,
+        wanted: WantedSlots,
+        gate: Gate,
+        on_still: OnStill,
+        clock: Callable[[], float],
+        sleep: Sleep = asyncio.sleep,
+    ) -> None:
+        self._fetch = fetch
+        self._wanted = wanted
+        self._gate = gate
+        self._on_still = on_still
+        self._clock = clock
+        self._sleep = sleep
+        self._held: dict[int, _Held] = {}
+        self._attempts: dict[str, float] = {}
+        self._generation = 0
+        self._logged = False
+
+    def __repr__(self) -> str:
+        return f"StillsPoller(held={len(self._held)})"
+
+    async def run(self) -> None:
+        """Tick once per `STILL_TICK_SECONDS` until cancelled; a failed tick is logged once."""
+        while True:
+            await self._sleep(STILL_TICK_SECONDS)
+            try:
+                await self.tick()
+            except Exception as exc:
+                if not self._logged:
+                    self._logged = True
+                    log.error("stills: tick failed (%s)", type(exc).__name__)
+
+    def forget(self) -> None:
+        """Drop every held still now (the gate closed); attempt times stay."""
+        self._held.clear()
+
+    def _wanted_now(self) -> list[tuple[int, str]]:
+        return list(self._wanted())[:MAX_POLLED_SLOTS]
+
+    def resend(self) -> tuple[tuple[int, int, bytes, float], ...]:
+        """The latest good still of every wanted slot, as (slot, generation, data, age), for a
+        tree frame; empty while the gate is closed."""
+        if not self._gate():
+            return ()
+        wanted = set(self._wanted_now())
+        now = self._clock()
+        return tuple(
+            (slot, held.generation, held.data, max(0.0, now - held.fetched_at))
+            for slot, held in sorted(self._held.items())
+            if (slot, held.entity) in wanted
+        )
+
+    async def tick(self) -> None:
+        wanted = self._wanted_now()
+        if not self._gate():
+            self._held.clear()  # C30: no image bytes outside FULL
+            return
+        wanted_set = set(wanted)
+        self._held = {
+            slot: held for slot, held in self._held.items() if (slot, held.entity) in wanted_set
+        }
+        now = self._clock()
+        for slot, held in sorted(self._held.items()):
+            self._on_still(slot, held.generation, None, max(0.0, now - held.fetched_at))
+        for slot, entity in wanted:
+            if slot not in self._held:
+                self._reuse(slot, entity, now)
+        for _slot, entity in wanted:
+            last = self._attempts.get(entity)
+            if last is None or now - last >= STILL_REFRESH_SECONDS:
+                self._attempts[entity] = now
+                await self._fetch_one(entity)
+                return  # one request per tick
+
+    def _reuse(self, slot: int, entity: str, now: float) -> None:
+        for other in self._held.values():
+            if other.entity == entity and now - other.fetched_at < STILL_REUSE_SECONDS:
+                self._store(slot, entity, other.data, other.fetched_at, now)
+                return
+
+    def _store(self, slot: int, entity: str, data: bytes, fetched_at: float, now: float) -> None:
+        self._generation += 1
+        self._held[slot] = _Held(entity, self._generation, data, fetched_at)
+        self._on_still(slot, self._generation, data, max(0.0, now - fetched_at))
+
+    async def _fetch_one(self, entity: str) -> None:
+        data = await self._fetch(entity)
+        if data is None or not self._gate():
+            return
+        now = self._clock()
+        for slot, wanted_entity in self._wanted_now():  # the window may have moved meanwhile
+            if wanted_entity == entity:
+                self._store(slot, entity, data, now, now)

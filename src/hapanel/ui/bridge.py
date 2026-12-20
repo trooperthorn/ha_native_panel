@@ -5,7 +5,8 @@ engine calls; its `on_frame` emits `UiBridge.frame` from the engine thread. A re
 connect with `Qt.QueuedConnection`, so its slot runs on the main thread. The bridge's own
 connection does the same, keeps the newest frame in `latest` and routes it on the main thread: the
 layer to the LayerModel, the theme to the `theme` context property, then the tree and cards to the
-ViewRoot, in that order (the layer first, so a screen's Loader is gone before its proxies). The
+ViewRoot, in that order (the layer first, so a screen's Loader is gone before its proxies), and
+last the frame's stills to the StillDecoder (M3.7). The
 payload is a frozen dataclass tree, so it is shared across threads without a copy. A QTimer on
 the main thread calls `runtime.gui_heartbeat` every 5 s.
 """
@@ -17,6 +18,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from hapanel.engine.present.frame import UiFrame
 from hapanel.ui.layer_model import LayerModel
+from hapanel.ui.stills import StillDecoder
 from hapanel.ui.theme import Theme
 from hapanel.ui.view_root import ViewRoot
 
@@ -34,6 +36,7 @@ class UiBridge(QObject):
         self._layer_model: LayerModel | None = None
         self._theme: Theme | None = None
         self._view_root: ViewRoot | None = None
+        self._stills: StillDecoder | None = None
         self._heartbeat_call = heartbeat
         self.frame.connect(self._remember, Qt.ConnectionType.QueuedConnection)
         self.heartbeat_timer = QTimer(self)
@@ -45,11 +48,13 @@ class UiBridge(QObject):
         layer_model: LayerModel | None = None,
         theme: Theme | None = None,
         view_root: ViewRoot | None = None,
+        stills: StillDecoder | None = None,
     ) -> None:
         """Name the objects each frame is applied to. The caller keeps them alive."""
         self._layer_model = layer_model
         self._theme = theme
         self._view_root = view_root
+        self._stills = stills
 
     def set_heartbeat(self, heartbeat: Callable[[], Any]) -> None:
         self._heartbeat_call = heartbeat
@@ -70,6 +75,8 @@ class UiBridge(QObject):
                 self._theme.apply(frame.theme)
             if self._view_root is not None:
                 self._view_root.apply(frame)
+            if self._stills is not None:
+                self._stills.on_frame(frame)  # after the cards: a still names a slot they made
 
     @Slot()
     def _beat(self) -> None:

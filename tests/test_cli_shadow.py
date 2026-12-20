@@ -124,6 +124,7 @@ async def test_no_address_refuses(
         ("HAPANEL_ACTIONS", "on"),
         ("HAPANEL_BRIDGE", "on"),
         ("HAPANEL_MEDIA", "on"),
+        ("HAPANEL_MEDIA", "stills"),
     ],
 )
 async def test_unsafe_switch_refuses(

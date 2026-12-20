@@ -12,17 +12,22 @@ frame with a `tree` also carries the `ThemeTokens` in `theme`, which the GUI app
 container: a receiver applies the tree and views first, then each subtree in order (remove its
 `removed` paths, add its views with their parents), then `cards`. A frame never has a new tree for
 a membership change.
-`stills` is typed for M3.7 and is empty before.
+`stills` (M3.7) are the `StillDelta`s of the frame: a camera still for a slot the presenter
+numbered, with its generation. A receiver applies the views and `cards` first, then the stills.
+`StillDelta.data` is None for an age update of a still the receiver already holds. The bytes
+are never shown by `repr`.
 
 `FrameThrottle` emits at most one frame per 16 ms on an injected clock and drops a frame that
 would change nothing. A tree or deltas offered while a frame is held are kept: deltas merge by
 path (a later value of a field wins) and a newer tree replaces the older tree, deltas and subtrees.
 Subtrees offered while a frame is held are appended in order, and a held delta for a path a newer
-subtree removed or added again is dropped (`views.merge_structure`).
+subtree removed or added again is dropped (`views.merge_structure`). Stills offered while a frame
+is held merge by slot (the latest value of a slot wins), ride only a FULL frame and are dropped
+for any other layer, as cards are.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from hapanel.engine.ha.store import EntityStore
@@ -69,6 +74,16 @@ class ConnView:
 
 
 @dataclass(frozen=True, slots=True)
+class StillDelta:
+    """One camera still for the GUI: `slot` is the presenter's integer, never an entity id."""
+
+    slot: int
+    generation: int
+    data: bytes | None = field(repr=False)  # validated JPEG bytes, or None for an age update
+    age: float  # seconds since the still was fetched
+
+
+@dataclass(frozen=True, slots=True)
 class UiFrame:
     seq: int
     received_at: float  # engine monotonic time of the oldest change in the frame
@@ -77,7 +92,7 @@ class UiFrame:
     model_hash: str | None = None
     tree: CardTree | None = None  # on a new model hash or a resync; views first, then cards
     cards: tuple[CardDelta, ...] = ()
-    stills: tuple[()] = ()  # StillRef tuple in M3.7
+    stills: tuple[StillDelta, ...] = ()  # after `cards`; at most one per slot
     views: tuple[CardView, ...] = ()  # every CardView in full, with `tree`
     theme: ThemeTokens | None = None  # the tokens, with `tree`; None when unchanged
     subtrees: tuple[SubtreeUpdate, ...] = ()  # after the views, before `cards`; see the docstring
@@ -142,6 +157,7 @@ class FrameThrottle:
         self._cards: tuple[CardDelta, ...] = ()
         self._subtrees: tuple[SubtreeUpdate, ...] = ()
         self._theme: ThemeTokens | None = None
+        self._stills: dict[int, StillDelta] = {}
 
     @property
     def has_pending(self) -> bool:
@@ -158,6 +174,7 @@ class FrameThrottle:
         cards: tuple[CardDelta, ...] = (),
         theme: ThemeTokens | None = None,
         subtrees: tuple[SubtreeUpdate, ...] = (),
+        stills: tuple[StillDelta, ...] = (),
     ) -> bool:
         """Record the newest content; return True if a frame was emitted.
 
@@ -168,18 +185,24 @@ class FrameThrottle:
         if layer.content is not Content.FULL:
             self._tree, self._views, self._cards, self._theme = None, (), (), None
             self._subtrees = ()
+            self._stills = {}
         elif tree is not None:
             self._tree, self._views, self._cards, self._theme = tree, views, cards, theme
             self._subtrees = subtrees
+            self._stills = {}  # a new tree renumbers slots: held stills belong to the old one
         elif cards or subtrees:
             self._cards, self._subtrees = merge_structure(
                 self._cards, self._subtrees, cards, subtrees
             )
+        if layer.content is Content.FULL:
+            for still in stills:
+                self._stills[still.slot] = still
         if (
             content == self._last
             and self._tree is None
             and not self._cards
             and not self._subtrees
+            and not self._stills
         ):
             self._pending = None
             return False
@@ -199,12 +222,14 @@ class FrameThrottle:
         self._seq += 1
         frame = UiFrame(
             self._seq, self._pending_since, layer, conn, model_hash,
-            self._tree, self._cards, (), self._views, self._theme, self._subtrees,
+            self._tree, self._cards, tuple(self._stills[slot] for slot in sorted(self._stills)),
+            self._views, self._theme, self._subtrees,
         )
         self._last = self._pending
         self._pending = None
         self._tree, self._views, self._cards, self._theme = None, (), (), None
         self._subtrees = ()
+        self._stills = {}
         self._last_emit = now
         try:
             self._sink.on_frame(frame)

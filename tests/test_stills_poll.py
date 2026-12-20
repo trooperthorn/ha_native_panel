@@ -1,0 +1,464 @@
+"""Visibility-driven still polling, StillDelta frames and fake stills (M3.7 stills-poll).
+
+The poller runs on an injected clock and sleep; nothing here waits on real time.
+"""
+
+import asyncio
+import dataclasses
+from pathlib import Path
+
+import pytest
+
+from hapanel.engine.ha import stills as stills_module
+from hapanel.engine.ha.stills import (
+    MAX_STILL_BYTES,
+    STILL_REFRESH_SECONDS,
+    STILL_REUSE_SECONDS,
+    FakeStills,
+    StillsPoller,
+)
+from hapanel.engine.ha.store import EntityStore
+from hapanel.engine.ha.supervisor import ConnState
+from hapanel.engine.layer import Content, LayerResult
+from hapanel.engine.present.frame import (
+    ConnView,
+    FrameThrottle,
+    LayerView,
+    StillDelta,
+    UiFrame,
+    layer_view,
+)
+from hapanel.engine.present.views import CardTree
+from test_stills_fetcher import GOOD, PNG, jpeg
+
+A, B, C = "camera.a", "camera.b", "camera.c"
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 500.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class Rig:
+    """A poller with a scripted wanted set, gate and fetch; `tick(seconds)` moves the clock."""
+
+    def __init__(self) -> None:
+        self.clock = Clock()
+        self.wanted: list[tuple[int, str]] = []
+        self.open = True
+        self.fetches: list[tuple[float, str]] = []
+        self.results: dict[str, bytes | None] = {}
+        self.events: list[tuple[int, int, bytes | None, float]] = []
+        self.on_fetch = None  # an optional hook that runs inside a fetch
+        self.poller = StillsPoller(
+            self._fetch, lambda: tuple(self.wanted), lambda: self.open,
+            lambda *event: self.events.append(event), self.clock,
+        )
+
+    async def _fetch(self, entity: str) -> bytes | None:
+        self.fetches.append((self.clock.now, entity))
+        if self.on_fetch is not None:
+            self.on_fetch()
+        return self.results.get(entity, GOOD)
+
+    async def tick(self, seconds: float = 1.0) -> None:
+        self.clock.now += seconds
+        await self.poller.tick()
+
+    def images(self) -> list[tuple[int, int]]:
+        return [(slot, gen) for slot, gen, data, _age in self.events if data is not None]
+
+
+# --- the poller ---------------------------------------------------------------------------------
+
+
+async def test_a_hidden_card_is_never_fetched() -> None:
+    rig = Rig()
+    for _ in range(30):
+        await rig.tick()
+    assert rig.fetches == [] and rig.events == []
+
+
+async def test_a_visible_card_is_fetched_once_then_every_ten_seconds() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    for _ in range(25):
+        await rig.tick()
+    times = [t for t, _ in rig.fetches]
+    assert len(times) == 3
+    assert times[1] - times[0] >= STILL_REFRESH_SECONDS
+    assert times[2] - times[1] >= STILL_REFRESH_SECONDS
+    assert [gen for _slot, gen in rig.images()] == [1, 2, 3]  # never repeats
+
+
+async def test_a_card_scrolled_out_stops_and_back_in_respects_the_rate() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await rig.tick()
+    assert len(rig.fetches) == 1
+    rig.wanted = []
+    for _ in range(30):
+        await rig.tick()
+    assert len(rig.fetches) == 1
+    assert rig.poller.resend() == ()
+    rig.wanted = [(0, A)]
+    await rig.tick()  # the last attempt is older than 10 s, so it resumes at once
+    assert len(rig.fetches) == 2
+
+
+async def test_scrolling_out_and_back_within_ten_seconds_does_not_refetch() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await rig.tick()
+    rig.wanted = []
+    await rig.tick()
+    rig.wanted = [(0, A)]
+    await rig.tick()
+    assert len(rig.fetches) == 1
+
+
+async def test_a_window_that_moves_during_a_fetch_drops_the_result() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    rig.on_fetch = lambda: rig.wanted.clear()
+    await rig.tick()
+    assert len(rig.fetches) == 1
+    assert rig.events == []
+    assert rig.poller.resend() == ()
+
+
+async def test_a_closed_gate_stops_polling_and_an_open_one_resumes() -> None:
+    # The runtime tests cover how LIMITED and LOCKED close this gate.
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await rig.tick()
+    assert rig.poller.resend() != ()
+    rig.open = False
+    for _ in range(30):
+        await rig.tick()
+    assert len(rig.fetches) == 1
+    assert rig.poller.resend() == ()  # the bytes are gone with the cards (C30)
+    rig.open = True
+    await rig.tick()
+    assert len(rig.fetches) == 2
+    assert rig.poller.resend() != ()
+
+
+async def test_a_gate_that_closes_during_a_fetch_drops_the_result() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    rig.on_fetch = lambda: setattr(rig, "open", False)
+    await rig.tick()
+    assert rig.events == []
+
+
+async def test_at_most_one_fetch_per_tick_and_one_per_camera_per_ten_seconds() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A), (1, B), (2, C)]
+    per_tick: list[int] = []
+    for _ in range(45):
+        before = len(rig.fetches)
+        await rig.tick()
+        per_tick.append(len(rig.fetches) - before)
+    assert max(per_tick) == 1
+    assert per_tick[:3] == [1, 1, 1]  # the three cameras go on three ticks, in slot order
+    assert [e for _t, e in rig.fetches[:3]] == [A, B, C]
+    for entity in (A, B, C):
+        times = [t for t, e in rig.fetches if e == entity]
+        assert len(times) == 5
+        assert all(b - a >= STILL_REFRESH_SECONDS for a, b in zip(times, times[1:], strict=False))
+
+
+async def test_a_failed_fetch_is_not_retried_before_the_interval() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    rig.results[A] = None
+    for _ in range(9):
+        await rig.tick()
+    assert len(rig.fetches) == 1
+    await rig.tick(2.0)
+    assert len(rig.fetches) == 2
+    assert rig.events == []
+
+
+async def test_a_still_under_two_seconds_old_is_reused_for_a_new_slot() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await rig.tick()
+    rig.wanted = [(0, A), (1, A)]
+    await rig.tick(STILL_REUSE_SECONDS / 2)
+    assert len(rig.fetches) == 1
+    assert {slot for slot, _gen in rig.images()} == {0, 1}
+    first, second = rig.images()
+    assert first[1] != second[1]
+
+
+async def test_an_older_still_is_not_reused_and_the_new_slot_waits_for_the_next_fetch() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await rig.tick()
+    rig.wanted = [(0, A), (1, A)]
+    await rig.tick(5.0)
+    assert len(rig.fetches) == 1
+    assert {slot for slot, _gen in rig.images()} == {0}
+    await rig.tick(5.0)
+    assert len(rig.fetches) == 2
+    assert {slot for slot, _gen in rig.images()} == {0, 1}  # one request fed both slots
+
+
+async def test_a_slot_that_changes_camera_forgets_its_still() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await rig.tick()
+    rig.wanted = [(0, B)]
+    assert rig.poller.resend() == ()
+    await rig.tick()
+    assert [e for _t, e in rig.fetches] == [A, B]
+
+
+async def test_resend_gives_the_latest_good_still_with_its_age() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A), (1, B)]
+    rig.results[B] = jpeg(16, 16)
+    await rig.tick()
+    await rig.tick()
+    await rig.tick(3.0)
+    again = rig.poller.resend()
+    assert [(slot, data) for slot, _gen, data, _age in again] == [(0, GOOD), (1, jpeg(16, 16))]
+    assert [round(age) for _s, _g, _d, age in again] == [4, 3]
+    assert [gen for _s, gen, _d, _a in again] == [1, 2]
+
+
+async def test_age_updates_carry_no_data() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await rig.tick()
+    rig.events.clear()
+    await rig.tick(4.0)
+    assert rig.events == [(0, 1, None, 4.0)]
+
+
+async def test_run_ticks_once_per_sleep_and_survives_a_failing_tick(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    clock = Clock()
+    sleeps: list[float] = []
+    calls: list[str] = []
+    events: list[object] = []
+
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        clock.now += seconds
+        if len(sleeps) > 12:
+            raise asyncio.CancelledError
+
+    def wanted() -> tuple[tuple[int, str], ...]:
+        if len(sleeps) == 1:
+            raise RuntimeError("boom")
+        return ((0, A),)
+
+    async def fetch(entity: str) -> bytes | None:
+        calls.append(entity)
+        return GOOD
+
+    poller = StillsPoller(fetch, wanted, lambda: True, lambda *e: events.append(e), clock, sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await poller.run()
+    assert set(sleeps) == {1.0}
+    assert len(calls) == 2  # the failing tick cost one second, then 10 s apart
+    assert sum("tick failed" in r.getMessage() for r in caplog.records) == 1
+
+
+async def test_repr_never_shows_bytes() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await rig.tick()
+    assert repr(rig.poller) == "StillsPoller(held=1)"
+    held = next(iter(rig.poller._held.values()))  # noqa: SLF001
+    assert repr(GOOD) not in repr(held)
+
+
+# --- the frames ---------------------------------------------------------------------------------
+
+
+class Sink:
+    def __init__(self) -> None:
+        self.frames: list[UiFrame] = []
+
+    def on_frame(self, frame: UiFrame) -> None:
+        self.frames.append(frame)
+
+
+def _layer(content: Content) -> LayerView:
+    return layer_view(LayerResult(content), ConnState.CONNECTED, EntityStore(), 1.0)
+
+
+CONN = ConnView("connected", False, 1.0)
+
+
+def _still(slot: int, generation: int, data: bytes | None = b"\xff\xd8secret") -> StillDelta:
+    return StillDelta(slot, generation, data, 0.0)
+
+
+def test_a_still_delta_never_shows_its_bytes_and_is_frozen() -> None:
+    still = _still(3, 7)
+    assert "secret" not in repr(still) and "xff" not in repr(still)
+    assert "slot=3" in repr(still)
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        still.slot = 4  # type: ignore[misc]
+
+
+def test_stills_reach_the_sink_only_on_full_frames() -> None:
+    clock = Clock()
+    sink = Sink()
+    throttle = FrameThrottle(sink, clock)
+    assert throttle.offer(_layer(Content.LIMITED), CONN, stills=(_still(0, 1),))
+    clock.now += 1
+    assert throttle.offer(_layer(Content.LOCKED), CONN, stills=(_still(0, 2),))
+    clock.now += 1
+    assert throttle.offer(_layer(Content.FULL), CONN)
+    clock.now += 1
+    assert throttle.offer(_layer(Content.FULL), CONN, stills=(_still(0, 3),))
+    assert [frame.stills for frame in sink.frames] == [(), (), (), (_still(0, 3),)]
+
+
+def test_a_held_still_is_dropped_when_the_layer_leaves_full() -> None:
+    clock = Clock()
+    sink = Sink()
+    throttle = FrameThrottle(sink, clock)
+    assert throttle.offer(_layer(Content.FULL), CONN)
+    assert not throttle.offer(_layer(Content.FULL), CONN, stills=(_still(0, 1),))  # within 16 ms
+    assert throttle.has_pending
+    clock.now += 1
+    assert throttle.offer(_layer(Content.LIMITED), CONN)
+    assert [frame.stills for frame in sink.frames] == [(), ()]
+
+
+def test_a_newer_tree_drops_the_stills_held_for_the_old_one() -> None:
+    clock = Clock()
+    sink = Sink()
+    throttle = FrameThrottle(sink, clock)
+    tree = CardTree((), (), ())
+    assert throttle.offer(_layer(Content.FULL), CONN, tree=tree)
+    assert not throttle.offer(_layer(Content.FULL), CONN, stills=(_still(0, 1), _still(1, 1)))
+    assert not throttle.offer(_layer(Content.FULL), CONN, tree=tree, stills=(_still(1, 2),))
+    clock.now += 1
+    assert throttle.poll()
+    assert sink.frames[-1].stills == (_still(1, 2),)
+
+
+async def test_forget_drops_the_held_bytes_at_once() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await rig.tick()
+    assert rig.poller.resend() != ()
+    rig.poller.forget()
+    assert rig.poller.resend() == ()
+    assert len(rig.fetches) == 1
+
+
+def test_the_latest_value_per_slot_wins_and_slots_are_ordered() -> None:
+    clock = Clock()
+    sink = Sink()
+    throttle = FrameThrottle(sink, clock)
+    assert throttle.offer(_layer(Content.FULL), CONN)
+    assert not throttle.offer(_layer(Content.FULL), CONN, stills=(_still(2, 1), _still(0, 1)))
+    assert not throttle.offer(_layer(Content.FULL), CONN, stills=(_still(2, 2),))
+    clock.now += 1
+    assert throttle.poll()
+    assert sink.frames[-1].stills == (_still(0, 1), _still(2, 2))
+    clock.now += 1
+    assert not throttle.poll()  # nothing is resent by the throttle itself
+
+
+def test_a_still_alone_makes_a_frame_even_when_nothing_else_changed() -> None:
+    clock = Clock()
+    sink = Sink()
+    throttle = FrameThrottle(sink, clock)
+    assert throttle.offer(_layer(Content.FULL), CONN)
+    clock.now += 1
+    assert throttle.offer(_layer(Content.FULL), CONN, stills=(_still(0, 1, None),))
+    assert sink.frames[-1].stills == (_still(0, 1, None),)
+
+
+# --- the fake source ----------------------------------------------------------------------------
+
+
+def _root(tmp_path: Path) -> Path:
+    (tmp_path / "stills").mkdir()
+    return tmp_path
+
+
+async def test_a_fake_still_passes_the_same_checks_as_a_live_one(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    (root / "stills" / f"{A}.jpg").write_bytes(GOOD)
+    (root / "stills" / f"{B}.jpg").write_bytes(PNG)
+    big = bytearray(jpeg(8, 8))
+    big += b"\x00" * (MAX_STILL_BYTES + 1 - len(big))
+    (root / "stills" / f"{C}.jpg").write_bytes(bytes(big))
+    (root / "stills" / "camera.d.jpg").write_bytes(jpeg(5000, 8))
+    (root / "stills" / "camera.e.jpg").mkdir()
+    fake = FakeStills(root, (A, B, C, "camera.d", "camera.e", "camera.missing"))
+    assert await fake.fetch(A) == GOOD
+    for refused in (B, C, "camera.d", "camera.e", "camera.missing"):
+        assert await fake.fetch(refused) is None
+
+
+async def test_a_fake_still_reads_only_allowlisted_cameras(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    for name in (A, B, "light.kitchen", "camera.UP"):
+        (root / "stills" / f"{name}.jpg").write_bytes(GOOD)
+    fake = FakeStills(root, (A, "light.kitchen", "camera.UP"))
+    assert await fake.fetch(A) == GOOD
+    for refused in (B, "light.kitchen", "camera.UP", "../stills/camera.a", "camera.a/../b", ""):
+        assert await fake.fetch(refused) is None
+
+
+async def test_a_fake_still_path_that_leaves_the_root_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "root"
+    (root).mkdir()
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "outside" / f"{A}.jpg").write_bytes(GOOD)
+    monkeypatch.setattr(stills_module, "FAKE_STILLS_DIR", "../outside")
+    assert await FakeStills(root, (A,)).fetch(A) is None
+
+
+async def test_a_fake_still_is_stat_capped_before_it_is_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _root(tmp_path)
+    (root / "stills" / f"{A}.jpg").write_bytes(GOOD)
+    opened: list[object] = []
+    real_open = Path.open
+    monkeypatch.setattr(
+        Path, "open", lambda self, *a, **k: (opened.append(self), real_open(self, *a, **k))[1]
+    )
+    real_stat = Path.stat
+
+    def huge(self: Path, *a: object, **k: object) -> object:
+        result = real_stat(self, *a, **k)  # type: ignore[arg-type]
+        if self.name == f"{A}.jpg":
+            return type("S", (), {"st_size": MAX_STILL_BYTES + 1, "st_mode": result.st_mode})()
+        return result
+
+    monkeypatch.setattr(Path, "stat", huge)
+    assert await FakeStills(root, (A,)).fetch(A) is None
+    assert opened == []
+
+
+async def test_a_fake_refusal_is_logged_once_per_kind(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    root = _root(tmp_path)
+    (root / "stills" / f"{A}.jpg").write_bytes(PNG)
+    fake = FakeStills(root, (A,))
+    for _ in range(3):
+        assert await fake.fetch(A) is None
+        assert await fake.fetch(B) is None
+    messages = [r.getMessage() for r in caplog.records]
+    assert sorted(messages) == ["stills: fake not_allowed", "stills: fake not_jpeg"]

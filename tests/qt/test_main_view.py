@@ -22,6 +22,7 @@ from hapanel.engine.present.views import (
     GlanceView,
     HeadingView,
     MarkdownView,
+    PictureView,
     PlaceholderView,
     Rect,
     SubButtonView,
@@ -29,7 +30,7 @@ from hapanel.engine.present.views import (
     ViewStyle,
     WeatherView,
 )
-from hapanel.engine.runtime import MeasuredHeight, PanelRuntime, Viewport
+from hapanel.engine.runtime import MeasuredHeight, PanelRuntime, ScrollWindow, Viewport
 from test_runtime_fake import (
     BETA_CARD,
     GAMMA_CARD,
@@ -61,9 +62,11 @@ INSIDE_BY_TYPE = {
     "weather": "weatherBody",
     "markdown": "markdownBody",
     "container": "containerBody",
+    "picture": "pictureBody",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
+# None now; a slice that adds a view type before its component lists it here.
 NO_COMPONENT_YET: dict[str, str] = {}
 
 
@@ -86,6 +89,18 @@ def _placeholder_view() -> PlaceholderView:
         "p1", "placeholder", Rect(5.0, 6.0, 120.0, 80.0), True, False,
         ViewStyle("#1a1a1a", "#666666", "#f0f0f0", "#b0b0b0"),
         "markdown", "not drawn in this build",
+    )  # fmt: skip
+
+
+def _picture_view(
+    generation: int = 0, age_text: str = "", show_name: bool = True, show_state: bool = True
+) -> PictureView:
+    return PictureView(
+        path="k0", type="picture", rect=Rect(10.0, 20.0, 320.0, 180.0), visible=True,
+        interactive=False, style=ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
+        slot=3, generation=generation, has_still=generation > 0, age_text=age_text,
+        name="Porch <b>cam</b>", state_text="Idle", show_name=show_name,
+        show_state=show_state, allowlisted=True, icon_glyph=chr(0xF0567),
     )  # fmt: skip
 
 
@@ -436,12 +451,69 @@ def test_a_placeholder_draws_a_frame_with_the_type_and_reason(card: Any) -> None
     assert box.find("feedbackLoader") is None
 
 
+def test_a_picture_card_shows_the_camera_icon_until_a_still_is_decoded(card: Any) -> None:
+    pic = card("PictureEntity.qml", _picture_view(age_text="45 s"))
+    item = pic.item
+    assert (item.property("x"), item.property("y")) == (10.0, 20.0)
+    assert (item.property("width"), item.property("height")) == (320.0, 180.0)
+    assert item.property("color").name() == "#242424"
+    glyph = pic.find("cameraGlyph")
+    assert bool(glyph.property("visible")) is True
+    assert glyph.property("text") == chr(0xF0567)
+    assert _qml_true(glyph, "textFormat === Text.PlainText")
+    assert pic.find("stillImage") is None  # no Image, so the provider is not asked yet
+    assert pic.messages == []
+    name = pic.find("nameText")
+    assert name.property("text") == "Porch <b>cam</b>"
+    assert _qml_true(name, "textFormat === Text.PlainText")
+    assert pic.find("stateText").property("text") == "Idle"
+    age = pic.find("ageText")
+    assert age.property("text") == "45 s" and bool(age.property("visible")) is True
+    assert _qml_true(age, "textFormat === Text.PlainText")
+    assert pic.find("feedbackLoader") is None
+    text = (QML_DIR / "cards" / "PictureEntity.qml").read_text(encoding="utf-8")
+    assert "Handler" not in text and "MouseArea" not in text
+    # The decoder finished generation 2 for this slot: the Image appears, drawn from the provider.
+    assert pic.proxy.set_still_generation(2)
+    pic.app.processEvents()
+    image = pic.find("stillImage")
+    assert image is not None
+    assert image.property("source").toString() == "image://stills/3/2"
+    assert bool(image.property("cache")) is False
+    assert _qml_true(image, "fillMode === Image.PreserveAspectCrop")
+    assert bool(pic.find("cameraGlyph").property("visible")) is False
+    assert not pic.proxy.set_still_generation(2)  # an equal or older generation changes nothing
+    assert not pic.proxy.set_still_generation(1)
+    pic.proxy.apply([("age_text", ""), ("show_name", False), ("show_state", False)])
+    assert bool(pic.find("ageText").property("visible")) is False
+    assert bool(pic.find("nameText").property("visible")) is False
+    assert bool(pic.find("stateText").property("visible")) is False
+
+
+def test_the_reporter_gates_the_scroll_window_to_a_pixel_and_drops_bad_values() -> None:
+    from hapanel.ui.viewport import ViewportReporter
+
+    sent: list[Any] = []
+    reporter = ViewportReporter(sent.append)
+    for top, height in [(-1.0, 100.0), (0.0, 0.0), (0.0, -5.0), (float("nan"), 100.0)]:
+        reporter.reportScroll(top, height)
+    reporter.reportScroll(0.0, float("inf"))
+    assert sent == []
+    reporter.reportScroll(0.0, 800.0)
+    reporter.reportScroll(0.5, 800.4)  # under a pixel in both numbers
+    reporter.reportScroll(0.0, 800.0)
+    assert sent == [ScrollWindow(0.0, 800.0)]
+    reporter.reportScroll(1.0, 800.0)
+    reporter.reportScroll(1.0, 801.0)
+    assert sent == [ScrollWindow(0.0, 800.0), ScrollWindow(1.0, 800.0), ScrollWindow(1.0, 801.0)]
+
+
 def test_the_viewport_size_is_reported_through_the_reporter(tmp_path: Path) -> None:
     from hapanel.ui.layer_model import LayerModel
     from hapanel.ui.view_root import ViewRoot
     from hapanel.ui.viewport import ViewportReporter
 
-    sent: list[Viewport] = []
+    sent: list[Viewport | ScrollWindow] = []
     model = LayerModel()
     reporter = ViewportReporter(sent.append)
     view_root = ViewRoot()
@@ -450,9 +522,13 @@ def test_the_viewport_size_is_reported_through_the_reporter(tmp_path: Path) -> N
         model.apply(_frame(Content.FULL))
         window.app.processEvents()
         flick = _flick(window)
-        assert sent
-        assert sent[-1] == Viewport(flick.width(), flick.height())
-        assert all(m.width > 0 and m.height > 0 for m in sent)
+        sizes = [m for m in sent if isinstance(m, Viewport)]
+        assert sizes
+        assert sizes[-1] == Viewport(flick.width(), flick.height())
+        assert all(m.width > 0 and m.height > 0 for m in sizes)
+        # The visible window goes out with the size: the top of the scroll area and its height.
+        windows = [m for m in sent if isinstance(m, ScrollWindow)]
+        assert windows and windows[-1] == ScrollWindow(0.0, flick.height())
         assert window.messages == []
     finally:
         window.close()
@@ -597,7 +673,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
-            "markdown", "container", "placeholder",
+            "markdown", "container", "placeholder", "picture",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -660,8 +736,8 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
     assert window.messages == []
     messages = [record.message for record in runtime.inputs]
     assert messages
-    # The viewport report and the markdown cards' measured heights are the only inputs.
-    assert all(isinstance(m, Viewport | MeasuredHeight) for m in messages)
+    # The viewport and scroll window reports and the markdown cards' measured heights only.
+    assert all(isinstance(m, Viewport | MeasuredHeight | ScrollWindow) for m in messages)
     assert Viewport(float(LOGICAL_WIDTH), float(WINDOW_HEIGHT)) in messages
 
 
@@ -1318,6 +1394,7 @@ def _dummy_view(key: str) -> CardView:
         "weather": _weather_view,
         "markdown": _markdown_view,
         "bubble": _bubble_view,
+        "picture": _picture_view,
         "placeholder": _placeholder_view,
     }[key]()
 
