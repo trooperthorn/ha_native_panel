@@ -49,6 +49,13 @@ FIELDS: dict[str, tuple[str, str]] = {
     "blocks": ("blocks", "blocksChanged"),
     "template_stale": ("templateStale", "templateStaleChanged"),
     "error_text": ("errorText", "errorTextChanged"),
+    "slot": ("stillSlot", "stillSlotChanged"),
+    "generation": ("engineGeneration", "engineGenerationChanged"),
+    "has_still": ("hasStill", "hasStillChanged"),
+    "age_text": ("ageText", "ageTextChanged"),
+    "show_name": ("showName", "showNameChanged"),
+    "show_state": ("showState", "showStateChanged"),
+    "allowlisted": ("allowlisted", "allowlistedChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -80,6 +87,13 @@ _DEFAULTS: dict[str, Any] = {
     "blocks": (),
     "template_stale": False,
     "error_text": "",
+    "slot": 0,
+    "generation": 0,
+    "has_still": False,
+    "age_text": "",
+    "show_name": True,
+    "show_state": True,
+    "allowlisted": False,
 }
 
 
@@ -171,6 +185,14 @@ class CardProxy(QObject):
     blocksChanged = Signal()  # noqa: N815
     templateStaleChanged = Signal()  # noqa: N815
     errorTextChanged = Signal()  # noqa: N815
+    stillSlotChanged = Signal()  # noqa: N815
+    engineGenerationChanged = Signal()  # noqa: N815
+    hasStillChanged = Signal()  # noqa: N815
+    ageTextChanged = Signal()  # noqa: N815
+    showNameChanged = Signal()  # noqa: N815
+    showStateChanged = Signal()  # noqa: N815
+    allowlistedChanged = Signal()  # noqa: N815
+    stillGenerationChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -181,6 +203,7 @@ class CardProxy(QObject):
         self._parent_path = parent_path
         self._values: dict[str, Any] = dict(_DEFAULTS)
         self._values.update(view.fields())
+        self._still_generation = 0
 
     def _get_path(self) -> str:
         return self._path
@@ -236,6 +259,34 @@ class CardProxy(QObject):
         bool, _getter("template_stale"), notify=templateStaleChanged
     )
     errorText = Property(str, _getter("error_text"), notify=errorTextChanged)  # noqa: N815
+    stillSlot = Property(int, _getter("slot"), notify=stillSlotChanged)  # noqa: N815
+    engineGeneration = Property(  # noqa: N815
+        int, _getter("generation"), notify=engineGenerationChanged
+    )
+    hasStill = Property(bool, _getter("has_still"), notify=hasStillChanged)  # noqa: N815
+    ageText = Property(str, _getter("age_text"), notify=ageTextChanged)  # noqa: N815
+    showName = Property(bool, _getter("show_name"), notify=showNameChanged)  # noqa: N815
+    showState = Property(bool, _getter("show_state"), notify=showStateChanged)  # noqa: N815
+    allowlisted = Property(bool, _getter("allowlisted"), notify=allowlistedChanged)
+
+    def _get_still_generation(self) -> int:
+        return self._still_generation
+
+    # The generation whose image the stills provider already holds (0 until the first decode).
+    # It is set by the GUI, not by the engine: the engine's `engineGeneration` moves as soon as
+    # the bytes are fetched, before the worker has decoded them, and an `Image` that asked the
+    # provider too early would stay empty.
+    stillGeneration = Property(  # noqa: N815
+        int, _get_still_generation, notify=stillGenerationChanged
+    )
+
+    def set_still_generation(self, generation: int) -> bool:
+        """Show a newer decoded image; an equal or older generation changes nothing."""
+        if generation <= self._still_generation:
+            return False
+        self._still_generation = generation
+        self.stillGenerationChanged.emit()
+        return True
 
     def apply(self, changes: Iterable[tuple[str, Any]]) -> list[str]:
         """Set the changed fields and notify each once; return the property names that fired."""

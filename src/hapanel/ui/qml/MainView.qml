@@ -9,6 +9,8 @@ import QtQuick
 // the removed cards are destroyed and the added ones created. `entries` holds one {path, item}
 // pair per card, parents before their children.
 // `reconnectText` is the fixed status line ("reconnecting since HH:MM", empty when not drawn) and
+// The Flickable also tells the reporter the visible window (contentY, height) when a movement
+// ends and when its size changes.
 // `dataStale` marks every card: the values stay on screen while the socket is down.
 Item {
     id: root
@@ -139,6 +141,15 @@ Item {
     function report() {
         if (reporter) {
             reporter.report(flick.width, flick.height)
+            reporter.reportScroll(flick.contentY, flick.height)
+        }
+    }
+
+    // The visible part of the scroll area, for the stills poller; the reporter gates it to a
+    // change of a pixel or more.
+    function reportScroll() {
+        if (reporter) {
+            reporter.reportScroll(flick.contentY, flick.height)
         }
     }
 
@@ -189,6 +200,7 @@ Item {
 
         onWidthChanged: root.report()
         onHeightChanged: root.report()
+        onMovementEnded: root.reportScroll()
     }
 
     Text {
