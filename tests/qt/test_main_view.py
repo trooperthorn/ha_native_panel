@@ -19,6 +19,8 @@ from hapanel.engine.present.views import (
     ClockView,
     ContainerView,
     EntitiesView,
+    GaugeLevel,
+    GaugeView,
     GlanceView,
     HeadingView,
     MarkdownView,
@@ -63,12 +65,12 @@ INSIDE_BY_TYPE = {
     "markdown": "markdownBody",
     "container": "containerBody",
     "picture": "pictureBody",
+    "gauge": "gaugeBody",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
-# Gauge and graph now; a slice that adds a view type before its component lists it here.
-NO_COMPONENT_YET: dict[str, str] = {  # until the gauge-qml and graph-qml slices
-    "gauge": "typeText",
+# Graph now; a slice that adds a view type before its component lists it here.
+NO_COMPONENT_YET: dict[str, str] = {  # until the graph-qml slice
     "graph": "typeText",
 }
 
@@ -144,6 +146,21 @@ def _glance_view(count: int = 3, columns: int = 2, title: str = "") -> GlanceVie
         "g0", "glance", Rect(0.0, 0.0, 400.0, height), True, False,
         ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
         title, columns, items,
+    )  # fmt: skip
+
+
+def _gauge_view(
+    fraction: float = 0.5,
+    needle: bool = False,
+    available: bool = True,
+    levels: tuple[GaugeLevel, ...] = (),
+) -> GaugeView:
+    name_color = "#f0f0f0" if available else "#6f6f6f"
+    return GaugeView(
+        "ga0", "gauge", Rect(0.0, 0.0, 200.0, 112.0), True, False,
+        ViewStyle("#242424", "#44739e", name_color, name_color),
+        "Hall <b>gauge</b>", "42 %" if available else "Unavailable", fraction, needle,
+        "#43a047" if available else "#5c5c5c", levels, available,
     )  # fmt: skip
 
 
@@ -676,7 +693,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
-            "markdown", "container", "placeholder", "picture",
+            "markdown", "container", "placeholder", "picture", "gauge",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -1128,6 +1145,121 @@ def test_a_glance_draws_literal_cells_at_the_engine_geometry(card: Any) -> None:
     assert abs(grid.y() - layout.GLANCE_TITLE_HEIGHT) <= QUARTER_PX
 
 
+# --- Gauge (M3.8, gauge-qml) -------------------------------------------------------------------
+
+
+def _levels() -> tuple[GaugeLevel, ...]:
+    return (
+        GaugeLevel(0.0, 0.3, "#039be5", ""),
+        GaugeLevel(0.3, 0.8, "#43a047", "ok <b>x</b>"),
+        GaugeLevel(0.8, 1.0, "#db4437", ""),
+    )
+
+
+def _gauge_path_property(item: Any, expression: str) -> Any:
+    """Read one property of the first ShapePath arc below `item` from inside QML."""
+    from PySide6.QtQml import QQmlEngine, QQmlExpression
+
+    context = QQmlEngine.contextForObject(item)
+    assert context is not None
+    expr = QQmlExpression(context, item, expression)
+    result = expr.evaluate()
+    value = result[0] if isinstance(result, tuple) else result
+    assert not expr.hasError(), expr.error().toString()
+    return value
+
+
+def test_a_gauge_has_no_touch_handler_and_draws_plain_text(card: Any) -> None:
+    gauge = card("Gauge.qml", _gauge_view())
+    assert gauge.messages == []
+    assert not any("Handler" in i.metaObject().className() for i in gauge.items())
+    for name in ("valueText", "nameText"):
+        assert _qml_true(gauge.find(name), "textFormat === Text.PlainText")
+    assert gauge.find("valueText").property("text") == "42 %"
+    assert gauge.find("nameText").property("text") == "Hall <b>gauge</b>"
+
+
+def test_a_needle_is_rotated_by_180_times_the_fraction(card: Any) -> None:
+    gauge = card("Gauge.qml", _gauge_view(fraction=0.25, needle=True, levels=_levels()))
+    assert gauge.messages == []
+    needle = gauge.find("needle")
+    assert bool(needle.property("visible")) is True
+    assert needle.property("rotation") == pytest.approx(45.0)
+    assert bool(gauge.find("valueArc").property("visible")) is False
+    # A delta to the fraction changes only the rotation.
+    before = [(i.objectName(), i.width(), i.height()) for i in gauge.items()]
+    assert gauge.proxy.apply([("fraction", 1.0)]) == ["fraction"]
+    assert needle.property("rotation") == pytest.approx(180.0)
+    assert [(i.objectName(), i.width(), i.height()) for i in gauge.items()] == before
+    assert gauge.proxy.apply([("fraction", 1.0)]) == []
+
+
+def test_a_gauge_without_a_needle_sweeps_a_value_arc(card: Any) -> None:
+    gauge = card("Gauge.qml", _gauge_view(fraction=0.5))
+    assert gauge.messages == []
+    arc = gauge.find("valueArc")
+    assert bool(arc.property("visible")) is True
+    assert bool(gauge.find("needle").property("visible")) is False
+    assert gauge.find_all("levelArc") == []
+    assert _gauge_path_property(arc, "data[0].pathElements[0].sweepAngle") == pytest.approx(90.0)
+    assert _gauge_path_property(arc, "data[0].strokeColor.toString()") == "#43a047"
+    base = gauge.find("baseArc")
+    assert _gauge_path_property(base, "data[0].pathElements[0].startAngle") == 180
+    assert _gauge_path_property(base, "data[0].pathElements[0].sweepAngle") == 180
+    gauge.proxy.apply([("fraction", 0.25)])
+    assert _gauge_path_property(arc, "data[0].pathElements[0].sweepAngle") == pytest.approx(45.0)
+
+
+def test_an_unavailable_gauge_draws_the_disabled_colours(card: Any) -> None:
+    gauge = card("Gauge.qml", _gauge_view(fraction=0.0, available=False))
+    assert gauge.messages == []
+    assert gauge.find("valueText").property("text") == "Unavailable"
+    for name in ("valueText", "nameText"):
+        assert gauge.find(name).property("color").name() == "#6f6f6f"
+    arc = gauge.find("valueArc")
+    assert _gauge_path_property(arc, "data[0].strokeColor.toString()") == "#5c5c5c"
+    assert _gauge_path_property(arc, "data[0].pathElements[0].sweepAngle") == 0
+
+
+def test_gauge_levels_repeat_and_follow_the_proxy(card: Any) -> None:
+    gauge = card("Gauge.qml", _gauge_view(needle=True, levels=_levels()))
+    assert gauge.messages == []
+    arcs = gauge.find_all("levelArc")
+    assert len(arcs) == 3
+    arc = arcs[1]
+    assert _gauge_path_property(arc, "data[0].pathElements[0].startAngle") == pytest.approx(234.0)
+    assert _gauge_path_property(arc, "data[0].pathElements[0].sweepAngle") == pytest.approx(90.0)
+    assert _gauge_path_property(arcs[2], "data[0].strokeColor.toString()") == "#db4437"
+    gauge.proxy.apply([("levels", _levels()[:1])])
+    assert len(gauge.find_all("levelArc")) == 1
+
+
+def test_a_gauge_renders_in_a_window_with_the_radius_from_its_size(card: Any) -> None:
+    from PySide6.QtQuick import QQuickWindow
+
+    gauge = card("Gauge.qml", _gauge_view(needle=True, fraction=0.5, levels=_levels()))
+    window = QQuickWindow()
+    try:
+        window.resize(300, 200)
+        gauge.item.setParentItem(window.contentItem())
+        window.show()
+        _settle(gauge.app)
+        _drain()
+        assert gauge.messages == []
+        radius = gauge.item.property("arcRadius")
+        assert 0 < radius <= gauge.item.width() / 2
+        for name in ("baseArc", "valueArc"):
+            assert gauge.find(name).width() == gauge.item.width()
+        gauge.item.setProperty("width", 120.0)
+        _settle(gauge.app)
+        assert gauge.item.property("arcRadius") <= 120.0 / 2
+    finally:
+        gauge.item.setParentItem(None)
+        window.close()
+        window.deleteLater()
+        _drain()
+
+
 def test_a_glance_cell_without_a_glyph_draws_no_icon(card: Any) -> None:
     view = _glance_view(count=1, columns=1)
     bare = dataclasses.replace(view, title="", columns=1, items=(_badge("5", "", "Name"),))
@@ -1398,6 +1530,7 @@ def _dummy_view(key: str) -> CardView:
         "markdown": _markdown_view,
         "bubble": _bubble_view,
         "picture": _picture_view,
+        "gauge": _gauge_view,
         "placeholder": _placeholder_view,
     }[key]()
 

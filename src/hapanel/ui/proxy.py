@@ -16,7 +16,7 @@ from PySide6.QtCore import Property, QObject, QRectF, Signal
 
 from hapanel.engine.markdown import MdBlock
 from hapanel.engine.present.items import ItemView
-from hapanel.engine.present.views import CardView, Rect, SubButtonView
+from hapanel.engine.present.views import CardView, GaugeLevel, Rect, SubButtonView
 
 # CardView field name -> (property name, notify signal name). The order is the property order.
 FIELDS: dict[str, tuple[str, str]] = {
@@ -56,6 +56,12 @@ FIELDS: dict[str, tuple[str, str]] = {
     "show_name": ("showName", "showNameChanged"),
     "show_state": ("showState", "showStateChanged"),
     "allowlisted": ("allowlisted", "allowlistedChanged"),
+    "value_text": ("valueText", "valueTextChanged"),
+    "fraction": ("fraction", "fractionChanged"),
+    "needle": ("needle", "needleChanged"),
+    "value_color": ("valueColor", "valueColorChanged"),
+    "levels": ("levels", "levelsChanged"),
+    "available": ("available", "availableChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -94,6 +100,12 @@ _DEFAULTS: dict[str, Any] = {
     "show_name": True,
     "show_state": True,
     "allowlisted": False,
+    "value_text": "",
+    "fraction": 0.0,
+    "needle": False,
+    "value_color": "",
+    "levels": (),
+    "available": False,
 }
 
 
@@ -136,6 +148,16 @@ def _block_map(block: MdBlock) -> dict[str, Any]:
     }
 
 
+def _level_map(level: GaugeLevel) -> dict[str, Any]:
+    """One gauge level band as the plain map QML reads."""
+    return {
+        "start": level.start,
+        "end": level.end,
+        "color": level.color,
+        "label": level.label,
+    }
+
+
 def _getter(field: str) -> Callable[["CardProxy"], Any]:
     if field == "rect":
         return lambda self: QRectF(
@@ -150,6 +172,8 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: list(self._values["child_paths"])
     if field == "sub_buttons":
         return lambda self: [_sub_button_map(sub) for sub in self._values["sub_buttons"]]
+    if field == "levels":
+        return lambda self: [_level_map(level) for level in self._values["levels"]]
     if field == "blocks":
         return lambda self: [_block_map(block) for block in self._values["blocks"]]
     return lambda self: self._values[field]
@@ -192,6 +216,12 @@ class CardProxy(QObject):
     showNameChanged = Signal()  # noqa: N815
     showStateChanged = Signal()  # noqa: N815
     allowlistedChanged = Signal()  # noqa: N815
+    valueTextChanged = Signal()  # noqa: N815
+    fractionChanged = Signal()  # noqa: N815
+    needleChanged = Signal()  # noqa: N815
+    valueColorChanged = Signal()  # noqa: N815
+    levelsChanged = Signal()  # noqa: N815
+    availableChanged = Signal()  # noqa: N815
     stillGenerationChanged = Signal()  # noqa: N815
 
     def __init__(
@@ -268,6 +298,12 @@ class CardProxy(QObject):
     showName = Property(bool, _getter("show_name"), notify=showNameChanged)  # noqa: N815
     showState = Property(bool, _getter("show_state"), notify=showStateChanged)  # noqa: N815
     allowlisted = Property(bool, _getter("allowlisted"), notify=allowlistedChanged)
+    valueText = Property(str, _getter("value_text"), notify=valueTextChanged)  # noqa: N815
+    fraction = Property(float, _getter("fraction"), notify=fractionChanged)
+    needle = Property(bool, _getter("needle"), notify=needleChanged)
+    valueColor = Property(str, _getter("value_color"), notify=valueColorChanged)  # noqa: N815
+    levels = Property(list, _getter("levels"), notify=levelsChanged)
+    available = Property(bool, _getter("available"), notify=availableChanged)
 
     def _get_still_generation(self) -> int:
         return self._still_generation
