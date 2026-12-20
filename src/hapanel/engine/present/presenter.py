@@ -46,7 +46,9 @@ auto-row card is `layout.content_height(node, width, measured)` (E21), where `me
 GUI's last reported height for that card at that width. `CardView.rect` is the section offset plus
 the card offset. `set_viewport` and `report_height` only record the input; `relayout()` then
 places everything once, rebuilds the cards whose rectangle moved and emits deltas for them. A
-reported height within 1 px of the height in use is ignored. An entities card is as tall as its
+reported height within 1 px of the height in use, or above `MAX_MEASURED_HEIGHT`, is ignored;
+`measure.HeightGate` is the GUI side's send gate (width beyond `WIDTH_EPSILON` or height by
+1 px). An entities card is as tall as its
 drawn rows (`layout.rows_height` over the row kinds `rows.build_rows` gives now); those kinds are
 the engine's height input next to the hidden set, so `_reevaluate` and `relayout` place again when
 either differs, and a conditional row that appears or goes moves the cards below in the same
@@ -150,6 +152,7 @@ from hapanel.engine.layout import (
     place_sections,
     rows_height,
 )
+from hapanel.engine.present.measure import MEASURE_EPSILON, WIDTH_EPSILON
 from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.views import (
     BADGES_TYPE,
@@ -195,8 +198,7 @@ _Entry = tuple[str, str, str]  # a tree entry: path, type, parent
 
 
 MAX_CONDITIONAL_DEPTH = 8  # wrappers followed down to the drawn card; a deeper one is a placeholder
-MEASURE_EPSILON = 1.0  # a reported height closer than this to the one in use is ignored
-WIDTH_EPSILON = 0.5  # a measurement counts for a card at this width or within this much of it
+MAX_MEASURED_HEIGHT = 20000.0  # UNVERIFIED, default open to change: a taller report is ignored
 REASON_TOO_DEEP = "nested too deep"  # the fixed reason of a container past MAX_CONTAINER_DEPTH
 
 
@@ -552,12 +554,15 @@ class Presenter:
     def report_height(self, path: str, width: float, height: float) -> None:
         """Record the GUI's measured height of a card at `width`; `relayout` applies it.
 
-        Unknown paths, non-finite or negative numbers, and a height within 1 px of the one in use
+        Unknown paths, non-finite or negative numbers, a height above `MAX_MEASURED_HEIGHT` and a
+        height within 1 px of the one in use
         (the stored measurement at this width, else the engine's own height) are ignored."""
         node = self._nodes.get(path)
         if node is None or node.type == BADGES_TYPE or is_container(node):
             return
         if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height < 0:
+            return
+        if height > MAX_MEASURED_HEIGHT:
             return
         if abs(self._drawn_height(node, width) - max(height, 0.0)) < MEASURE_EPSILON:
             return
