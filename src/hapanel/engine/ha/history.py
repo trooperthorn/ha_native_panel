@@ -93,20 +93,34 @@ def _days(value: object, period: str) -> int:
     return max(1, min(days, limit))
 
 
-def _entity_ids(node_fields: Mapping[str, Any]) -> list[str]:
+def card_entities(node_fields: Mapping[str, Any]) -> list[tuple[str, object]]:
+    """(statistic id, configured name) of a statistics-graph card's `entities`, in order. Only
+    entity-id form ids are taken; the name is the raw `name` of a map entry, else None."""
     raw = node_fields.get("entities")
     if not isinstance(raw, (list, tuple)):
         return []
-    out: list[str] = []
+    out: list[tuple[str, object]] = []
     if len(raw) > MAX_STAT_IDS * 2:
         _log_once("statistic ids per card limit reached")
     for item in raw[:MAX_STAT_IDS * 2]:
         candidate = item.get("entity") if isinstance(item, Mapping) else item
         if isinstance(candidate, str) and _is_entity_id(candidate):
-            out.append(candidate)
+            out.append((candidate, item.get("name") if isinstance(item, Mapping) else None))
         elif isinstance(candidate, str):
             _log_once("external or malformed statistic id skipped")
     return out
+
+
+def _entity_ids(node_fields: Mapping[str, Any]) -> list[str]:
+    return [sid for sid, _name in card_entities(node_fields)]
+
+
+def stat_params(node_fields: Mapping[str, Any]) -> tuple[str, tuple[str, ...], int]:
+    """The (period, types, days) a statistics-graph card asks for, as `collect_statistics`
+    groups them."""
+    period = _period(node_fields.get("period"))
+    return period, _types(node_fields.get("stat_types")), _days(
+        node_fields.get("days_to_show"), period)
 
 
 def collect_statistics(model: Dashboard) -> tuple[StatRequest, ...]:

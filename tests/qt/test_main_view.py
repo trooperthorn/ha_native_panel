@@ -66,8 +66,11 @@ INSIDE_BY_TYPE = {
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
-# Only gauge now; a slice that adds a view type before its component lists it here.
-NO_COMPONENT_YET: dict[str, str] = {"gauge": "typeText"}  # until the gauge-qml slice
+# Gauge and graph now; a slice that adds a view type before its component lists it here.
+NO_COMPONENT_YET: dict[str, str] = {  # until the gauge-qml and graph-qml slices
+    "gauge": "typeText",
+    "graph": "typeText",
+}
 
 
 def _drain() -> None:

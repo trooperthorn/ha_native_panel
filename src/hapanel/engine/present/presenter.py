@@ -125,7 +125,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from types import MappingProxyType
 
 from hapanel.engine.ha.registries import Registries
@@ -163,6 +163,7 @@ from hapanel.engine.layout import (
     place_sections,
     rows_height,
 )
+from hapanel.engine.present.charts import StatPoint
 from hapanel.engine.present.measure import MEASURE_EPSILON, WIDTH_EPSILON
 from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.views import (
@@ -173,6 +174,7 @@ from hapanel.engine.present.views import (
     ENTITIES_TYPE,
     GAUGE_TYPE,
     GLANCE_TYPE,
+    GRAPH_TYPE,
     HEADING_TYPE,
     MARKDOWN_TYPE,
     NO_RECT,
@@ -194,6 +196,7 @@ from hapanel.engine.present.views import (
     entities_view,
     gauge_view,
     glance_view,
+    graph_view,
     heading_view,
     markdown_view,
     picture_view,
@@ -450,6 +453,8 @@ class Presenter:
         self._now = now
         self._template_lookup = template_lookup
         self._time_zone = time_zone
+        self._stats: Mapping[tuple[str, str], tuple[StatPoint, ...]] = {}  # fetched series
+        self._stats_at: float | None = None  # epoch seconds of the fetch that made them
         self._store = store
         self._registries = registries
         self._tokens = tokens
@@ -825,6 +830,27 @@ class Presenter:
         self._sent.update(fresh)
         if deltas or subtrees:
             self._emit(PresenterUpdate(model_hash, None, (), tuple(deltas), tuple(subtrees)))
+
+    def set_statistics(
+        self, snapshot: Mapping[tuple[str, str], tuple[StatPoint, ...]], fetched_at: datetime
+    ) -> bool:
+        """Store the fetched series and the fetch time (aware; naive counts as UTC) and rebuild
+        only the statistics-graph cards, emitting their changed fields; False when nothing was
+        sent. The time range of a graph ends at `fetched_at`, so the same snapshot again changes
+        nothing. A raise restores the previous series."""
+        before = (self._stats, self._stats_at)
+        stamp = fetched_at if fetched_at.tzinfo is not None else fetched_at.replace(tzinfo=UTC)
+        self._stats, self._stats_at = dict(snapshot), stamp.timestamp()
+        if self._hash is None:
+            return False
+        paths = tuple(p for p, n in self._nodes.items() if self._view_type(n) == GRAPH_TYPE)
+        sent = {p: self._sent.get(p) for p in paths}
+        try:
+            self._refresh(paths, self._hash)
+        except Exception:
+            self._stats, self._stats_at = before
+            raise
+        return any(self._sent.get(p) is not sent[p] for p in paths)
 
     def _slot_of(self, path: str) -> int:
         """The slot of a picture card: the next free integer the first time it is built."""
@@ -1209,6 +1235,11 @@ class Presenter:
                 self._store.get(entity) if isinstance(entity, str) else None,
                 self._registries, self._tokens,
             )
+        if self._view_type(node) == GRAPH_TYPE:
+            return graph_view(
+                node, rect, visible, self._store, self._tokens, self._stats, self._stats_at,
+                self._time_zone,
+            )
         if self._view_type(node) == CONTAINER_TYPE:
             return container_view(
                 node, rect, visible, self._tokens, tuple(child.path for child in node.children)
@@ -1344,6 +1375,7 @@ _DRAWN_TYPES = {
     "weather-forecast": WEATHER_TYPE,
     "picture-entity": PICTURE_TYPE,
     "gauge": GAUGE_TYPE,
+    "statistics-graph": GRAPH_TYPE,
     **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }
 

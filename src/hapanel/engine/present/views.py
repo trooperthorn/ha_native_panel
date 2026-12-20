@@ -100,6 +100,7 @@ from typing import Any, Final
 
 from hapanel.engine.clocktext import date_text, load_zone, local_time, resolve_zone, time_text
 from hapanel.engine.format import MAX_TEXT, clean_text, measure_text, state_text
+from hapanel.engine.ha.history import card_entities, stat_params
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.ha.templates import TemplateResult, has_template
@@ -108,6 +109,13 @@ from hapanel.engine.importer.cards import REGISTRY, CardClass
 from hapanel.engine.importer.model import CardNode
 from hapanel.engine.layout import glance_columns, glance_elements
 from hapanel.engine.markdown import MdBlock, tokenize
+from hapanel.engine.present.charts import (
+    ChartBox,
+    StatPoint,
+    series_polylines,
+    time_ticks,
+    y_range,
+)
 from hapanel.engine.present.items import (
     MAX_ITEMS,
     MAX_NAME,
@@ -135,6 +143,7 @@ WEATHER_TYPE: Final = "weather"
 MARKDOWN_TYPE: Final = "markdown"
 PICTURE_TYPE: Final = "picture"
 GAUGE_TYPE: Final = "gauge"
+GRAPH_TYPE: Final = "graph"
 TEMPLATE_ERROR: Final = "Template error"  # fixed words; the server's text never reaches a view
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
@@ -150,6 +159,19 @@ MAX_STILL_AGE: Final = 1.0e7  # seconds; a larger age is clamped, so the text st
 MAX_SUB_BUTTONS: Final = 16  # UNVERIFIED: the fork sets no limit; this bounds one card's work
 MAX_SEGMENTS: Final = 16  # UNVERIFIED: the frontend sets no limit; this bounds one card's work
 MAX_SEGMENT_LABEL: Final = 24  # UNVERIFIED: a longer label is cut
+MAX_GRAPH_SERIES: Final = 12  # series per statistics-graph card; the palette has this many colours
+# Statistics-graph geometry in card pixels. Every number is UNVERIFIED until the M3.13 dump.
+GRAPH_PAD: Final = 16.0  # padding left, right, top and bottom of the plot area
+GRAPH_TITLE_HEIGHT: Final = 32.0  # the title line, when the card has a title
+GRAPH_Y_LABEL_WIDTH: Final = 44.0  # room left of the axis box for the y labels
+GRAPH_X_LABEL_HEIGHT: Final = 20.0  # room below the axis box for the time ticks
+GRAPH_LEGEND_HEIGHT: Final = 24.0  # one legend row below the time ticks
+GRAPH_Y_LABELS: Final = 3  # y axis labels: bottom, middle, top
+# The frontend's chart colours --color-1 to --color-12 (hass_frontend 20260930.5, in order).
+GRAPH_PALETTE: Final = (
+    "#4269d0", "#f4bd4a", "#ff725c", "#6cc5b0", "#a463f2", "#ff8ab7",
+    "#9c6b4e", "#97bbf5", "#01ab63", "#094bad", "#c99000", "#d84f3e",
+)  # fmt: skip
 _BASE_FIELDS: Final = frozenset({"path", "type"})
 _logged: set[str] = set()
 
@@ -323,6 +345,30 @@ class GaugeView(CardView):
     value_color: str  # the arc (or needle) colour
     levels: tuple[GaugeLevel, ...]  # the bands of a needle gauge; () without a needle
     available: bool  # a real numeric value; false draws the disabled look (D40)
+
+
+@dataclass(frozen=True, slots=True)
+class GraphSeries:
+    name: str  # entity name rule (configured name, friendly name, id), capped, plain text
+    color: str  # `#rrggbb` from `GRAPH_PALETTE`
+    polylines: tuple[tuple[float, ...], ...]  # flat x, y pairs in card pixels, inside the plot
+
+
+@dataclass(frozen=True, slots=True)
+class GraphTick:
+    pos: float  # x (time tick) or y (value label) in card pixels
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class GraphView(CardView):
+    title: str
+    plot: Rect  # the axis box in card pixels; every polyline point lies inside it
+    series: tuple[GraphSeries, ...]
+    y_labels: tuple[GraphTick, ...]
+    x_ticks: tuple[GraphTick, ...]
+    show_legend: bool
+    has_data: bool  # at least one polyline
 
 
 @dataclass(frozen=True, slots=True)
@@ -1261,3 +1307,95 @@ def gauge_view(
         fraction=_fraction(number, low, high), needle=needle, value_color=colour,
         levels=levels, available=True,
     )  # fmt: skip
+
+
+def _axis_text(value: float) -> str:
+    return format(value, ".4g")
+
+
+def _graph_box(width: float, height: float, has_title: bool, legend: bool) -> ChartBox:
+    top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if has_title else 0.0)
+    bottom = GRAPH_PAD + GRAPH_X_LABEL_HEIGHT + (GRAPH_LEGEND_HEIGHT if legend else 0.0)
+    return ChartBox(
+        GRAPH_PAD + GRAPH_Y_LABEL_WIDTH,
+        top,
+        max(0.0, width - 2 * GRAPH_PAD - GRAPH_Y_LABEL_WIDTH),
+        max(0.0, height - top - bottom),
+    )
+
+
+def graph_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    tokens: ThemeTokens,
+    snapshot: Mapping[tuple[str, str], tuple[StatPoint, ...]],
+    fetched_at: float | None,
+    time_zone: str | None,
+) -> GraphView:
+    """The view of a statistics-graph card from the fetched series (C56, E20).
+
+    The time range ends at `fetched_at` (epoch seconds, the fetch time, not the live clock, so an
+    idle panel sends no deltas) and starts `days_to_show` days earlier. Series follow the card's
+    entities in order, one per (entity, stat type) the snapshot holds, at most `MAX_GRAPH_SERIES`;
+    a name is the configured name, else the friendly name, else the id, with the stat type added
+    when the card has more than one. Colours come from `GRAPH_PALETTE`. Coordinates come from
+    `present.charts`, so they are finite and inside `plot`. Without a fetch time or any usable
+    point `has_data` is false and there are no polylines, labels or ticks."""
+    config = node.fields
+    _period, types, days = stat_params(config)
+    title_raw = config.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    legend = config.get("hide_legend") is not True
+    box = _graph_box(rect.width, rect.height, bool(title), legend)
+    plot = Rect(box.x, box.y, box.width, box.height)
+    picked: list[tuple[str, tuple[StatPoint, ...]]] = []
+    for sid, configured in card_entities(config):
+        for stat_type in types:
+            points = snapshot.get((sid, stat_type))
+            if not points:
+                continue
+            name = entity_name(configured, store.get(sid), sid)
+            if len(types) > 1:
+                name = clean_text(f"{name} {stat_type}", MAX_NAME)
+            picked.append((name, points))
+    picked = picked[:MAX_GRAPH_SERIES]
+    end = fetched_at if fetched_at is not None and math.isfinite(fetched_at) else None
+    series: list[GraphSeries] = []
+    y_labels: tuple[GraphTick, ...] = ()
+    x_ticks: tuple[GraphTick, ...] = ()
+    if end is not None and picked:
+        t_range = (end - days * 86400.0, end)
+        span = y_range(
+            [p.value for _name, points in picked for p in points],
+            _finite(config.get("min_y_axis")),
+            _finite(config.get("max_y_axis")),
+            config.get("fit_y_data") is True,
+        )
+        for index, (name, points) in enumerate(picked):
+            lines = series_polylines(points, t_range, span, box)
+            series.append(GraphSeries(
+                name, GRAPH_PALETTE[index % len(GRAPH_PALETTE)],
+                tuple(line.points for line in lines),
+            ))
+        if any(item.polylines for item in series):
+            steps = GRAPH_Y_LABELS - 1
+            y_labels = tuple(
+                GraphTick(
+                    round(box.y + box.height * (1 - i / steps), 2),
+                    _axis_text(span[0] + (span[1] - span[0]) * i / steps),
+                )
+                for i in range(GRAPH_Y_LABELS)
+            )
+            x_ticks = tuple(GraphTick(x, text) for x, text in time_ticks(
+                t_range, box, time_zone or "UTC"))
+    has_data = any(item.polylines for item in series)
+    return GraphView(
+        path=node.path, type=GRAPH_TYPE, rect=rect, visible=visible, interactive=False,
+        style=ViewStyle(
+            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+        ),
+        title=title, plot=plot, series=tuple(series) if has_data else (),
+        y_labels=y_labels, x_ticks=x_ticks, show_legend=legend, has_data=has_data,
+    )
