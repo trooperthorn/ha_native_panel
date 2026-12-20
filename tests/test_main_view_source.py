@@ -102,9 +102,10 @@ def test_the_bubble_button_feedback_is_an_overlay_only_and_absent_when_not_inter
 
 
 def test_no_card_file_calls_a_bridge_method() -> None:
-    """A card file calls nothing but Math, array and string helpers: no reporter, bridge, runtime
-    or model method (the one report to the engine, the viewport and measured height, is
-    MainView's)."""
+    """A card file calls nothing but Math, array and string helpers (`slice` strips a word's
+    trailing space; a regex literal test such as `/ $/.test` is not matched by this pattern): no
+    reporter, bridge, runtime or model method (the one report to the engine, the viewport and
+    measured height, is MainView's)."""
     for path in sorted(CARDS.glob("*.qml")):
         text = re.sub(r"//[^\n]*", "", path.read_text(encoding="ascii"))
         for owner, method in re.findall(r"\b(\w+)\.(\w+)\(", text):

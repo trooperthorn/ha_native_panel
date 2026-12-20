@@ -5,9 +5,10 @@ import QtQuick
 // parser ever sees HA or config text, so tags, images and links show literally. Bold, italic and
 // the monospace code font are flags on the single word. A word "\n" is a line break. The card is
 // inert (no touch handler). `errorText` is the engine's fixed line, never the server's text.
-// `card` is a CardProxy. A centred block is centred as a whole (a wrapped block keeps its lines
-// left-aligned inside it), because per-line centring would need a rich-text layout. Pixel sizes
-// the design does not give are UNVERIFIED.
+// `card` is a CardProxy. A centred block is centred as a whole by its widest line (a wrapped
+// block, or one with line breaks, keeps its lines left-aligned inside it), because per-line
+// centring would need a rich-text layout. The one regex test (`/ $/`) and `slice` only strip the
+// word's trailing space. Pixel sizes the design does not give are UNVERIFIED.
 Rectangle {
     id: root
 
@@ -26,6 +27,8 @@ Rectangle {
     readonly property real h3Size: 17
     readonly property real spaceWidth: 4
     readonly property real markSize: 6
+    readonly property real markMargin: 2
+    readonly property color markColor: "#ffcc00"
     readonly property string codeFamily: "monospace"
     readonly property bool templateStale: card ? card.templateStale : false
 
@@ -72,6 +75,7 @@ Rectangle {
                 id: blockItem
 
                 property var block: modelData
+                property real lineMax: 0  // the widest line seen so far, breaks excluded
                 readonly property real indent: block.depth * root.indentStep
                 readonly property bool isCode: block.kind === "code"
                 readonly property real wordSize: block.kind === "h1" ? root.h1Size
@@ -105,8 +109,9 @@ Rectangle {
                     Flow {
                         id: flow
 
+                        objectName: "mdFlow"
                         x: blockItem.block.align === "center"
-                            ? Math.max(0, (slot.width - childrenRect.width) / 2) : 0
+                            ? Math.max(0, (slot.width - blockItem.lineMax) / 2) : 0
                         width: slot.width
 
                         Repeater {
@@ -117,7 +122,16 @@ Rectangle {
                                 readonly property bool hasSpace: !isBreak
                                     && modelData.text.length > 1 && / $/.test(modelData.text)
 
+                                function noteRight() {
+                                    if (!isBreak) {
+                                        blockItem.lineMax = Math.max(blockItem.lineMax, x + width)
+                                    }
+                                }
+
                                 objectName: "mdWord"
+                                onXChanged: noteRight()
+                                onWidthChanged: noteRight()
+                                Component.onCompleted: noteRight()
                                 // A break is an empty line-wide item of no height.
                                 width: isBreak ? flow.width : implicitWidth
                                 height: isBreak ? 0 : implicitHeight
@@ -133,8 +147,6 @@ Rectangle {
                                 font.italic: modelData.italic
                                 font.family: modelData.code || blockItem.isCode
                                     ? root.codeFamily : bodyProbe.font.family
-                                font.styleHint: modelData.code || blockItem.isCode
-                                    ? Font.Monospace : Font.AnyStyle
                                 textFormat: Text.PlainText
                             }
                         }
@@ -159,11 +171,11 @@ Rectangle {
         objectName: "staleMark"
         anchors.top: parent.top
         anchors.right: parent.right
-        anchors.margins: 2
+        anchors.margins: root.markMargin
         width: root.markSize
         height: root.markSize
         radius: root.markSize / 2
-        color: "#ffcc00"
+        color: root.markColor
         visible: root.stale || root.templateStale
     }
 }

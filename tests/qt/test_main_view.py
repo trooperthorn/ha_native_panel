@@ -1468,8 +1468,8 @@ def test_an_interactive_weather_card_draws_press_feedback_only(card: Any) -> Non
 
 def test_every_markdown_word_is_plain_text_and_hostile_words_show_literally(card: Any) -> None:
     md = card("Markdown.qml", _markdown_view(("<img src=x> ", "[a](http://e)", "<b>x</b>")))
-    assert md.messages == []
     _drain()
+    assert md.messages == []
     words = md.find_all("mdWord")
     assert [w.property("text") for w in words] == ["<img src=x>", "[a](http://e)", "<b>x</b>"]
     for word in words:
@@ -1509,3 +1509,40 @@ def test_the_error_line_and_the_stale_mark_follow_the_fields(card: Any) -> None:
     md.item.setProperty("stale", True)
     assert bool(md.find("staleMark").property("visible")) is True
     assert md.find_all("pressOverlay") == []
+
+
+def test_the_proxy_blocks_map_shape_and_the_word_styles_are_drawn(card: Any) -> None:
+    from hapanel.engine.markdown import MdBlock, MdWord
+
+    block = MdBlock(
+        "li", "left", 1, "-",
+        (MdWord("b ", bold=True), MdWord("i ", italic=True), MdWord("c", code=True)),
+    )  # fmt: skip
+    md = card("Markdown.qml", _markdown_view())
+    md.proxy.apply([("blocks", (block,))])
+    _drain()
+    assert md.messages == []
+    got = md.proxy.property("blocks")
+    assert got[0]["kind"] == "li" and got[0]["align"] == "left"
+    assert got[0]["depth"] == 1 and got[0]["marker"] == "-"
+    assert [(w["text"], w["bold"], w["italic"], w["code"]) for w in got[0]["words"]] == [
+        ("b ", True, False, False), ("i ", False, True, False), ("c", False, False, True),
+    ]  # fmt: skip
+    bold, italic, code = md.find_all("mdWord")
+    assert _qml_true(bold, "font.bold") and not _qml_true(bold, "font.italic")
+    assert _qml_true(italic, "font.italic") and not _qml_true(italic, "font.bold")
+    assert code.property("font").family() == "monospace"
+    assert code.property("font").family() != bold.property("font").family()
+    marker = md.find("mdMarker")
+    assert marker.property("text") == "-" and bool(marker.property("visible"))
+
+
+def test_a_centred_block_with_a_line_break_is_still_centred(card: Any) -> None:
+    from hapanel.engine.markdown import MdBlock, MdWord
+
+    block = MdBlock("p", "center", 0, "", (MdWord("ab "), MdWord("\n"), MdWord("cd")))
+    md = card("Markdown.qml", _markdown_view())
+    md.proxy.apply([("blocks", (block,))])
+    _drain()
+    assert md.messages == []
+    assert float(md.find("mdFlow").property("x")) > 0.0
