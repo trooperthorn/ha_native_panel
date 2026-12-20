@@ -1366,6 +1366,9 @@ def test_nested_cards_sit_at_their_rectangles_and_a_subtree_swaps_only_its_own_c
         assert made is not None, component.errorString()
         QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
         app.processEvents()
+        # The view builds its cards when the registry loads and again on completion; the first
+        # generation is only deleted with the deferred deletes, so drain them before looking.
+        _drain()
         flick = made.findChild(QQuickItem, "mainFlick")
         kept = made.findChild(QQuickItem, f"card:{first}")
         gone = made.findChild(QQuickItem, f"card:{second}")
