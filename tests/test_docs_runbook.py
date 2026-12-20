@@ -23,7 +23,7 @@ def _install_section() -> str:
 def test_install_steps_in_order() -> None:
     section = _install_section()
     needles = [
-        "gh attestation verify",
+        "Signed-By:",
         "apt install",
         "ha-address.conf",
         "daemon-reload",
