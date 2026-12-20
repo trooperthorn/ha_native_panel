@@ -60,6 +60,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "BadgesRow",
         "Clock",
         "Weather",
+        "Markdown",
         "Container",
         "Placeholder",
     ]
@@ -72,6 +73,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("badges", "badges"),
         ("clock", "clock"),
         ("weather", "weather"),
+        ("markdown", "markdown"),
         ("container", "container"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
@@ -100,12 +102,13 @@ def test_the_bubble_button_feedback_is_an_overlay_only_and_absent_when_not_inter
 
 
 def test_no_card_file_calls_a_bridge_method() -> None:
-    """A card file calls nothing but Math and array helpers: no reporter, bridge, runtime or model
-    method (the one report to the engine, the viewport and measured height, is MainView's)."""
+    """A card file calls nothing but Math, array and string helpers: no reporter, bridge, runtime
+    or model method (the one report to the engine, the viewport and measured height, is
+    MainView's)."""
     for path in sorted(CARDS.glob("*.qml")):
         text = re.sub(r"//[^\n]*", "", path.read_text(encoding="ascii"))
         for owner, method in re.findall(r"\b(\w+)\.(\w+)\(", text):
-            assert owner == "Math" or method in {"some", "every", "indexOf"}, (
+            assert owner == "Math" or method in {"some", "every", "indexOf", "slice"}, (
                 path.name, owner, method
             )
         assert not re.search(r"\b(reporter|bridge|runtime|layerModel|Qt)\b", text), path.name
@@ -163,6 +166,7 @@ def test_the_new_cards_keep_the_card_object_name_and_the_stale_property() -> Non
         "cards/Glance.qml",
         "cards/Entities.qml",
         "cards/BadgesRow.qml",
+        "cards/Markdown.qml",
     ):
         text = _text(name)
         assert 'objectName: card ? "card:" + card.path : "card"' in text
@@ -282,3 +286,13 @@ def test_the_weather_card_has_feedback_only_and_one_line_plain_text() -> None:
     for block in _text_blocks(text):
         glyph = 'font.family: "Material Design Icons"' in block
         assert glyph or ("maximumLineCount: 1" in block and "elide: Text.ElideRight" in block)
+
+
+def test_the_markdown_card_is_plain_text_words_with_no_touch_and_named_marks() -> None:
+    text = _text("cards/Markdown.qml")
+    assert "Handler" not in text and "MouseArea" not in text
+    for name in ("markdownBody", "mdWord", "errorLine", "staleMark"):
+        assert f'objectName: "{name}"' in text
+    assert "root.stale || root.templateStale" in text
+    assert "textFormat: Text.PlainText" in text
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText")

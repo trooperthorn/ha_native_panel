@@ -21,6 +21,7 @@ from hapanel.engine.present.views import (
     EntitiesView,
     GlanceView,
     HeadingView,
+    MarkdownView,
     PlaceholderView,
     Rect,
     SubButtonView,
@@ -58,12 +59,12 @@ INSIDE_BY_TYPE = {
     "badges": "badgeRow",
     "clock": "clockBody",
     "weather": "weatherBody",
+    "markdown": "markdownBody",
     "container": "containerBody",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
-# The markdown component arrives with the md-card slice; its row then moves to INSIDE_BY_TYPE.
-NO_COMPONENT_YET = {"markdown": "typeText"}
+NO_COMPONENT_YET: dict[str, str] = {}
 
 
 def _drain() -> None:
@@ -565,6 +566,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         QTimer.singleShot(WAIT_MS, loop.quit)
         loop.exec()
         window.app.processEvents()
+        _drain()
         assert engine_rects
         flick = _flick(window)
         view = window.find("mainLoader").property("item")
@@ -592,7 +594,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
-            "container", "placeholder",
+            "markdown", "container", "placeholder",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -1274,6 +1276,21 @@ def _weather_view(interactive: bool = False) -> WeatherView:
     )  # fmt: skip
 
 
+def _markdown_view(
+    words: tuple[str, ...] = ("Hello ", "world"),
+    template_stale: bool = False,
+    error_text: str = "",
+) -> MarkdownView:
+    from hapanel.engine.markdown import MdBlock, MdWord
+
+    block = MdBlock("p", "left", 0, "", tuple(MdWord(w) for w in words))
+    return MarkdownView(
+        "m0", "markdown", Rect(10.0, 20.0, 400.0, 200.0), True, False,
+        ViewStyle("#242424", "#666666", "#f0f0f0", "#b0b0b0"),
+        "Note", (block,), template_stale, error_text,
+    )  # fmt: skip
+
+
 def _registry_components() -> dict[str, str]:
     """The registry's key to the file of its component, read from CardRegistry.qml itself."""
     import re
@@ -1295,6 +1312,7 @@ def _dummy_view(key: str) -> CardView:
         "container": _container_view,
         "clock": _clock_view,
         "weather": _weather_view,
+        "markdown": _markdown_view,
         "bubble": _bubble_view,
         "placeholder": _placeholder_view,
     }[key]()
@@ -1443,3 +1461,51 @@ def test_an_interactive_weather_card_draws_press_feedback_only(card: Any) -> Non
     weather = card("Weather.qml", _weather_view(interactive=True))
     assert weather.messages == []
     assert weather.find("feedbackLoader").property("item") is not None
+
+
+# --- the markdown card -----------------------------------------------------------------------
+
+
+def test_every_markdown_word_is_plain_text_and_hostile_words_show_literally(card: Any) -> None:
+    md = card("Markdown.qml", _markdown_view(("<img src=x> ", "[a](http://e)", "<b>x</b>")))
+    assert md.messages == []
+    _drain()
+    words = md.find_all("mdWord")
+    assert [w.property("text") for w in words] == ["<img src=x>", "[a](http://e)", "<b>x</b>"]
+    for word in words:
+        assert _qml_true(word, "textFormat === Text.PlainText")
+    assert md.find("titleText").property("text") == "Note"
+    assert _qml_true(md.find("titleText"), "textFormat === Text.PlainText")
+
+
+def test_a_blocks_delta_fires_blocks_changed_once(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.engine.markdown import MdBlock, MdWord
+
+    md = card("Markdown.qml", _markdown_view())
+    spy = QSignalSpy(md.proxy.blocksChanged)
+    block = MdBlock("h1", "center", 0, "", (MdWord("New", bold=True),))
+    assert md.proxy.apply([("blocks", (block,))]) == ["blocks"]
+    assert spy.count() == 1
+    assert md.proxy.apply([("blocks", (block,))]) == []
+    assert spy.count() == 1
+    _drain()
+    assert [w.property("text") for w in md.find_all("mdWord")] == ["New"]
+
+
+def test_the_error_line_and_the_stale_mark_follow_the_fields(card: Any) -> None:
+    md = card("Markdown.qml", _markdown_view())
+    assert md.messages == []
+    assert bool(md.find("errorLine").property("visible")) is False
+    assert bool(md.find("staleMark").property("visible")) is False
+    assert md.proxy.apply([("error_text", "Template error")]) == ["errorText"]
+    assert md.find("errorLine").property("text") == "Template error"
+    assert bool(md.find("errorLine").property("visible")) is True
+    assert md.proxy.apply([("template_stale", True)]) == ["templateStale"]
+    assert bool(md.find("staleMark").property("visible")) is True
+    md.proxy.apply([("template_stale", False)])
+    assert bool(md.find("staleMark").property("visible")) is False
+    md.item.setProperty("stale", True)
+    assert bool(md.find("staleMark").property("visible")) is True
+    assert md.find_all("pressOverlay") == []

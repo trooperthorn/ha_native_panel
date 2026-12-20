@@ -14,6 +14,7 @@ from typing import Any
 
 from PySide6.QtCore import Property, QObject, QRectF, Signal
 
+from hapanel.engine.markdown import MdBlock
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.views import CardView, Rect, SubButtonView
 
@@ -45,6 +46,9 @@ FIELDS: dict[str, tuple[str, str]] = {
     "show_seconds": ("showSeconds", "showSecondsChanged"),
     "temperature_text": ("temperatureText", "temperatureTextChanged"),
     "humidity_text": ("humidityText", "humidityTextChanged"),
+    "blocks": ("blocks", "blocksChanged"),
+    "template_stale": ("templateStale", "templateStaleChanged"),
+    "error_text": ("errorText", "errorTextChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -73,6 +77,9 @@ _DEFAULTS: dict[str, Any] = {
     "show_seconds": False,
     "temperature_text": "",
     "humidity_text": "",
+    "blocks": (),
+    "template_stale": False,
+    "error_text": "",
 }
 
 
@@ -101,6 +108,20 @@ def _sub_button_map(sub: SubButtonView) -> dict[str, Any]:
     }
 
 
+def _block_map(block: MdBlock) -> dict[str, Any]:
+    """One markdown block as the plain map QML reads: plain strings and flags only."""
+    return {
+        "kind": block.kind,
+        "align": block.align,
+        "depth": block.depth,
+        "marker": block.marker,
+        "words": [
+            {"text": w.text, "bold": w.bold, "italic": w.italic, "code": w.code}
+            for w in block.words
+        ],
+    }
+
+
 def _getter(field: str) -> Callable[["CardProxy"], Any]:
     if field == "rect":
         return lambda self: QRectF(
@@ -115,6 +136,8 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: list(self._values["child_paths"])
     if field == "sub_buttons":
         return lambda self: [_sub_button_map(sub) for sub in self._values["sub_buttons"]]
+    if field == "blocks":
+        return lambda self: [_block_map(block) for block in self._values["blocks"]]
     return lambda self: self._values[field]
 
 
@@ -145,6 +168,9 @@ class CardProxy(QObject):
     showSecondsChanged = Signal()  # noqa: N815
     temperatureTextChanged = Signal()  # noqa: N815
     humidityTextChanged = Signal()  # noqa: N815
+    blocksChanged = Signal()  # noqa: N815
+    templateStaleChanged = Signal()  # noqa: N815
+    errorTextChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -204,6 +230,12 @@ class CardProxy(QObject):
         str, _getter("temperature_text"), notify=temperatureTextChanged
     )
     humidityText = Property(str, _getter("humidity_text"), notify=humidityTextChanged)  # noqa: N815
+
+    blocks = Property(list, _getter("blocks"), notify=blocksChanged)
+    templateStale = Property(  # noqa: N815
+        bool, _getter("template_stale"), notify=templateStaleChanged
+    )
+    errorText = Property(str, _getter("error_text"), notify=errorTextChanged)  # noqa: N815
 
     def apply(self, changes: Iterable[tuple[str, Any]]) -> list[str]:
         """Set the changed fields and notify each once; return the property names that fired."""
