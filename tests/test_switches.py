@@ -29,7 +29,6 @@ def test_readonly_invalid(value: str) -> None:
     [
         ("HAPANEL_ACTIONS", "actions_off"),
         ("HAPANEL_BRIDGE", "bridge_off"),
-        ("HAPANEL_MEDIA", "media_off"),
     ],
 )
 class TestOnOff:
@@ -46,6 +45,44 @@ class TestOnOff:
         got = Switches.from_env({name: "on"})
         assert got.readonly is True
         assert getattr(got, field) is False
+
+
+@pytest.mark.parametrize(
+    ("value", "off", "stills", "allowed"),
+    [
+        (None, True, False, False),
+        ("off", True, False, False),
+        ("stills", False, True, True),
+        ("on", False, False, True),
+    ],
+)
+def test_media_values(value: str | None, off: bool, stills: bool, allowed: bool) -> None:
+    got = Switches.from_env({} if value is None else {"HAPANEL_MEDIA": value})
+    assert got.media_off is off
+    assert got.media_stills is stills
+    assert got.stills_allowed is allowed
+
+
+@pytest.mark.parametrize("value", ["Stills", " stills", "still", "", "ON", "1", "stills\n"])
+def test_media_invalid_is_not_echoed(value: str) -> None:
+    with pytest.raises(ValueError, match="HAPANEL_MEDIA") as info:
+        Switches.from_env({"HAPANEL_MEDIA": value})
+    assert repr(value) not in str(info.value)
+    assert value.strip() == "" or value not in str(info.value).replace("stills", "")
+
+
+@pytest.mark.parametrize(
+    ("off", "stills", "allowed"),
+    [(True, False, False), (False, True, True), (False, False, True)],
+)
+def test_stills_allowed_truth_table(off: bool, stills: bool, allowed: bool) -> None:
+    got = Switches(True, True, True, off, None, None, stills)
+    assert got.stills_allowed is allowed
+
+
+def test_media_off_with_stills_is_refused() -> None:
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        Switches(True, True, True, True, None, None, True)
 
 
 def test_all_explicit_production_shape() -> None:

@@ -519,6 +519,19 @@ def test_unsafe_switches_are_refused(
         )
 
 
+def test_media_on_is_refused_and_stills_is_accepted(tmp_path: Path, creds: Path) -> None:
+    url = "ws://127.0.0.1:1/api/websocket"
+    env = {"CREDENTIALS_DIRECTORY": str(creds)}
+    with pytest.raises(ValueError, match="HAPANEL_MEDIA must be off, stills or unset"):
+        PanelRuntime(
+            Config(), switches(url, media_off=False), tmp_path, Frames(FakeHA()), env=env
+        )
+    PanelRuntime(
+        Config(), switches(url, media_off=False, media_stills=True), tmp_path,
+        Frames(FakeHA()), env=env,
+    )
+
+
 @pytest.mark.parametrize(
     ("url", "env_ok", "state_dir_ok", "text"),
     [

@@ -75,7 +75,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         ("HAPANEL_READONLY", "0", "HAPANEL_READONLY must be 1 or unset"),
         ("HAPANEL_ACTIONS", "on", "HAPANEL_ACTIONS must be off or unset"),
         ("HAPANEL_BRIDGE", "on", "HAPANEL_BRIDGE must be off or unset"),
-        ("HAPANEL_MEDIA", "on", "HAPANEL_MEDIA must be off or unset"),
+        ("HAPANEL_MEDIA", "on", "HAPANEL_MEDIA must be off, stills or unset"),
     ],
 )
 def test_live_panel_refuses_an_unsafe_switch_before_qt(
@@ -88,6 +88,15 @@ def test_live_panel_refuses_an_unsafe_switch_before_qt(
     captured = capsys.readouterr()
     assert captured.err == f"hapanel panel: refusing to start: {text}\n"
     assert captured.out == ""
+
+
+def test_live_panel_with_stills_reaches_the_qt_import(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    block_qt: None, tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("HAPANEL_MEDIA", "stills")
+    assert main(["panel", "--state-dir", str(tmp_path)]) == 1
+    assert capsys.readouterr().err == PANEL_NO_QT + "\n"
 
 
 def test_live_panel_refuses_a_bad_state_directory_variable(
