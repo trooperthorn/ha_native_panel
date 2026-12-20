@@ -7,6 +7,7 @@ the supervisor sleep yields to the loop.
 import asyncio
 import json
 import logging
+import shutil
 import struct
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager
@@ -360,9 +361,14 @@ async def test_401_latches_and_stops_everything(rig: Rig, caplog: pytest.LogCapt
 
 
 async def test_401_with_unwritable_latch_still_stops(rig: Rig) -> None:
-    rig.latch_path.parent.parent.mkdir(parents=True, exist_ok=True)
-    rig.latch_path.parent.write_text("a file where the state directory should be")
     await rig.connect()
+    # Break the state directory only now: before connecting, an unreadable latch (Linux
+    # reads NotADirectoryError) counts as latched and the supervisor would never connect.
+    state = rig.latch_path.parent
+    if state.is_dir():
+        shutil.rmtree(state)
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text("a file where the state directory should be")
     rig.fake.still_status = 401
     assert await rig.fetcher.fetch(CAMERA) is None
     await rig.reach(ConnState.LATCHED)
