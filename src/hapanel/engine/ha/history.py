@@ -27,13 +27,14 @@ STATISTICS_COMMAND = "recorder/statistics_during_period"
 PERIODS = ("5minute", "hour", "day", "week", "month")
 STAT_TYPES = ("mean", "min", "max", "state", "sum", "change")
 DEFAULT_PERIOD = "hour"  # auto, year and anything else become this (default, open to change)
-DEFAULT_TYPES = ("mean", "min", "max")  # the frontend default (UNVERIFIED, not read from source)
-DEFAULT_DAYS = 30  # (UNVERIFIED)
+DEFAULT_TYPES = STAT_TYPES  # the frontend default: all six types (hass_frontend 20260930.5)
+DEFAULT_DAYS = 30  # the frontend default (hass_frontend 20260930.5)
 MAX_STAT_IDS = 64  # distinct statistic ids per dashboard (default, open to change)
 MAX_IDS_PER_REQUEST = 32  # (default, open to change)
 MAX_REQUESTS = 8  # (default, open to change)
-MAX_POINTS_PER_SERIES = 2048  # entries kept per series, newest first kept (default, open to change)
+MAX_POINTS_PER_SERIES = 2048  # points kept per series, the newest kept (default, open to change)
 MAX_ID_LENGTH = 255
+# week and month count as one point per day (a deliberate overcount; default, open to change)
 _POINTS_PER_DAY = {"5minute": 288, "hour": 24, "day": 1, "week": 1, "month": 1}
 _ID_RE = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 _LOGGED: set[str] = set()
@@ -91,6 +92,8 @@ def _entity_ids(node_fields: Mapping[str, Any]) -> list[str]:
     if not isinstance(raw, (list, tuple)):
         return []
     out: list[str] = []
+    if len(raw) > MAX_STAT_IDS * 2:
+        _log_once("statistic ids per card limit reached")
     for item in raw[:MAX_STAT_IDS * 2]:
         candidate = item.get("entity") if isinstance(item, Mapping) else item
         if isinstance(candidate, str) and _is_entity_id(candidate):
@@ -133,7 +136,9 @@ def collect_statistics(model: Dashboard) -> tuple[StatRequest, ...]:
 
 
 def statistics_command(request: StatRequest, now: datetime) -> dict[str, Any]:
-    """The read-only command for `request`: no `end_time`, no `units`."""
+    """The read-only command for `request`: no `end_time`, no `units`. `now` must be aware."""
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
     start = now.astimezone(UTC) - timedelta(hours=24 * request.days + 1)
     return {
         "type": STATISTICS_COMMAND,
@@ -167,7 +172,6 @@ def parse_statistics(
         entries = result.get(sid)
         if not isinstance(entries, (list, tuple)):
             continue
-        entries = entries[-MAX_POINTS_PER_SERIES:]
         series: dict[str, list[StatPoint]] = {t: [] for t in request.types}
         for entry in entries:
             if not isinstance(entry, Mapping):
@@ -181,5 +185,6 @@ def parse_statistics(
                     points.append(StatPoint(start / 1000.0, value))
         for stat_type, points in series.items():
             if points:
-                out[(sid, stat_type)] = tuple(sorted(points, key=lambda p: p.t))
+                newest = sorted(points, key=lambda p: p.t)[-MAX_POINTS_PER_SERIES:]
+                out[(sid, stat_type)] = tuple(newest)
     return out
