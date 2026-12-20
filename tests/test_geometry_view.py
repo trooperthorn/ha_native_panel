@@ -247,7 +247,7 @@ def _close(a: Any, b: Any, path: str = "") -> None:
 def test_golden_rectangles_match_to_a_hundredth_of_a_pixel() -> None:
     golden = json.loads(GOLDEN.read_text(encoding="ascii"))
     tool = _tool()
-    assert sorted(golden) == sorted(tool.CASES)
+    assert sorted(k for k in golden if k != "nested") == sorted(tool.CASES)  # nested: cards tests
     for name, case in tool.CASES.items():
         _close(tool.compute(case), golden[name], name)
 

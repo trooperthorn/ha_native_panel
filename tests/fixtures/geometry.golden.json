@@ -290,5 +290,332 @@
         "rows": 1
       }
     ]
+  },
+  "nested": {
+    "scenario_horizontal_stack": {
+      "type": "horizontal-stack",
+      "width": 477.5,
+      "height": 56.0,
+      "children": [
+        {
+          "path": "views[0].sections[1].cards[4].cards[0]",
+          "x": 0.0,
+          "y": 0.0,
+          "width": 234.75,
+          "height": 56.0,
+          "column": 0,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[1].cards[4].cards[1]",
+          "x": 242.75,
+          "y": 0.0,
+          "width": 234.75,
+          "height": 56.0,
+          "column": 1,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        }
+      ]
+    },
+    "scenario_vertical_stack": {
+      "type": "vertical-stack",
+      "width": 477.5,
+      "height": 184.0,
+      "children": [
+        {
+          "path": "views[0].sections[3].cards[3].cards[0]",
+          "x": 0.0,
+          "y": 0.0,
+          "width": 477.5,
+          "height": 56.0,
+          "column": 0,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[3].cards[3].cards[1]",
+          "x": 0.0,
+          "y": 64.0,
+          "width": 477.5,
+          "height": 56.0,
+          "column": 0,
+          "row": 1,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[3].cards[3].cards[2]",
+          "x": 0.0,
+          "y": 128.0,
+          "width": 477.5,
+          "height": 56.0,
+          "column": 0,
+          "row": 2,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        }
+      ]
+    },
+    "scenario_vertical_stack_in_card": {
+      "type": "custom:vertical-stack-in-card",
+      "width": 477.5,
+      "height": 112.0,
+      "children": [
+        {
+          "path": "views[0].sections[1].cards[7].cards[0]",
+          "x": 0.0,
+          "y": 0.0,
+          "width": 477.5,
+          "height": 56.0,
+          "column": 0,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[1].cards[7].cards[1]",
+          "x": 0.0,
+          "y": 56.0,
+          "width": 477.5,
+          "height": 56.0,
+          "column": 0,
+          "row": 1,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        }
+      ]
+    },
+    "scenario_grid_two_columns_square": {
+      "type": "grid",
+      "width": 477.5,
+      "height": 477.5,
+      "children": [
+        {
+          "path": "views[0].sections[2].cards[1].cards[0]",
+          "x": 0.0,
+          "y": 0.0,
+          "width": 234.75,
+          "height": 234.75,
+          "column": 0,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[2].cards[1].cards[1]",
+          "x": 242.75,
+          "y": 0.0,
+          "width": 234.75,
+          "height": 234.75,
+          "column": 1,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[2].cards[1].cards[2]",
+          "x": 0.0,
+          "y": 242.75,
+          "width": 234.75,
+          "height": 234.75,
+          "column": 0,
+          "row": 1,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[2].cards[1].cards[3]",
+          "x": 242.75,
+          "y": 242.75,
+          "width": 234.75,
+          "height": 234.75,
+          "column": 1,
+          "row": 1,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        }
+      ]
+    },
+    "grid_clock_weather": {
+      "type": "grid",
+      "width": 477.5,
+      "height": 56.0,
+      "children": [
+        {
+          "path": "views[0].sections[0].cards[0].cards[0]",
+          "x": 0.0,
+          "y": 0.0,
+          "width": 234.75,
+          "height": 56.0,
+          "column": 0,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[0].cards[0].cards[1]",
+          "x": 242.75,
+          "y": 0.0,
+          "width": 234.75,
+          "height": 56.0,
+          "column": 1,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        }
+      ]
+    },
+    "two_deep_stack": {
+      "type": "vertical-stack",
+      "width": 477.5,
+      "height": 248.0,
+      "children": [
+        {
+          "path": "views[0].sections[0].cards[0].cards[0]",
+          "x": 0.0,
+          "y": 0.0,
+          "width": 477.5,
+          "height": 56.0,
+          "column": 0,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[0].cards[0].cards[0].cards[0]",
+          "x": 0.0,
+          "y": 0.0,
+          "width": 234.75,
+          "height": 56.0,
+          "column": 0,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[0].cards[0].cards[0].cards[1]",
+          "x": 242.75,
+          "y": 0.0,
+          "width": 234.75,
+          "height": 56.0,
+          "column": 1,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[0].cards[0].cards[1]",
+          "x": 0.0,
+          "y": 64.0,
+          "width": 477.5,
+          "height": 120.0,
+          "column": 0,
+          "row": 1,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[0].cards[0].cards[1].cards[0]",
+          "x": 0.0,
+          "y": 64.0,
+          "width": 234.75,
+          "height": 56.0,
+          "column": 0,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[0].cards[0].cards[1].cards[1]",
+          "x": 242.75,
+          "y": 64.0,
+          "width": 234.75,
+          "height": 56.0,
+          "column": 1,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[0].cards[0].cards[1].cards[2]",
+          "x": 0.0,
+          "y": 128.0,
+          "width": 234.75,
+          "height": 56.0,
+          "column": 0,
+          "row": 1,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[0].cards[0].cards[2]",
+          "x": 0.0,
+          "y": 192.0,
+          "width": 477.5,
+          "height": 56.0,
+          "column": 0,
+          "row": 2,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        }
+      ]
+    },
+    "hidden_child_closes_gap": {
+      "type": "vertical-stack",
+      "width": 477.5,
+      "height": 120.0,
+      "children": [
+        {
+          "path": "views[0].sections[0].cards[0].cards[0]",
+          "x": 0.0,
+          "y": 0.0,
+          "width": 477.5,
+          "height": 56.0,
+          "column": 0,
+          "row": 0,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        },
+        {
+          "path": "views[0].sections[0].cards[0].cards[2]",
+          "x": 0.0,
+          "y": 64.0,
+          "width": 477.5,
+          "height": 56.0,
+          "column": 0,
+          "row": 1,
+          "columns": 1,
+          "rows": null,
+          "approximate": false
+        }
+      ]
+    }
   }
 }

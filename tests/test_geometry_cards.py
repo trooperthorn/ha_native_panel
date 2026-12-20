@@ -1,6 +1,9 @@
 """Card grid sizes and the section grid (PLAN.md 5.6, cards review G2)."""
 
+import importlib.util
+import json
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,11 +18,17 @@ from hapanel.engine.importer.model import (
 )
 from hapanel.engine.layout import (
     HEADING_HEIGHT,
+    MAX_CONTAINER_CHILDREN,
+    MAX_CONTAINER_DEPTH,
+    ROW_HEIGHT,
     Placement,
     content_height,
     default_grid_options,
     effective_grid_options,
+    grid_columns,
     place_cards,
+    place_children,
+    place_descendants,
 )
 
 
@@ -365,3 +374,277 @@ def test_glance_height_ignores_width_and_measured() -> None:
 def test_heading_height_is_fixed() -> None:
     node = section([{"type": "heading", "heading": "x"}]).cards[0]
     assert content_height(node, float("nan"), 500.0) == HEADING_HEIGHT
+
+
+# --- containers: nested child rectangles ------------------------------------------------------
+
+REPO = Path(__file__).resolve().parent.parent
+GOLDEN = Path(__file__).parent / "fixtures" / "geometry.golden.json"
+
+
+def tile(entity: str) -> dict[str, Any]:
+    return {"type": "tile", "entity": entity}
+
+
+def card(config: dict[str, Any]) -> CardNode:
+    return section([config]).cards[0]
+
+
+def stack(kind: str, children: int, **fields: Any) -> CardNode:
+    cards = [tile(f"light.l{i}") for i in range(children)]
+    return card({"type": kind, "cards": cards, **fields})
+
+
+def rect_of(node: CardNode, width: float = 400.0, height: float = 0.0) -> Placement:
+    return Placement(node.path, 10.0, 20.0, width, height, 0, 0, 1, None)
+
+
+def children(node: CardNode, width: float = 400.0, height: float = 0.0, **kw: Any):
+    return place_children(node, rect_of(node, width, height), content_height, **kw)
+
+
+def boxes(placed: Any) -> list[tuple[float, float, float, float]]:
+    return [(p.x, p.y, p.width, p.height) for p in placed]
+
+
+def test_vertical_stack_is_full_width_with_the_frontend_gap() -> None:
+    node = stack("vertical-stack", 3)
+    assert boxes(children(node)) == [
+        (10.0, 20.0, 400.0, 56.0), (10.0, 84.0, 400.0, 56.0), (10.0, 148.0, 400.0, 56.0),
+    ]
+    assert content_height(node, 400.0) == 3 * 56.0 + 2 * 8.0
+
+
+def test_horizontal_stack_has_equal_columns_and_a_gap() -> None:
+    node = stack("horizontal-stack", 3)
+    got = boxes(children(node, 400.0))
+    assert got == [(10.0, 20.0, 128.0, 56.0), (146.0, 20.0, 128.0, 56.0),
+                   (282.0, 20.0, 128.0, 56.0)]  # (400 - 2 x 8) / 3
+    assert content_height(node, 400.0) == 56.0
+
+
+def test_horizontal_stack_children_stretch_to_a_taller_container() -> None:
+    node = stack("horizontal-stack", 2)
+    assert {p.height for p in children(node, 400.0, 100.0)} == {100.0}
+    assert {p.height for p in children(node, 400.0, 10.0)} == {56.0}
+
+
+def test_horizontal_stack_height_is_the_tallest_child() -> None:
+    node = stack("horizontal-stack", 2)
+    heights = {node.children[0].path: 30.0, node.children[1].path: 90.0}
+
+    def height(child: CardNode, _w: float) -> float:
+        return heights[child.path]
+
+    placed = place_children(node, rect_of(node), height)
+    assert {p.height for p in placed} == {90.0}
+
+
+@pytest.mark.parametrize(
+    ("fields", "columns"),
+    [({}, 3), ({"columns": 2}, 2), ({"columns": 0}, 3), ({"columns": -1}, 3),
+     ({"columns": True}, 3), ({"columns": "2"}, 3), ({"columns": 2.7}, 2),
+     ({"columns": 10**9}, 100)],
+)
+def test_grid_columns(fields: dict[str, Any], columns: int) -> None:
+    assert grid_columns(fields) == columns
+
+
+def test_grid_default_is_three_square_columns() -> None:
+    node = stack("grid", 4)
+    cell = (400.0 - 2 * 8.0) / 3
+    placed = children(node)
+    assert [(p.column, p.row) for p in placed] == [(0, 0), (1, 0), (2, 0), (0, 1)]
+    assert all(p.width == pytest.approx(cell, abs=0.01) for p in placed)
+    assert all(p.height == pytest.approx(cell, abs=0.01) for p in placed)  # square
+    assert placed[3].y == pytest.approx(20.0 + cell + 8.0, abs=0.01)
+    assert content_height(node, 400.0) == pytest.approx(2 * cell + 8.0, abs=0.01)
+
+
+def test_grid_not_square_rows_follow_the_tallest_cell() -> None:
+    node = stack("grid", 3, columns=2, square=False)
+    heights = {node.children[0].path: 30.0, node.children[1].path: 70.0,
+               node.children[2].path: 40.0}
+
+    def height(child: CardNode, _w: float) -> float:
+        return heights[child.path]
+
+    placed = place_children(node, rect_of(node), height)
+    assert boxes(placed) == [
+        (10.0, 20.0, 196.0, 70.0), (214.0, 20.0, 196.0, 70.0), (10.0, 98.0, 196.0, 40.0),
+    ]
+
+
+def test_grid_square_false_only_in_the_config_turns_squares_off() -> None:
+    assert children(stack("grid", 2, columns=2, square=True))[0].height == 196.0
+    assert children(stack("grid", 2, columns=2))[0].height == 196.0
+    assert children(stack("grid", 2, columns=2, square=False))[0].height == ROW_HEIGHT
+
+
+def test_vertical_stack_in_card_has_no_gaps() -> None:
+    node = stack("custom:vertical-stack-in-card", 3)
+    assert boxes(children(node)) == [
+        (10.0, 20.0, 400.0, 56.0), (10.0, 76.0, 400.0, 56.0), (10.0, 132.0, 400.0, 56.0),
+    ]
+    assert content_height(node, 400.0) == 168.0
+
+
+def test_vertical_stack_in_card_horizontal_has_no_gaps() -> None:
+    node = stack("custom:vertical-stack-in-card", 2, horizontal=True)
+    assert boxes(children(node)) == [(10.0, 20.0, 200.0, 56.0), (210.0, 20.0, 200.0, 56.0)]
+    assert content_height(node, 400.0) == 56.0
+    off = stack("custom:vertical-stack-in-card", 2, horizontal=False)
+    assert content_height(off, 400.0) == 112.0
+
+
+@pytest.mark.parametrize("kind", ["vertical-stack", "horizontal-stack", "grid"])
+def test_hidden_child_takes_no_space(kind: str) -> None:
+    node = stack(kind, 3, **({"columns": 3} if kind == "grid" else {}))
+    hidden = node.children[1].path
+
+    def visible(child: CardNode) -> bool:
+        return child.path != hidden
+
+    placed = children(node, visible=visible)
+    assert [p.path for p in placed] == [node.children[0].path, node.children[2].path]
+    full = children(node)
+    if kind == "vertical-stack":
+        assert placed[1].y == placed[0].y + 56.0 + 8.0  # the gap closes
+        assert content_height(node, 400.0, visible=visible) == 2 * 56.0 + 8.0
+    elif kind == "horizontal-stack":  # the remaining two share the width
+        assert placed[0].width > full[0].width
+        assert placed[1].column == 1
+    else:  # the grid keeps its three columns; the second remaining child moves up a cell
+        assert placed[0].width == full[0].width
+        assert placed[1].column == 1
+
+
+def test_disabled_child_takes_no_space() -> None:
+    node = stack("vertical-stack", 3)
+    off = replace(node.children[0], disabled=True)
+    node = replace(node, children=(off, *node.children[1:]))
+    assert [p.path for p in children(node)] == [c.path for c in node.children[1:]]
+    assert content_height(node, 400.0) == 2 * 56.0 + 8.0
+
+
+def test_empty_container_is_zero_tall() -> None:
+    node = stack("vertical-stack", 0)
+    assert children(node) == ()
+    assert content_height(node, 400.0) == 0.0
+    hidden_all = stack("horizontal-stack", 2)
+    assert content_height(hidden_all, 400.0, visible=lambda _n: False) == 0.0
+
+
+def test_placeholder_child_keeps_row_height() -> None:
+    node = card({"type": "vertical-stack", "cards": [{"type": "no-such-card"}, tile("light.a")]})
+    assert content_height(node, 400.0) == 2 * 56.0 + 8.0
+    assert [p.height for p in children(node)] == [56.0, 56.0]
+
+
+def test_nested_children_use_the_nested_container_height() -> None:
+    node = card({"type": "vertical-stack", "cards": [
+        {"type": "horizontal-stack", "cards": [tile("light.a"), tile("light.b")]},
+        {"type": "vertical-stack", "cards": [tile("light.c"), tile("light.d")]},
+    ]})
+    assert content_height(node, 400.0) == 56.0 + 8.0 + (2 * 56.0 + 8.0)
+    placed = place_children(node, rect_of(node), content_height)
+    assert [p.height for p in placed] == [56.0, 120.0]
+
+
+def test_place_descendants_walks_every_level() -> None:
+    node = card({"type": "vertical-stack", "cards": [
+        {"type": "horizontal-stack", "cards": [tile("light.a"), tile("light.b")]},
+        tile("light.c"),
+    ]})
+    placed = place_descendants(node, rect_of(node), content_height)
+    assert [p.path for p in placed] == [
+        node.children[0].path, node.children[0].children[0].path,
+        node.children[0].children[1].path, node.children[1].path,
+    ]
+    assert placed[1].x == 10.0 and placed[2].x == 10.0 + 196.0 + 8.0
+
+
+def nest(depth: int) -> CardNode:
+    config: dict[str, Any] = tile("light.deep")
+    for _ in range(depth):
+        config = {"type": "vertical-stack", "cards": [config]}
+    return card(config)
+
+
+def test_depth_bound_stops_expanding() -> None:
+    inside = nest(MAX_CONTAINER_DEPTH)  # 8 containers, the innermost holds the tile
+    assert len(place_descendants(inside, rect_of(inside), content_height)) == (
+        MAX_CONTAINER_DEPTH
+    )
+    assert content_height(inside, 400.0) == 56.0
+    beyond = nest(MAX_CONTAINER_DEPTH + 3)
+    placed = place_descendants(beyond, rect_of(beyond), content_height)
+    assert len(placed) == MAX_CONTAINER_DEPTH  # the containers past the bound are not expanded
+    assert content_height(beyond, 400.0) == 56.0  # ROW_HEIGHT stands for the unexpanded part
+    assert place_children(inside, rect_of(inside), content_height, depth=MAX_CONTAINER_DEPTH) == ()
+
+
+def test_child_count_is_bounded() -> None:
+    node = stack("vertical-stack", MAX_CONTAINER_CHILDREN + 5)
+    assert len(children(node)) == MAX_CONTAINER_CHILDREN
+
+
+def test_a_card_that_is_not_a_container_has_no_children() -> None:
+    node = card(tile("light.a"))
+    assert children(node) == ()
+
+
+def test_hostile_widths_do_not_raise() -> None:
+    node = stack("grid", 3, columns=2)
+    for width in (float("nan"), float("inf"), -50.0, 0.0):
+        placed = children(node, width)
+        assert all(p.width >= 0 and p.height >= 0 for p in placed)
+        assert content_height(node, width) >= 0.0
+
+
+def _tool() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "regen_geometry_golden", REPO / "tools" / "regen_geometry_golden.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _flat(value: Any, prefix: str = "") -> dict[str, Any]:
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            out.update(_flat(item, f"{prefix}.{key}"))
+        return out
+    if isinstance(value, list):
+        out = {}
+        for i, item in enumerate(value):
+            out.update(_flat(item, f"{prefix}[{i}]"))
+        return out
+    return {prefix: value}
+
+
+def test_nested_rectangles_match_the_golden_within_a_hundredth() -> None:
+    golden = json.loads(GOLDEN.read_text(encoding="ascii"))["nested"]
+    actual = _tool().nested_cases()
+    want, got = _flat(golden), _flat(actual)
+    assert want.keys() == got.keys()
+    for key, value in want.items():
+        if isinstance(value, float):
+            assert got[key] == pytest.approx(value, abs=0.01), key
+        else:
+            assert got[key] == value, key
+
+
+def test_golden_nested_values_checked_by_hand() -> None:
+    nested = json.loads(GOLDEN.read_text(encoding="ascii"))["nested"]
+    horizontal = nested["scenario_horizontal_stack"]["children"]
+    assert [c["width"] for c in horizontal] == [234.75, 234.75]  # (477.5 - 8) / 2
+    assert horizontal[1]["x"] == 242.75
+    deep = nested["two_deep_stack"]
+    assert deep["height"] == 56.0 + 8 + 120.0 + 8 + 56.0  # the grid is two 56 px rows and a gap
+    assert nested["hidden_child_closes_gap"]["children"][1]["y"] == 64.0
+    assert nested["scenario_grid_two_columns_square"]["height"] == 477.5
+
