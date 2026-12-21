@@ -427,6 +427,11 @@ class Gate:
         self._per_card: dict[str, deque[float]] = {}
         self._in_flight = 0
 
+    def adopt(self, allowlist: Allowlist, registries: Registries) -> None:
+        """Take a new model's allowlist; the rate and in-flight counts carry on."""
+        self._allowlist = allowlist
+        self._registries = registries
+
     def check(self, call: CallRequest, console_state: str) -> GateResult:
         """Validate one call. No rate or in-flight accounting happens here."""
         if self._switches.readonly:

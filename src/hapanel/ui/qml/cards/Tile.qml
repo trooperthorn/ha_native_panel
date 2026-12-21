@@ -1,13 +1,17 @@
 import QtQuick
 
 // A tile: icon area, name and state text on the card-mod background, features drawn inert.
-// `card` is a CardProxy. All text is plain text. Press feedback is an overlay only: the tap
-// handler's onTapped and onLongPressed do nothing in M3, and with interactive false the handler
-// does not exist.
+// `card` is a CardProxy. All text is plain text. A press is reported as a
+// gesture name for the main view to send; with interactive false the touch area does not exist.
 Rectangle {
     id: root
 
     property QtObject card: null
+
+    // A press on this card, for the main view (see PressArea.qml).
+    signal pressBegan()
+    signal gesture(string name, real seconds)
+    signal pressEnded()
     // True while the connection is down and the values shown are the last ones received.
     property bool stale: false
 
@@ -118,18 +122,11 @@ Rectangle {
         anchors.fill: parent
         active: root.card ? root.card.interactive : false
         sourceComponent: Component {
-            Rectangle {
-                objectName: "pressOverlay"
-                color: "white"
-                opacity: press.pressed ? 0.15 : 0
-
-                TapHandler {
-                    id: press
-
-                    // Feedback only: nothing is sent in M3.
-                    onTapped: {}
-                    onLongPressed: {}
-                }
+            PressArea {
+                iconRight: iconGlyph.x + iconGlyph.width
+                onBegan: root.pressBegan()
+                onGesture: (name, seconds) => root.gesture(name, seconds)
+                onEnded: root.pressEnded()
             }
         }
     }

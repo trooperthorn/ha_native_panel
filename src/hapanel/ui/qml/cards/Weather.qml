@@ -3,13 +3,18 @@ import QtQuick
 // A weather-forecast card, current conditions only: the condition icon, the translated condition,
 // the temperature with its unit, the humidity attribute and the entity name. The forecast is not
 // drawn, by design: the hourly strip belongs to the weatherwise radar card (D17). All text is
-// plain text. Press feedback is an overlay only: with interactive false the handler does not
-// exist, and its onTapped and onLongPressed do nothing in M3. Pixel sizes the design does not give
+// plain text. A press is reported as in Tile.qml; with interactive false the touch area does not
+// exist. Pixel sizes the design does not give
 // are UNVERIFIED.
 Rectangle {
     id: root
 
     property QtObject card: null
+
+    // A press on this card, for the main view (see PressArea.qml).
+    signal pressBegan()
+    signal gesture(string name, real seconds)
+    signal pressEnded()
     property bool stale: false  // set by the main view; a small mark while the data is stale
     // Pixel values the design does not give (UNVERIFIED against a browser dump).
     readonly property real sidePadding: 12
@@ -114,18 +119,11 @@ Rectangle {
         anchors.fill: parent
         active: root.card ? root.card.interactive : false
         sourceComponent: Component {
-            Rectangle {
-                objectName: "pressOverlay"
-                color: "white"
-                opacity: press.pressed ? 0.15 : 0
-
-                TapHandler {
-                    id: press
-
-                    // Feedback only: nothing is sent in M3.
-                    onTapped: {}
-                    onLongPressed: {}
-                }
+            PressArea {
+                iconRight: 0
+                onBegan: root.pressBegan()
+                onGesture: (name, seconds) => root.gesture(name, seconds)
+                onEnded: root.pressEnded()
             }
         }
     }

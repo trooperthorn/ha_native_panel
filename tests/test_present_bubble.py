@@ -185,10 +185,12 @@ def test_html_in_the_name_is_carried_as_text_and_capped() -> None:
     ("actions", "expected"),
     [
         ({"tap_action": NAVIGATE}, True),
-        ({"tap_action": {"action": "none"}, "hold_action": {"action": "none"}}, False),
+        ({"tap_action": {"action": "none"}, "button_type": "name"}, False),
         ({"tap_action": {"action": "none"}, "double_tap_action": NAVIGATE}, True),
-        ({"tap_action": {"action": "navigate", "navigation_path": "/nowhere"}}, False),  # refused
-        ({"tap_action": {"action": "url", "url_path": "http://example.invalid"}}, False),
+        ({"tap_action": {"action": "navigate", "navigation_path": "/nowhere"},
+          "button_type": "name"}, False),  # refused
+        ({"tap_action": {"action": "url", "url_path": "http://example.invalid"},
+          "button_type": "name"}, False),
         ({"tap_action": {"action": "none"}, "button_action": {"tap_action": SERVICE}}, True),
         ({}, True),  # the implicit tap is more-info
     ],

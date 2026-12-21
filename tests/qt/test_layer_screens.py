@@ -54,7 +54,9 @@ class Loaded:
         # Hold the model for the window's life: a context property does not keep the
         # Python object alive, and a collected model reads as null in every binding.
         self.model = model
-        self.context = dict(context or {})
+        from hapanel.ui.actions import ActionPort
+
+        self.context = {"actionPort": ActionPort(), **(context or {})}
         self._qobject = QObject
         qInstallMessageHandler(lambda _mode, _ctx, message: self.messages.append(message))
         self.app = QGuiApplication.instance() or QGuiApplication([])

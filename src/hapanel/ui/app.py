@@ -8,6 +8,7 @@ Qt event loop on the main thread. The root QML binds to the `layerModel` context
 properties (`viewRoot` is a `ViewRoot` holding one `CardProxy` per live card); the
 `viewportReporter` context property sends the main view's physical size to
 `PanelRuntime.ui_input` and carries `[display] scale` for the main view to draw by. The
+`actionPort` context property carries card gestures to the engine and its dialog back. The
 `stills` image provider is added before the QML loads (Python keeps the reference; no
 `qmlRegister*`); a `StillDecoder` fed by the bridge decodes each frame's stills in one worker.
 The runtime is stopped and joined on every way out.
@@ -37,6 +38,7 @@ from hapanel.engine.health import GuiStats
 from hapanel.engine.icons import MDI_FONT_FAMILY, MDI_FONT_PATH, load_codepoints
 from hapanel.engine.runtime import PanelRuntime
 from hapanel.engine.switches import Switches
+from hapanel.ui.actions import ActionPort
 from hapanel.ui.bench import FrameTimer, write_geometry
 from hapanel.ui.bridge import BridgeSink, UiBridge
 from hapanel.ui.layer_model import LayerModel
@@ -58,6 +60,7 @@ DECODER_WAIT_MS = 2000  # at most this long for the decode worker on the way out
 LAYER_MODEL_NAME = "layerModel"
 VIEW_ROOT_NAME = "viewRoot"
 REPORTER_NAME = "viewportReporter"
+ACTIONS_NAME = "actionPort"
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 FULL_SCREEN_PLATFORM_PREFIX = "wayland"
 # A scheme no handler knows: the request fails at once with ProtocolUnknownError, off the wire.
@@ -134,10 +137,12 @@ def run(
     bridge = UiBridge()
     stats = GuiStats()
     timer = FrameTimer(stats)
+    port = ActionPort()
     runtime = PanelRuntime(
         config, switches, state_dir, BridgeSink(bridge), env=env, codepoints=codepoints,
-        stats=stats,
+        stats=stats, on_dialog=port.on_dialog,
     )
+    port.set_send(runtime.ui_input)
     bridge.set_heartbeat(runtime.gui_heartbeat)
     layer_model = LayerModel()
     # The owners below stay local variables of `run`: QML does not keep them alive.
@@ -157,6 +162,7 @@ def run(
     engine.rootContext().setContextProperty(THEME_NAME, theme)
     engine.rootContext().setContextProperty(VIEW_ROOT_NAME, view_root)
     engine.rootContext().setContextProperty(REPORTER_NAME, reporter)
+    engine.rootContext().setContextProperty(ACTIONS_NAME, port)
     engine.setNetworkAccessManagerFactory(factory)
     engine.addImageProvider(PROVIDER_ID, provider)
     engine.load(QUrl.fromLocalFile(str(MAIN_QML)))

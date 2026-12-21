@@ -1,0 +1,137 @@
+import QtQuick
+
+// The one dialog of the action session: a question (Confirm, Cancel), an information panel
+// (Close) or a notice line that takes no touch. `port` is the ActionPort. All text is plain text.
+Item {
+    id: root
+
+    property QtObject port: null
+    readonly property bool notice: port ? port.kind === "notice" : false
+
+    objectName: "actionDialog"
+
+    Rectangle {
+        objectName: "scrim"
+        anchors.fill: parent
+        visible: !root.notice
+        color: "#b0000000"
+    }
+
+    Rectangle {
+        objectName: "noticeBar"
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 32
+        visible: root.notice
+        width: Math.min(parent.width - 32, noticeText.implicitWidth + 48)
+        height: 64
+        radius: 8
+        color: "#323232"
+
+        Text {
+            id: noticeText
+
+            objectName: "noticeText"
+            anchors.centerIn: parent
+            text: root.notice ? root.port.title : ""
+            color: "white"
+            font.pixelSize: 22
+            textFormat: Text.PlainText
+        }
+    }
+
+    Rectangle {
+        id: panel
+
+        objectName: "dialogPanel"
+        anchors.centerIn: parent
+        visible: !root.notice
+        width: Math.min(parent.width - 32, 560)
+        height: Math.min(parent.height - 32, content.implicitHeight + 48)
+        radius: 12
+        clip: true
+        color: "#1c1c1c"
+
+        Column {
+            id: content
+
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 24
+            spacing: 16
+
+            Text {
+                objectName: "dialogTitle"
+                width: parent.width
+                text: root.port ? root.port.title : ""
+                color: "white"
+                font.pixelSize: 28
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+            }
+
+            Text {
+                objectName: "dialogState"
+                width: parent.width
+                visible: text !== ""
+                text: root.port ? root.port.stateText : ""
+                color: "#e1e1e1"
+                font.pixelSize: 24
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+            }
+
+            Repeater {
+                model: root.port ? root.port.details : []
+
+                Item {
+                    width: content.width
+                    height: 24
+
+                    Text {
+                        anchors.left: parent.left
+                        width: parent.width / 2 - 8
+                        text: modelData.name
+                        color: "#9b9b9b"
+                        font.pixelSize: 18
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                    }
+
+                    Text {
+                        anchors.right: parent.right
+                        width: parent.width / 2 - 8
+                        horizontalAlignment: Text.AlignRight
+                        text: modelData.value
+                        color: "#e1e1e1"
+                        font.pixelSize: 18
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                    }
+                }
+            }
+
+            Row {
+                anchors.right: parent.right
+                spacing: 16
+
+                DialogKey {
+                    objectName: "refuseKey"
+                    label: root.port && root.port.kind === "confirm" ? "Cancel" : "Close"
+                    onPicked: root.port.answer(false)
+                }
+
+                DialogKey {
+                    objectName: "acceptKey"
+                    visible: root.port ? root.port.kind === "confirm" : false
+                    strong: true
+                    label: "Confirm"
+                    onPicked: root.port.answer(true)
+                }
+            }
+        }
+    }
+}

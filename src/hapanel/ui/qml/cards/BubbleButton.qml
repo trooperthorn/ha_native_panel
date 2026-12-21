@@ -1,9 +1,8 @@
 import QtQuick
 
 // A bubble-card room button: icon glyph, name, state line and a row of sub-buttons on the card-mod
-// background. `card` is a CardProxy. All text is plain text. Press feedback is an overlay only,
-// the same as Tile.qml: the tap handler's onTapped and onLongPressed do nothing, and with
-// interactive false the handler does not exist. The sub-buttons are drawn from the proxy's
+// background. `card` is a CardProxy. All text is plain text. A press is reported as
+// in Tile.qml: a gesture name for the main view, and no touch area with interactive false. The sub-buttons are drawn from the proxy's
 // `subButtons` maps (iconGlyph, stateText, shown) and are inert; one whose `shown` is false is not
 // drawn and takes no room. Pixel sizes the design does not give are UNVERIFIED against a browser
 // dump.
@@ -11,6 +10,11 @@ Rectangle {
     id: root
 
     property QtObject card: null
+
+    // A press on this card, for the main view (see PressArea.qml).
+    signal pressBegan()
+    signal gesture(string name, real seconds)
+    signal pressEnded()
     // True while the connection is down and the values shown are the last ones received.
     property bool stale: false
     readonly property real sidePadding: 8
@@ -146,18 +150,11 @@ Rectangle {
         anchors.fill: parent
         active: root.card ? root.card.interactive : false
         sourceComponent: Component {
-            Rectangle {
-                objectName: "pressOverlay"
-                color: "white"
-                opacity: press.pressed ? 0.15 : 0
-
-                TapHandler {
-                    id: press
-
-                    // Feedback only: nothing is sent in M3.
-                    onTapped: {}
-                    onLongPressed: {}
-                }
+            PressArea {
+                iconRight: iconGlyph.x + iconGlyph.width
+                onBegan: root.pressBegan()
+                onGesture: (name, seconds) => root.gesture(name, seconds)
+                onEnded: root.pressEnded()
             }
         }
     }

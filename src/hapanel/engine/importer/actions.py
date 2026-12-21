@@ -36,7 +36,11 @@ and icon tap is toggle for fan, input_boolean, light, switch, group, automation,
 valve, button, input_button and scene, none for other domains (tile-card-helpers.ts:10-25;
 common/const.ts:102-111); a heading card's tap is none (hui-heading-card.ts:69-74); a heading
 entity badge's tap, hold and double tap are none (hui-entity-heading-badge.ts:30-35); any other
-card's tap is more-info (handle-action.ts:50-54). Hold and double tap are never implied.
+card's tap is more-info (handle-action.ts:50-54). Hold and double tap are never implied, except
+that a bubble button's `button_action.*` has the fork's defaults (ha_card_bubble
+cards/button/create.js): tap toggles for `switch` (the default type with an entity) and `slider`
+and is more-info for `state`; hold is more-info for `switch` and `state`. `tap_to_slide` removes
+them all.
 
 `control_actions(card_type, fields, entity)` is the second entry point: one `ActionSpec` per
 service that a card's own controls call, with no action key behind it (PLAN.md 7.1 last row;
@@ -275,6 +279,25 @@ def _badges(out: list[ActionEntry], badges: Any, path: str) -> None:
         _slots(out, badge, badge, f"{path}[{index}].", _BADGE_SLOTS, defaults)
 
 
+def _bubble_defaults(card_type: str, fields: Mapping[str, Any]) -> dict[str, ActionSpec | None]:
+    entity_id = _entity(fields.get("entity"))
+    if (
+        card_type != "custom:bubble-card" or fields.get("card_type") != "button"
+        or entity_id is None or _truthy(fields.get("tap_to_slide"))
+    ):
+        return {}
+    info = ActionSpec("more_info", entity_id)
+    toggle = ActionSpec("toggle", entity_id, _toggle_services(entity_id))
+    button_type = fields.get("button_type") or "switch"
+    if button_type == "switch":
+        return {"tap_action": toggle, "hold_action": info}
+    if button_type == "slider":
+        return {"tap_action": info if entity_id.startswith("sensor.") else toggle}
+    if button_type == "state":
+        return {"tap_action": info, "hold_action": info}
+    return {}
+
+
 def extract_actions(card_type: str, fields: Mapping[str, Any]) -> tuple[ActionEntry, ...]:
     """Every action slot of one card, explicit or implied, in a fixed order."""
     out: list[ActionEntry] = []
@@ -294,8 +317,12 @@ def extract_actions(card_type: str, fields: Mapping[str, Any]) -> tuple[ActionEn
             )
     _slots(out, fields, fields, "", _SLOTS, defaults)
     button_action = fields.get("button_action")
-    if isinstance(button_action, dict):
-        _slots(out, button_action, fields, "button_action.", _BADGE_SLOTS, {})
+    if not isinstance(button_action, dict):
+        button_action = {}
+    _slots(
+        out, button_action, fields, "button_action.", _BADGE_SLOTS,
+        _bubble_defaults(card_type, fields),
+    )
     if "sub_button" in fields:
         _sub_buttons(out, fields["sub_button"], fields, "sub_button")
     if card_type == "heading":

@@ -22,6 +22,7 @@ from fakeha import TIMEOUT, TOKEN, FakeHA
 from hapanel import shadow
 from hapanel.engine import clocktext
 from hapanel.engine import runtime as runtime_module
+from hapanel.engine.actions.session import CardAction
 from hapanel.engine.config import Config
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.calendar import week_window
@@ -261,30 +262,33 @@ def switches(url: str | None, **over: Any) -> Switches:
 def build(
     fake: FakeHA, tmp_path: Path, creds: Path, time_: FakeTime, notifier: Notifier,
     frames: Frames, *, limit: int | None = LIMIT, stills: bool = False,
-    now: Callable[[], datetime] | None = None,
+    now: Callable[[], datetime] | None = None, over: dict[str, Any] | None = None,
+    on_dialog: Callable[[Any], None] | None = None,
 ) -> PanelRuntime:
     config = Config(limited_after_seconds=limit, camera_allowlist=(CAMERA,) if stills else ())
     media = {"media_off": False, "media_stills": True} if stills else {}
     extra: dict[str, Any] = {} if now is None else {"now": now}
     return PanelRuntime(
-        config, switches(fake.url, **media), tmp_path / "state", frames,
+        config, switches(fake.url, **media, **(over or {})), tmp_path / "state", frames,
         time_.clock, sleep=time_.sleep,
         env={"CREDENTIALS_DIRECTORY": str(creds), "WATCHDOG_USEC": WATCHDOG_USEC},
-        notifier=notifier, **extra,
+        notifier=notifier, on_dialog=on_dialog, **extra,
     )
 
 
 @contextlib.asynccontextmanager
 async def running(
     fake: FakeHA, tmp_path: Path, creds: Path, *, limit: int | None = LIMIT, stills: bool = False,
-    now_at: datetime | None = None,
+    now_at: datetime | None = None, over: dict[str, Any] | None = None,
+    on_dialog: Callable[[Any], None] | None = None,
 ) -> AsyncIterator[Live]:
     """A started runtime; stopped and joined with a timeout on the way out. With `now_at` the
     runtime's wall clock starts there and moves with the injected clock."""
     time_, notifier, frames = FakeTime(), Notifier(), Frames(fake)
     now = None if now_at is None else (lambda: now_at + timedelta(seconds=time_.now - 1000.0))
     runtime = build(
-        fake, tmp_path, creds, time_, notifier, frames, limit=limit, stills=stills, now=now
+        fake, tmp_path, creds, time_, notifier, frames, limit=limit, stills=stills, now=now,
+        over=over, on_dialog=on_dialog,
     )
     await asyncio.to_thread(runtime.start)
     time_.loop = runtime._loop  # noqa: SLF001  (the tests drive the runtime's own loop)
@@ -564,7 +568,7 @@ def test_state_file_names_match_the_shadow() -> None:
 @pytest.mark.parametrize(
     "over",
     [
-        {"readonly": False}, {"actions_off": False}, {"bridge_off": False}, {"media_off": False},
+        {"bridge_off": False}, {"media_off": False},
     ],
 )
 def test_unsafe_switches_are_refused(
@@ -1497,3 +1501,83 @@ async def test_a_401_on_a_picture_glance_image_leaves_the_layer_full_and_the_tok
         assert live.frames.frames[-1].layer.content is Content.FULL
         assert not AuthLatch(live.state_dir / "auth-latch.json").is_latched_for(TOKEN)
         assert all(not r["has_auth"] for r in fake.still_requests)
+
+
+# -- actions (M4) -------------------------------------------------------------------------
+
+TILE_DASHBOARD = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": [
+    {"type": "tile", "entity": "light.kitchen", "tap_action": {"action": "toggle"}},
+    {"type": "tile", "entity": "light.kitchen", "tap_action": {"action": "more-info"}},
+]}]}]}
+TOGGLE = CardAction("views[0].sections[0].cards[0]", "tap", 0.1)
+INFORM = CardAction("views[0].sections[0].cards[1]", "tap", 0.1)
+
+
+async def test_a_tap_reaches_home_assistant_only_with_both_switches_on(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: TILE_DASHBOARD
+    dialogs: list[Any] = []
+    async with running(
+        fake, tmp_path, creds, over={"readonly": False, "actions_off": False},
+        on_dialog=dialogs.append,
+    ) as live:
+        await live.push_snapshot()
+        await live.until(lambda: Content.FULL in live.frames.contents())
+        assert live.runtime.ui_input(TOGGLE)
+        await fake.wait_command(lambda: bool(fake.of_type("call_service")))
+        [sent] = fake.of_type("call_service")
+        assert {k: v for k, v in sent.items() if k != "id"} == {
+            "type": "call_service", "domain": "light", "service": "turn_off",
+            "target": {"entity_id": ["light.kitchen"]}, "service_data": {},
+        }
+        assert dialogs == []
+
+
+async def test_a_tap_on_the_default_switches_is_a_notice_and_no_call(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: TILE_DASHBOARD
+    dialogs: list[Any] = []
+    async with running(fake, tmp_path, creds, on_dialog=dialogs.append) as live:
+        await live.push_snapshot()
+        await live.until(lambda: Content.FULL in live.frames.contents())
+        live.runtime.ui_input(TOGGLE)
+        await live.until(lambda: bool(dialogs))
+        assert dialogs[0].title == "This panel is read-only"
+        assert fake.of_type("call_service") == []
+
+
+async def test_a_lost_connection_closes_the_dialog_and_takes_no_taps(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: TILE_DASHBOARD
+    dialogs: list[Any] = []
+    async with running(
+        fake, tmp_path, creds, over={"readonly": False, "actions_off": False},
+        on_dialog=dialogs.append,
+    ) as live:
+        await live.push_snapshot()
+        await live.until(lambda: Content.FULL in live.frames.contents())
+        live.runtime.ui_input(INFORM)
+        await live.until(lambda: bool(dialogs))
+        assert dialogs[0].kind == "info"
+        fake.upgrade_status = 500
+        await fake.drop()
+        await live.time.advance(1.0)  # the 1 s timer re-resolves the layer
+        await live.until(lambda: dialogs[-1] is None)
+        live.runtime.ui_input(TOGGLE)
+        await live.time.settle()
+        assert fake.of_type("call_service") == []
+
+
+async def test_a_locked_panel_takes_no_taps(fake: FakeHA, tmp_path: Path, creds: Path) -> None:
+    fake.results["lovelace/config"] = lambda _d: TILE_DASHBOARD
+    async with running(
+        fake, tmp_path, creds, over={"readonly": False, "actions_off": False}
+    ) as live:
+        await live.push_snapshot("locked")
+        await live.until(lambda: Content.LOCKED in live.frames.contents())
+        live.runtime.ui_input(TOGGLE)
+        await live.heartbeat()  # the loop has handled the tap by now
+        assert fake.of_type("call_service") == []

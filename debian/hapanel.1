@@ -100,8 +100,8 @@ Unset for the live source.
 .BR HAPANEL_READONLY ", " HAPANEL_ACTIONS ", " HAPANEL_BRIDGE ", " HAPANEL_MEDIA
 The four isolation switches.
 Unset is safe.
-The live panel refuses HAPANEL_READONLY other than 1, HAPANEL_ACTIONS or HAPANEL_BRIDGE
-other than off, and HAPANEL_MEDIA=on.
+The live panel sends a service call only with both HAPANEL_READONLY=0 and HAPANEL_ACTIONS=on.
+It refuses HAPANEL_BRIDGE other than off, and HAPANEL_MEDIA=on.
 HAPANEL_MEDIA may be off, stills or unset; the packaged unit sets stills.
 The shadow is stricter and refuses HAPANEL_MEDIA=stills.
 .TP
