@@ -2778,7 +2778,12 @@ def test_the_flow_node_positions_equal_the_views_when_shown(card: Any) -> None:
 
 
 def test_the_flow_texts_have_room_and_are_not_cut_when_shown(card: Any) -> None:
-    flow = card("PowerFlow.qml", _flow_view())
+    # Short texts: the hostile name and "Unavailable" are wider than the 78 px column in some fonts.
+    nodes = (
+        _flow_node("grid", "Grid", "300 W", 16.0, 76.0),
+        _flow_node("home", "Home", "1100 W", 94.0, 76.0, True, "5 W"),
+    )
+    flow = card("PowerFlow.qml", _flow_view(nodes))
     _drain()
     with _Shown(flow):
         for name in ("flowName", "flowValue"):
@@ -2812,6 +2817,19 @@ def test_narrow_flow_nodes_show_circles_only_and_the_card_says_so(card: Any) -> 
         assert [bool(i.property("visible")) for i in flow.find_all("flowValue")] == [False, False]
         assert len(flow.find_all("flowCircle")) == 2
         assert flow.find("noteText").property("text") == "Some values do not fit"
+
+
+def test_a_narrow_flow_card_puts_the_fixed_words_before_the_engine_note(card: Any) -> None:
+    n = _flow_node("individual0", "Lamp", "5 W", 16.0, 120.0)
+    tiny = FlowNode(
+        n.key, n.name, n.value_text, n.extra_text, False, n.x, n.y, 30.0, n.height,
+        "#6f6f6f", "#6f6f6f", n.icon_color, n.icon_glyph,
+    )  # fmt: skip
+    flow = card("PowerFlow.qml", _flow_view((tiny,), "Only 8 devices"))
+    _drain()
+    assert flow.find("noteText").property("text") == "Some values do not fit; Only 8 devices"
+    # A compact unavailable node has no text to say so: its circle takes the disabled colour.
+    assert flow.find("flowGlyph").property("color").name() == "#6f6f6f"
 
 
 def test_an_unavailable_flow_node_uses_the_disabled_colours(card: Any) -> None:

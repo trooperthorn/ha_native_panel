@@ -37,7 +37,8 @@ Rectangle {
         var note = card ? card.noteText : "";
         if (!squeezed)
             return note;
-        return note !== "" ? note + "; some values do not fit" : "Some values do not fit";
+        // The fixed words come first so an elided long engine note never cuts them off.
+        return note !== "" ? "Some values do not fit; " + note : "Some values do not fit";
     }
 
     objectName: card ? "card:" + card.path : "card"
@@ -101,6 +102,8 @@ Rectangle {
                 readonly property real diameter: Math.min(root.circleSize, modelData.width, modelData.height)
                 readonly property real textX: node.diameter + root.textGap
                 readonly property real textWidth: Math.max(0, node.width - node.textX)
+                // A compact unavailable node has no texts to say so: its circle takes the disabled colour.
+                readonly property color circleColor: node.compact && !modelData.available ? modelData.nameColor : modelData.iconColor
                 readonly property real lineHeight: node.height / 3
                 // A map entity with only `production` has no value text: its text takes the value line.
                 readonly property string valueText: modelData.value !== "" ? modelData.value : modelData.extra
@@ -127,14 +130,14 @@ Rectangle {
                     height: node.diameter
                     radius: node.diameter / 2
                     color: "transparent"
-                    border.color: modelData.iconColor
+                    border.color: node.circleColor
                     border.width: root.circleBorder
 
                     Text {
                         objectName: "flowGlyph"
                         anchors.fill: parent
                         text: modelData.glyph
-                        color: modelData.iconColor
+                        color: node.circleColor
                         font.family: "Material Design Icons"
                         font.pixelSize: root.glyphFontSize
                         horizontalAlignment: Text.AlignHCenter
