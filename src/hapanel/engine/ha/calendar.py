@@ -28,7 +28,7 @@ from hapanel.engine.format import clean_text
 from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection, HAConnectionError
 from hapanel.engine.ha.history import _wait_any
 from hapanel.engine.importer.cards import CardClass
-from hapanel.engine.importer.model import Dashboard
+from hapanel.engine.importer.model import CardNode, Dashboard
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +78,25 @@ def _is_calendar_id(value: object) -> bool:
         and len(value) <= MAX_ID_LENGTH
         and _ID_RE.fullmatch(value) is not None
     )
+
+
+def card_calendars(node: CardNode) -> tuple[str, ...]:
+    """The calendar entity ids one calendar card lists, in order, deduplicated and bounded by
+    MAX_CALENDARS; entries that are not `calendar.<object id>` are skipped. Pure, logs nothing."""
+    raw = node.fields.get("entities")
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    out: list[str] = []
+    for item in raw[:MAX_ENTITY_ITEMS]:
+        candidate = item.get("entity") if isinstance(item, Mapping) else item
+        if (
+            isinstance(candidate, str)
+            and _is_calendar_id(candidate)
+            and candidate not in out
+            and len(out) < MAX_CALENDARS
+        ):
+            out.append(candidate)
+    return tuple(out)
 
 
 def collect_calendars(model: Dashboard) -> tuple[str, ...]:

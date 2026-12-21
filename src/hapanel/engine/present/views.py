@@ -95,11 +95,18 @@ import math
 import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, fields
-from datetime import datetime
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final
 
 from hapanel.engine.clocktext import date_text, load_zone, local_time, resolve_zone, time_text
 from hapanel.engine.format import MAX_TEXT, clean_text, measure_text, state_text
+from hapanel.engine.ha.calendar import (
+    MAX_LOCATION,
+    MAX_SUMMARY,
+    CalendarEvent,
+    CalendarSnapshot,
+    card_calendars,
+)
 from hapanel.engine.ha.history import (
     MAX_KWH,
     EnergySnapshot,
@@ -155,6 +162,13 @@ PICTURE_TYPE: Final = "picture"
 GAUGE_TYPE: Final = "gauge"
 GRAPH_TYPE: Final = "graph"
 ENERGY_TYPE: Final = "energy"
+CALENDAR_TYPE: Final = "calendar"
+MAX_CALENDAR_ROWS: Final = 60  # rows (day headings and events) per card (default, open to change)
+CALENDAR_ERROR: Final = "Calendar not available"  # fixed words; HA's text never reaches a view
+CALENDAR_EMPTY: Final = "No events"
+CALENDAR_NO_TITLE: Final = "No title"  # an event whose summary is empty
+ROW_DAY: Final = "day"
+ROW_EVENT: Final = "event"
 TEMPLATE_ERROR: Final = "Template error"  # fixed words; the server's text never reaches a view
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
@@ -416,6 +430,24 @@ class EnergyView(CardView):
     x_ticks: tuple[GraphTick, ...]
     show_legend: bool
     has_data: bool  # at least one bar
+
+
+@dataclass(frozen=True, slots=True)
+class CalendarRow:
+    kind: str  # `day` (a heading) or `event`
+    text: str  # the day label or the event summary, plain text
+    time_text: str  # "" for a heading and for an all-day event
+    location: str  # "" when none
+    color: str  # `#rrggbb` from `GRAPH_PALETTE` for an event, "" for a heading
+
+
+@dataclass(frozen=True, slots=True)
+class CalendarView(CardView):
+    title: str
+    rows: tuple[CalendarRow, ...]  # at most `MAX_CALENDAR_ROWS`
+    error: str  # `CALENDAR_ERROR` when a calendar of the card failed, else ""
+    has_data: bool  # at least one row
+    empty_text: str  # `CALENDAR_EMPTY` when the snapshot is in, nothing failed and no row, else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1550,4 +1582,107 @@ def energy_view(
         ),
         title=title, plot=plot, bars=bars, legend=legend, y_labels=y_labels, x_ticks=x_ticks,
         show_legend=show_legend, has_data=bool(bars),
+    )
+
+
+def _event_span(
+    event: CalendarEvent, zone: tzinfo
+) -> tuple[bool, datetime, date, date, datetime | None, datetime | None] | None:
+    """(all_day, start instant, first day, last day, local start, local end) of an event, the
+    days being local and inclusive. An all-day end is exclusive; a timed event ending exactly at
+    local midnight does not cover that day. None when a time does not parse."""
+    try:
+        if event.all_day:
+            first = date.fromisoformat(event.start[:10])
+            end = date.fromisoformat(event.end[:10])
+            last = max(first, end - timedelta(days=1))
+            return True, datetime.combine(first, time(), tzinfo=zone), first, last, None, None
+        start = datetime.fromisoformat(event.start)
+        end_at = datetime.fromisoformat(event.end)
+    except ValueError:
+        return None
+    start = start if start.tzinfo else start.replace(tzinfo=UTC)
+    end_at = end_at if end_at.tzinfo else end_at.replace(tzinfo=UTC)
+    local_start, local_end = start.astimezone(zone), end_at.astimezone(zone)
+    last = local_end.date()
+    if local_end > local_start and local_end.time() == time():
+        last -= timedelta(days=1)
+    return False, start, local_start.date(), last, local_start, local_end
+
+
+def calendar_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    tokens: ThemeTokens,
+    snapshot: CalendarSnapshot | None,
+    time_zone: str | None,
+) -> CalendarView:
+    """The view of a calendar card: the week list of its own calendars' events (E19, M3.9).
+
+    Events are grouped by local day inside the snapshot's window (days without events get no
+    heading); all-day events come first, then timed ones by start, then by summary. A multi-day
+    event appears on each day it covers inside the window: all-day and middle days show no time,
+    the first day shows the start (and the end when it is the same day), the last day shows
+    "Until <end>". Day labels are fixed English names and times 12 hour, as the clock card. At most
+    `MAX_CALENDAR_ROWS` rows; a heading is added only with room for its first event. The colour is
+    `GRAPH_PALETTE` by the calendar's index on the card, as the frontend does by index; the
+    registry's calendar colour option is ignored (a stated gap). A calendar of the card that
+    reported an error sets the fixed `CALENDAR_ERROR`. The clock is never read, so the view
+    changes only with the snapshot. The card is inert; every text is cleaned again."""
+    title_raw = node.fields.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    zone = load_zone(time_zone) or UTC
+    calendars = card_calendars(node)
+    rows: list[CalendarRow] = []
+    error = ""
+    if snapshot is not None:
+        error = CALENDAR_ERROR if any(c in snapshot.errors for c in calendars) else ""
+        by_id = dict(snapshot.events)
+        first_day = snapshot.window[0].astimezone(zone).date()
+        last_day = snapshot.window[1].astimezone(zone).date() - timedelta(days=1)
+        days: dict[date, list[tuple[Any, ...]]] = {}
+        for index, calendar in enumerate(calendars):
+            for event in by_id.get(calendar, ()):
+                span = _event_span(event, zone)
+                if span is None:
+                    continue
+                all_day, start, first, last, local_start, local_end = span
+                summary = clean_text(event.summary, MAX_SUMMARY).strip() or CALENDAR_NO_TITLE
+                location = clean_text(event.location, MAX_LOCATION).strip()
+                color = GRAPH_PALETTE[index % len(GRAPH_PALETTE)]
+                day = max(first, first_day)
+                while day <= min(last, last_day):
+                    if all_day or local_start is None or local_end is None:
+                        text = ""
+                    elif day == first and day == last:
+                        text = f"{time_text(local_start)} - {time_text(local_end)}"
+                    elif day == first:
+                        text = time_text(local_start)
+                    elif day == last:
+                        text = f"Until {time_text(local_end)}"
+                    else:
+                        text = ""
+                    key = (not all_day and day == first, start, summary, index)
+                    days.setdefault(day, []).append(
+                        (key, CalendarRow(ROW_EVENT, summary, text, location, color))
+                    )
+                    day += timedelta(days=1)
+        for day in sorted(days):
+            if len(rows) + 2 > MAX_CALENDAR_ROWS:
+                break
+            rows.append(
+                CalendarRow(ROW_DAY, date_text(datetime.combine(day, time())), "", "", "")
+            )
+            for _key, row in sorted(days[day], key=lambda pair: pair[0]):
+                if len(rows) >= MAX_CALENDAR_ROWS:
+                    break
+                rows.append(row)
+    return CalendarView(
+        path=node.path, type=CALENDAR_TYPE, rect=rect, visible=visible, interactive=False,
+        style=ViewStyle(
+            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+        ),
+        title=title, rows=tuple(rows), error=error, has_data=bool(rows),
+        empty_text=CALENDAR_EMPTY if snapshot is not None and not rows and not error else "",
     )
