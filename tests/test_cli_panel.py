@@ -69,29 +69,12 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
-@pytest.mark.parametrize(
-    ("var", "value", "text"),
-    [
-        ("HAPANEL_MEDIA", "on", "HAPANEL_MEDIA must be off, stills or unset"),
-    ],
-)
-def test_live_panel_refuses_an_unsafe_switch_before_qt(
-    var: str, value: str, text: str, clean_env: None, monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str], tmp_path: Path,
+@pytest.mark.parametrize("media", ["stills", "on"])
+def test_live_panel_with_media_reaches_the_qt_import(
+    media: str, clean_env: None, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], block_qt: None, tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv(var, value)
-    # Refused before Qt is imported, so this runs where PySide6 is absent too.
-    assert main(["panel", "--state-dir", str(tmp_path)]) == 1
-    captured = capsys.readouterr()
-    assert captured.err == f"hapanel panel: refusing to start: {text}\n"
-    assert captured.out == ""
-
-
-def test_live_panel_with_stills_reaches_the_qt_import(
-    clean_env: None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-    block_qt: None, tmp_path: Path,
-) -> None:
-    monkeypatch.setenv("HAPANEL_MEDIA", "stills")
+    monkeypatch.setenv("HAPANEL_MEDIA", media)
     assert main(["panel", "--state-dir", str(tmp_path)]) == 1
     assert capsys.readouterr().err == PANEL_NO_QT + "\n"
 

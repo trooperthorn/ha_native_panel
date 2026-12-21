@@ -271,9 +271,10 @@ def build(
         camera_allowlist=(CAMERA,) if stills else (),
     )
     media = {"media_off": False, "media_stills": True} if stills else {}
+    media.update(over or {})
     extra: dict[str, Any] = {} if now is None else {"now": now}
     return PanelRuntime(
-        config, switches(fake.url, **media, **(over or {})), tmp_path / "state", frames,
+        config, switches(fake.url, **media), tmp_path / "state", frames,
         time_.clock, sleep=time_.sleep,
         env={"CREDENTIALS_DIRECTORY": str(creds), "WATCHDOG_USEC": WATCHDOG_USEC},
         notifier=notifier, on_dialog=on_dialog, **hooks, **extra,
@@ -569,29 +570,10 @@ def test_state_file_names_match_the_shadow() -> None:
     assert runtime_module.LATCH_FILE == shadow.LATCH_FILE
 
 
-@pytest.mark.parametrize(
-    "over",
-    [
-        {"media_off": False},
-    ],
-)
-def test_unsafe_switches_are_refused(
-    over: dict[str, bool], tmp_path: Path, creds: Path
-) -> None:
-    with pytest.raises(ValueError, match="refusing to start"):
-        PanelRuntime(
-            Config(), switches("ws://127.0.0.1:1/api/websocket", **over), tmp_path,
-            Frames(FakeHA()), env={"CREDENTIALS_DIRECTORY": str(creds)},
-        )
-
-
-def test_media_on_is_refused_and_stills_is_accepted(tmp_path: Path, creds: Path) -> None:
+def test_media_on_and_stills_are_accepted(tmp_path: Path, creds: Path) -> None:
     url = "ws://127.0.0.1:1/api/websocket"
     env = {"CREDENTIALS_DIRECTORY": str(creds)}
-    with pytest.raises(ValueError, match="HAPANEL_MEDIA must be off, stills or unset"):
-        PanelRuntime(
-            Config(), switches(url, media_off=False), tmp_path, Frames(FakeHA()), env=env
-        )
+    PanelRuntime(Config(), switches(url, media_off=False), tmp_path, Frames(FakeHA()), env=env)
     PanelRuntime(
         Config(), switches(url, media_off=False, media_stills=True), tmp_path,
         Frames(FakeHA()), env=env,

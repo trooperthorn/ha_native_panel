@@ -32,6 +32,7 @@ PYSIDE_DEPENDS: dict[str, str] = {
     "PySide6.QtQml": "python3-pyside6.qtqml",
     "PySide6.QtQuick": "python3-pyside6.qtquick",
     "PySide6.QtNetwork": "python3-pyside6.qtnetwork",
+    "shiboken6": "python3-pyside6.qtcore",  # PySide6 itself imports it, so its package needs it
 }
 
 # In Depends because the design requires them, but not imported by any source file today.
@@ -93,7 +94,7 @@ def map_to_depends(qml: set[str], pyside: set[str]) -> set[str]:
 def _control_depends() -> set[str]:
     text = (ROOT / "debian" / "control").read_text(encoding="ascii")
     binary = next(s for s in text.split("\n\n") if s.startswith("Package:"))
-    block = binary.split("Depends:", 1)[1].split("\nDescription:", 1)[0]
+    block = binary.split("Depends:", 1)[1].split("\nSuggests:", 1)[0]
     return {d.strip() for d in block.split(",") if d.strip()}
 
 

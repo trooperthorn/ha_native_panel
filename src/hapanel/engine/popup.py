@@ -134,6 +134,10 @@ class PopupSurface:
         return self._view
 
     @property
+    def model(self) -> Dashboard | None:
+        return self._model
+
+    @property
     def presenter(self) -> Presenter | None:
         return self._presenter
 

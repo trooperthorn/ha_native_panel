@@ -7,7 +7,8 @@ import QtQuick
 // and the generation the decoder has finished (`stillGeneration`, 0 until the first one), so its
 // source never names a host or a file; the Loader makes the Image only once there is one, which
 // keeps the provider from being asked for an id it does not hold yet. All text is plain text. The
-// card is inert (no touch handler: live view is M5). Pixel sizes the design does not give are
+// card is inert (no touch handler). In a pop-up the live picture is put into `liveSlot` from
+// Python (`ui/video.py`). Pixel sizes the design does not give are
 // UNVERIFIED.
 Rectangle {
     id: root
@@ -66,6 +67,11 @@ Rectangle {
                 smooth: true
             }
         }
+    }
+
+    Item {
+        objectName: "liveSlot"
+        anchors.fill: parent
     }
 
     Rectangle {

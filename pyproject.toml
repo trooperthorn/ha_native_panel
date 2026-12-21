@@ -77,6 +77,11 @@ module = ["argon2.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
+# The GStreamer bindings are an optional Debian package, imported only by media/receiver.py.
+module = ["gi.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 # PySide6 resolves to Any here, so subclassing QObject and using Slot are deliberate.
 module = ["hapanel.ui.*"]
 disallow_subclassing_any = false

@@ -31,7 +31,7 @@ from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtGui import QFontDatabase, QGuiApplication, QWindow
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory
-from PySide6.QtQuick import QQuickWindow
+from PySide6.QtQuick import QQuickItem, QQuickWindow
 
 from hapanel.engine.config import Config
 from hapanel.engine.health import GuiStats
@@ -47,6 +47,7 @@ from hapanel.ui.power import TouchGate
 from hapanel.ui.stills import PROVIDER_ID, StillDecoder, StillsProvider
 from hapanel.ui.theme import NAME as THEME_NAME
 from hapanel.ui.theme import Theme
+from hapanel.ui.video import VideoPort, find_slot, make_receiver
 from hapanel.ui.view_root import ViewRoot
 from hapanel.ui.viewport import ViewportReporter
 
@@ -145,11 +146,17 @@ def run(
     gate = TouchGate()
     provider = StillsProvider()  # the engine owns it once added; Python keeps its own reference
     popup = PopupPort(provider, config.display_scale)
+
+    def slot_of(path: str) -> QQuickItem | None:
+        return find_slot(root.contentItem(), path) if isinstance(root, QQuickWindow) else None
+
+    video = VideoPort(slot_of, popup.live_failed)
     runtime = PanelRuntime(
         config, switches, state_dir, BridgeSink(bridge), env=env, codepoints=codepoints,
         stats=stats, on_dialog=port.on_dialog, on_power=gate.on_power,
-        on_popup=popup.on_popup, on_popup_frame=popup.on_frame,
+        on_popup=popup.on_popup, on_popup_frame=popup.on_frame, on_video=video.on_order,
     )
+    video.set_send(runtime.ui_input)
     popup.set_send(runtime.ui_input)
     gate.set_send(runtime.ui_input)
     port.set_send(runtime.ui_input)
@@ -184,6 +191,8 @@ def run(
     if isinstance(root, QQuickWindow):
         timer.watch(root)
         root.installEventFilter(gate)
+        if switches.fake is None and not switches.media_off and not switches.media_stills:
+            video.prepare(lambda report: make_receiver(report, engine, root))
     if wants_full_screen(QGuiApplication.platformName()) and isinstance(root, QWindow):
         root.showFullScreen()
     restore_signals = install_stop_handlers(app)
@@ -207,5 +216,6 @@ def run(
                         decoder.wait(DECODER_WAIT_MS)
         finally:
             runtime.stop()
+            video.close()
     finally:
         restore_signals()

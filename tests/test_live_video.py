@@ -1,0 +1,191 @@
+"""Signalling of the live stream (engine/live_video.py) and when the runtime starts one."""
+
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from fakeha import FakeHA
+from hapanel.engine.layer import Content
+from hapanel.engine.live_video import (
+    VideoAnswer,
+    VideoCandidate,
+    VideoOffer,
+    VideoStart,
+    VideoState,
+    VideoStop,
+    is_host_candidate,
+    usable_answer,
+)
+from test_runtime_live import (
+    CAMERA,
+    CONSOLE_STATE_ENTITY,
+    Live,
+    creds,
+    fake,
+    rec,
+    running,
+)
+
+__all__ = ["creds", "fake"]
+
+HOST = "candidate:1 1 UDP 2130706431 192.0.2.4 8555 typ host"
+OUTSIDE = "candidate:2 1 UDP 1694498815 198.51.100.9 8555 typ srflx raddr 0.0.0.0 rport 0"
+ANSWER = "\r\n".join([
+    "v=0", "m=video 9 UDP/TLS/RTP/SAVPF 96", "a=fingerprint:sha-256 AB:CD:01",
+    "a=rtpmap:96 H264/90000", f"a={HOST}", f"a={OUTSIDE}",
+]) + "\r\n"
+
+
+def test_only_a_safe_answer_is_used() -> None:
+    kept = usable_answer(ANSWER)
+    assert kept is not None and HOST in kept and OUTSIDE not in kept
+    assert usable_answer(ANSWER.replace("a=fingerprint:sha-256 AB:CD:01", "a=x")) is None
+    assert usable_answer(ANSWER.replace("a=fingerprint:sha-256 AB:CD:01", "a=fingerprint:")) is None
+    assert usable_answer(ANSWER.replace("H264", "H265")) is None
+    assert usable_answer(ANSWER + "a=x\r\n" * 20_000) is None
+    assert usable_answer(None) is None
+
+
+def test_only_host_candidates_count() -> None:
+    assert is_host_candidate(HOST) and not is_host_candidate(OUTSIDE)
+    assert not is_host_candidate(HOST + " x" * 400) and not is_host_candidate("")
+
+
+# -- in the runtime --------------------------------------------------------------------------
+
+
+async def _snapshot(live: Live) -> None:
+    await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+    sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+    await live.fake.push(sub_id, {"a": {
+        CONSOLE_STATE_ENTITY: rec("normal"), "light.kitchen": rec("on"), CAMERA: rec("idle"),
+    }})
+
+
+@pytest.fixture
+def orders() -> list[Any]:
+    return []
+
+
+@pytest.fixture
+async def live(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any]  # noqa: F811
+) -> AsyncIterator[Live]:
+    async with running(
+        fake, tmp_path, creds, stills=True, browser_id="panel", on_video=orders.append,
+        over={"readonly": False, "bridge_off": False, "media_stills": False},
+    ) as harness:
+        await _snapshot(harness)
+        await harness.until(lambda: Content.FULL in harness.frames.contents())
+        await harness.fake.wait_command(lambda: bool(fake.of_type("browser_mod/connect")))
+        yield harness
+
+
+async def _open(live: Live, orders: list[Any], **data: Any) -> VideoStart:
+    sub_id = live.fake.of_type("browser_mod/connect")[-1]["id"]
+    content = {"type": "picture-entity", "entity": CAMERA}
+    before = len(orders)
+    await live.fake.push(sub_id, {"command": "popup", "content": content, **data})
+    await live.until(lambda: any(isinstance(o, VideoStart) for o in orders[before:]))
+    started = orders[-1]
+    assert isinstance(started, VideoStart)
+    return started
+
+
+async def _offer(live: Live, stream: int) -> int:
+    live.runtime.ui_input(VideoOffer(stream, "v=0 offer"))
+    await live.fake.wait_command(lambda: bool(live.fake.of_type("camera/webrtc/offer")))
+    sent = live.fake.of_type("camera/webrtc/offer")[-1]
+    assert (sent["entity_id"], sent["offer"]) == (CAMERA, "v=0 offer")
+    return int(sent["id"])
+
+
+async def test_a_camera_popup_negotiates_and_closes_its_stream(
+    live: Live, orders: list[Any]
+) -> None:
+    stream = (await _open(live, orders)).id
+    # Candidates found before Home Assistant named the session wait for it.
+    live.runtime.ui_input(VideoCandidate(stream, 0, HOST))
+    live.runtime.ui_input(VideoCandidate(stream, 0, OUTSIDE))
+    sub_id = await _offer(live, stream)
+    assert not live.fake.of_type("camera/webrtc/candidate")
+    await live.fake.push(sub_id, {"type": "session", "session_id": "s1"})
+    await live.fake.wait_command(lambda: bool(live.fake.of_type("camera/webrtc/candidate")))
+    (sent,) = live.fake.of_type("camera/webrtc/candidate")
+    assert sent["session_id"] == "s1"
+    assert sent["candidate"] == {"candidate": HOST, "sdpMLineIndex": 0}
+    await live.fake.push(sub_id, {"type": "answer", "answer": ANSWER})
+    for text in (OUTSIDE, HOST):
+        await live.fake.push(sub_id, {"type": "candidate", "candidate": {"candidate": text}})
+    await live.until(lambda: orders[-1] == VideoCandidate(stream, 0, HOST))
+    assert isinstance(orders[-2], VideoAnswer) and OUTSIDE not in orders[-2].sdp
+    live.runtime.ui_input(VideoState(stream, True))
+    await live.heartbeat()
+    await live.time.advance(20.0)  # a stream that plays has no time limit
+    assert not any(isinstance(o, VideoStop) for o in orders)
+    close = live.fake.of_type("browser_mod/connect")[-1]["id"]
+    await live.fake.push(close, {"command": "close_popup"})
+    await live.until(lambda: orders[-1] == VideoStop(stream))
+    await live.fake.wait_command(lambda: any(
+        c["subscription"] == sub_id for c in live.fake.of_type("unsubscribe_events")
+    ))
+
+
+async def test_an_answer_without_a_fingerprint_never_reaches_the_receiver(
+    live: Live, orders: list[Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    stream = (await _open(live, orders)).id
+    sub_id = await _offer(live, stream)
+    bad = ANSWER.replace("a=fingerprint", "a=other")
+    await live.fake.push(sub_id, {"type": "answer", "answer": bad})
+    await live.until(lambda: orders[-1] == VideoStop(stream, failed=True))
+    assert not any(isinstance(o, VideoAnswer) for o in orders)
+    assert "the answer was refused" in caplog.text and "AB:CD" not in caplog.text
+
+
+async def test_no_picture_in_time_a_fault_and_an_error_give_up(
+    live: Live, orders: list[Any]
+) -> None:
+    first = (await _open(live, orders)).id
+    await live.time.advance(15.0)
+    await live.until(lambda: orders[-1] == VideoStop(first, failed=True))
+    second = (await _open(live, orders)).id
+    live.runtime.ui_input(VideoState(first, False))  # late, from the stream before
+    live.runtime.ui_input(VideoState(second, False))
+    await live.until(lambda: orders[-1] == VideoStop(second, failed=True))
+    third = (await _open(live, orders)).id
+    sub_id = await _offer(live, third)
+    await live.fake.push(sub_id, {"type": "error", "code": "x", "message": "y"})
+    await live.until(lambda: orders[-1] == VideoStop(third, failed=True))
+
+
+async def test_another_popup_a_lock_and_a_view_leave_one_stream_or_none(
+    live: Live, orders: list[Any]
+) -> None:
+    first = (await _open(live, orders)).id
+    second = (await _open(live, orders)).id
+    assert orders[-2:-1] == [VideoStop(first)] and second != first
+    sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+    await live.fake.push(sub_id, {"a": {CONSOLE_STATE_ENTITY: rec("away_locked")}})
+    await live.until(lambda: orders[-1] == VideoStop(second))
+
+
+async def test_stills_alone_start_no_stream(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any]  # noqa: F811
+) -> None:
+    views: list[Any] = []
+    async with running(
+        fake, tmp_path, creds, stills=True, browser_id="panel", on_video=orders.append,
+        over={"bridge_off": False}, on_popup=views.append,
+    ) as harness:
+        await _snapshot(harness)
+        await harness.until(lambda: Content.FULL in harness.frames.contents())
+        await harness.fake.wait_command(lambda: bool(fake.of_type("browser_mod/connect")))
+        sub_id = fake.of_type("browser_mod/connect")[-1]["id"]
+        content = {"type": "picture-entity", "entity": CAMERA}
+        await fake.push(sub_id, {"command": "popup", "content": content})
+        await harness.until(lambda: bool(views))
+        await harness.heartbeat()
+        assert orders == []

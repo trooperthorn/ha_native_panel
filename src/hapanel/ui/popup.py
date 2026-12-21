@@ -31,6 +31,7 @@ class PopupPort(QObject):
         super().__init__(parent)
         self._send: Callable[[UiMessage], object] | None = None
         self._view: PopupView | None = None
+        self._live_failed = False
         self._root = ViewRoot(self)
         self._reporter = ViewportReporter(self._report, display_scale, self)
         self._decoder: StillDecoder | None = None
@@ -52,6 +53,7 @@ class PopupPort(QObject):
     @Slot(object)
     def _store(self, view: object) -> None:
         self._view = view if isinstance(view, PopupView) else None
+        self._live_failed = False
         if self._view is None:
             self._root.clear()
             if self._decoder is not None:
@@ -65,6 +67,11 @@ class PopupPort(QObject):
         self._root.apply(frame)
         if self._decoder is not None:
             self._decoder.on_frame(frame)
+
+    def live_failed(self) -> None:
+        """GUI thread: the open pop-up has no live picture; its still picture stays."""
+        self._live_failed = self._view is not None
+        self.changed.emit()
 
     def _report(self, message: object) -> None:
         if self._send is not None and self._view is not None:
@@ -87,6 +94,9 @@ class PopupPort(QObject):
     def _get_dismissable(self) -> bool:
         return self._view is not None and self._view.dismissable
 
+    def _get_live_failed(self) -> bool:
+        return self._live_failed
+
     def _get_root(self) -> QObject:
         return self._root
 
@@ -97,5 +107,6 @@ class PopupPort(QObject):
     title = Property(str, _get_title, notify=changed)
     wide = Property(bool, _get_wide, notify=changed)
     dismissable = Property(bool, _get_dismissable, notify=changed)
+    liveFailed = Property(bool, _get_live_failed, notify=changed)  # noqa: N815
     cards = Property(QObject, _get_root, constant=True)
     reporter = Property(QObject, _get_reporter, constant=True)
