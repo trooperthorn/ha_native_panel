@@ -175,7 +175,9 @@ session open until the panel is proven. Do not start the session without it.
    `python3-pyside6.*` and `qml6-module-*` packages) and also their transitive
    dependencies and Recommends (Qt 6 libraries, wlroots, shiboken and similar), so a
    long list is normal. Stop and read any line that starts with `Remv`, which would be
-   a package removed. Only then run `sudo apt upgrade`.
+   a package removed. Only then run
+   `sudo apt install hapanel`, which changes only what the simulation listed
+   (`sudo apt upgrade` would also upgrade every other pending package).
 2. Check that nothing new was enabled or started. `systemctl is-enabled hapanel
    hapanel-session` must print `disabled` and `static` (the session unit has no
    `[Install]` section), `systemctl is-active hapanel hapanel-session` must print
@@ -201,7 +203,8 @@ session open until the panel is proven. Do not start the session without it.
    - `loginctl list-sessions` lists a session for user `hapanel` on seat0 and tty1.
    - `journalctl -u hapanel -b` shows a `screen` line each time the screen changes.
      `screen main` is the full screen; `screen limited`, `screen locked` and
-     `screen nodata` are the other layers. Without `screen main` the panel did not reach
+     `screen nodata` are the other layers. A panel that starts on the limited screen and
+     stays there logs no `screen` line. Without `screen main` the panel did not reach
      the main view.
    - `journalctl -u hapanel-session -b` shows labwc starting.
    - `systemd-analyze security hapanel.service` and
@@ -256,7 +259,7 @@ gives back the normal login.
    systemd stopped it when the session started and nothing starts it again until the next
    boot.
 4. Remove the address drop-in and any example you copied:
-   `sudo rm -rf /etc/systemd/system/hapanel.service.d`, then, for each file you
+   `sudo rm /etc/systemd/system/hapanel.service.d/ha-address.conf`, then, for each file you
    copied from the optional examples in section 4, its undo there, with one exception:
    for `/etc/hapanel/labwc-output.sh` only remove the file and do not restart the
    session, which is stopped (a restart would start it and stop `getty@tty1` again).
@@ -268,7 +271,9 @@ gives back the normal login.
 6. To go back to the previous version, finish steps 1 to 4 first, because the old package
    has no panel unit to stop. Then `apt list -a hapanel` and
    `sudo apt install hapanel=<version>`; the repository keeps the last 10 versions. The
-   token, the config file and the shadow drop-in stay in place.
+   token, the config file and the shadow drop-in stay in place. So do the inactive files
+   `/etc/pam.d/hapanel-session` and `/etc/hapanel/labwc`, and the Qt and labwc packages,
+   until you review and run `sudo apt autoremove`.
 
 Nothing on Home Assistant changes in this rollback. The token stays valid; section 3
 says how to revoke it. Never edit the boot command line or any boot file for the panel,

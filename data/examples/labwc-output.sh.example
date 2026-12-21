@@ -1,7 +1,8 @@
 # EXAMPLE, not active. Local output and rotation setup that labwc's autostart sources
 # from /etc/hapanel/labwc-output.sh when that file exists (the package does not ship it).
 # Manual step: copy it there as root, set the connector name and transform, and
-# restart hapanel-session.service. Rollback: remove /etc/hapanel/labwc-output.sh.
+# run "systemctl try-restart hapanel-session" (a plain restart would start a stopped
+# session, which takes tty1). Rollback: remove /etc/hapanel/labwc-output.sh.
 # Find the connector with "wlr-randr" inside the session. Transforms are normal, 90,
 # 180, 270, flipped and flipped-90, flipped-180, flipped-270. UNVERIFIED until M0.9.
 wlr-randr --output HDMI-A-1 --transform 270

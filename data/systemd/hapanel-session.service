@@ -24,6 +24,8 @@
 # - every sandbox line below, and that the DRM and input devices stay reachable
 #   without PrivateDevices.
 # SystemCallFilter and MemoryDenyWriteExecute are left out until M0.9 measures them.
+# ProtectClock is left out on purpose: it implies a DeviceAllow= line, which turns the
+# device policy into an allow-list and could deny tty1, the GPU and the input devices.
 #
 # labwc holds no credential and no Home Assistant address.
 
@@ -66,7 +68,6 @@ RestrictSUIDSGID=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
-ProtectClock=yes
 ProtectHostname=yes
 SystemCallArchitectures=native
 UMask=0077

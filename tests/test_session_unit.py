@@ -47,6 +47,9 @@ def test_unit_directives() -> None:
     assert service["IPAddressDeny"] == "any"
     assert "NotifyAccess" not in service
     assert "Environment" not in service
+    # Any of these makes the device cgroup an allow-list, which could deny tty1 and the GPU.
+    for key in ("ProtectClock", "DeviceAllow", "DevicePolicy", "PrivateDevices"):
+        assert key not in service
 
 
 def test_no_install_section_so_only_the_panel_unit_pulls_it_in() -> None:

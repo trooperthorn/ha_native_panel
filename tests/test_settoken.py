@@ -476,6 +476,25 @@ def test_both_enabled_refused_and_nothing_changed(run: Run) -> None:
     assert token not in run.output
 
 
+def test_an_unanswered_systemctl_is_refused_and_nothing_changed(run: Run) -> None:
+    calls: list[list[str]] = []
+
+    def cannot_run(argv: Sequence[str]) -> int:
+        calls.append(list(argv))
+        return settoken.CANNOT_RUN
+
+    run.runner = cannot_run  # type: ignore[assignment]
+    run.target.parent.mkdir()
+    run.target.write_bytes(b"old-token\n")
+    AuthLatch(run.latch).latch("old-token", datetime.now(UTC))
+    latch_before = run.latch.read_bytes()
+    assert run.go(make_jwt()) == 1
+    assert run.target.read_bytes() == b"old-token\n"
+    assert run.latch.read_bytes() == latch_before
+    assert calls == _enabled_queries()
+    assert "systemctl did not answer, nothing written" in run.err.getvalue()
+
+
 def test_no_restart_flag_calls_nothing_but_still_clears_latch(run: Run) -> None:
     AuthLatch(run.latch).latch("old-token", datetime.now(UTC))
     assert run.go(make_jwt(), argv=["--no-restart"]) == 0

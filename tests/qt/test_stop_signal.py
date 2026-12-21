@@ -11,12 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from hapanel.engine.config import Config
-from hapanel.engine.switches import Switches
-
 SCENARIO = Path(__file__).parent.parent / "fixtures" / "scenarios" / "overview-synthetic"
 WAIT_S = 60
-FALLBACK_MS = 20000
 pytestmark = pytest.mark.skipif(
     not hasattr(signal, "SIGTERM") or sys.platform == "win32", reason="POSIX signals"
 )
@@ -69,47 +65,54 @@ def test_the_panel_logs_its_screen_and_stops_on_sigterm(tmp_path: Path) -> None:
     assert [line for line in seen if ".qml" in line] == [], seen
 
 
-def test_sigterm_before_exec_still_ends_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    from PySide6.QtCore import QTimer
-    from PySide6.QtGui import QGuiApplication
+def _in_own_process(tmp_path: Path, body: str) -> None:
+    """Run `body` in a fresh interpreter: quitting the application would leave the one that the
+    whole pytest process shares unable to run an event loop."""
+    head = f"""
+import os, signal
+from pathlib import Path
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QGuiApplication
+from hapanel.engine.config import Config
+from hapanel.engine.runtime import PanelRuntime
+from hapanel.engine.switches import Switches
+from hapanel.ui import app
+gui = QGuiApplication([])
+switches = Switches(True, True, True, True, None, Path({str(SCENARIO)!r}))
+state = Path({str(tmp_path)!r})
+"""
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"}
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", head + body], env=env, capture_output=True, text=True,
+        timeout=WAIT_S, check=False,
+    )
+    assert done.returncode == 0, done.stderr
 
-    from hapanel.engine.runtime import PanelRuntime
-    from hapanel.ui import app
 
-    gui = QGuiApplication.instance() or QGuiApplication([])
-    real_start = PanelRuntime.start
-    fallback: list[str] = []
-
-    def start_then_term(self: PanelRuntime) -> None:
-        real_start(self)
-        os.kill(os.getpid(), signal.SIGTERM)  # arrives before exec() runs
-
-    monkeypatch.setattr(PanelRuntime, "start", start_then_term)
-    QTimer.singleShot(FALLBACK_MS, lambda: (fallback.append("fired"), gui.quit()))
-    switches = Switches(True, True, True, True, None, SCENARIO)
-    assert app.run(Config(), switches, None) == 0
-    assert fallback == []
+def test_sigterm_before_exec_still_ends_the_run(tmp_path: Path) -> None:
+    # Without the queued quit the run would never end, and the timeout fails the test.
+    _in_own_process(tmp_path, """
+real_start = PanelRuntime.start
+def start_then_term(self):
+    real_start(self)
+    os.kill(os.getpid(), signal.SIGTERM)  # arrives before exec() runs
+PanelRuntime.start = start_then_term
+assert app.run(Config(), switches, state) == 0
+""")
 
 
-def test_run_restores_the_old_signal_handlers() -> None:
-    from PySide6.QtCore import QTimer
-    from PySide6.QtGui import QGuiApplication
-
-    from hapanel.ui import app
-
-    gui = QGuiApplication.instance() or QGuiApplication([])
-    before = {sig: signal.getsignal(sig) for sig in app.STOP_SIGNALS}
-    during: dict[int, object] = {}
-
-    def probe() -> None:
-        during.update({sig: signal.getsignal(sig) for sig in app.STOP_SIGNALS})
-        gui.quit()
-
-    QTimer.singleShot(0, probe)
-    switches = Switches(True, True, True, True, None, SCENARIO)
-    assert app.run(Config(), switches, None) == 0
-    assert all(during[sig] != before[sig] for sig in app.STOP_SIGNALS)
-    assert {sig: signal.getsignal(sig) for sig in app.STOP_SIGNALS} == before
+def test_run_restores_the_old_signal_handlers(tmp_path: Path) -> None:
+    _in_own_process(tmp_path, """
+before = {sig: signal.getsignal(sig) for sig in app.STOP_SIGNALS}
+during = {}
+def probe():
+    during.update({sig: signal.getsignal(sig) for sig in app.STOP_SIGNALS})
+    gui.quit()
+QTimer.singleShot(0, probe)
+assert app.run(Config(), switches, state) == 0
+assert all(during[sig] != before[sig] for sig in app.STOP_SIGNALS)
+assert {sig: signal.getsignal(sig) for sig in app.STOP_SIGNALS} == before
+""")
 
 
 @pytest.mark.parametrize(

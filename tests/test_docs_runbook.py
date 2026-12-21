@@ -172,7 +172,7 @@ def test_panel_install_steps_in_order() -> None:
     section = _panel_install_section()
     needles = [
         "sudo apt update`, then `apt-get -s install hapanel",
-        "sudo apt upgrade",
+        "sudo apt install hapanel",
         "systemctl is-enabled",
         "panel-ha-address.conf.example",
         "daemon-reload",
@@ -196,7 +196,7 @@ def test_panel_rollback_steps_in_order() -> None:
         "systemctl disable --now hapanel`",
         "systemctl stop hapanel-session",
         "systemctl start getty@tty1",
-        "rm -rf /etc/systemd/system/hapanel.service.d",
+        "sudo rm /etc/systemd/system/hapanel.service.d/ha-address.conf",
         "daemon-reload",
         "systemctl enable --now hapanel-shadow",
         "apt install hapanel=",

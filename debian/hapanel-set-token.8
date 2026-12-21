@@ -27,6 +27,9 @@ link as the target, and removes the authentication latch.
 Unless \-\-no\-restart is given, the command asks
 .B systemctl is\-enabled
 about both units after the checks above and before it writes anything.
+If
+.B systemctl
+does not answer it writes nothing and exits 1.
 If both are enabled it prints one fixed message naming both units and how to
 disable one, writes nothing, leaves the latch alone and exits 1.
 If exactly one is enabled, it writes the token, removes the latch and runs
@@ -37,7 +40,7 @@ on that unit only.
 If neither is enabled it installs the token, says so, prints how to enable
 either unit and does not start anything.
 Only the enabled state counts: a unit started by hand but not enabled is not
-restarted.
+restarted, and a panel started that way stops when the enabled shadow restarts.
 .SH OPTIONS
 .TP
 .B \-\-no\-restart

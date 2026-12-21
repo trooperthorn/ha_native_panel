@@ -19,7 +19,7 @@ token's fingerprint.
 
 Exit codes: 0 installed, 1 refused or failed (a failed restart or a latch that could not be
 removed leaves the token already installed, a refusal because both units are enabled
-writes nothing), 2 usage error.
+or systemctl did not answer writes nothing), 2 usage error.
 """
 
 import base64
@@ -43,6 +43,7 @@ DEFAULT_TARGET = Path("/etc/credstore/hapanel-ha-token")
 PANEL_SERVICE = "hapanel.service"
 SHADOW_SERVICE = "hapanel-shadow.service"
 NO_RESTART = "--no-restart"
+CANNOT_RUN = 127  # what run_command returns when the command cannot run or times out
 MAX_INPUT_CHARS = 8192
 _SEGMENT = re.compile(r"[A-Za-z0-9_-]+")
 _SYSTEMCTL_TIMEOUT_S = 60
@@ -62,7 +63,7 @@ def run_command(argv: Sequence[str]) -> int:
             list(argv), check=False, timeout=_SYSTEMCTL_TIMEOUT_S
         ).returncode
     except (OSError, subprocess.SubprocessError):
-        return 127
+        return CANNOT_RUN
 
 
 def _read_token(stdin: TextIO, stderr: TextIO) -> str | None:
@@ -172,8 +173,18 @@ def main(
     print(f"token shape ok, expires in {days} days", file=stdout)
     unit: str | None = None
     if restart:
-        panel_on = runner(["systemctl", "is-enabled", "--quiet", PANEL_SERVICE]) == 0
-        shadow_on = runner(["systemctl", "is-enabled", "--quiet", SHADOW_SERVICE]) == 0
+        codes = [
+            runner(["systemctl", "is-enabled", "--quiet", name])
+            for name in (PANEL_SERVICE, SHADOW_SERVICE)
+        ]
+        if CANNOT_RUN in codes:
+            print(
+                "refused: systemctl did not answer, nothing written; use --no-restart to install "
+                "the token without it",
+                file=stderr,
+            )
+            return EXIT_FAILED
+        panel_on, shadow_on = (code == 0 for code in codes)
         if panel_on and shadow_on:
             print(
                 f"refused: both {PANEL_SERVICE} and {SHADOW_SERVICE} are enabled; "
