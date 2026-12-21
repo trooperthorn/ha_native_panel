@@ -1036,11 +1036,18 @@ def _horizon_deltas(frames: Frames) -> list[dict[str, Any]]:
 
 
 @pytest.fixture
-def chicago_zone(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The fake's zone built in memory, as the host may have no tz database (Windows)."""
-    monkeypatch.setattr(clocktext, "_open_zone", lambda key: chicago())
+def chicago_zone(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """The fake's zone built in memory, as the host may have no tz database (Windows). The
+    yielded list holds every zone key asked for."""
+    keys: list[str] = []
+
+    def open_zone(key: str) -> Any:
+        keys.append(key)
+        return chicago()
+
+    monkeypatch.setattr(clocktext, "_open_zone", open_zone)
     clocktext._zone.cache_clear()  # noqa: SLF001
-    yield
+    yield keys
     clocktext._zone.cache_clear()  # noqa: SLF001
 
 
@@ -1269,9 +1276,8 @@ def _radar_times(frames: Frames) -> list[str]:
     return [slot.time_text for slot in slots]
 
 
-@pytest.mark.usefixtures("chicago_zone")
 async def test_a_pushed_forecast_reaches_the_frame_as_radar_slot_deltas(
-    fake: FakeHA, tmp_path: Path, creds: Path
+    fake: FakeHA, tmp_path: Path, creds: Path, chicago_zone: list[str]
 ) -> None:
     fake.results["lovelace/config"] = lambda _d: FORECAST_DASHBOARD
     async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
@@ -1284,6 +1290,7 @@ async def test_a_pushed_forecast_reaches_the_frame_as_radar_slot_deltas(
         # Strip times are in the zone get_config reported (Chicago), not UTC.
         await live.until(lambda: bool(_radar_times(live.frames)))
         assert _radar_times(live.frames)[-3:] == ["8:00 AM", "9:00 AM", "10:00 AM"]
+        assert chicago_zone[-1] == CONFIG_RESULT["time_zone"]  # the key from get_config
         deltas = [dict(c.changes) for f in live.frames.frames for c in f.cards]
         assert any("slots" in d for d in deltas)
         assert live.frames.frames[-1].layer.content is Content.FULL
@@ -1360,6 +1367,38 @@ async def test_a_refused_forecast_subscribe_is_tried_again_on_the_injected_clock
         await live.time.advance(300.0)
         await live.fake.wait_command(lambda: len(_forecast_asks(live.fake)) >= 2)
         assert len(_forecast_asks(live.fake)) == 2
+
+
+async def test_a_presenter_that_raises_on_a_forecast_is_logged_once_and_resynced(
+    fake: FakeHA, tmp_path: Path, creds: Path, caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: FORECAST_DASHBOARD
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await _push_weather(live)
+        await live.fake.wait_command(lambda: bool(_forecast_asks(live.fake)))
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        presenter = live.runtime._presenter  # noqa: SLF001
+        assert presenter is not None
+
+        def boom(_snapshot: object) -> bool:
+            raise RuntimeError("secret detail")
+
+        monkeypatch.setattr(presenter, "set_forecast", boom)
+        def trees() -> int:
+            return sum(1 for f in live.frames.frames if f.tree is not None)
+
+        before = trees()
+        sub_id = _forecast_asks(live.fake)[0]["id"]
+        with caplog.at_level(logging.ERROR):
+            await live.fake.push(sub_id, _hourly_event())
+            await live.until(lambda: trees() > before)  # the raise made a full frame
+            warmer = _hourly_event()
+            warmer["forecast"][0]["temperature"] = 30.0
+            await live.fake.push(sub_id, warmer)
+            await live.until(lambda: trees() > before + 1)  # a second raise, a second resync
+        assert caplog.text.count("the presenter raised RuntimeError") == 1
+        assert "secret detail" not in caplog.text
 
 
 @pytest.mark.parametrize("kind", ["energy", "calendar", "forecast"])
