@@ -65,6 +65,11 @@ is not a list, ends the session and the supervisor reconnects. Home Assistant te
    task; a re-import calls `set_requests` again. Without `history` (the M2 shadow) no
    `history/` command is sent.
 
+11. forecasts (M3.11, E19): only when `forecasts` is given, the hand-off calls its `set_entities`
+   with `collect_forecasts(model)` (empty without a model) and adds its `on_connected` as a
+   hand-off task; a re-import calls `set_entities` again, so a radar card that appears or goes
+   away changes the set. Without `forecasts` (the M2 shadow) no `weather/` command is sent.
+
 `on_state` fans out to `EntitySession.on_state` and an injected state logger; without it
 `EntitySession.is_stale` never turns false. `startup_complete` is set once the first import has
 run and both sessions have been handed their sets and started; it stays set across reconnects.
@@ -81,6 +86,7 @@ from typing import Any, Protocol
 from hapanel.engine.config import Config
 from hapanel.engine.ha.calendar import collect_calendars
 from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection
+from hapanel.engine.ha.forecast import collect_forecasts
 from hapanel.engine.ha.history import (
     HistoryRequest,
     StatRequest,
@@ -188,6 +194,14 @@ class CalendarSource(Protocol):
     async def on_connected(self, conn: HAConnection) -> None: ...
 
 
+class ForecastSource(Protocol):
+    """The forecast session as the sequence sees it (M3.11; the M2 shadow passes none)."""
+
+    def set_entities(self, ids: tuple[str, ...]) -> None: ...
+
+    async def on_connected(self, conn: HAConnection) -> None: ...
+
+
 class ModelSink(Protocol):
     """Receives each model whose hash differs from the last one published."""
 
@@ -244,7 +258,9 @@ class StartupSequence:
         energy: EnergySource | None = None,
         calendars: CalendarSource | None = None,
         history: HistorySource | None = None,
+        forecasts: ForecastSource | None = None,
     ) -> None:
+        self._forecasts = forecasts
         self._calendars = calendars
         self._history = history
         self._statistics = statistics
@@ -587,6 +603,11 @@ class StartupSequence:
         if self._history is not None:
             self._history.set_requests(collect_history(model) if model is not None else ())
             tasks.append(asyncio.ensure_future(self._history.on_connected(conn)))
+        if self._forecasts is not None:
+            self._forecasts.set_entities(
+                collect_forecasts(model) if model is not None else ()
+            )
+            tasks.append(asyncio.ensure_future(self._forecasts.on_connected(conn)))
         self.startup_complete.set()
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
@@ -704,3 +725,5 @@ class StartupSequence:
             self._calendars.set_calendars(collect_calendars(model))
         if self._history is not None:
             self._history.set_requests(collect_history(model))
+        if self._forecasts is not None:
+            self._forecasts.set_entities(collect_forecasts(model))

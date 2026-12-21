@@ -279,3 +279,19 @@ async def test_fake_switch_refuses(
     assert "HAPANEL_FAKE" in err
     assert str(scenario) not in err
     assert fake.connections == 0
+
+
+async def test_the_shadow_with_both_weather_cards_sends_no_weather_command_and_the_same_ids(
+    fake: FakeHA, tmp_path: Path, env: dict[str, str]
+) -> None:
+    weather = {"type": "weather-forecast", "entity": "weather.home"}
+    radar = {"type": "custom:weatherwise-card"}
+    for cards in ([weather], [weather, radar]):
+        fake.results["lovelace/config"] = lambda _d, cards=cards: {"views": [{
+            "path": "home", "type": "sections", "sections": [{"cards": cards}],
+        }]}
+        assert await shadow(tmp_path, write_config(tmp_path, fake.url), "--once") == EXIT_OK
+    assert not [c for c in fake.commands if c["type"].startswith("weather/")]
+    alone, both = (c["entity_ids"] for c in fake.of_type("subscribe_entities"))
+    assert "weather.home" in alone
+    assert both == alone  # the radar card adds nothing to the shadow's subscription set

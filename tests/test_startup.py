@@ -349,6 +349,73 @@ async def test_the_sequence_hands_history_only_the_named_ids_and_follows_a_reimp
     assert history.connected == 1
 
 
+def _forecast_dashboard(with_radar: bool) -> dict[str, Any]:
+    cards: list[dict[str, Any]] = [
+        {"type": "tile", "entity": "light.kitchen"}, {"type": "markdown", "content": TEMPLATE},
+        {"type": "weather-forecast", "entity": "weather.home"},
+    ]
+    if with_radar:
+        cards.append({"type": "custom:weatherwise-card"})
+    return {"views": [{"path": "home", "type": "sections", "sections": [{"cards": cards}]}]}
+
+
+class RecordingForecasts:
+    def __init__(self) -> None:
+        self.sets: list[tuple[str, ...]] = []
+        self.connected = 0
+
+    def set_entities(self, ids: tuple[str, ...]) -> None:
+        self.sets.append(tuple(ids))
+
+    async def on_connected(self, conn: HAConnection) -> None:
+        self.connected += 1
+        await conn.wait_closed()
+
+
+async def test_the_sequence_without_forecasts_sends_exactly_the_same_commands(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: _forecast_dashboard(True)
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert types(fake) == FETCH_TYPES
+    assert not [c for c in fake.commands if c["type"].startswith("weather/")]
+
+
+async def test_a_reimport_that_adds_or_removes_the_radar_card_changes_the_forecast_set(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    dashboard = {"value": _forecast_dashboard(False)}
+    fake.results["lovelace/config"] = lambda _d: dashboard["value"]
+    rig = make_rig()
+    forecasts = RecordingForecasts()
+
+    async def no_wait(delay: float) -> None:
+        if delay == startup.RETRY_SECONDS:
+            await asyncio.Event().wait()
+        await asyncio.sleep(0)
+
+    rig.seq = StartupSequence(
+        Config(camera_allowlist=(CAMERA,)), rig.entities, rig.templates, rig.sink,
+        model_path=rig.model_path, state_logger=rig.states.append, sleep=no_wait,
+        forecasts=forecasts,
+    )
+    conn, _task = await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert types(fake) == FETCH_TYPES  # the stub sends nothing itself
+    assert forecasts.connected == 1
+    assert forecasts.sets == [()]  # a weather card alone asks for no forecast
+    (sub,) = [c for c in fake.of_type("subscribe_events") if c["event_type"] == "lovelace_updated"]
+    for count, with_radar, expected in ((2, True, ("weather.home",)), (3, False, ())):
+        dashboard["value"] = _forecast_dashboard(with_radar)
+        await fake.push(sub["id"], {"event_type": "lovelace_updated", "data": {"url_path": None}})
+        await conn.ping()
+        await until(lambda count=count: len(forecasts.sets) == count)
+        assert forecasts.sets[-1] == expected
+    assert forecasts.connected == 1
+
+
 def _horizon_dashboard(with_card: bool) -> dict[str, Any]:
     cards: list[dict[str, Any]] = [
         {"type": "tile", "entity": "light.kitchen"}, {"type": "markdown", "content": TEMPLATE},

@@ -99,6 +99,17 @@ without the file the card's data stays unknown. The snapshot arrives on the loop
 (`_on_history`), goes to `Presenter.set_history`, and a frame is offered only when it changed a
 card. The latest snapshot is kept and given to a rebuilt presenter.
 
+Forecast (M3.11). Live, `ForecastSession` (ha/forecast.py) is built with the runtime's `now` and
+`sleep` and a features lookup into the entity store, and handed to the `StartupSequence`; it
+subscribes `weather/subscribe_forecast` for the entity of the first live weather-forecast card
+only when a live radar card with a strip exists, and only once the store knows that entity's
+`supported_features`. `_on_changes` calls its `refresh()` when a change touches the collected
+entity, so the first snapshot after connecting starts the subscribe. Nothing is sent while the
+token is latched (no connection). The snapshot arrives on the loop thread (`_on_forecast`), goes
+to `Presenter.set_forecast`, and a frame is offered only when it changed a card; a presenter
+that raises is logged by type name once and resynced. The latest snapshot is kept and given to a
+rebuilt presenter. Fake mode starts no forecast session.
+
 Stills (M3.7). With `HAPANEL_MEDIA=stills` (or `on` in fake mode) the loop runs one more helper,
 `StillsPoller` (ha/stills.py), one tick per second on the injected sleep. The GUI reports the
 visible part of the scroll area with `ScrollWindow(top, height)` (physical pixels, divided by
@@ -147,6 +158,11 @@ from hapanel.engine.ha.calendar import (
     CalendarSnapshot,
     FakeCalendar,
     collect_calendars,
+)
+from hapanel.engine.ha.forecast import (
+    ForecastSession,
+    ForecastSnapshot,
+    collect_forecasts,
 )
 from hapanel.engine.ha.history import (
     EnergyFetcher,
@@ -358,6 +374,8 @@ class PanelRuntime:
         self._energy: EnergySnapshot | None = None  # latest energy snapshot
         self._calendar: CalendarSnapshot | None = None  # latest calendar snapshot
         self._history: HistorySnapshot | None = None  # latest history snapshot
+        self._forecast: ForecastSnapshot | None = None  # latest forecast snapshot
+        self._forecast_session: ForecastSession | None = None  # live only
         if self._scenario is not None:
             self._tokens = load_fake_tokens(self._scenario.root)
             self._translations = self._scenario.translations
@@ -416,6 +434,8 @@ class PanelRuntime:
             presenter.set_calendar(self._calendar)
         if self._history is not None:
             presenter.set_history(self._history)
+        if self._forecast is not None:
+            presenter.set_forecast(self._forecast)
         return presenter
 
     def _template_lookup(self) -> Callable[[CardNode], TemplateResult | None] | None:
@@ -655,6 +675,10 @@ class PanelRuntime:
             self._store, _Changes(self), clock=self._clock, sleep=self._sleep
         )
         hooks = _LiveHooks(self)
+        forecast_session = ForecastSession(
+            _ForecastSink(self), self._now, self._sleep, features=self._weather_features
+        )
+        self._forecast_session = forecast_session
         sequence = StartupSequence(
             self._config, entities, TemplateSession(self._on_template_update), hooks,
             model_path=live.state_dir / MODEL_FILE, state_logger=self._on_live_state,
@@ -668,6 +692,7 @@ class PanelRuntime:
                 _CalendarSink(self), self._now, self._sleep, time_zone=self._ha_time_zone
             ),
             history=HistoryFetcher(_HistorySink(self), self._now, self._sleep),
+            forecasts=forecast_session,
         )
         self._entities, self._sequence = entities, sequence
         sequence.load_last_good()
@@ -982,6 +1007,43 @@ class PanelRuntime:
         if emitted or not self._gui_has_tree:
             self._evaluate()
 
+    def _on_forecast(self, snapshot: ForecastSnapshot) -> None:
+        """A fresh forecast snapshot (loop thread): keep it, give it to the presenter and offer a
+        frame when it changed a card."""
+        self._forecast = snapshot
+        presenter = self._presenter
+        if presenter is None:
+            return
+        try:
+            emitted = presenter.set_forecast(snapshot)
+        except Exception as error:
+            self._gui_has_tree = False
+            self._log_once(
+                "forecast_presenter", logging.ERROR,
+                "the presenter raised %s; the next full frame resyncs", type(error).__name__,
+            )
+            emitted = True
+        if emitted or not self._gui_has_tree:
+            self._evaluate()
+
+    def _weather_features(self, entity_id: str) -> int | None:
+        """The store's supported_features of a weather entity; None while it is unknown, missing
+        or not an int."""
+        state = self._store.get(entity_id)
+        if state is None:
+            return None
+        value = state.attributes.get("supported_features")
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def _refresh_forecast(self, changes: list[Change]) -> None:
+        """Wake the forecast session when a change touches a weather entity it collects."""
+        session = self._forecast_session
+        if session is None or self._model is None:
+            return
+        wanted = collect_forecasts(self._model)
+        if any(change.entity_id in wanted for change in changes):
+            session.refresh()
+
     def _on_heartbeat(self) -> None:
         self._heartbeat = self._clock()
         self._gui_beat.beat(self._heartbeat)
@@ -1065,6 +1127,7 @@ class PanelRuntime:
                 log.error(
                     "the presenter raised %s; the next full frame resyncs", type(error).__name__
                 )
+        self._refresh_forecast(changes)
         self._evaluate()
 
     def _present_model(self) -> None:
@@ -1238,6 +1301,16 @@ class _CalendarSink:
 
     def on_calendar(self, snapshot: CalendarSnapshot) -> None:
         self._runtime._on_calendar(snapshot)  # noqa: SLF001
+
+
+class _ForecastSink:
+    """The forecast session's sink: forwards the snapshot to the runtime on the loop thread."""
+
+    def __init__(self, runtime: PanelRuntime) -> None:
+        self._runtime = runtime
+
+    def on_forecast(self, snapshot: ForecastSnapshot) -> None:
+        self._runtime._on_forecast(snapshot)  # noqa: SLF001
 
 
 class _HistorySink:
