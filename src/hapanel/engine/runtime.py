@@ -154,6 +154,7 @@ from hapanel.engine.actions.session import (
     ActionSession,
     AlarmCode,
     CardAction,
+    CardControl,
     Dialog,
     DialogAnswer,
     EndOverride,
@@ -327,7 +328,7 @@ class Touched:
 
 UiMessage = (
     UiInput | Viewport | MeasuredHeight | ScrollWindow
-    | CardAction | DialogAnswer | AlarmCode | EndOverride | Touched
+    | CardAction | CardControl | DialogAnswer | AlarmCode | EndOverride | Touched
 )
 
 
@@ -934,6 +935,8 @@ class PanelRuntime:
         self._inputs.append(InputRecord(_without_code(message), threading.get_ident()))
         if isinstance(message, CardAction):
             self._actions.on_action(message)
+        elif isinstance(message, CardControl):
+            self._actions.on_control(message)
         elif isinstance(message, DialogAnswer):
             self._actions.on_answer(message)
         elif isinstance(message, Touched):

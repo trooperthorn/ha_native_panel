@@ -12,6 +12,7 @@ from test_view_root import _tree_frame
 from hapanel.engine.actions.session import (
     AlarmCode,
     CardAction,
+    CardControl,
     Dialog,
     DialogAnswer,
     EndOverride,
@@ -265,3 +266,63 @@ def test_a_wake_during_the_contact_still_swallows_all_of_it(screen: Screen) -> N
     assert _gestures(screen) == []
     screen.click(tile, tile.width() - 10, 10)
     assert _gestures(screen) == [("p0", "tap")]
+
+
+def _with_controls(screen: Screen, height: float) -> Any:
+    import dataclasses
+
+    from hapanel.engine.present.controls import ControlView
+    from hapanel.engine.present.views import Rect
+
+    view = _tile_view()
+    controls = (
+        ControlView("button", "Open", 0, 0, 2), ControlView("button", "Close", 0, 1, 2),
+        ControlView("slider", "Position", 1, value=40, low=0, high=100, step=1, text="40%"),
+    )
+    rect = Rect(view.rect.x, view.rect.y, 400.0, height)
+    screen.view_root.apply(_tree_frame(dataclasses.replace(view, rect=rect, controls=controls)))
+    screen.settle()
+    return screen.window.find("card:p0")
+
+
+def _control(tile: Any, index: int) -> Any:
+    stack = [tile]
+    while stack:
+        item = stack.pop()
+        if item.objectName() == f"control{index}":
+            return item
+        stack.extend(item.childItems())
+    raise AssertionError(index)
+
+
+def test_a_tiles_controls_report_themselves_and_not_a_tap(screen: Screen) -> None:
+    tile = _with_controls(screen, 184.0)
+    key = _control(tile, 1)
+    screen.click(key, key.width() / 2, key.height() / 2)
+    assert screen.sent == [CardControl("p0", 1, "Close", 0.0)]
+    slider = _control(tile, 2)
+    screen.click(slider, slider.width() * 0.75, slider.height() / 2)
+    (moved,) = screen.sent[1:]
+    assert (moved.path, moved.index, moved.label) == ("p0", 2, "Position")
+    assert 65 <= moved.value <= 85
+    assert _gestures(screen) == []
+
+
+def test_rows_that_do_not_fit_are_not_drawn(screen: Screen) -> None:
+    tile = _with_controls(screen, 120.0)
+    assert _control(tile, 0).isVisible()
+    assert not _control(tile, 2).isVisible()
+
+
+def test_the_information_panel_drives_the_same_controls(screen: Screen) -> None:
+    from hapanel.engine.present.controls import ControlView
+
+    details = tuple((f"Name {n}", "v") for n in range(12))
+    screen.show(Dialog(
+        9, "info", "Shade", "Open", details, (ControlView("button", "Close"),), "p0"
+    ))
+    key = _control(screen.window.find("controlsLoader"), 0)
+    screen.click(key, key.width() / 2, key.height() / 2)
+    close = screen.window.find("refuseKey")
+    screen.click(close, close.width() / 2, close.height() / 2)
+    assert screen.sent == [CardControl("p0", 0, "Close", 0.0), DialogAnswer(9, False)]

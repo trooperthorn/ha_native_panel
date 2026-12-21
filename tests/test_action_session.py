@@ -15,6 +15,7 @@ from hapanel.engine.actions.session import (
     ActionSession,
     AlarmCode,
     CardAction,
+    CardControl,
     Dialog,
     DialogAnswer,
 )
@@ -36,6 +37,9 @@ CARDS: list[dict[str, Any]] = [
         "confirmation": {"text": "Sure?"}}},
     {"type": "custom:bubble-card", "card_type": "button", "entity": "light.lamp",
      "tap_action": {"action": "navigate", "navigation_path": "/lovelace/0"}},
+    {"type": "tile", "entity": "lock.front", "features": [{"type": "lock-commands"}]},
+    {"type": "tile", "entity": "cover.shade", "hold_action": {"action": "more-info"},
+     "features": [{"type": "cover-open-close"}, {"type": "cover-position"}]},
 ]
 
 
@@ -53,6 +57,11 @@ class Rig:
             "light.lamp": state("light.lamp", "on", friendly_name="Lamp"),
             "cover.garage": state(
                 "cover.garage", "open", friendly_name="Garage", device_class="garage"),
+            "lock.front": state(
+                "lock.front", "locked", friendly_name="Front", code_format="number"),
+            "cover.shade": state(
+                "cover.shade", "open", friendly_name="Shade", device_class="shade",
+                current_position=40),
             "sensor.temp": state(
                 "sensor.temp", "21", friendly_name="Temp", unit_of_measurement="C",
                 access_token="hidden", entity_picture="/x", battery_level=90, charging=True),
@@ -401,3 +410,73 @@ async def test_the_override_ends_after_a_question_and_only_in_owner_override() -
 
 def test_no_code_in_a_repr() -> None:
     assert "1234" not in repr(DialogAnswer(1, True, "1234")) + repr(AlarmCode("1234"))
+
+
+LOCK, SHADE = 5, 6
+
+
+async def test_a_slider_value_reaches_the_gate_and_is_clamped() -> None:
+    rig = Rig()
+    path = f"views[0].sections[0].cards[{SHADE}]"
+    rig.session.on_control(CardControl(path, 3, "Position", 140.0))
+    await rig.drain()
+    assert rig.calls() == ["cover.set_cover_position"]
+    assert rig.sent[0]["service_data"] == {"position": 100}
+    assert rig.sent[0]["target"] == {"entity_id": ["cover.shade"]}
+
+
+@pytest.mark.parametrize(
+    ("index", "label", "value"),
+    [(3, "Open", 1.0), (9, "Position", 1.0), (-1, "Position", 1.0), (3, "Position", float("nan"))],
+)
+async def test_a_control_that_no_longer_matches_runs_nothing(
+    index: int, label: str, value: float
+) -> None:
+    rig = Rig()
+    path = f"views[0].sections[0].cards[{SHADE}]"
+    rig.session.on_control(CardControl(path, index, label, value))
+    await rig.drain()
+    assert rig.sent == [] and rig.shown == []
+
+
+async def test_the_information_panel_carries_the_cards_controls() -> None:
+    rig = Rig()
+    await rig.act(SHADE, "hold")
+    assert rig.dialog is not None and rig.dialog.kind == INFO
+    assert [c.label for c in rig.dialog.controls] == ["Open", "Close", "Stop", "Position"]
+    rig.session.on_control(CardControl(rig.dialog.path, 1, "Close"))
+    await rig.drain()
+    assert rig.calls() == ["cover.close_cover"]
+    assert rig.dialog.kind == INFO  # still open
+
+
+async def test_a_code_is_refused_while_the_keypad_is_off() -> None:
+    rig = Rig()
+    rig.session.on_control(CardControl(f"views[0].sections[0].cards[{LOCK}]", 1, "Unlock"))
+    await rig.drain()
+    assert rig.sent == []
+    assert rig.dialog is not None
+    assert (rig.dialog.kind, rig.dialog.title) == (
+        NOTICE, "This needs an alarm code, and the keypad is off"
+    )
+
+
+async def test_a_code_is_asked_for_before_the_pin_and_sent_with_the_call() -> None:
+    pin = FakePin(PinResult.RIGHT)
+    rig = Rig(keypad=True, pin=pin)
+    lock = CardControl(f"views[0].sections[0].cards[{LOCK}]", 0, "Lock")
+    rig.session.on_control(lock)
+    await rig.drain()
+    assert rig.dialog is not None
+    assert (rig.dialog.kind, rig.dialog.state) == (PIN, "Alarm code")
+    await rig.answer(True, "12x4")  # not a code
+    assert rig.sent == [] and rig.dialog is None
+    rig.session.on_control(lock)
+    await rig.drain()
+    await rig.answer(True, "1234")
+    assert pin.seen == [] and rig.sent == []  # the code is not tried as a PIN
+    assert rig.dialog is not None and (rig.dialog.kind, rig.dialog.state) == (PIN, "")
+    await rig.answer(True, "9999")
+    assert pin.seen == ["9999"]
+    assert [m["service_data"] for m in rig.sent] == [{"code": "1234"}]
+    assert "1234" not in repr(rig.shown)

@@ -108,7 +108,7 @@ def _tile_view(interactive: bool = True, state_text: str = "On", glyph: str = ""
     return TileView(
         "p0", "tile", Rect(10.0, 20.0, 180.0, 56.0), True, interactive,
         ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
-        "mdi:lightbulb", glyph, "Lamp <b>one</b>", state_text, 2,
+        "mdi:lightbulb", glyph, "Lamp <b>one</b>", state_text,
     )  # fmt: skip
 
 

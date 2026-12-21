@@ -128,8 +128,12 @@ def test_no_card_file_calls_a_bridge_method() -> None:
     for path in sorted(p for p in CARDS.glob("*.qml") if p.name != "PressArea.qml"):
         text = re.sub(r"//[^\n]*", "", path.read_text(encoding="ascii"))
         for owner, method in re.findall(r"\b(\w+)\.(\w+)\(", text):
-            if owner == "root" and method in {"pressBegan", "gesture", "pressEnded"}:
+            if owner == "root" and method in {
+                "pressBegan", "gesture", "pressEnded", "control", "picked",
+            }:
                 continue  # its own signals, which the main view listens to
+            if (owner, method) == ("cell", "valueAt"):
+                continue  # ControlStrip's own arithmetic: a finger position to a value
             assert owner == "Math" or method in {"some", "every", "indexOf", "slice"}, (
                 path.name, owner, method
             )

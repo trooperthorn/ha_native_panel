@@ -18,13 +18,15 @@ from hapanel.engine.actions.session import (
     NOTICE,
     AlarmCode,
     CardAction,
+    CardControl,
     Dialog,
     DialogAnswer,
     EndOverride,
 )
+from hapanel.ui.proxy import control_map
 from hapanel.ui.viewport import MAX_PATH_CHARS
 
-Message = CardAction | DialogAnswer | AlarmCode | EndOverride
+Message = CardAction | CardControl | DialogAnswer | AlarmCode | EndOverride
 
 
 class ActionPort(QObject):
@@ -56,6 +58,16 @@ class ActionPort(QObject):
             return
         if math.isfinite(seconds) and seconds >= 0:
             self._send(CardAction(path, gesture, float(seconds)))
+
+    @Slot(str, int, str, float)
+    def cardControl(self, path: str, index: int, label: str, value: float) -> None:  # noqa: N802
+        if self._send is not None and len(path) <= MAX_PATH_CHARS and math.isfinite(value):
+            self._send(CardControl(path, index, label, float(value)))
+
+    @Slot(int, str, float)
+    def dialogControl(self, index: int, label: str, value: float) -> None:  # noqa: N802
+        if self._dialog is not None:
+            self.cardControl(self._dialog.path, index, label, value)
 
     @Slot(bool)
     def answer(self, accepted: bool) -> None:
@@ -97,6 +109,10 @@ class ActionPort(QObject):
             return []
         return [{"name": name, "value": value} for name, value in self._dialog.details]
 
+    def _get_controls(self) -> list[dict[str, Any]]:
+        return [] if self._dialog is None else [control_map(c) for c in self._dialog.controls]
+
+    controls = Property("QVariantList", _get_controls, notify=changed)
     keypad = Property(bool, _get_keypad, constant=True)
     kind = Property(str, _get_kind, notify=changed)
     modal = Property(bool, _get_modal, notify=changed)

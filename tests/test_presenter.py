@@ -129,7 +129,7 @@ def test_tile_golden_on(rig: Rig) -> None:
         "icon_glyph": "",
         "name": "Light alpha",
         "state_text": "On",
-        "feature_count": 0,
+        "controls": (),
     }
     assert (view.path, view.type) == (ALPHA, "tile")
 
@@ -175,7 +175,7 @@ def test_tile_golden_numeric_with_unit(rig: Rig) -> None:
         "icon_glyph": "",
         "name": "fx_beta_temperature",
         "state_text": "21 C",
-        "feature_count": 0,
+        "controls": (),
     }
     assert view.rect == next(v.rect for v in rig.full.views if v.path == TEMPERATURE)
 
@@ -190,7 +190,7 @@ def test_tile_for_a_missing_entity_reads_unavailable_and_inert() -> None:
     Presenter(EntityStore(), Registries(), TOKENS, 1000.0, updates.append).on_model(model, digest)
     (view,) = updates[0].views
     assert isinstance(view, TileView)
-    assert (view.name, view.icon, view.feature_count) == ("Gone", "mdi:lamp", 1)
+    assert (view.name, view.icon, view.controls) == ("Gone", "mdi:lamp", ())
     assert (view.state_text, view.interactive) == ("Unavailable", False)
     assert view.style.background == TOKENS.card_unavailable
 

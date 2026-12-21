@@ -104,6 +104,13 @@ Item {
                 }
             })
         }
+        if (item.control) {
+            item.control.connect(function(index, label, value) {
+                if (root.actions) {
+                    root.actions.cardControl(path, index, label, value)
+                }
+            })
+        }
         item.yChanged.connect(updateBottom)
         item.heightChanged.connect(updateBottom)
         item.visibleChanged.connect(updateBottom)

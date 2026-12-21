@@ -16,6 +16,7 @@ from PySide6.QtCore import Property, QObject, QPointF, QRectF, Signal
 
 from hapanel.engine.markdown import MdBlock
 from hapanel.engine.present.charts import Bar, Polyline
+from hapanel.engine.present.controls import ControlView
 from hapanel.engine.present.flow import FlowNode
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.rose import RoseLabel, RoseRing, RoseSegment
@@ -44,7 +45,7 @@ FIELDS: dict[str, tuple[str, str]] = {
     "icon_glyph": ("iconGlyph", "iconGlyphChanged"),
     "name": ("name", "nameChanged"),
     "state_text": ("stateText", "stateTextChanged"),
-    "feature_count": ("featureCount", "featureCountChanged"),
+    "controls": ("controls", "controlsChanged"),
     "type_name": ("typeName", "typeNameChanged"),
     "reason": ("reason", "reasonChanged"),
     "heading": ("heading", "headingChanged"),
@@ -122,7 +123,7 @@ _DEFAULTS: dict[str, Any] = {
     "icon_glyph": "",
     "name": "",
     "state_text": "",
-    "feature_count": 0,
+    "controls": (),
     "type_name": "",
     "reason": "",
     "heading": "",
@@ -212,6 +213,16 @@ def _sub_button_map(sub: SubButtonView) -> dict[str, Any]:
         "iconGlyph": sub.icon_glyph,
         "stateText": sub.state_text,
         "shown": sub.shown,
+    }
+
+
+def control_map(control: ControlView) -> dict[str, Any]:
+    """One control as the plain map `ControlStrip.qml` reads."""
+    return {
+        "kind": control.kind, "label": control.label, "row": control.row,
+        "column": control.column, "columns": control.columns, "active": control.active,
+        "value": control.value, "low": control.low, "high": control.high, "step": control.step,
+        "text": control.text,
     }
 
 
@@ -380,6 +391,8 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: [_forecast_slot_map(slot) for slot in self._values["slots"]]
     if field == "child_paths":
         return lambda self: list(self._values["child_paths"])
+    if field == "controls":
+        return lambda self: [control_map(control) for control in self._values["controls"]]
     if field == "sub_buttons":
         return lambda self: [_sub_button_map(sub) for sub in self._values["sub_buttons"]]
     if field == "levels":
@@ -401,7 +414,7 @@ class CardProxy(QObject):
     iconGlyphChanged = Signal()  # noqa: N815
     nameChanged = Signal()  # noqa: N815
     stateTextChanged = Signal()  # noqa: N815
-    featureCountChanged = Signal()  # noqa: N815
+    controlsChanged = Signal()  # noqa: N815
     typeNameChanged = Signal()  # noqa: N815
     reasonChanged = Signal()  # noqa: N815
     headingChanged = Signal()  # noqa: N815
@@ -502,7 +515,7 @@ class CardProxy(QObject):
     iconGlyph = Property(str, _getter("icon_glyph"), notify=iconGlyphChanged)  # noqa: N815
     name = Property(str, _getter("name"), notify=nameChanged)
     stateText = Property(str, _getter("state_text"), notify=stateTextChanged)  # noqa: N815
-    featureCount = Property(int, _getter("feature_count"), notify=featureCountChanged)  # noqa: N815
+    controls = Property(list, _getter("controls"), notify=controlsChanged)
     typeName = Property(str, _getter("type_name"), notify=typeNameChanged)  # noqa: N815
     reason = Property(str, _getter("reason"), notify=reasonChanged)
     heading = Property(str, _getter("heading"), notify=headingChanged)

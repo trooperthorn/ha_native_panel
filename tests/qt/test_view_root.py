@@ -38,7 +38,7 @@ def _tile(path: str = "p0", state: str = "On") -> TileView:
     return TileView(
         path, "tile", Rect(1.0, 2.0, 30.0, 40.0), True, True,
         ViewStyle("#242424", "#ffffff", "#fefefe", "#bcbcbc"),
-        "mdi:lightbulb", "", "Lamp", state, 0,
+        "mdi:lightbulb", "", "Lamp", state,
     )  # fmt: skip
 
 
@@ -88,7 +88,7 @@ def test_a_proxy_starts_from_its_view_and_exposes_every_field() -> None:
     assert proxy.property("stateColor") == "#bcbcbc"
     assert proxy.property("visible") is True
     assert proxy.property("interactive") is True
-    assert proxy.property("featureCount") == 0
+    assert proxy.property("controls") == []
     rect = proxy.property("rect")
     assert (rect.x(), rect.y(), rect.width(), rect.height()) == (1.0, 2.0, 30.0, 40.0)
     other = CardProxy(_placeholder())
