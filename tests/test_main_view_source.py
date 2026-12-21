@@ -68,6 +68,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "EnergyUsageGraph",
         "CalendarList",
         "Windrose",
+        "Horizon",
         "Placeholder",
     ]
     assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
@@ -87,6 +88,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("energy", "energy"),
         ("calendar", "calendar"),
         ("windrose", "windrose"),
+        ("horizon", "horizon"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
@@ -357,6 +359,26 @@ def test_the_windrose_card_draws_engine_arcs_as_plain_text_with_no_touch() -> No
     assert "width: 2 * root.holeRadius" not in text
     assert "holeRadius" not in text
     assert "roseLegend.height" in text  # the note keeps clear of a wrapped legend
+
+
+def test_the_horizon_card_draws_engine_points_as_plain_text_with_no_touch() -> None:
+    text = _text("cards/Horizon.qml")
+    assert "Handler" not in text and "MouseArea" not in text and "Timer" not in text
+    assert "PathSvg" not in text
+    for name in (
+        "horizonBody", "horizonTitle", "horizonLine", "dayArc", "nightArc", "sunMarker",
+        "noteText", "sunriseText", "sunsetText", "nextText", "staleMark",
+    ):
+        assert f'objectName: "{name}"' in text
+    assert "property bool stale" in text and "visible: root.stale" in text
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+    assert text.count("Text {") == text.count("maximumLineCount: 1")
+    # Stroked polylines with no fill; the marker is a circle made of a Rectangle.
+    assert text.count("PathPolyline {") == 3 and text.count("path: modelData") == 3
+    assert text.count("ShapePath {") == 3 and text.count('fillColor: "transparent"') == 3
+    assert "radius: root.markerSize / 2" in text
+    for name in ("arcHorizon", "arcDay", "arcNight", "sunX", "sunY", "hasMarker", "noteText"):
+        assert f"card.{name}" in text
 
 
 def test_the_main_view_connects_height_reports_only_to_the_reporter() -> None:

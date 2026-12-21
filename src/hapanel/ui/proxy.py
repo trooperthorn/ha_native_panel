@@ -15,7 +15,7 @@ from typing import Any
 from PySide6.QtCore import Property, QObject, QPointF, QRectF, Signal
 
 from hapanel.engine.markdown import MdBlock
-from hapanel.engine.present.charts import Bar
+from hapanel.engine.present.charts import Bar, Polyline
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.rose import RoseLabel, RoseRing, RoseSegment
 from hapanel.engine.present.views import (
@@ -93,6 +93,15 @@ FIELDS: dict[str, tuple[str, str]] = {
     "labels": ("roseLabels", "roseLabelsChanged"),
     "calm_text": ("calmText", "calmTextChanged"),
     "note": ("noteText", "noteTextChanged"),
+    "sunrise_text": ("sunriseText", "sunriseTextChanged"),
+    "sunset_text": ("sunsetText", "sunsetTextChanged"),
+    "next_text": ("nextText", "nextTextChanged"),
+    "horizon": ("arcHorizon", "arcHorizonChanged"),
+    "day": ("arcDay", "arcDayChanged"),
+    "night": ("arcNight", "arcNightChanged"),
+    "has_marker": ("hasMarker", "hasMarkerChanged"),
+    "marker_x": ("sunX", "sunXChanged"),
+    "marker_y": ("sunY", "sunYChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -157,6 +166,15 @@ _DEFAULTS: dict[str, Any] = {
     "labels": (),
     "calm_text": "",
     "note": "",
+    "sunrise_text": "",
+    "sunset_text": "",
+    "next_text": "",
+    "horizon": Polyline(()),
+    "day": (),
+    "night": (),
+    "has_marker": False,
+    "marker_x": 0.0,
+    "marker_y": 0.0,
 }
 
 
@@ -271,6 +289,12 @@ def _rose_label_map(label: RoseLabel) -> dict[str, Any]:
     return {"text": label.text, "x": label.x, "y": label.y}
 
 
+def _points(line: Polyline) -> list[QPointF]:
+    """One arc polyline as the list of QPointF that `PathPolyline` reads."""
+    pts = line.points
+    return [QPointF(pts[i], pts[i + 1]) for i in range(0, len(pts) - 1, 2)]
+
+
 def _tick_map(tick: GraphTick) -> dict[str, Any]:
     """One graph label or tick as the plain map QML reads."""
     return {"pos": tick.pos, "text": tick.text}
@@ -309,6 +333,12 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: [_rose_segment_map(seg) for seg in self._values["segments"]]
     if field == "labels":
         return lambda self: [_rose_label_map(label) for label in self._values["labels"]]
+    if field == "horizon":
+        return lambda self: (
+            [_points(self._values["horizon"])] if self._values["horizon"].points else []
+        )
+    if field in ("day", "night"):
+        return lambda self: [_points(line) for line in self._values[field]]
     if field == "child_paths":
         return lambda self: list(self._values["child_paths"])
     if field == "sub_buttons":
@@ -384,6 +414,15 @@ class CardProxy(QObject):
     roseLabelsChanged = Signal()  # noqa: N815
     calmTextChanged = Signal()  # noqa: N815
     noteTextChanged = Signal()  # noqa: N815
+    sunriseTextChanged = Signal()  # noqa: N815
+    sunsetTextChanged = Signal()  # noqa: N815
+    nextTextChanged = Signal()  # noqa: N815
+    arcHorizonChanged = Signal()  # noqa: N815
+    arcDayChanged = Signal()  # noqa: N815
+    arcNightChanged = Signal()  # noqa: N815
+    hasMarkerChanged = Signal()  # noqa: N815
+    sunXChanged = Signal()  # noqa: N815
+    sunYChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -485,6 +524,15 @@ class CardProxy(QObject):
     roseLabels = Property(list, _getter("labels"), notify=roseLabelsChanged)  # noqa: N815
     calmText = Property(str, _getter("calm_text"), notify=calmTextChanged)  # noqa: N815
     noteText = Property(str, _getter("note"), notify=noteTextChanged)  # noqa: N815
+    sunriseText = Property(str, _getter("sunrise_text"), notify=sunriseTextChanged)  # noqa: N815
+    sunsetText = Property(str, _getter("sunset_text"), notify=sunsetTextChanged)  # noqa: N815
+    nextText = Property(str, _getter("next_text"), notify=nextTextChanged)  # noqa: N815
+    arcHorizon = Property(list, _getter("horizon"), notify=arcHorizonChanged)  # noqa: N815
+    arcDay = Property(list, _getter("day"), notify=arcDayChanged)  # noqa: N815
+    arcNight = Property(list, _getter("night"), notify=arcNightChanged)  # noqa: N815
+    hasMarker = Property(bool, _getter("has_marker"), notify=hasMarkerChanged)  # noqa: N815
+    sunX = Property(float, _getter("marker_x"), notify=sunXChanged)  # noqa: N815
+    sunY = Property(float, _getter("marker_y"), notify=sunYChanged)  # noqa: N815
 
     def _get_still_generation(self) -> int:
         return self._still_generation

@@ -10,7 +10,7 @@ from test_layer_screens import QML_DIR, Loaded, _frame
 
 from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
-from hapanel.engine.present.charts import Bar, BarSegment
+from hapanel.engine.present.charts import Bar, BarSegment, Polyline
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.rose import RoseLabel, RoseRing, RoseSegment
 from hapanel.engine.present.views import (
@@ -32,6 +32,7 @@ from hapanel.engine.present.views import (
     GraphTick,
     GraphView,
     HeadingView,
+    HorizonView,
     MarkdownView,
     PictureView,
     PlaceholderView,
@@ -81,11 +82,12 @@ INSIDE_BY_TYPE = {
     "energy": "energyBody",
     "calendar": "calendarBody",
     "windrose": "roseBody",
+    "horizon": "horizonBody",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
 # A slice that adds a view type before its component lists it here.
-NO_COMPONENT_YET: dict[str, str] = {"horizon": "typeText"}
+NO_COMPONENT_YET: dict[str, str] = {}
 
 
 def _drain() -> None:
@@ -250,6 +252,23 @@ def _windrose_view(
         if has_data
         else (),
         has_data, note,
+    )  # fmt: skip
+
+
+def _horizon_view(
+    has_data: bool = True, note: str = "", title: str = "Sun <b>t</b>"
+) -> HorizonView:
+    day = (Polyline((20.0, 100.0, 60.0, 60.0, 100.0, 40.0, 140.0, 60.0, 180.0, 100.0)),)
+    night = (Polyline((180.0, 100.0, 220.0, 120.0, 260.0, 100.0)),)
+    return HorizonView(
+        "hz0", "horizon", Rect(0.0, 0.0, 300.0, 200.0), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        title, Rect(16.0, 40.0, 268.0, 80.0),
+        "6:31 AM" if has_data else "", "5:32 PM" if has_data else "",
+        "Sunset 5:32 PM" if has_data else "",
+        Polyline((16.0, 100.0, 284.0, 100.0)) if has_data else Polyline(()),
+        day if has_data else (), night if has_data else (),
+        has_data, 100.0 if has_data else 0.0, 40.0 if has_data else 0.0, has_data, note,
     )  # fmt: skip
 
 
@@ -803,7 +822,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
             "markdown", "container", "placeholder", "picture", "gauge", "graph", "energy",
-            "calendar", "windrose",
+            "calendar", "windrose", "horizon",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -1645,6 +1664,7 @@ def _dummy_view(key: str) -> CardView:
         "energy": _energy_view,
         "calendar": _calendar_view,
         "windrose": _windrose_view,
+        "horizon": _horizon_view,
         "placeholder": _placeholder_view,
     }[key]()
 
@@ -2571,4 +2591,106 @@ def test_a_windrose_segments_delta_fires_only_rose_segments_and_leaves_the_other
     assert len(first.find_all("roseArc")) == 1
     assert len(other.find_all("roseArc")) == 3
     assert first.proxy.apply([("segments", one)]) == []
+    assert first.messages == [] and other.messages == []
+
+
+# --- Horizon (M3.10, horizon-ui) ------------------------------------------------------------------
+
+
+def _polyline_points(view: HorizonView) -> list[list[tuple[float, float]]]:
+    lines = (view.horizon, *view.day, *view.night)
+    return [
+        [(line.points[i], line.points[i + 1]) for i in range(0, len(line.points) - 1, 2)]
+        for line in lines
+        if line.points
+    ]
+
+
+def test_a_horizon_card_loads_with_no_warning_and_draws_the_view_texts(card: Any) -> None:
+    view = _horizon_view()
+    horizon = card("Horizon.qml", view)
+    _drain()
+    assert horizon.messages == []
+    assert horizon.find("sunriseText").property("text") == "6:31 AM"
+    assert horizon.find("sunsetText").property("text") == "5:32 PM"
+    assert horizon.find("nextText").property("text") == "Sunset 5:32 PM"
+    assert len(horizon.find_all("horizonLine")) == 1
+    assert len(horizon.find_all("dayArc")) == len(view.day)
+    assert len(horizon.find_all("nightArc")) == len(view.night)
+    assert not any("Handler" in i.metaObject().className() for i in horizon.items())
+
+
+def test_the_horizon_polylines_and_marker_equal_the_views_points_when_shown(card: Any) -> None:
+    view = _horizon_view()
+    horizon = card("Horizon.qml", view)
+    _drain()
+    with _Shown(horizon):
+        drawn = [
+            [(p.x(), p.y()) for p in horizon.proxy.property(name)[i]]
+            for name, count in (("arcHorizon", 1), ("arcDay", len(view.day)),
+                                ("arcNight", len(view.night)))
+            for i in range(count)
+        ]
+        assert drawn == _polyline_points(view)
+        assert len(horizon.find_all("horizonLine")) + len(horizon.find_all("dayArc")) + len(
+            horizon.find_all("nightArc")
+        ) == len(drawn)
+        marker = horizon.find("sunMarker")
+        assert bool(marker.property("visible")) is True
+        centre = marker.mapToItem(horizon.item, marker.boundingRect().center())
+        assert abs(centre.x() - view.marker_x) <= QUARTER_PX
+        assert abs(centre.y() - view.marker_y) <= QUARTER_PX
+
+
+def test_the_horizon_marker_hides_when_there_is_no_position(card: Any) -> None:
+    horizon = card("Horizon.qml", _horizon_view())
+    _drain()
+    marker = horizon.find("sunMarker")
+    assert bool(marker.property("visible")) is True
+    assert horizon.proxy.apply([("has_marker", False)]) == ["hasMarker"]
+    assert bool(marker.property("visible")) is False
+
+
+def test_a_horizon_note_replaces_the_arc(card: Any) -> None:
+    quiet = card("Horizon.qml", _horizon_view())
+    noted = card("Horizon.qml", _horizon_view(False, "Sun data not available"))
+    _drain()
+    assert bool(quiet.find("noteText").property("visible")) is False
+    note = noted.find("noteText")
+    assert bool(note.property("visible")) is True
+    assert note.property("text") == "Sun data not available"
+    assert noted.find_all("dayArc") == [] and noted.find_all("nightArc") == []
+    assert noted.find_all("horizonLine") == []
+    assert bool(noted.find("sunMarker").property("visible")) is False
+    # A note on a card that still has points hides them too.
+    both = card("Horizon.qml", _horizon_view(True, "No sunrise or sunset today"))
+    _drain()
+    assert both.find_all("dayArc") == []
+    assert bool(both.find("sunMarker").property("visible")) is False
+
+
+def test_a_hostile_horizon_title_shows_literally(card: Any) -> None:
+    horizon = card("Horizon.qml", _horizon_view())
+    _drain()
+    title = horizon.find("horizonTitle")
+    assert title.property("text") == "Sun <b>t</b>"
+    assert _qml_true(title, "textFormat === Text.PlainText")
+
+
+def test_a_horizon_day_delta_fires_only_arc_day_and_leaves_the_other_card(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.ui.proxy import FIELDS
+
+    first = card("Horizon.qml", _horizon_view())
+    other = card("Horizon.qml", _horizon_view())
+    spies = {names[0]: QSignalSpy(getattr(first.proxy, names[1])) for names in FIELDS.values()}
+    one = (Polyline((20.0, 100.0, 100.0, 50.0, 180.0, 100.0)),
+           Polyline((200.0, 100.0, 220.0, 90.0)))
+    assert first.proxy.apply([("day", one)]) == ["arcDay"]
+    assert {name: spy.count() for name, spy in spies.items() if spy.count()} == {"arcDay": 1}
+    _drain()
+    assert len(first.find_all("dayArc")) == 2
+    assert len(other.find_all("dayArc")) == 1
+    assert first.proxy.apply([("day", one)]) == []
     assert first.messages == [] and other.messages == []
