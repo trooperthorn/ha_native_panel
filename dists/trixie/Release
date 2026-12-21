@@ -1,0 +1,28 @@
+Architectures: arm64 amd64
+Codename: trixie
+Components: main
+Date: Mon, 21 Dec 2026 03:39:35 +0000
+Description: hapanel builds from main
+Label: hapanel
+Origin: hapanel
+Suite: trixie
+MD5Sum:
+ 14680c19bef86a53179704ae72feda62             1071 main/binary-amd64/Packages
+ 66713e0e6ab0123a6925d57c3b40eaf1              657 main/binary-amd64/Packages.gz
+ 14680c19bef86a53179704ae72feda62             1071 main/binary-arm64/Packages
+ 66713e0e6ab0123a6925d57c3b40eaf1              657 main/binary-arm64/Packages.gz
+SHA1:
+ 140b154e54a1fd881e8060d9e73e842e2e3407fb             1071 main/binary-amd64/Packages
+ 5f1cdf34621a6bce9f66900c0cf836c37b373c9b              657 main/binary-amd64/Packages.gz
+ 140b154e54a1fd881e8060d9e73e842e2e3407fb             1071 main/binary-arm64/Packages
+ 5f1cdf34621a6bce9f66900c0cf836c37b373c9b              657 main/binary-arm64/Packages.gz
+SHA256:
+ 00171044b262d4efd95bc1c02040227fd10d99bb2903c88445f71bda68987b0b             1071 main/binary-amd64/Packages
+ 18212615694723204a8dbb552f735eaaa092c41fee01a02ff78de4dfe3209e68              657 main/binary-amd64/Packages.gz
+ 00171044b262d4efd95bc1c02040227fd10d99bb2903c88445f71bda68987b0b             1071 main/binary-arm64/Packages
+ 18212615694723204a8dbb552f735eaaa092c41fee01a02ff78de4dfe3209e68              657 main/binary-arm64/Packages.gz
+SHA512:
+ 7c1171ac2bd1b347aae79b0966ff730b97df18bbb597beda98415c48ee691f80f305e5e788a569bf865e1e454630f20c23a7c57d7203a1cdd6dccbf6b42bdf16             1071 main/binary-amd64/Packages
+ 26f37f773af7b641fbf67ea4fd9cc2d6fcbe043d602522f0287f47d2f18f7710cb412bad797314048b5d7cc77df0068779bc648b3dd9d4e62253a08b2aa4d2dd              657 main/binary-amd64/Packages.gz
+ 7c1171ac2bd1b347aae79b0966ff730b97df18bbb597beda98415c48ee691f80f305e5e788a569bf865e1e454630f20c23a7c57d7203a1cdd6dccbf6b42bdf16             1071 main/binary-arm64/Packages
+ 26f37f773af7b641fbf67ea4fd9cc2d6fcbe043d602522f0287f47d2f18f7710cb412bad797314048b5d7cc77df0068779bc648b3dd9d4e62253a08b2aa4d2dd              657 main/binary-arm64/Packages.gz

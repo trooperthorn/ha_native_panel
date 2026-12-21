@@ -1,0 +1,19 @@
+Package: hapanel
+Architecture: all
+Version: 0.0.1+ci99.g3ca5778
+Priority: optional
+Section: utils
+Maintainer: trooperthorn <trooperthorn@users.noreply.github.com>
+Installed-Size: 2713
+Depends: systemd | systemd-standalone-sysusers | systemd-sysusers, python3-aiohappyeyeballs, python3-aiohttp, python3-aiosignal, python3-attr, python3-frozenlist, python3-idna, python3-multidict, python3-propcache, python3-yaml, python3-yarl, python3:any
+Filename: pool/main/h/hapanel/hapanel_0.0.1+ci99.g3ca5778_all.deb
+Size: 752132
+MD5sum: 93699783d0a29b91506183bbeb75c002
+SHA1: 573c404f434137285348d02c428115a7296be669
+SHA256: 198b4626982cc12c4344b301d598d6ea36828a78c59482648370175729321e5c
+SHA512: c8c04b19cbfa16841f01255c7cce28f92b33857a4603d79d4853efbf044354f82bd02500e5d76b627abfbed2f1df0e1833b14eb29abfe94e511aa536f3dd0fe1
+Homepage: https://github.com/trooperthorn/ha_native_panel
+Description: native Home Assistant wall panel engine
+ A Python engine that follows Home Assistant over its WebSocket API, with a
+ headless read-only shadow service and the hapanel-set-token tool.
+
