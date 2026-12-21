@@ -15,9 +15,10 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any, Protocol
 
+from hapanel.engine.clocktext import load_zone
 from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection, HAConnectionError
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import Dashboard
@@ -210,6 +211,188 @@ def parse_statistics(
                 newest = sorted(points, key=lambda p: p.t)[-MAX_POINTS_PER_SERIES:]
                 out[(sid, stat_type)] = tuple(newest)
     return out
+
+
+ENERGY_COMMAND_UNITS = {"energy": "kWh"}  # as the frontend sends
+MAX_ENERGY_SOURCES = 16  # energy_sources entries read (default, open to change)
+MAX_ENERGY_IDS = 32  # statistic ids kept over all five groups (default, open to change)
+MAX_ENERGY_ID_LENGTH = 255  # (default, open to change)
+MAX_KWH = 1e9  # per-hour input cap so the split stays finite (default, open to change)
+_ENERGY_ID_RE = re.compile(r"[a-z0-9_]+[.:][a-z0-9_]+")  # entity id or external domain:name
+
+
+@dataclass(frozen=True)
+class EnergyPrefs:
+    from_grid: tuple[str, ...] = ()
+    to_grid: tuple[str, ...] = ()
+    solar: tuple[str, ...] = ()
+    to_battery: tuple[str, ...] = ()
+    from_battery: tuple[str, ...] = ()
+
+
+def _energy_ids(source: Mapping[str, Any], key: str, flows: str | None) -> list[str]:
+    """Ids of `key` on the source itself and, for a grid, inside its `flows` list."""
+    raw: list[object] = [source.get(key)]
+    entries = source.get(flows) if flows else None
+    if isinstance(entries, (list, tuple)):
+        raw.extend(e.get(key) for e in entries[:MAX_ENERGY_IDS] if isinstance(e, Mapping))
+    out: list[str] = []
+    for item in raw:
+        if item is None:
+            continue
+        if (
+            isinstance(item, str)
+            and len(item) <= MAX_ENERGY_ID_LENGTH
+            and _ENERGY_ID_RE.fullmatch(item)
+        ):
+            out.append(item)
+        else:
+            _log_once("energy statistic id skipped")
+    return out
+
+
+def parse_energy_prefs(result: object) -> EnergyPrefs:
+    """The statistic ids of the grid, solar and battery sources in an `energy/get_prefs` result.
+    Gas, water and device consumption are ignored. A non-map result or a malformed
+    `energy_sources` gives empty prefs and a fixed word in the log, once. Ids are never logged."""
+    if not isinstance(result, Mapping):
+        _log_once("energy prefs result is not a map")
+        return EnergyPrefs()
+    sources = result.get("energy_sources")
+    if not isinstance(sources, (list, tuple)):
+        if sources is not None:
+            _log_once("energy sources malformed")
+        return EnergyPrefs()
+    if len(sources) > MAX_ENERGY_SOURCES:
+        _log_once("energy source limit reached")
+    groups: dict[str, list[str]] = {
+        "from_grid": [], "to_grid": [], "solar": [], "to_battery": [], "from_battery": [],
+    }
+    for source in sources[:MAX_ENERGY_SOURCES]:
+        if not isinstance(source, Mapping):
+            continue
+        kind = source.get("type")
+        if kind == "grid":
+            groups["from_grid"] += _energy_ids(source, "stat_energy_from", "flow_from")
+            groups["to_grid"] += _energy_ids(source, "stat_energy_to", "flow_to")
+        elif kind == "solar":
+            groups["solar"] += _energy_ids(source, "stat_energy_from", None)
+        elif kind == "battery":
+            groups["from_battery"] += _energy_ids(source, "stat_energy_from", None)
+            groups["to_battery"] += _energy_ids(source, "stat_energy_to", None)
+    kept: dict[str, tuple[str, ...]] = {}
+    total = 0
+    for name, ids in groups.items():
+        unique = list(dict.fromkeys(ids))
+        room = MAX_ENERGY_IDS - total
+        if len(unique) > room:
+            _log_once("energy id limit reached")
+            unique = unique[:room]
+        total += len(unique)
+        kept[name] = tuple(unique)
+    return EnergyPrefs(**kept)
+
+
+def energy_day_window(now: datetime, time_zone: str | None) -> tuple[datetime, datetime]:
+    """Local midnight to the next local midnight (UTC datetimes) in `time_zone`, UTC when the
+    zone is unknown. A 23 h or 25 h day on a DST change keeps its real length. `now` must be
+    aware."""
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    zone = load_zone(time_zone) or UTC
+    day = now.astimezone(zone).date()
+    start = datetime.combine(day, time(), tzinfo=zone)
+    end = datetime.combine(day + timedelta(days=1), time(), tzinfo=zone)
+    return start.astimezone(UTC), end.astimezone(UTC)
+
+
+def energy_command(prefs: EnergyPrefs, window: tuple[datetime, datetime]) -> dict[str, Any]:
+    """The read-only hourly `change` request for the ids in `prefs` over `window`, in kWh as the
+    frontend asks. Ids are deduplicated and bounded."""
+    ids: list[str] = []
+    for group in (
+        prefs.from_grid, prefs.to_grid, prefs.solar, prefs.to_battery, prefs.from_battery
+    ):
+        for sid in group:
+            if sid not in ids and len(ids) < MAX_ENERGY_IDS:
+                ids.append(sid)
+    start, end = window
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("window must be timezone-aware")
+    return {
+        "type": STATISTICS_COMMAND,
+        "start_time": start.astimezone(UTC).isoformat(),
+        "end_time": end.astimezone(UTC).isoformat(),
+        "statistic_ids": ids,
+        "period": "hour",
+        "types": ["change"],
+        "units": dict(ENERGY_COMMAND_UNITS),
+    }
+
+
+def needs_energy(model: Dashboard) -> bool:
+    """True when a live node is a non-placeholder native energy-usage-graph."""
+    return any(
+        n.type == "energy-usage-graph" and n.card_class is CardClass.NATIVE
+        for n in model.live_nodes()
+    )
+
+
+@dataclass(frozen=True)
+class HourSplit:
+    used_solar: float
+    used_grid: float
+    used_battery: float
+    used_total: float
+    grid_to_battery: float
+    battery_to_grid: float
+    solar_to_battery: float
+    solar_to_grid: float
+
+
+def split_hour(
+    from_grid: float, to_grid: float, solar: float, to_battery: float, from_battery: float
+) -> HourSplit:
+    """The frontend's hourly consumption split (hass_frontend 20260930.5, chunk 96523, `yt`).
+    Negative inputs count as 0 and each is capped at `MAX_KWH`, so every result is finite.
+    NaN, infinities and non-numbers are refused with ValueError before the split."""
+    values = (from_grid, to_grid, solar, to_battery, from_battery)
+    for v in values:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ValueError("energy value must be a finite number")
+    n, e, r, o, s = (min(max(float(v), 0.0), MAX_KWH) for v in values)
+    total = n + r + s - e - o
+    c = max(total, 0.0)
+    i = 0.0
+    x = max(0.0, min(o, n - c))  # grid charges the battery
+    i += x
+    o -= x
+    n -= x
+    solar_to_battery = min(r, o)
+    o -= solar_to_battery
+    r -= solar_to_battery
+    solar_to_grid = min(r, e)
+    e -= solar_to_grid
+    r -= solar_to_grid
+    battery_to_grid = min(s, e)
+    s -= battery_to_grid
+    g = min(n, o)
+    i += g
+    n -= g
+    used_solar = min(c, r)
+    c -= used_solar
+    used_battery = min(s, c)
+    c -= used_battery
+    return HourSplit(
+        used_solar=used_solar,
+        used_grid=min(c, n),
+        used_battery=used_battery,
+        used_total=total,
+        grid_to_battery=i,
+        battery_to_grid=battery_to_grid,
+        solar_to_battery=solar_to_battery,
+        solar_to_grid=solar_to_grid,
+    )
 
 
 Snapshot = Mapping[tuple[str, str], tuple[StatPoint, ...]]
