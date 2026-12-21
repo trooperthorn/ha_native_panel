@@ -22,7 +22,7 @@ dependencies = [
     "attrs==25.3.0",  # python3-attr
     "idna==3.10",  # python3-idna
     "PyYAML==6.0.2",  # python3-yaml 6.0.2-1+b2 (ships on the Pi, PLAN.md D31)
-    "argon2-cffi==21.1.0",  # python3-argon2 21.1.0-3 (debian/py3dist-overrides names it)
+    "argon2-cffi==25.1.0",  # python3-argon2 21.1.0-3 (debian/py3dist-overrides names it)
 ]
 
 [project.scripts]
