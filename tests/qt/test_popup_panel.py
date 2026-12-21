@@ -51,7 +51,11 @@ def test_a_popup_draws_its_cards_and_takes_the_touches(screen: PopupScreen) -> N
     screen.sent.clear()
     card = screen.inner("card:p0")
     screen.click(card, card.width() - 10, 10)
-    assert [m.path for m in screen.sent if isinstance(m, CardAction)] == ["p0"]
+    taps = [m for m in screen.sent if isinstance(m, PopupInput)]
+    assert [(m.id, m.message.path) for m in taps if isinstance(m.message, CardAction)] == [
+        (4, "p0")
+    ]
+    assert not any(isinstance(m, CardAction) for m in screen.sent)
 
 
 def test_the_close_key_and_a_tap_outside_close_it(screen: PopupScreen) -> None:

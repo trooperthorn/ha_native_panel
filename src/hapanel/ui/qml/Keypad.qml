@@ -8,6 +8,10 @@ Column {
     property int fewest: 4
     property int most: 12
     property string digits: ""
+    readonly property bool dark: power.dark
+
+    // Half a code must not wait for the next person.
+    onDarkChanged: digits = ""
 
     signal entered(string code)
 

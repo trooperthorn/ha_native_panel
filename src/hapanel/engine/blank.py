@@ -3,7 +3,8 @@
 `Blanker` holds the wanted state and drives the display to it. The GUI draws black before the
 output goes off, so a display that cannot be switched is still dark. A wake that fails is tried
 again every `RETRY_SECONDS`; so is a switch-off. The first command after a start is always "on",
-because a panel that stopped while dark leaves the output off.
+because a panel that stopped while dark leaves the output off. `on_lit` says that a display that was
+off shows a picture again: touches count only from then on.
 
 `wlopm_switch(output)` runs one of two fixed command lines with no shell; the output name was
 validated by the config (it cannot start with a dash). Dark is cosmetic: a touch wakes the panel.
@@ -20,6 +21,7 @@ log = logging.getLogger(__name__)
 WLOPM = "/usr/bin/wlopm"
 COMMAND_SECONDS = 5.0
 RETRY_SECONDS = 5.0
+SETTLE_SECONDS = 1.0  # from a successful wake to a visible picture; UNVERIFIED on the panel
 _ENV_KEYS = ("WAYLAND_DISPLAY", "XDG_RUNTIME_DIR")
 
 Switch = Callable[[bool], Awaitable[bool]]
@@ -56,7 +58,12 @@ def wlopm_switch(output: str) -> Switch:
 
 
 class Blanker:
-    def __init__(self, switch: Switch, sleep: Callable[[float], Awaitable[None]]) -> None:
+    def __init__(
+        self, switch: Switch, sleep: Callable[[float], Awaitable[None]],
+        on_lit: Callable[[], None] = lambda: None,
+    ) -> None:
+        self._on_lit = on_lit  # a dark display shows a picture again
+        self.dark = False  # it was switched off, or is being switched off
         self._switch = switch
         self._sleep = sleep
         self._wanted = True
@@ -75,9 +82,19 @@ class Blanker:
             if on == shown:
                 await self._changed.wait()
                 continue
-            if await self._switch(on):
+            if not on:
+                self.dark = True
+            worked = await self._switch(on)
+            if worked:
                 shown, warned = on, False
                 log.info("display %s", "on" if on else "off")
+            if self.dark and on is worked:  # switched on, or not switched off
+                if on:
+                    await self._sleep(SETTLE_SECONDS)
+                self.dark = False
+                if self._wanted:
+                    self._on_lit()
+            if worked:
                 continue
             shown = None  # unknown: the next command is needed whichever way it goes
             if not warned:

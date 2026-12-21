@@ -66,7 +66,7 @@ import logging
 import math
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from hapanel.engine.actions.policy import (
@@ -123,6 +123,7 @@ class Reason(enum.Enum):
     SEND_FAILED = "send_failed"
     NEEDS_CONFIRM = "needs_confirm"
     NEEDS_PIN = "needs_pin"
+    NEEDS_CODE = "needs_code"
 
 
 @dataclass(frozen=True, slots=True)
@@ -502,6 +503,8 @@ class Gate:
             ),
             self._states, self._actions_config, self._pin_enabled,
         )
+        if END_OVERRIDE_ENTITY in members:  # whichever card asks, not only the override bar
+            gate_class = replace(gate_class, confirm=True)
         message: dict[str, Any] = {
             "type": "call_service",
             "domain": normalised.domain,
@@ -530,6 +533,8 @@ class Gate:
             return result
         gate_class = result.gate_class
         if gate_class is not None:
+            if gate_class.code_required and not (call.service_data or {}).get("code"):
+                return GateResult(False, Reason.NEEDS_CODE, gate_class)
             if gate_class.pin_required and ACK_PIN not in acknowledged:
                 return GateResult(False, Reason.NEEDS_PIN, gate_class)
             if gate_class.confirm and ACK_CONFIRM not in acknowledged:
@@ -562,9 +567,10 @@ class Gate:
         return result
 
     def _members(self, call: NormalisedCall) -> tuple[str, ...] | None:
-        """The entities the call reaches. Every service expands a group.* target (and a lock
-        group) from its `entity_id` attribute in the store; None when a group is unknown, empty,
-        cyclic or too large (fail closed)."""
+        """The entities the call reaches. Every service expands a group.* target from its
+        `entity_id` attribute in the store, and a lock, cover or valve group too: its own device
+        class says nothing of a garage door in it. None when a group is unknown, empty, cyclic or
+        too large (fail closed)."""
         out: dict[str, None] = {}
         for entity_id in call.entity_ids:
             if not self._expand(entity_id, out, 0):
@@ -573,7 +579,7 @@ class Gate:
 
     def _expand(self, entity_id: str, out: dict[str, None], depth: int) -> bool:
         is_group = entity_id.startswith("group.")
-        if not is_group and not entity_id.startswith("lock."):
+        if not is_group and not entity_id.startswith(("lock.", "cover.", "valve.")):
             out[entity_id] = None
             return len(out) <= _MAX_GROUP_MEMBERS
         if depth >= _MAX_GROUP_DEPTH:
@@ -583,11 +589,11 @@ class Gate:
         if not isinstance(raw, (list, tuple)) or not raw:
             if is_group:
                 return False
-            # A plain lock has no members.
+            # A plain lock, cover or valve has no members.
             out[entity_id] = None
             return len(out) <= _MAX_GROUP_MEMBERS
         if not is_group:
-            out[entity_id] = None  # a lock group stays a target of its own service
+            out[entity_id] = None  # such a group stays a target of its own service
         for member in raw:
             if not isinstance(member, str) or not _ENTITY_ID.match(member.strip().lower()):
                 return False

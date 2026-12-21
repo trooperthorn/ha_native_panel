@@ -34,6 +34,7 @@ MAX_TOAST = 200
 MIN_TIMEOUT_MS, MAX_TIMEOUT_MS = 1_000, 600_000
 MAX_TOAST_MS, TOAST_MS = 30_000, 3_000
 MAX_STEPS = 10
+MAX_CARDS = 60
 MAX_DELAY_SECONDS = 60.0
 ACTIVITY_SECONDS = 15.0  # as Browser Mod's own activity sensor
 LOCK_TAG = "console_lock"
@@ -169,7 +170,16 @@ def card_config(content: object) -> dict[str, Any]:
     return card
 
 
+def _cards(value: object) -> int:
+    """How many cards (maps with a `type`) the content holds; its depth is already bounded."""
+    if isinstance(value, Mapping):
+        return ("type" in value) + sum(_cards(child) for child in value.values())
+    return sum(_cards(child) for child in value) if isinstance(value, list) else 0
+
+
 def _popup(data: Mapping[str, Any]) -> PushPopup:
+    if _cards(data.get("content")) > MAX_CARDS:
+        raise Refused("too many cards")
     tag = _text(data.get("tag"), MAX_TITLE)
     if tag == LOCK_TAG:
         raise Refused("the lock layer follows console_state")

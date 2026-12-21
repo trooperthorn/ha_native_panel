@@ -60,7 +60,6 @@ Window {
             sourceComponent: Component {
                 PopupPanel {
                     port: popupPort
-                    actions: actionPort
                     enabled: !actionPort.modal
                     dataStale: layerModel.stale
                 }

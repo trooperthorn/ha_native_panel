@@ -90,6 +90,7 @@ _NOTICES = {
     Reason.BUSY: "Busy, try again",
     Reason.SEND_FAILED: "Home Assistant did not confirm this",
     Reason.NEEDS_PIN: "This needs a panel PIN",
+    Reason.NEEDS_CODE: "This needs an alarm code",
 }
 NOT_ALLOWED = "Not allowed on this panel"
 NOT_CONNECTED = "Not connected"
@@ -131,6 +132,16 @@ class CardControl:
     control's, so a list that changed under the finger runs nothing. `value` is a slider's."""
 
     path: str
+    index: int
+    label: str
+    value: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class DialogControl:
+    """GUI to engine: a control of information dialog `id`; its card is the dialog's own."""
+
+    id: int
     index: int
     label: str
     value: float = 0.0
@@ -230,6 +241,7 @@ class ActionSession:
         self._pending: CallRequest | None = None
         self._last_id = 0
         self._opened = 0.0
+        self._on_locked = False  # the open dialog was opened on the locked screen
         self._tasks: set[asyncio.Future[object]] = set()
         self._expiry: asyncio.Future[object] | None = None
 
@@ -292,6 +304,17 @@ class ActionSession:
             needs_code=spec.variable_kind == "code" and _wants_code(spec.services[0], state),
         )
 
+    def on_dialog_control(self, used: DialogControl) -> None:
+        dialog = self._dialog
+        if dialog is not None and dialog.kind == INFO and dialog.id == used.id:
+            self.on_control(CardControl(dialog.path, used.index, used.label, used.value))
+
+    def surface_changed(self) -> None:
+        """A pop-up opened or closed: card paths now mean other cards, so an information dialog,
+        whose controls name one, goes. A question keeps its fixed call."""
+        if self._dialog is not None and self._dialog.kind == INFO:
+            self.close()
+
     def on_answer(self, answer: DialogAnswer) -> None:
         dialog, pending = self._dialog, self._pending
         if dialog is None or answer.id != dialog.id:
@@ -334,7 +357,8 @@ class ActionSession:
             "alarm_control_panel", "alarm_disarm", {"entity_id": [ALARM_ENTITY]}, {"code": code},
             card="keypad",
         )
-        if await self._submit(call, frozenset()):
+        # The alarm code is the proof here: a panel PIN on top could not be asked for on LOCKED.
+        if await self._submit(call, frozenset({ACK_CONFIRM, ACK_PIN})):
             self._notice("Code sent")
 
     def on_end_override(self) -> None:
@@ -355,8 +379,11 @@ class ActionSession:
             self._put(self._info(self._entity, dialog.id, self._path))
 
     def close(self, *, keep_notice: bool = False) -> None:
-        if keep_notice and self._dialog is not None and self._dialog.kind == NOTICE:
-            return
+        if (
+            keep_notice and self._dialog is not None and self._dialog.kind == NOTICE
+            and self._on_locked
+        ):
+            return  # the keypad's own notice; one from the main view stays off the lock screen
         self._pending = None
         self._for_code = False
         if self._expiry is not None:
@@ -549,6 +576,7 @@ class ActionSession:
 
     def _open(self, dialog: Dialog) -> None:
         self._opened = self._clock()
+        self._on_locked = self._locked()
         self._put(dialog)
         seconds = NOTICE_SECONDS if dialog.kind == NOTICE else DIALOG_SECONDS
         self._restart_expiry(dialog.id, seconds)

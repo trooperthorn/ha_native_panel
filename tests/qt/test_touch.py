@@ -15,6 +15,7 @@ from hapanel.engine.actions.session import (
     CardControl,
     Dialog,
     DialogAnswer,
+    DialogControl,
     EndOverride,
 )
 from hapanel.engine.layer import Content
@@ -325,4 +326,4 @@ def test_the_information_panel_drives_the_same_controls(screen: Screen) -> None:
     screen.click(key, key.width() / 2, key.height() / 2)
     close = screen.window.find("refuseKey")
     screen.click(close, close.width() / 2, close.height() / 2)
-    assert screen.sent == [CardControl("p0", 0, "Close", 0.0), DialogAnswer(9, False)]
+    assert screen.sent == [DialogControl(9, 0, "Close", 0.0), DialogAnswer(9, False)]

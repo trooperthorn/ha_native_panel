@@ -21,12 +21,13 @@ from hapanel.engine.actions.session import (
     CardControl,
     Dialog,
     DialogAnswer,
+    DialogControl,
     EndOverride,
 )
 from hapanel.ui.proxy import control_map
 from hapanel.ui.viewport import MAX_PATH_CHARS
 
-Message = CardAction | CardControl | DialogAnswer | AlarmCode | EndOverride
+Message = CardAction | CardControl | DialogControl | DialogAnswer | AlarmCode | EndOverride
 
 
 class ActionPort(QObject):
@@ -66,8 +67,8 @@ class ActionPort(QObject):
 
     @Slot(int, str, float)
     def dialogControl(self, index: int, label: str, value: float) -> None:  # noqa: N802
-        if self._dialog is not None:
-            self.cardControl(self._dialog.path, index, label, value)
+        if self._send is not None and self._dialog is not None and math.isfinite(value):
+            self._send(DialogControl(self._dialog.id, index, label, float(value)))
 
     @Slot(bool)
     def answer(self, accepted: bool) -> None:
