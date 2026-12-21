@@ -263,3 +263,10 @@ def test_gitignore_lists_debian_build_outputs() -> None:
         "debian/hapanel.sysusers",
     ):
         assert entry in lines
+
+
+def test_set_token_man_page_names_both_units_and_the_refusal() -> None:
+    text = _text("hapanel-set-token.8").replace("\\-", "-")
+    assert "hapanel.service" in text
+    assert "hapanel-shadow.service" in text
+    assert "both" in text

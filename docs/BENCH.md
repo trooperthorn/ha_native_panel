@@ -49,8 +49,12 @@ and both come before the token and enable.
    at its hidden prompt. Do not pipe it from echo or printf on the command
    line, which records it in shell history. If you must pipe, redirect from a
    root-only 0600 file and delete it afterwards. It checks the token
-   shape and reports only the days to expiry. The unit is not enabled yet, so
-   it does not restart anything and tells you how to enable it.
+   shape and reports only the days to expiry. Neither `hapanel-shadow.service`
+   nor `hapanel.service` is enabled yet, so it does not restart anything and
+   tells you how to enable either one. Later it restarts whichever of the two
+   is enabled, and refuses (exit 1, nothing written) if both are enabled:
+   disable one first. Only `enabled` counts, so a panel started by hand but
+   not enabled is stopped by `Conflicts=` when the enabled shadow restarts.
 6. Enable and start: `sudo systemctl enable --now hapanel-shadow`. Confirm
    with `systemctl status hapanel-shadow` and `journalctl -u hapanel-shadow -b`.
 7. Record the hardening score:

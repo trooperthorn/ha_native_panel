@@ -7,7 +7,8 @@ hapanel\-set\-token \- install the Home Assistant token for hapanel
 .SH DESCRIPTION
 .B hapanel\-set\-token
 reads a Home Assistant long\-lived access token from standard input and
-installs it for hapanel\-shadow.service.
+installs it for hapanel.service (the panel) or hapanel\-shadow.service (the
+shadow), whichever is enabled.
 It must run as root.
 .PP
 On a terminal the token is read without echo; the command refuses if echo
@@ -23,29 +24,42 @@ It never prints the token or its input.
 It then writes the token file atomically with mode 0600, refuses a symbolic
 link as the target, and removes the authentication latch.
 .PP
-If hapanel\-shadow.service is enabled, the command then runs
+Unless \-\-no\-restart is given, the command asks
+.B systemctl is\-enabled
+about both units after the checks above and before it writes anything.
+If both are enabled it prints one fixed message naming both units and how to
+disable one, writes nothing, leaves the latch alone and exits 1.
+If exactly one is enabled, it writes the token, removes the latch and runs
 .B systemctl reset\-failed
 and
 .B systemctl restart
-on it.
-If the service is not enabled it says so and does not start it.
+on that unit only.
+If neither is enabled it installs the token, says so, prints how to enable
+either unit and does not start anything.
+Only the enabled state counts: a unit started by hand but not enabled is not
+restarted.
 .SH OPTIONS
 .TP
 .B \-\-no\-restart
 Install the token but do not touch the service.
-It prints how to apply the token later: restart skipped (\-\-no\-restart); to apply:
+It prints how to apply the token later for either unit; run the commands for
+the one you use:
+.B systemctl reset\-failed hapanel.service;
+.B systemctl restart hapanel.service
+or
 .B systemctl reset\-failed hapanel\-shadow.service;
 .B systemctl restart hapanel\-shadow.service
 .SH EXIT STATUS
 .TP
 .B 0
-The token was installed, including when the service was not enabled or
+The token was installed, including when neither unit was enabled or
 \-\-no\-restart was given.
 .TP
 .B 1
-The input was refused, the command was not run as root, the file could not be
-written, the auth latch could not be removed or the service did not restart
-(the token is then already installed).
+The input was refused, the command was not run as root, both
+hapanel.service and hapanel\-shadow.service are enabled (nothing is written),
+the file could not be written, the auth latch could not be removed or the
+service did not restart (the token is then already installed).
 .TP
 .B 2
 Usage error.
