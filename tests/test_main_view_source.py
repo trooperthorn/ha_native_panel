@@ -66,6 +66,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "Gauge",
         "StatisticsGraph",
         "EnergyUsageGraph",
+        "CalendarList",
         "Placeholder",
     ]
     assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
@@ -83,6 +84,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("gauge", "gauge"),
         ("graph", "graph"),
         ("energy", "energy"),
+        ("calendar", "calendar"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
@@ -316,6 +318,15 @@ def test_the_markdown_card_is_plain_text_words_with_no_touch_and_named_marks() -
     assert text.count("Text {") == text.count("textFormat: Text.PlainText")
 
 
+def test_the_calendar_card_is_plain_one_line_text_with_no_touch() -> None:
+    text = _text("cards/CalendarList.qml")
+    assert "Handler" not in text and "MouseArea" not in text
+    for name in ("calendarBody", "dayText", "eventText", "errorLine", "emptyLine", "staleMark"):
+        assert f'objectName: "{name}"' in text
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+    assert text.count("Text {") == text.count("maximumLineCount: 1")
+
+
 def test_the_main_view_connects_height_reports_only_to_the_reporter() -> None:
     view = _text("MainView.qml")
     assert view.count("heightMeasured") == 2  # the guard and the one connection
@@ -326,9 +337,11 @@ def test_the_main_view_connects_height_reports_only_to_the_reporter() -> None:
     assert body.count("reporter.") == 1
     rebuild = view[view.index("function rebuild()") :]
     assert "reporter.resetHeights()" in rebuild[: rebuild.index("\n    }\n")]
-    # Only the markdown card measures itself; the entities card's height is the engine's table.
+    # Only the markdown card and the calendar list measure themselves; the entities card's
+    # height is the engine's table.
     assert "heightMeasured" in _text("cards/Markdown.qml")
+    assert "heightMeasured" in _text("cards/CalendarList.qml")
     for path in sorted(CARDS.glob("*.qml")):
-        if path.name != "Markdown.qml":
+        if path.name not in ("Markdown.qml", "CalendarList.qml"):
             assert "heightMeasured" not in path.read_text(encoding="ascii"), path.name
     assert "implicitHeight" not in _text("cards/Entities.qml")

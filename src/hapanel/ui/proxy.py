@@ -18,6 +18,7 @@ from hapanel.engine.markdown import MdBlock
 from hapanel.engine.present.charts import Bar
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.views import (
+    CalendarRow,
     CardView,
     EnergyLegendEntry,
     GaugeLevel,
@@ -79,6 +80,9 @@ FIELDS: dict[str, tuple[str, str]] = {
     "has_data": ("hasData", "hasDataChanged"),
     "bars": ("energyBars", "energyBarsChanged"),
     "legend": ("legendItems", "legendItemsChanged"),
+    "rows": ("calendarRows", "calendarRowsChanged"),
+    "error": ("calendarError", "calendarErrorChanged"),
+    "empty_text": ("emptyText", "emptyTextChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -131,6 +135,9 @@ _DEFAULTS: dict[str, Any] = {
     "has_data": False,
     "bars": (),
     "legend": (),
+    "rows": (),
+    "error": "",
+    "empty_text": "",
 }
 
 
@@ -211,6 +218,17 @@ def _legend_map(entry: EnergyLegendEntry) -> dict[str, Any]:
     return {"name": entry.name, "color": entry.color}
 
 
+def _calendar_row_map(row: CalendarRow) -> dict[str, Any]:
+    """One calendar row (a day heading or an event) as the plain map QML reads."""
+    return {
+        "kind": row.kind,
+        "text": row.text,
+        "timeText": row.time_text,
+        "location": row.location,
+        "color": row.color,
+    }
+
+
 def _tick_map(tick: GraphTick) -> dict[str, Any]:
     """One graph label or tick as the plain map QML reads."""
     return {"pos": tick.pos, "text": tick.text}
@@ -241,6 +259,8 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: [_bar_map(bar) for bar in self._values["bars"]]
     if field == "legend":
         return lambda self: [_legend_map(entry) for entry in self._values["legend"]]
+    if field == "rows":
+        return lambda self: [_calendar_row_map(row) for row in self._values["rows"]]
     if field == "child_paths":
         return lambda self: list(self._values["child_paths"])
     if field == "sub_buttons":
@@ -304,6 +324,9 @@ class CardProxy(QObject):
     hasDataChanged = Signal()  # noqa: N815
     energyBarsChanged = Signal()  # noqa: N815
     legendItemsChanged = Signal()  # noqa: N815
+    calendarRowsChanged = Signal()  # noqa: N815
+    calendarErrorChanged = Signal()  # noqa: N815
+    emptyTextChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -393,6 +416,9 @@ class CardProxy(QObject):
     hasData = Property(bool, _getter("has_data"), notify=hasDataChanged)  # noqa: N815
     energyBars = Property(list, _getter("bars"), notify=energyBarsChanged)  # noqa: N815
     legendItems = Property(list, _getter("legend"), notify=legendItemsChanged)  # noqa: N815
+    calendarRows = Property(list, _getter("rows"), notify=calendarRowsChanged)  # noqa: N815
+    calendarError = Property(str, _getter("error"), notify=calendarErrorChanged)  # noqa: N815
+    emptyText = Property(str, _getter("empty_text"), notify=emptyTextChanged)  # noqa: N815
 
     def _get_still_generation(self) -> int:
         return self._still_generation
