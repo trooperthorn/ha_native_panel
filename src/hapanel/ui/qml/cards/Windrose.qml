@@ -6,7 +6,8 @@ import QtQuick.Shapes
 // words, a note line and a stale mark. `card` is a CardProxy. The engine computes every centre,
 // radius, angle, width and label place in card pixels and clamps them inside the card (C56), so
 // nothing is computed from data here. Each arc is a stroked PathAngleArc with a flat cap and no
-// fill. The card is inert: no touch handler. All text is plain text. Every pixel value here is
+// fill. The calm text sits in a box wider than the hole so it is never cut. The legend wraps onto
+// further lines (growing upward) instead of being clipped. The card is inert: no touch handler. All text is plain text. Every pixel value here is
 // UNVERIFIED against a browser dump (M3.13).
 Rectangle {
     id: root
@@ -22,6 +23,11 @@ Rectangle {
     readonly property real legendHeight: 24
     readonly property real legendSquare: 10
     readonly property real legendGap: 12
+    readonly property real legendEntrySpacing: 4
+    readonly property real ringOpacity: 0.4
+    readonly property real calmWidth: 96  // wide enough for the calm text; the hole is far smaller
+    readonly property real staleMargin: 6
+    readonly property real staleSize: 8
     readonly property real ringWidth: 1
     readonly property real centerX: card ? card.roseCx : 0
     readonly property real centerY: card ? card.roseCy : 0
@@ -72,7 +78,7 @@ Rectangle {
                 color: "transparent"
                 border.width: root.ringWidth
                 border.color: root.card ? root.card.stateColor : "transparent"
-                opacity: 0.4
+                opacity: root.ringOpacity
             }
         }
 
@@ -123,9 +129,9 @@ Rectangle {
 
         Text {
             objectName: "calmText"
-            x: root.centerX - root.holeRadius
+            x: root.centerX - root.calmWidth / 2
             y: root.centerY - root.labelSize / 2
-            width: 2 * root.holeRadius
+            width: root.calmWidth
             height: root.labelSize
             visible: text !== ""
             text: root.card ? root.card.calmText : ""
@@ -155,11 +161,11 @@ Rectangle {
             textFormat: Text.PlainText
         }
 
-        Row {
+        Flow {
             objectName: "roseLegend"
             x: root.padding
-            y: parent.height - root.legendHeight
-            height: root.legendHeight
+            y: parent.height - height
+            width: parent.width - 2 * root.padding
             spacing: root.legendGap
             visible: root.card ? root.card.hasData : false
 
@@ -169,7 +175,7 @@ Rectangle {
                 Row {
                     objectName: "legendEntry"
                     height: root.legendHeight
-                    spacing: 4
+                    spacing: root.legendEntrySpacing
 
                     Rectangle {
                         objectName: "legendSquare"
@@ -199,10 +205,10 @@ Rectangle {
         objectName: "staleMark"
         anchors.top: parent.top
         anchors.right: parent.right
-        anchors.margins: 6
-        width: 8
-        height: 8
-        radius: 4
+        anchors.margins: root.staleMargin
+        width: root.staleSize
+        height: root.staleSize
+        radius: root.staleSize / 2
         color: "#ffcc00"
         visible: root.stale
     }

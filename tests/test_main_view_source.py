@@ -346,6 +346,15 @@ def test_the_windrose_card_draws_engine_arcs_as_plain_text_with_no_touch() -> No
     assert 'fillColor: "transparent"' in text
     for field in ("cx", "cy", "radius", "width", "start", "sweep", "color"):
         assert f"modelData.{field}" in text
+    for binding in (
+        "centerX: modelData.cx", "centerY: modelData.cy", "radiusX: modelData.radius",
+        "radiusY: modelData.radius", "startAngle: modelData.start",
+        "sweepAngle: modelData.sweep", "strokeWidth: modelData.width",
+        "strokeColor: modelData.color",
+    ):
+        assert binding in text
+    assert "elide: Text.ElideRight" in text  # titles; the calm box is wider than the hole
+    assert "width: 2 * root.holeRadius" not in text
 
 
 def test_the_main_view_connects_height_reports_only_to_the_reporter() -> None:

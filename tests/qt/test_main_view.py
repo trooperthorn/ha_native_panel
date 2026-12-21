@@ -218,7 +218,7 @@ def _energy_view(has_data: bool = True) -> EnergyView:
 
 
 def _windrose_view(
-    has_data: bool = True, note: str = "", title: str = "Wind <b>t</b>"
+    has_data: bool = True, note: str = "", title: str = "Wind <b>t</b>", legend_count: int = 2
 ) -> WindroseView:
     segments = (
         (
@@ -240,7 +240,13 @@ def _windrose_view(
             RoseLabel("S", 150.0, 190.0), RoseLabel("W", 70.0, 110.0),
         ),
         "Calm 12.5%" if has_data else "",
-        (WindroseLegendEntry("Bft 2", "#66c2a5"), WindroseLegendEntry("Bft 4", "#fc8d62"))
+        (
+            (WindroseLegendEntry("Bft 2", "#66c2a5"), WindroseLegendEntry("Bft 4", "#fc8d62"))
+            if legend_count == 2
+            else tuple(
+                WindroseLegendEntry(f"Bft {i}", "#66c2a5") for i in range(1, legend_count + 1)
+            )
+        )
         if has_data
         else (),
         has_data, note,
@@ -2464,15 +2470,50 @@ def test_the_windrose_arcs_and_labels_stay_inside_the_card_when_shown(card: Any)
     with _Shown(rose):
         width = float(rose.item.property("width"))
         height = float(rose.item.property("height"))
-        for seg in view.segments:
-            reach = seg.radius + seg.width / 2
-            assert seg.cx - reach >= 0 and seg.cx + reach <= width
-            assert seg.cy - reach >= 0 and seg.cy + reach <= height
+        arcs = rose.find_all("roseArc")
+        assert len(arcs) == len(view.segments)
+        for arc, seg in zip(arcs, view.segments, strict=True):
+            element = "data[0].pathElements[0]."
+            assert _gauge_path_property(arc, element + "centerX") == pytest.approx(seg.cx)
+            assert _gauge_path_property(arc, element + "centerY") == pytest.approx(seg.cy)
+            assert _gauge_path_property(arc, element + "radiusX") == pytest.approx(seg.radius)
+            assert _gauge_path_property(arc, element + "radiusY") == pytest.approx(seg.radius)
+            assert _gauge_path_property(arc, element + "startAngle") == pytest.approx(seg.start)
+            assert _gauge_path_property(arc, element + "sweepAngle") == pytest.approx(seg.sweep)
+            assert _gauge_path_property(arc, "data[0].strokeWidth") == pytest.approx(seg.width)
+            assert _gauge_path_property(arc, "data[0].capStyle") == 0  # ShapePath.FlatCap
+            reach = _gauge_path_property(arc, element + "radiusX") + seg.width / 2
+            cx = _gauge_path_property(arc, element + "centerX")
+            cy = _gauge_path_property(arc, element + "centerY")
+            assert cx - reach >= 0 and cx + reach <= width
+            assert cy - reach >= 0 and cy + reach <= height
         for label in rose.find_all("roseLabel"):
             origin = label.mapToItem(rose.item, QPointF(0.0, 0.0))
             assert origin.x() >= 0 and origin.x() + label.width() <= width
             assert origin.y() >= 0 and origin.y() + label.height() <= height
         assert bool(rose.find("roseLegend").property("visible")) is True
+
+
+def test_the_windrose_calm_text_is_not_truncated_and_the_legend_stays_inside_when_shown(
+    card: Any,
+) -> None:
+    from PySide6.QtCore import QPointF
+
+    rose = card("Windrose.qml", _windrose_view(legend_count=11))
+    _drain()
+    with _Shown(rose):
+        width = float(rose.item.property("width"))
+        height = float(rose.item.property("height"))
+        calm = rose.find("calmText")
+        assert calm.property("text") == "Calm 12.5%"
+        assert bool(calm.property("truncated")) is False
+        assert float(calm.property("contentWidth")) <= float(calm.property("width"))
+        entries = rose.find_all("legendEntry")
+        assert len(entries) == 11
+        for entry in entries:
+            origin = entry.mapToItem(rose.item, QPointF(0.0, 0.0))
+            assert origin.x() >= 0 and origin.x() + entry.width() <= width
+            assert origin.y() >= 0 and origin.y() + entry.height() <= height
 
 
 def test_a_windrose_note_is_shown_only_when_the_view_has_one(card: Any) -> None:
