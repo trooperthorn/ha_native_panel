@@ -20,6 +20,7 @@ from hapanel.engine.config import Config
 from hapanel.engine.ha import startup
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.conn import CommandError, HAConnection
+from hapanel.engine.ha.history import HistoryRequest
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import EntitySession
 from hapanel.engine.ha.startup import StartupSequence, TranslationSink
@@ -95,6 +96,7 @@ class Rig:
         config: Config,
         section_visibility: bool = False,
         translation_sink: TranslationSink | None = None,
+        implicit_entities: bool = False,
     ) -> None:
         self.fake = fake
         self.tmp_path = tmp_path
@@ -108,6 +110,7 @@ class Rig:
             config, self.entities, self.templates, self.sink,
             model_path=self.model_path, state_logger=self.states.append,
             section_visibility=section_visibility, translation_sink=translation_sink,
+            implicit_entities=implicit_entities,
         )
         self.conns: list[HAConnection] = []
         self.tasks: list[asyncio.Task[None]] = []
@@ -141,10 +144,11 @@ async def make_rig(fake: FakeHA, tmp_path: Path) -> AsyncIterator[Callable[..., 
         config: Config | None = None,
         section_visibility: bool = False,
         translation_sink: TranslationSink | None = None,
+        implicit_entities: bool = False,
     ) -> Rig:
         rig = Rig(
             fake, tmp_path, config or Config(camera_allowlist=(CAMERA,)), section_visibility,
-            translation_sink,
+            translation_sink, implicit_entities,
         )
         rigs.append(rig)
         return rig
@@ -272,6 +276,129 @@ async def test_the_sequence_without_calendars_sends_exactly_the_same_commands(
     await fake.wait_command(lambda: "render_template" in types(fake))
     assert types(fake) == FETCH_TYPES
     assert not [c for c in fake.commands if c["type"].startswith("calendar/")]
+
+
+def _windrose_dashboard(direction: str, speed: str) -> dict[str, Any]:
+    return {"views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [
+            {"type": "tile", "entity": "light.kitchen"},
+            {"type": "markdown", "content": TEMPLATE},
+            {"type": "custom:windrose-card",
+             "wind_direction_entity": {"entity": direction},
+             "windspeed_entities": [{"entity": speed}]},
+        ]}],
+    }]}
+
+
+class RecordingHistory:
+    def __init__(self) -> None:
+        self.requests: list[tuple[HistoryRequest, ...]] = []
+        self.connected = 0
+
+    def set_requests(self, requests: tuple[HistoryRequest, ...]) -> None:
+        self.requests.append(tuple(requests))
+
+    async def on_connected(self, conn: HAConnection) -> None:
+        self.connected += 1
+        await conn.wait_closed()
+
+
+async def test_the_sequence_without_history_sends_exactly_the_same_commands(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: _windrose_dashboard("sensor.d", "sensor.s")
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert types(fake) == FETCH_TYPES
+    assert not [c for c in fake.commands if c["type"].startswith("history/")]
+
+
+async def test_the_sequence_hands_history_only_the_named_ids_and_follows_a_reimport(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    dashboard = {"value": _windrose_dashboard("sensor.d", "sensor.s")}
+    fake.results["lovelace/config"] = lambda _d: dashboard["value"]
+    rig = make_rig()
+    history = RecordingHistory()
+
+    async def no_wait(delay: float) -> None:
+        if delay == startup.RETRY_SECONDS:
+            await asyncio.Event().wait()
+        await asyncio.sleep(0)
+
+    rig.seq = StartupSequence(
+        Config(camera_allowlist=(CAMERA,)), rig.entities, rig.templates, rig.sink,
+        model_path=rig.model_path, state_logger=rig.states.append, sleep=no_wait,
+        history=history,
+    )
+    conn, _task = await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert types(fake) == FETCH_TYPES  # the stub sends nothing itself
+    assert history.connected == 1
+    assert history.requests == [
+        (HistoryRequest("sensor.d", 24), HistoryRequest("sensor.s", 24))]
+    dashboard["value"] = _windrose_dashboard("sensor.d2", "sensor.s")
+    (sub,) = [c for c in fake.of_type("subscribe_events") if c["event_type"] == "lovelace_updated"]
+    await fake.push(sub["id"], {"event_type": "lovelace_updated", "data": {"url_path": None}})
+    await conn.ping()
+    await until(lambda: len(history.requests) == 2)
+    assert history.requests[1] == (
+        HistoryRequest("sensor.d2", 24), HistoryRequest("sensor.s", 24))
+    assert history.connected == 1
+
+
+def _horizon_dashboard(with_card: bool) -> dict[str, Any]:
+    cards: list[dict[str, Any]] = [
+        {"type": "tile", "entity": "light.kitchen"}, {"type": "markdown", "content": TEMPLATE},
+    ]
+    if with_card:
+        cards.append({"type": "custom:horizon-card"})
+    return {"views": [{"path": "home", "type": "sections", "sections": [{"cards": cards}]}]}
+
+
+@pytest.mark.parametrize("opt_in", [False, True])
+async def test_sun_is_subscribed_for_a_horizon_card_only_when_asked(
+    fake: FakeHA, make_rig: Callable[..., Rig], opt_in: bool
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: _horizon_dashboard(True)
+    rig = make_rig(implicit_entities=opt_in)
+    await rig.start()
+    await fake.wait_command(lambda: "subscribe_entities" in types(fake))
+    ids = fake.of_type("subscribe_entities")[0]["entity_ids"]
+    assert ("sun.sun" in ids) is opt_in
+    assert "light.kitchen" in ids
+
+
+async def test_a_reimport_that_adds_or_removes_the_horizon_card_changes_the_set(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    dashboard = {"value": _horizon_dashboard(False)}
+    fake.results["lovelace/config"] = lambda _d: dashboard["value"]
+    rig = make_rig()
+
+    async def no_wait(delay: float) -> None:
+        if delay == startup.RETRY_SECONDS:
+            await asyncio.Event().wait()
+        await asyncio.sleep(0)
+
+    rig.seq = StartupSequence(
+        Config(camera_allowlist=(CAMERA,)), rig.entities, rig.templates, rig.sink,
+        model_path=rig.model_path, state_logger=rig.states.append, sleep=no_wait,
+        implicit_entities=True,
+    )
+    conn, _task = await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert "sun.sun" not in fake.of_type("subscribe_entities")[0]["entity_ids"]
+    (sub,) = [c for c in fake.of_type("subscribe_events") if c["event_type"] == "lovelace_updated"]
+    for count, with_card in ((2, True), (3, False)):
+        dashboard["value"] = _horizon_dashboard(with_card)
+        await fake.push(sub["id"], {"event_type": "lovelace_updated", "data": {"url_path": None}})
+        await conn.ping()
+        await until(lambda count=count: len(fake.of_type("subscribe_entities")) == count)
+        latest = fake.of_type("subscribe_entities")[-1]["entity_ids"]
+        assert ("sun.sun" in latest) is with_card
 
 
 async def test_config_is_logged_without_any_url_or_location(

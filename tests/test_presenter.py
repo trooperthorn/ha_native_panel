@@ -469,6 +469,20 @@ def test_the_index_covers_visibility_entities() -> None:
     assert index.paths_for("sensor.level") == {second, f"{second}.card"}
 
 
+def test_the_index_maps_sun_to_the_horizon_path_and_nothing_else() -> None:
+    raw = {"views": [{"type": "sections", "sections": [{"type": "grid", "cards": [
+        {"type": "tile", "entity": "light.a"},
+        {"type": "vertical-stack", "cards": [{"type": "custom:horizon-card"}]},
+        {"type": "custom:horizon-card", "moon": "yes"},
+    ]}]}]}
+    model, _digest = _import(raw, Registries(), {})
+    index = DependencyIndex.build(model)
+    assert index.paths_for("sun.sun") == {"views[0].sections[0].cards[1].cards[0]"}
+    assert index.entity_ids() == {"light.a", "sun.sun"}
+    refs = {r for n in model.live_nodes() for r in n.entity_refs}
+    assert "sun.sun" not in refs
+
+
 def test_one_bad_visibility_id_drops_only_itself() -> None:
     raw = {"views": [{"type": "sections", "sections": [
         {"type": "grid", "visibility": [

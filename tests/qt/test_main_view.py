@@ -10,8 +10,10 @@ from test_layer_screens import QML_DIR, Loaded, _frame
 
 from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
-from hapanel.engine.present.charts import Bar, BarSegment
+from hapanel.engine.present.charts import Bar, BarSegment, Polyline
+from hapanel.engine.present.flow import FlowNode
 from hapanel.engine.present.items import ItemView
+from hapanel.engine.present.rose import RoseLabel, RoseRing, RoseSegment
 from hapanel.engine.present.views import (
     BadgesView,
     BubbleButtonView,
@@ -24,6 +26,7 @@ from hapanel.engine.present.views import (
     EnergyLegendEntry,
     EnergyView,
     EntitiesView,
+    FlowView,
     GaugeLevel,
     GaugeView,
     GlanceView,
@@ -31,6 +34,7 @@ from hapanel.engine.present.views import (
     GraphTick,
     GraphView,
     HeadingView,
+    HorizonView,
     MarkdownView,
     PictureView,
     PlaceholderView,
@@ -39,6 +43,8 @@ from hapanel.engine.present.views import (
     TileView,
     ViewStyle,
     WeatherView,
+    WindroseLegendEntry,
+    WindroseView,
 )
 from hapanel.engine.runtime import MeasuredHeight, PanelRuntime, ScrollWindow, Viewport
 from test_runtime_fake import (
@@ -77,6 +83,9 @@ INSIDE_BY_TYPE = {
     "graph": "graphBody",
     "energy": "energyBody",
     "calendar": "calendarBody",
+    "windrose": "roseBody",
+    "horizon": "horizonBody",
+    "flow": "flowBody",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
@@ -210,6 +219,88 @@ def _energy_view(has_data: bool = True) -> EnergyView:
         (GraphTick(172.0, "0 kWh"), GraphTick(48.0, "2 kWh")) if has_data else (),
         (GraphTick(20.0, "00"), GraphTick(284.0, "12")) if has_data else (),
         True, has_data,
+    )  # fmt: skip
+
+
+def _windrose_view(
+    has_data: bool = True, note: str = "", title: str = "Wind <b>t</b>", legend_count: int = 2
+) -> WindroseView:
+    segments = (
+        (
+            RoseSegment(150.0, 110.0, 30.0, 20.0, -99.0, 18.0, "#66c2a5"),
+            RoseSegment(150.0, 110.0, 50.0, 20.0, -99.0, 18.0, "#fc8d62"),
+            RoseSegment(150.0, 110.0, 30.0, 20.0, 0.0, 18.0, "#66c2a5"),
+        )
+        if has_data
+        else ()
+    )
+    return WindroseView(
+        "wr0", "windrose", Rect(0.0, 0.0, 300.0, 240.0), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        title, 150.0, 110.0, 70.0, 12.0,
+        (RoseRing(35.0, 50.0), RoseRing(70.0, 100.0)) if has_data else (),
+        segments,
+        (
+            RoseLabel("N", 150.0, 30.0), RoseLabel("E", 230.0, 110.0),
+            RoseLabel("S", 150.0, 190.0), RoseLabel("W", 70.0, 110.0),
+        ),
+        "Calm 12.5%" if has_data else "",
+        (
+            (WindroseLegendEntry("Bft 2", "#66c2a5"), WindroseLegendEntry("Bft 4", "#fc8d62"))
+            if legend_count == 2
+            else tuple(
+                WindroseLegendEntry(f"Bft {i}", "#66c2a5") for i in range(1, legend_count + 1)
+            )
+        )
+        if has_data
+        else (),
+        has_data, note,
+    )  # fmt: skip
+
+
+def _flow_node(
+    key: str, name: str, value: str, x: float, y: float, available: bool = True, extra: str = ""
+) -> FlowNode:
+    return FlowNode(
+        key, name, value, extra, available, x, y, 112.0, 48.0,
+        "#b0b0b0" if available else "#6f6f6f", "#f0f0f0" if available else "#6f6f6f",
+        "#44739e", "\U000F0001",
+    )
+
+
+def _flow_view(
+    nodes: tuple[FlowNode, ...] | None = None, note: str = "", title: str = "Flow <b>t</b>"
+) -> FlowView:
+    if nodes is None:
+        nodes = (
+            _flow_node("grid", "Grid", "300 W", 16.0, 76.0),
+            _flow_node("solar", "Solar <b>x</b>", "Unavailable", 94.0, 40.0, False),
+            _flow_node("home", "Home", "1100 W", 94.0, 76.0, True, "5 W"),
+        )
+    edges = tuple(
+        Polyline((n.x + 56.0, n.y + 24.0, 150.0, 100.0)) for n in nodes if n.key != "home"
+    )
+    return FlowView(
+        "fl0", "flow", Rect(0.0, 0.0, 300.0, 200.0), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        title, Rect(16.0, 40.0, 268.0, 144.0), nodes, edges, bool(nodes), note,
+    )  # fmt: skip
+
+
+def _horizon_view(
+    has_data: bool = True, note: str = "", title: str = "Sun <b>t</b>"
+) -> HorizonView:
+    day = (Polyline((20.0, 100.0, 60.0, 60.0, 100.0, 40.0, 140.0, 60.0, 180.0, 100.0)),)
+    night = (Polyline((180.0, 100.0, 220.0, 120.0, 260.0, 100.0)),)
+    return HorizonView(
+        "hz0", "horizon", Rect(0.0, 0.0, 300.0, 200.0), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        title, Rect(16.0, 40.0, 268.0, 80.0),
+        "6:31 AM" if has_data else "", "5:32 PM" if has_data else "",
+        "Sunset 5:32 PM" if has_data else "",
+        Polyline((16.0, 100.0, 284.0, 100.0)) if has_data else Polyline(()),
+        day if has_data else (), night if has_data else (),
+        has_data, 100.0 if has_data else 0.0, 40.0 if has_data else 0.0, has_data, note,
     )  # fmt: skip
 
 
@@ -763,7 +854,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
             "markdown", "container", "placeholder", "picture", "gauge", "graph", "energy",
-            "calendar",
+            "calendar", "windrose", "horizon", "flow",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -1604,6 +1695,9 @@ def _dummy_view(key: str) -> CardView:
         "graph": _graph_view,
         "energy": _energy_view,
         "calendar": _calendar_view,
+        "windrose": _windrose_view,
+        "horizon": _horizon_view,
+        "flow": _flow_view,
         "placeholder": _placeholder_view,
     }[key]()
 
@@ -2394,3 +2488,402 @@ def test_a_calendar_card_reports_its_height_and_the_loop_settles_in_a_window() -
         qInstallMessageHandler(None)
         engine.deleteLater()
         _drain()
+
+
+# --- Windrose (M3.10, wind-ui) --------------------------------------------------------------------
+
+
+def test_a_windrose_card_draws_one_arc_per_segment_in_the_views_colours(card: Any) -> None:
+    view = _windrose_view()
+    rose = card("Windrose.qml", view)
+    _drain()
+    assert rose.messages == []
+    arcs = rose.find_all("roseArc")
+    assert len(arcs) == len(view.segments)
+    for arc in arcs:
+        assert _qml_true(arc, "data.length === 1")
+    for colour in {seg.color for seg in view.segments}:
+        drawn = sum(
+            _qml_true(arc, f'data[0].strokeColor == "{colour}"') for arc in arcs
+        )
+        assert drawn == sum(seg.color == colour for seg in view.segments), colour
+    assert len(rose.find_all("roseRing")) == len(view.rings)
+    assert [t.property("text") for t in rose.find_all("roseLabel")] == ["N", "E", "S", "W"]
+    assert rose.find("calmText").property("text") == "Calm 12.5%"
+    assert [t.property("text") for t in rose.find_all("legendName")] == ["Bft 2", "Bft 4"]
+    assert not any("Handler" in i.metaObject().className() for i in rose.items())
+
+
+def test_the_windrose_arcs_and_labels_stay_inside_the_card_when_shown(card: Any) -> None:
+    from PySide6.QtCore import QPointF
+
+    view = _windrose_view()
+    rose = card("Windrose.qml", view)
+    _drain()
+    with _Shown(rose):
+        width = float(rose.item.property("width"))
+        height = float(rose.item.property("height"))
+        arcs = rose.find_all("roseArc")
+        assert len(arcs) == len(view.segments)
+        for arc, seg in zip(arcs, view.segments, strict=True):
+            element = "data[0].pathElements[0]."
+            assert _gauge_path_property(arc, element + "centerX") == pytest.approx(seg.cx)
+            assert _gauge_path_property(arc, element + "centerY") == pytest.approx(seg.cy)
+            assert _gauge_path_property(arc, element + "radiusX") == pytest.approx(seg.radius)
+            assert _gauge_path_property(arc, element + "radiusY") == pytest.approx(seg.radius)
+            assert _gauge_path_property(arc, element + "startAngle") == pytest.approx(seg.start)
+            assert _gauge_path_property(arc, element + "sweepAngle") == pytest.approx(seg.sweep)
+            assert _gauge_path_property(arc, "data[0].strokeWidth") == pytest.approx(seg.width)
+            assert _qml_true(arc, "data[0].capStyle === ShapePath.FlatCap")
+            reach = _gauge_path_property(arc, element + "radiusX") + seg.width / 2
+            cx = _gauge_path_property(arc, element + "centerX")
+            cy = _gauge_path_property(arc, element + "centerY")
+            assert cx - reach >= 0 and cx + reach <= width
+            assert cy - reach >= 0 and cy + reach <= height
+        for label in rose.find_all("roseLabel"):
+            origin = label.mapToItem(rose.item, QPointF(0.0, 0.0))
+            assert origin.x() >= 0 and origin.x() + label.width() <= width
+            assert origin.y() >= 0 and origin.y() + label.height() <= height
+        assert bool(rose.find("roseLegend").property("visible")) is True
+
+
+def test_the_windrose_calm_text_is_not_truncated_and_the_legend_stays_inside_when_shown(
+    card: Any,
+) -> None:
+    from PySide6.QtCore import QPointF
+
+    rose = card("Windrose.qml", _windrose_view(legend_count=11))
+    _drain()
+    with _Shown(rose):
+        width = float(rose.item.property("width"))
+        height = float(rose.item.property("height"))
+        calm = rose.find("calmText")
+        assert calm.property("text") == "Calm 12.5%"
+        assert bool(calm.property("truncated")) is False
+        assert float(calm.property("contentWidth")) <= float(calm.property("width"))
+        entries = rose.find_all("legendEntry")
+        assert len(entries) == 11
+        for entry in entries:
+            origin = entry.mapToItem(rose.item, QPointF(0.0, 0.0))
+            assert origin.x() >= 0 and origin.x() + entry.width() <= width
+            assert origin.y() >= 0 and origin.y() + entry.height() <= height
+
+
+def test_a_windrose_note_stays_above_a_wrapped_legend_when_shown(card: Any) -> None:
+    from PySide6.QtCore import QPointF
+
+    view = _windrose_view(note="Some wind history is missing", legend_count=12)
+    rose = card("Windrose.qml", view)
+    _drain()
+    with _Shown(rose):
+        legend = rose.find("roseLegend")
+        top = legend.mapToItem(rose.item, QPointF(0.0, 0.0)).y()
+        note = rose.find("noteText")
+        bottom = note.mapToItem(rose.item, QPointF(0.0, 0.0)).y() + note.height()
+        assert legend.height() > 24.0  # twelve classes wrap on a 300 px card
+        assert bottom <= top
+
+
+def test_a_windrose_note_is_shown_only_when_the_view_has_one(card: Any) -> None:
+    quiet = card("Windrose.qml", _windrose_view())
+    noted = card("Windrose.qml", _windrose_view(False, "No wind history"))
+    _drain()
+    assert bool(quiet.find("noteText").property("visible")) is False
+    note = noted.find("noteText")
+    assert bool(note.property("visible")) is True
+    assert note.property("text") == "No wind history"
+    assert noted.find_all("roseArc") == []
+    assert noted.proxy.apply([("note", "")]) == ["noteText"]
+    assert bool(note.property("visible")) is False
+
+
+def test_a_hostile_windrose_title_shows_literally(card: Any) -> None:
+    rose = card("Windrose.qml", _windrose_view())
+    _drain()
+    title = rose.find("roseTitle")
+    assert title.property("text") == "Wind <b>t</b>"
+    assert _qml_true(title, "textFormat === Text.PlainText")
+
+
+def test_a_windrose_segments_delta_fires_only_rose_segments_and_leaves_the_other_card(
+    card: Any,
+) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.ui.proxy import FIELDS
+
+    first = card("Windrose.qml", _windrose_view())
+    other = card("Windrose.qml", _windrose_view())
+    spies = {names[0]: QSignalSpy(getattr(first.proxy, names[1])) for names in FIELDS.values()}
+    one = (RoseSegment(150.0, 110.0, 40.0, 20.0, 10.0, 18.0, "#8da0cb"),)
+    assert first.proxy.apply([("segments", one)]) == ["roseSegments"]
+    assert {name: spy.count() for name, spy in spies.items() if spy.count()} == {
+        "roseSegments": 1
+    }
+    _drain()
+    assert len(first.find_all("roseArc")) == 1
+    assert len(other.find_all("roseArc")) == 3
+    assert first.proxy.apply([("segments", one)]) == []
+    assert first.messages == [] and other.messages == []
+
+
+# --- Horizon (M3.10, horizon-ui) ------------------------------------------------------------------
+
+
+def _polyline_points_of(lines: Any) -> list[list[tuple[float, float]]]:
+    return [
+        [(line.points[i], line.points[i + 1]) for i in range(0, len(line.points) - 1, 2)]
+        for line in lines
+        if line.points
+    ]
+
+
+def test_a_horizon_card_loads_with_no_warning_and_draws_the_view_texts(card: Any) -> None:
+    view = _horizon_view()
+    horizon = card("Horizon.qml", view)
+    _drain()
+    assert horizon.messages == []
+    assert horizon.find("sunriseText").property("text") == "6:31 AM"
+    assert horizon.find("sunsetText").property("text") == "5:32 PM"
+    assert horizon.find("nextText").property("text") == "Sunset 5:32 PM"
+    assert len(horizon.find_all("horizonLine")) == 1
+    assert len(horizon.find_all("dayArc")) == len(view.day)
+    assert len(horizon.find_all("nightArc")) == len(view.night)
+    assert not any("Handler" in i.metaObject().className() for i in horizon.items())
+
+
+def test_the_horizon_polylines_and_marker_equal_the_views_points_when_shown(card: Any) -> None:
+    view = _horizon_view()
+    horizon = card("Horizon.qml", view)
+    _drain()
+    with _Shown(horizon):
+        expected = {
+            "horizonLine": _polyline_points_of((view.horizon,)),
+            "dayArc": _polyline_points_of(view.day),
+            "nightArc": _polyline_points_of(view.night),
+        }
+        for name, want in expected.items():
+            items = horizon.find_all(name)
+            assert len(items) == len(want)
+            for item, points in zip(items, want, strict=True):
+                count = _gauge_path_property(item, "data[0].pathElements[0].path.length")
+                assert int(count) == len(points)
+                for i, (x, y) in enumerate(points):
+                    path = f"data[0].pathElements[0].path[{i}]"
+                    assert _gauge_path_property(item, path + ".x") == pytest.approx(x)
+                    assert _gauge_path_property(item, path + ".y") == pytest.approx(y)
+        marker = horizon.find("sunMarker")
+        assert bool(marker.property("visible")) is True
+        centre = marker.mapToItem(horizon.item, marker.boundingRect().center())
+        assert abs(centre.x() - view.marker_x) <= QUARTER_PX
+        assert abs(centre.y() - view.marker_y) <= QUARTER_PX
+
+
+def test_the_horizon_marker_hides_when_there_is_no_position(card: Any) -> None:
+    horizon = card("Horizon.qml", _horizon_view())
+    _drain()
+    marker = horizon.find("sunMarker")
+    assert bool(marker.property("visible")) is True
+    assert horizon.proxy.apply([("has_marker", False)]) == ["hasMarker"]
+    assert bool(marker.property("visible")) is False
+
+
+def test_a_horizon_note_replaces_the_arc(card: Any) -> None:
+    quiet = card("Horizon.qml", _horizon_view())
+    noted = card("Horizon.qml", _horizon_view(False, "Sun data not available"))
+    _drain()
+    assert bool(quiet.find("noteText").property("visible")) is False
+    note = noted.find("noteText")
+    assert bool(note.property("visible")) is True
+    assert note.property("text") == "Sun data not available"
+    assert noted.find_all("dayArc") == [] and noted.find_all("nightArc") == []
+    assert noted.find_all("horizonLine") == []
+    assert bool(noted.find("sunMarker").property("visible")) is False
+    # A note on a card that still has points hides them too.
+    both = card("Horizon.qml", _horizon_view(True, "No sunrise or sunset today"))
+    _drain()
+    assert both.find_all("dayArc") == []
+    assert bool(both.find("sunMarker").property("visible")) is False
+
+
+def test_a_hostile_horizon_title_shows_literally(card: Any) -> None:
+    horizon = card("Horizon.qml", _horizon_view())
+    _drain()
+    title = horizon.find("horizonTitle")
+    assert title.property("text") == "Sun <b>t</b>"
+    assert _qml_true(title, "textFormat === Text.PlainText")
+
+
+def test_a_horizon_day_delta_fires_only_arc_day_and_leaves_the_other_card(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.ui.proxy import FIELDS
+
+    first = card("Horizon.qml", _horizon_view())
+    other = card("Horizon.qml", _horizon_view())
+    spies = {names[0]: QSignalSpy(getattr(first.proxy, names[1])) for names in FIELDS.values()}
+    one = (Polyline((20.0, 100.0, 100.0, 50.0, 180.0, 100.0)),
+           Polyline((200.0, 100.0, 220.0, 90.0)))
+    assert first.proxy.apply([("day", one)]) == ["arcDay"]
+    assert {name: spy.count() for name, spy in spies.items() if spy.count()} == {"arcDay": 1}
+    _drain()
+    assert len(first.find_all("dayArc")) == 2
+    assert len(other.find_all("dayArc")) == 1
+    assert first.proxy.apply([("day", one)]) == []
+    assert first.messages == [] and other.messages == []
+
+
+# --- Power flow (M3.10, flow-ui) ------------------------------------------------------------------
+
+
+def test_a_flow_card_loads_with_no_warning_and_draws_the_view_texts(card: Any) -> None:
+    view = _flow_view()
+    flow = card("PowerFlow.qml", view)
+    _drain()
+    assert flow.messages == []
+    assert len(flow.find_all("flowNode")) == len(view.nodes) == 3
+    assert len(flow.find_all("flowEdge")) == len(view.edges) == 2
+    assert [i.property("text") for i in flow.find_all("flowName")] == [n.name for n in view.nodes]
+    assert [i.property("text") for i in flow.find_all("flowValue")] == [
+        "300 W", "Unavailable", "1100 W"
+    ]
+    assert [i.property("text") for i in flow.find_all("flowExtra")] == ["", "", "5 W"]
+    assert [i.property("text") for i in flow.find_all("flowGlyph")] == ["\U000F0001"] * 3
+    assert flow.find("noteText").property("text") == ""
+    assert not any("Handler" in i.metaObject().className() for i in flow.items())
+
+
+def test_the_flow_node_positions_equal_the_views_when_shown(card: Any) -> None:
+    view = _flow_view()
+    flow = card("PowerFlow.qml", view)
+    _drain()
+    with _Shown(flow):
+        for item, node in zip(flow.find_all("flowNode"), view.nodes, strict=True):
+            origin = item.mapToItem(flow.item, item.boundingRect().topLeft())
+            assert abs(origin.x() - node.x) <= QUARTER_PX, node.key
+            assert abs(origin.y() - node.y) <= QUARTER_PX, node.key
+            assert abs(item.width() - node.width) <= QUARTER_PX, node.key
+            assert abs(item.height() - node.height) <= QUARTER_PX, node.key
+        edges = flow.find_all("flowEdge")
+        assert len(edges) == len(view.edges)
+        for item, line in zip(edges, view.edges, strict=True):
+            count = _gauge_path_property(item, "data[0].pathElements[0].path.length")
+            assert int(count) == len(line.points) // 2
+            for i in range(len(line.points) // 2):
+                path = f"data[0].pathElements[0].path[{i}]"
+                assert _gauge_path_property(item, path + ".x") == pytest.approx(line.points[2 * i])
+                assert _gauge_path_property(item, path + ".y") == pytest.approx(
+                    line.points[2 * i + 1]
+                )
+
+
+def test_the_flow_texts_have_room_and_are_not_cut_when_shown(card: Any) -> None:
+    # Short texts: the hostile name and "Unavailable" are wider than the 78 px column in some fonts.
+    nodes = (
+        _flow_node("grid", "Grid", "300 W", 16.0, 76.0),
+        _flow_node("home", "Home", "1100 W", 94.0, 76.0, True, "5 W"),
+    )
+    flow = card("PowerFlow.qml", _flow_view(nodes))
+    _drain()
+    with _Shown(flow):
+        for name in ("flowName", "flowValue"):
+            for item in flow.find_all(name):
+                assert item.property("width") > 0
+                assert bool(item.property("truncated")) is False
+                assert bool(item.property("visible")) is True
+        assert flow.find("noteText").property("text") == ""
+
+
+def test_a_production_only_node_shows_its_text_on_the_value_line(card: Any) -> None:
+    node = _flow_node("grid", "Grid", "", 16.0, 76.0, True, "5 W")
+    flow = card("PowerFlow.qml", _flow_view((node,)))
+    _drain()
+    assert [i.property("text") for i in flow.find_all("flowValue")] == ["5 W"]
+    assert [i.property("text") for i in flow.find_all("flowExtra")] == [""]
+
+
+def test_narrow_flow_nodes_show_circles_only_and_the_card_says_so(card: Any) -> None:
+    def narrow(key: str, x: float) -> FlowNode:
+        n = _flow_node(key, "Lamp", "5 W", x, 120.0)
+        return FlowNode(
+            n.key, n.name, n.value_text, n.extra_text, n.available, n.x, n.y, 30.0, n.height,
+            n.name_color, n.value_color, n.icon_color, n.icon_glyph,
+        )
+
+    pair = (narrow("individual0", 16.0), narrow("individual1", 60.0))
+    flow = card("PowerFlow.qml", _flow_view(pair))
+    _drain()
+    with _Shown(flow):
+        assert [bool(i.property("visible")) for i in flow.find_all("flowValue")] == [False, False]
+        assert len(flow.find_all("flowCircle")) == 2
+        assert flow.find("noteText").property("text") == "Some values do not fit"
+
+
+def test_a_narrow_flow_card_puts_the_fixed_words_before_the_engine_note(card: Any) -> None:
+    n = _flow_node("individual0", "Lamp", "5 W", 16.0, 120.0)
+    tiny = FlowNode(
+        n.key, n.name, n.value_text, n.extra_text, False, n.x, n.y, 30.0, n.height,
+        "#6f6f6f", "#6f6f6f", n.icon_color, n.icon_glyph,
+    )  # fmt: skip
+    flow = card("PowerFlow.qml", _flow_view((tiny,), "Only 8 devices"))
+    _drain()
+    assert flow.find("noteText").property("text") == "Some values do not fit; Only 8 devices"
+    # A compact unavailable node has no text to say so: its circle takes the disabled colour.
+    assert flow.find("flowGlyph").property("color").name() == "#6f6f6f"
+
+
+def test_an_unavailable_flow_node_uses_the_disabled_colours(card: Any) -> None:
+    flow = card("PowerFlow.qml", _flow_view())
+    _drain()
+    colours = [
+        (i.property("color").name(), j.property("color").name())
+        for i, j in zip(flow.find_all("flowName"), flow.find_all("flowValue"), strict=True)
+    ]
+    assert colours == [("#b0b0b0", "#f0f0f0"), ("#6f6f6f", "#6f6f6f"), ("#b0b0b0", "#f0f0f0")]
+    assert "#ff" not in {c[0][:3] for c in colours}  # never red
+    # The unavailable node's circle and glyph use the icon colour, never red either.
+    circle = flow.find_all("flowCircle")[1]
+    glyph = flow.find_all("flowGlyph")[1]
+    assert _gauge_path_property(circle, "border.color.toString()") == "#44739e"
+    assert glyph.property("color").name() == "#44739e"
+    assert flow.find_all("flowExtra")[1].property("color").name() == "#6f6f6f"
+
+
+def test_a_hostile_flow_name_and_title_show_literally(card: Any) -> None:
+    flow = card("PowerFlow.qml", _flow_view())
+    _drain()
+    assert flow.find("flowTitle").property("text") == "Flow <b>t</b>"
+    assert flow.find_all("flowName")[1].property("text") == "Solar <b>x</b>"
+    for name in ("flowTitle", "flowName", "flowValue", "flowExtra", "flowGlyph", "noteText"):
+        assert _qml_true(flow.find(name), "textFormat === Text.PlainText"), name
+
+
+def test_a_flow_note_shows_and_an_empty_card_has_no_nodes(card: Any) -> None:
+    flow = card("PowerFlow.qml", _flow_view((), "No power flow entities"))
+    _drain()
+    assert flow.messages == []
+    assert flow.find_all("flowNode") == [] and flow.find_all("flowEdge") == []
+    note = flow.find("noteText")
+    assert bool(note.property("visible")) is True
+    assert note.property("text") == "No power flow entities"
+
+
+def test_a_flow_value_delta_fires_only_flow_nodes_and_leaves_the_other_card(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.ui.proxy import FIELDS
+
+    first = card("PowerFlow.qml", _flow_view())
+    other = card("PowerFlow.qml", _flow_view())
+    spies = {names[0]: QSignalSpy(getattr(first.proxy, names[1])) for names in FIELDS.values()}
+    one = (
+        _flow_node("grid", "Grid", "999 W", 16.0, 76.0),
+        _flow_node("home", "Home", "1 W", 94.0, 76.0),
+    )
+    assert first.proxy.apply([("nodes", one)]) == ["flowNodes"]
+    assert {name: spy.count() for name, spy in spies.items() if spy.count()} == {"flowNodes": 1}
+    _drain()
+    assert [i.property("text") for i in first.find_all("flowValue")] == ["999 W", "1 W"]
+    assert len(other.find_all("flowValue")) == 3
+    assert first.proxy.apply([("nodes", one)]) == []
+    assert first.messages == [] and other.messages == []

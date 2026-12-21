@@ -19,7 +19,14 @@ from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
 from hapanel.engine.fake import ScenarioError, read_scenario
 from hapanel.engine.ha.calendar import CalendarSnapshot, FakeCalendar
-from hapanel.engine.ha.history import FakeEnergy, FakeStatistics, energy_delay
+from hapanel.engine.ha.history import (
+    HISTORY_SECONDS,
+    FakeEnergy,
+    FakeHistory,
+    FakeStatistics,
+    HistoryRequest,
+    energy_delay,
+)
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.stills import FakeStills, StillsPoller
 from hapanel.engine.ha.subscriptions import subscription_ids
@@ -34,9 +41,12 @@ from hapanel.engine.present.views import (
     CalendarRow,
     CalendarView,
     EnergyView,
+    FlowView,
     GraphView,
+    HorizonView,
     MarkdownView,
     TileView,
+    WindroseView,
 )
 from hapanel.engine.runtime import (
     FAKE_DIR_PREFIX,
@@ -114,6 +124,7 @@ def _scenario(
     statistics: bool = False,
     energy: bool = False,
     calendar: bool = False,
+    history: bool = False,
 ) -> Path:
     """A copy of the synthetic scenario with `script`. Without `statistics` the copy has no
     statistics.json, so the frames never depend on the wall clock (graph data draws only while
@@ -125,6 +136,8 @@ def _scenario(
         (target / "statistics.json").unlink()
     if not energy:
         (target / "energy.json").unlink()
+    if not history:
+        (target / "history.json").unlink()
     if not calendar:
         yaml_file = target / "dashboard" / "overview.yaml"
         text = yaml_file.read_text(encoding="utf-8")
@@ -1572,6 +1585,182 @@ def test_an_oversized_energy_json_is_refused(tmp_path: Path) -> None:
     (scenario / "energy.json").write_text(" " * 1_048_577, encoding="utf-8")
     with pytest.raises(ScenarioError, match="energy.json: too large"):
         read_scenario(scenario)
+
+
+# --- wind history (M3.10 wind-runtime) -------------------------------------------------------
+
+
+def _rose_data(frames: list[UiFrame]) -> list[bool]:
+    """`has_data` of every windrose view in the tree frames and of every windrose card delta."""
+    out = [v.has_data for f in frames for v in f.views if isinstance(v, WindroseView)]
+    out += [
+        bool(changes["has_data"])
+        for f in frames for c in f.cards if "has_data" in (changes := dict(c.changes))
+    ]
+    return out
+
+
+def _rose_notes(frames: list[UiFrame]) -> list[str]:
+    return [v.note for f in frames for v in f.views if isinstance(v, WindroseView)]
+
+
+@pytest.mark.parametrize(
+    "now",
+    [datetime(2026, 12, 20, 13, 5, tzinfo=UTC), datetime(2031, 3, 9, 17, 40, tzinfo=UTC)],
+)
+def test_the_synthetic_scenario_draws_a_windrose_with_data_whatever_the_date(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], now: datetime
+) -> None:
+    scenario = _scenario(tmp_path, [], history=True)
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink, now=lambda: now)
+    runtime.start()
+    assert sink.wait_frame(lambda f: any(isinstance(v, WindroseView) for v in f.views))
+    assert sink.wait_frame(
+        lambda f: any(isinstance(v, WindroseView) and v.has_data for v in f.views)
+        or any(dict(c.changes).get("has_data") for c in f.cards)
+    )
+    runtime.stop()
+    assert runtime._fake_history is not None  # noqa: SLF001
+    assert "No wind history" not in _rose_notes(sink.frames)
+
+
+def _history_snapshots(now: datetime) -> tuple[list[Any], FakeHistory]:
+    snapshots: list[Any] = []
+
+    class Sink:
+        def on_history(self, snapshot: Any) -> None:
+            snapshots.append(snapshot)
+
+    scenario = read_scenario(SCENARIO)
+    assert scenario.history is not None
+    fake_history = FakeHistory(scenario.history, Sink(), lambda: now, asyncio.sleep)
+    fake_history.set_requests((
+        HistoryRequest("sensor.fx_wind_direction", 24), HistoryRequest("sensor.fx_wind_speed", 24),
+    ))
+    return snapshots, fake_history
+
+
+def test_the_history_fixture_is_shifted_so_the_newest_row_is_now() -> None:
+    now = datetime(2031, 3, 9, 17, 40, tzinfo=UTC)
+    snapshots, fake_history = _history_snapshots(now)
+    fake_history.fetch()
+    (snapshot,) = snapshots
+    series = snapshot.get("sensor.fx_wind_direction", 24)
+    assert series is not None and len(series.points) == 49
+    assert series.points[-1].t == now.timestamp()
+    assert series.points[0].t == now.timestamp() - 48 * 1800
+    assert [p.state is None for p in series.points].count(True) == 3  # the unavailable gap
+
+
+def test_a_second_fake_history_fetch_900_seconds_later_sends_no_frame(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    moving = [datetime(2026, 12, 20, 13, 5, tzinfo=UTC)]
+    scenario = _scenario(tmp_path, [], history=True)
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink, now=lambda: moving[0])
+    runtime.start()
+    assert sink.wait_frame(
+        lambda f: any(isinstance(v, WindroseView) and v.has_data for v in f.views)
+        or any(dict(c.changes).get("has_data") for c in f.cards)
+    )
+    loop, fake_history = runtime._loop, runtime._fake_history  # noqa: SLF001
+    assert loop is not None and fake_history is not None
+    before_snapshot = runtime._history  # noqa: SLF001
+    assert before_snapshot is not None
+    presenter = runtime._presenter  # noqa: SLF001
+    assert presenter is not None
+
+    def sent() -> list[int]:
+        """The identity of each windrose view last sent: a changed card replaces its view."""
+        views = presenter._sent.values()  # noqa: SLF001
+        return [id(v) for v in views if isinstance(v, WindroseView)]
+
+    compared: list[list[int]] = []
+    # The real fake runtime's now moves on: every fixture time is re-based, so the sink IS told,
+    # and only the presenter's field diff keeps a frame from following.
+    moving[0] += timedelta(seconds=HISTORY_SECONDS)
+    done = threading.Event()
+
+    def again() -> None:
+        compared.append(sent())
+        fake_history.fetch()
+        compared.append(sent())
+        done.set()
+
+    loop.call_soon_threadsafe(again)
+    assert done.wait(WAIT)
+    assert fake_history.fetches >= 2
+    assert runtime._history is not before_snapshot  # noqa: SLF001  the sink was told
+    runtime.stop()
+    assert len(compared) == 2 and compared[0] and compared[0] == compared[1]
+
+
+def test_a_scenario_without_history_json_leaves_the_windrose_unknown(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    scenario = _scenario(tmp_path, [])
+    assert not (scenario / "history.json").exists()
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: any(isinstance(v, WindroseView) for v in f.views))
+    runtime.stop()
+    assert runtime._fake_history is None  # noqa: SLF001
+    assert _rose_data(sink.frames) == [False]
+    assert set(_rose_notes(sink.frames)) == {""}  # unknown, not "No wind history"
+
+
+# --- sun (M3.10 horizon-view) -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "now",
+    [datetime(2026, 12, 20, 13, 5, tzinfo=UTC), datetime(2031, 7, 9, 2, 40, tzinfo=UTC)],
+)
+def test_the_synthetic_scenario_draws_the_arc_and_times_whatever_the_date(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], now: datetime
+) -> None:
+    scenario = _scenario(tmp_path, [])
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink, now=lambda: now)
+    runtime.start()
+    assert sink.wait_frame(lambda f: any(isinstance(v, HorizonView) for v in f.views))
+    runtime.stop()
+    views = [v for f in sink.frames for v in f.views if isinstance(v, HorizonView)]
+    view = views[0]
+    assert all(v == view for v in views)
+    assert view.has_data and view.note == "" and view.has_marker and view.day and view.night
+    # The fixture's sun.sun, read in UTC (the fake mode has no HA zone): 13:05 and 22:32.
+    assert (view.sunrise_text, view.sunset_text) == ("1:05 PM", "10:32 PM")
+    assert view.next_text == "Sunset 10:32 PM"  # the marker is `last_updated`, not the clock
+
+
+# --- power flow (M3.10 flow-view) -------------------------------------------------------------
+
+
+def test_the_synthetic_scenario_shows_node_values_and_a_pushed_event_updates_them(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    event = {"c": {"sensor.fx_solar_power": {"+": {"s": "900", "lu": 1796205601.0}}}}
+    scenario = _scenario(tmp_path, [{"at": 1.0, "event": event}])
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(
+        lambda f: any(dict(c.changes).get("nodes") for c in f.cards)
+    )
+    runtime.stop()
+    (first,) = [v for f in sink.frames for v in f.views if isinstance(v, FlowView)]
+    assert {n.key: n.value_text for n in first.nodes} == {
+        "grid": "300 W", "solar": "1200 W", "battery": "-200 W", "home": "1100 W",
+        "individual0": "150 W", "individual1": "50 W",
+    }
+    changes = [dict(c.changes) for f in sink.frames for c in f.cards if "nodes" in dict(c.changes)]
+    assert len(changes) == 1 and set(changes[0]) == {"nodes"}  # only the changed field
+    nodes = {n.key: n.value_text for n in changes[0]["nodes"]}
+    assert (nodes["solar"], nodes["home"]) == ("900 W", "800 W")
 
 
 # --- calendar (M3.9 calendar-wire) -----------------------------------------------------------

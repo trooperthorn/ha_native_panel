@@ -293,6 +293,16 @@ views:
             entities:
               grid:
                 entity: sensor.fx_grid_power
+              solar:
+                entity: sensor.fx_solar_power
+              battery:
+                entity: sensor.fx_battery_power
+              home:
+                subtract_individual: true
+              individual:
+                - entity: sensor.fx_flow_dev_a
+                  name: Device A
+                - entity: sensor.fx_flow_dev_b
             grid_options:
               columns: full
               rows: 4

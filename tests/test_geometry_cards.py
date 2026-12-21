@@ -20,6 +20,7 @@ from hapanel.engine.layout import (
     HEADING_HEIGHT,
     MAX_CONTAINER_CHILDREN,
     MAX_CONTAINER_DEPTH,
+    ROSE_HEIGHT,
     ROW_HEIGHT,
     Placement,
     content_height,
@@ -222,6 +223,32 @@ def test_auto_card_takes_content_height() -> None:
     assert p.height == 130.0 and p.rows is None and not p.approximate
     (p,) = place(section([{"type": "markdown", "content": "x"}]), height=10.0)
     assert p.height == 56.0
+
+
+def _rose_card(**grid: Any) -> dict[str, Any]:
+    return {
+        "type": "custom:windrose-card",
+        "wind_direction_entity": {"entity": "sensor.dir"},
+        "windspeed_entities": [{"entity": "sensor.spd"}],
+        "grid_options": grid,
+    }
+
+
+def test_windrose_with_auto_rows_is_a_fixed_height_and_configured_rows_are_respected() -> None:
+    auto = section([_rose_card(rows="auto", columns="full")]).cards[0]
+    assert content_height(auto, 320.0, 999.0) == ROSE_HEIGHT  # the measured height is ignored
+    assert content_height(auto, 320.0) == ROSE_HEIGHT
+    def measured(node: CardNode, width: float) -> float:
+        return content_height(node, width, 999.0)
+
+    (placed,) = place_cards(
+        section([_rose_card(rows="auto", columns="full")]), 1000.0, measured, always
+    )
+    assert placed.rows is None and placed.height == ROSE_HEIGHT
+    (fixed,) = place_cards(
+        section([_rose_card(rows=4, columns="full")]), 1000.0, measured, always
+    )
+    assert fixed.rows == 4 and fixed.height == pytest.approx(4 * 56.0 + 3 * 2.0, abs=0.01)
 
 
 def test_auto_cards_push_following_rows_down() -> None:

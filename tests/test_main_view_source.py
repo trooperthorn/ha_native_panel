@@ -67,6 +67,9 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "StatisticsGraph",
         "EnergyUsageGraph",
         "CalendarList",
+        "Windrose",
+        "Horizon",
+        "PowerFlow",
         "Placeholder",
     ]
     assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
@@ -85,6 +88,9 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("graph", "graph"),
         ("energy", "energy"),
         ("calendar", "calendar"),
+        ("windrose", "windrose"),
+        ("horizon", "horizon"),
+        ("flow", "flow"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
@@ -325,6 +331,80 @@ def test_the_calendar_card_is_plain_one_line_text_with_no_touch() -> None:
         assert f'objectName: "{name}"' in text
     assert text.count("Text {") == text.count("textFormat: Text.PlainText")
     assert text.count("Text {") == text.count("maximumLineCount: 1")
+
+
+def test_the_windrose_card_draws_engine_arcs_as_plain_text_with_no_touch() -> None:
+    text = _text("cards/Windrose.qml")
+    assert "Handler" not in text and "MouseArea" not in text and "Timer" not in text
+    assert "PathSvg" not in text
+    for name in (
+        "roseBody", "roseTitle", "roseRing", "roseArc", "roseLabel", "calmText", "noteText",
+        "roseLegend", "legendName", "staleMark",
+    ):
+        assert f'objectName: "{name}"' in text
+    assert "property bool stale" in text and "visible: root.stale" in text
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+    assert text.count("Text {") == text.count("maximumLineCount: 1")
+    # One stroked arc per segment: flat cap, no fill, the engine's numbers only.
+    assert text.count("PathAngleArc {") == 1 and "capStyle: ShapePath.FlatCap" in text
+    assert 'fillColor: "transparent"' in text
+    for field in ("cx", "cy", "radius", "width", "start", "sweep", "color"):
+        assert f"modelData.{field}" in text
+    for binding in (
+        "centerX: modelData.cx", "centerY: modelData.cy", "radiusX: modelData.radius",
+        "radiusY: modelData.radius", "startAngle: modelData.start",
+        "sweepAngle: modelData.sweep", "strokeWidth: modelData.width",
+        "strokeColor: modelData.color",
+    ):
+        assert binding in text
+    assert "elide: Text.ElideRight" in text  # titles; the calm box is wider than the hole
+    assert "width: 2 * root.holeRadius" not in text
+    assert "holeRadius" not in text
+    assert "roseLegend.height" in text  # the note keeps clear of a wrapped legend
+
+
+def test_the_horizon_card_draws_engine_points_as_plain_text_with_no_touch() -> None:
+    text = _text("cards/Horizon.qml")
+    assert "Handler" not in text and "MouseArea" not in text and "Timer" not in text
+    assert "PathSvg" not in text
+    for name in (
+        "horizonBody", "horizonTitle", "horizonLine", "dayArc", "nightArc", "sunMarker",
+        "noteText", "sunriseText", "sunsetText", "nextText", "staleMark",
+    ):
+        assert f'objectName: "{name}"' in text
+    assert "property bool stale" in text and "visible: root.stale" in text
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+    assert text.count("Text {") == text.count("maximumLineCount: 1")
+    # Stroked polylines with no fill; the marker is a circle made of a Rectangle.
+    assert text.count("PathPolyline {") == 3 and text.count("path: modelData") == 3
+    assert text.count("ShapePath {") == 3 and text.count('fillColor: "transparent"') == 3
+    assert "radius: root.markerSize / 2" in text
+    for name in ("arcHorizon", "arcDay", "arcNight", "sunX", "sunY", "hasMarker", "noteText"):
+        assert f"card.{name}" in text
+
+
+def test_the_power_flow_card_draws_engine_nodes_as_plain_text_with_no_touch_and_no_motion() -> None:
+    text = _text("cards/PowerFlow.qml")
+    assert "Handler" not in text and "MouseArea" not in text and "Timer" not in text
+    assert "PathSvg" not in text
+    # No animation of any kind: no animation, behavior, transition or animator type, no dots.
+    assert not re.search(r"Animation|Animator|Behavior|Transition|ParticleSystem|Emitter", text)
+    for name in (
+        "flowBody", "flowTitle", "flowEdge", "flowNode", "flowCircle", "flowGlyph", "flowName",
+        "flowValue", "flowExtra", "flowNodeFill", "noteText", "staleMark",
+    ):
+        assert f'objectName: "{name}"' in text
+    assert "property bool stale" in text and "visible: root.stale" in text
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+    assert text.count("Text {") == text.count("maximumLineCount: 1")
+    # No separator joins two values; a production-only node moves its text to the value line.
+    assert '" | "' not in text and "modelData.extra" in text
+    # Straight stroked edges with no fill; each node is a Rectangle circle.
+    assert text.count("PathPolyline {") == 1 and text.count("path: modelData") == 1
+    assert text.count('fillColor: "transparent"') == 1
+    assert "radius: node.diameter / 2" in text
+    for name in ("flowNodes", "flowEdges", "hasData", "noteText"):
+        assert f"card.{name}" in text
 
 
 def test_the_main_view_connects_height_reports_only_to_the_reporter() -> None:

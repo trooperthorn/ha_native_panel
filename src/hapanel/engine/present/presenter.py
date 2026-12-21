@@ -129,10 +129,11 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 
 from hapanel.engine.ha.calendar import CalendarSnapshot
-from hapanel.engine.ha.history import EnergySnapshot
+from hapanel.engine.ha.history import EnergySnapshot, HistorySnapshot
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import validate_entity_ids
 from hapanel.engine.ha.store import Change, EntityStore
+from hapanel.engine.ha.subscriptions import implicit_entity_ids
 from hapanel.engine.ha.templates import TemplateResult
 from hapanel.engine.importer.auto_entities import (
     empty_child,
@@ -176,20 +177,24 @@ from hapanel.engine.present.views import (
     CONTAINER_TYPE,
     ENERGY_TYPE,
     ENTITIES_TYPE,
+    FLOW_TYPE,
     GAUGE_TYPE,
     GLANCE_TYPE,
     GRAPH_TYPE,
     HEADING_TYPE,
+    HORIZON_TYPE,
     MARKDOWN_TYPE,
     NO_RECT,
     PICTURE_TYPE,
     PLACEHOLDER_TYPE,
     TILE_TYPE,
     WEATHER_TYPE,
+    WINDROSE_TYPE,
     CardDelta,
     CardTree,
     CardView,
     Rect,
+    RoseCache,
     SubtreeUpdate,
     badge_shown,
     badges_view,
@@ -200,15 +205,18 @@ from hapanel.engine.present.views import (
     diff_fields,
     energy_view,
     entities_view,
+    flow_view,
     gauge_view,
     glance_view,
     graph_view,
     heading_view,
+    horizon_view,
     markdown_view,
     picture_view,
     placeholder_view,
     tile_view,
     weather_view,
+    windrose_view,
 )
 from hapanel.engine.theme import ThemeTokens
 from hapanel.engine.translations import Translations
@@ -278,6 +286,7 @@ class DependencyIndex:
         for node in model.live_nodes():
             host = node.fields.get("entity")
             add(_valid_ids(node.entity_refs), node.path)
+            add(_valid_ids(implicit_entity_ids(node)), node.path)
             add(
                 _valid_ids(
                     extract_visibility(node.visibility, host if isinstance(host, str) else None).ids
@@ -463,6 +472,8 @@ class Presenter:
         self._stats_at: float | None = None  # epoch seconds of the fetch that made them
         self._energy: EnergySnapshot | None = None  # today's energy prefs and statistics
         self._calendar: CalendarSnapshot | None = None  # this week's events
+        self._history: HistorySnapshot | None = None  # wind history of the windrose cards
+        self._rose_cache: RoseCache = {}  # windrose path -> last bins, keyed by snapshot and unit
         self._store = store
         self._registries = registries
         self._tokens = tokens
@@ -504,8 +515,21 @@ class Presenter:
         return self._tree
 
     def set_time_zone(self, name: str | None) -> None:
-        """Record Home Assistant's `time_zone` (D43); the next tick or view build uses it."""
-        self._time_zone = name if isinstance(name, str) and name else None
+        """Record Home Assistant's `time_zone` (D43); the next tick or view build uses it. A
+        horizon card shows times that change with the zone and `sun.sun` may not change for 20
+        minutes, so a changed zone builds the horizon cards again and emits what differs. A raise
+        restores the previous zone."""
+        zone = name if isinstance(name, str) and name else None
+        before = self._time_zone
+        self._time_zone = zone
+        if zone == before or self._hash is None:
+            return
+        paths = tuple(p for p, n in self._nodes.items() if self._view_type(n) == HORIZON_TYPE)
+        try:
+            self._refresh(paths, self._hash)
+        except Exception:
+            self._time_zone = before
+            raise
 
     def _clock_paths(self) -> tuple[str, ...]:
         return tuple(p for p, n in self._nodes.items() if self._view_type(n) == CLOCK_TYPE)
@@ -658,6 +682,11 @@ class Presenter:
         self._rects, self._tree, self._hash = rects, tree, model_hash
         self._hidden, self._keep, self._kinds = hidden, keep, kinds
         self._model, self._live = model, live
+        for stale in [
+            path for path in self._rose_cache
+            if path not in nodes or self._view_type(nodes[path]) != WINDROSE_TYPE
+        ]:
+            del self._rose_cache[stale]
         self._sent = {view.path: view for view in views}
         self._emit(PresenterUpdate(model_hash, self._tree, views, ()))
 
@@ -857,6 +886,23 @@ class Presenter:
             self._refresh(paths, self._hash)
         except Exception:
             self._stats, self._stats_at = before
+            raise
+        return any(self._sent.get(p) is not sent[p] for p in paths)
+
+    def set_history(self, snapshot: HistorySnapshot | None) -> bool:
+        """Store the history snapshot and rebuild only the windrose cards, emitting their changed
+        fields; False when nothing was sent. The same snapshot again changes nothing. A raise
+        restores the previous snapshot."""
+        before = self._history
+        self._history = snapshot
+        if self._hash is None:
+            return False
+        paths = tuple(p for p, n in self._nodes.items() if self._view_type(n) == WINDROSE_TYPE)
+        sent = {p: self._sent.get(p) for p in paths}
+        try:
+            self._refresh(paths, self._hash)
+        except Exception:
+            self._history = before
             raise
         return any(self._sent.get(p) is not sent[p] for p in paths)
 
@@ -1286,6 +1332,16 @@ class Presenter:
             return energy_view(
                 node, rect, visible, self._tokens, self._energy, self._time_zone
             )
+        if self._view_type(node) == WINDROSE_TYPE:
+            return windrose_view(
+                node, rect, visible, self._store, self._tokens, self._history, self._rose_cache
+            )
+        if self._view_type(node) == HORIZON_TYPE:
+            return horizon_view(node, rect, visible, self._store, self._tokens, self._time_zone)
+        if self._view_type(node) == FLOW_TYPE:
+            return flow_view(
+                node, rect, visible, self._store, self._registries, self._tokens, self._codepoints
+            )
         if self._view_type(node) == CALENDAR_TYPE:
             return calendar_view(
                 node, rect, visible, self._tokens, self._calendar, self._time_zone
@@ -1428,6 +1484,9 @@ _DRAWN_TYPES = {
     "statistics-graph": GRAPH_TYPE,
     "energy-usage-graph": ENERGY_TYPE,
     "calendar": CALENDAR_TYPE,
+    "custom:windrose-card": WINDROSE_TYPE,
+    "custom:horizon-card": HORIZON_TYPE,
+    "custom:power-flow-card-plus": FLOW_TYPE,
     **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }
 

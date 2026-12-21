@@ -213,6 +213,183 @@ def parse_statistics(
     return out
 
 
+HISTORY_COMMAND = "history/history_during_period"
+WINDROSE_TYPE = "custom:windrose-card"
+DEFAULT_HISTORY_HOURS = 24  # PLAN.md 4.6 says one day (default, open to change)
+MAX_HISTORY_HOURS = 168  # a longer period is cut to a week and reported (default, open to change)
+MAX_HISTORY_REQUESTS = 8  # distinct entities over all windrose cards (default, open to change)
+MAX_HISTORY_POINTS = 40000  # points kept per series, the newest kept (UNVERIFIED)
+MAX_STATE_LENGTH = 255  # a longer state is a gap (default, open to change)
+MAX_PERIOD_CODE_LENGTH = 64
+# The fork's CHECK_REGEX (PeriodCodeHelper.ts) without the month, quarter and year units, which
+# are not offered here (default, open to change); the digits are bounded.
+_PERIOD_CODE = re.compile(r"(?:[+-]\d{1,9}(?:mi|[shdw]))+")
+_PERIOD_PART = re.compile(r"([+-])(\d+)(mi|[shdw])")
+_UNIT_SECONDS = {"s": 1, "mi": 60, "h": 3600, "d": 86400, "w": 604800}
+_GAP_STATES = frozenset({"unknown", "unavailable"})
+
+
+@dataclass(frozen=True)
+class HistoryRequest:
+    entity_id: str
+    hours: int
+
+
+@dataclass(frozen=True)
+class HistoryPoint:
+    t: float  # epoch seconds
+    state: str | None  # None is a gap (unknown, unavailable, empty or over-long)
+
+
+@dataclass(frozen=True)
+class HistorySeries:
+    points: tuple[HistoryPoint, ...]
+    truncated: bool
+
+
+def _config_entity(value: object) -> str | None:
+    """The entity id of a windrose entity config, None when absent, malformed or an `attribute`
+    entity (states are fetched without attributes: a stated gap)."""
+    if not isinstance(value, Mapping):
+        return None
+    entity = value.get("entity")
+    if not _is_entity_id(entity):
+        return None
+    if value.get("attribute"):
+        _log_once("attribute entity not requested")
+        return None
+    return str(entity)
+
+
+def rose_entities(node_fields: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """(direction entity, speed entity) of a windrose card; None for one that is absent,
+    malformed or configured with an `attribute`. The speed entity is the first
+    `windspeed_entities` item with `use_for_windrose: true`, else item 0 (the fork,
+    CardConfigWrapper.ts:206)."""
+    direction = _config_entity(node_fields.get("wind_direction_entity"))
+    speeds = node_fields.get("windspeed_entities")
+    speed: str | None = None
+    if isinstance(speeds, (list, tuple)) and speeds:
+        chosen = speeds[0]
+        for item in speeds[:MAX_HISTORY_REQUESTS * 8]:
+            if isinstance(item, Mapping) and item.get("use_for_windrose") is True:
+                chosen = item
+                break
+        speed = _config_entity(chosen)
+    return direction, speed
+
+
+def history_hours(node_fields: Mapping[str, Any]) -> tuple[int, bool]:
+    """(hours, cut) a windrose card asks for. `data_period.period_back` in the fork's period
+    code (units mi, s, h, d, w; -24h, -1d, -1d-6h); a missing period is 24 h, any other
+    `data_period` option, a malformed or future code gives 24 h and one fixed log word. Rounded up
+    to whole hours; above MAX_HISTORY_HOURS the period is cut and `cut` is True."""
+    period = node_fields.get("data_period")
+    if period is None or (isinstance(period, Mapping) and not period):
+        return DEFAULT_HISTORY_HOURS, False
+    code = period.get("period_back") if isinstance(period, Mapping) else None
+    if (
+        not isinstance(period, Mapping)
+        or set(period) != {"period_back"}
+        or not isinstance(code, str)
+        or len(code) > MAX_PERIOD_CODE_LENGTH
+        or _PERIOD_CODE.fullmatch(code) is None
+    ):
+        _log_once("history period option not supported")
+        return DEFAULT_HISTORY_HOURS, False
+    seconds = 0
+    for sign, number, unit in _PERIOD_PART.findall(code):
+        seconds += (1 if sign == "+" else -1) * int(number) * _UNIT_SECONDS[unit]
+    if seconds >= 0:
+        _log_once("history period option not supported")
+        return DEFAULT_HISTORY_HOURS, False
+    hours = max(1, math.ceil(-seconds / 3600))
+    if hours > MAX_HISTORY_HOURS:
+        return MAX_HISTORY_HOURS, True
+    return hours, False
+
+
+def collect_history(model: Dashboard) -> tuple[HistoryRequest, ...]:
+    """The requests the live windrose cards need (placeholders and dropped pop-ups excluded):
+    the direction and one speed entity of each, distinct (the longest period wins) and bounded
+    to MAX_HISTORY_REQUESTS. A period cut to MAX_HISTORY_HOURS is logged once."""
+    hours_by_id: dict[str, int] = {}
+    for node in model.live_nodes():
+        if node.type != WINDROSE_TYPE or node.card_class is not CardClass.DEGRADED:
+            continue
+        hours, cut = history_hours(node.fields)
+        if cut:
+            _log_once("history period cut")
+        for eid in rose_entities(node.fields):
+            if eid is None:
+                continue
+            if eid not in hours_by_id and len(hours_by_id) >= MAX_HISTORY_REQUESTS:
+                _log_once("history request limit reached")
+                continue
+            hours_by_id[eid] = max(hours, hours_by_id.get(eid, 0))
+    return tuple(HistoryRequest(eid, h) for eid, h in hours_by_id.items())
+
+
+def history_command(request: HistoryRequest, now: datetime) -> dict[str, Any]:
+    """The read-only command for `request`: one id, minimal and without attributes, no
+    `end_time`. `now` must be aware."""
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    start = now.astimezone(UTC) - timedelta(hours=request.hours)
+    return {
+        "type": HISTORY_COMMAND,
+        "start_time": start.isoformat(),
+        "entity_ids": [request.entity_id],
+        "minimal_response": True,
+        "no_attributes": True,
+    }
+
+
+def _history_state(value: object) -> str | None:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > MAX_STATE_LENGTH
+        or value.strip().lower() in _GAP_STATES
+    ):
+        return None
+    return value
+
+
+def parse_history(result: object, request: HistoryRequest) -> HistorySeries | None:
+    """The series of `request.entity_id` from compressed rows `{s, lu, lc?, a?}` (`lu` in epoch
+    seconds, `lc` when `lu` is missing). Rows with a non-finite time are dropped, the rest
+    sorted; the newest MAX_HISTORY_POINTS are kept and `truncated` set. A non-map result, rows
+    that are not a list and rows of which none can be read are refused (None, one fixed word in
+    the log); a map without the id, or with no rows, is known empty."""
+    if not isinstance(result, Mapping):
+        _log_once("history result is not a map")
+        return None
+    rows = result.get(request.entity_id, ())
+    if not isinstance(rows, (list, tuple)):
+        _log_once("history rows malformed")
+        return None
+    points: list[HistoryPoint] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        t = _number(row.get("lu"))
+        if t is None:
+            t = _number(row.get("lc"))
+        if t is None:
+            continue
+        points.append(HistoryPoint(t, _history_state(row.get("s"))))
+    if rows and not points:
+        _log_once("history rows malformed")
+        return None
+    points.sort(key=lambda p: p.t)
+    truncated = len(points) > MAX_HISTORY_POINTS
+    if truncated:
+        _log_once("history series truncated")
+        points = points[-MAX_HISTORY_POINTS:]
+    return HistorySeries(tuple(points), truncated)
+
+
 ENERGY_COMMAND_UNITS = {"energy": "kWh"}  # as the frontend sends
 MAX_ENERGY_SOURCES = 16  # energy_sources entries read (default, open to change)
 MAX_ENERGY_IDS = 32  # statistic ids kept over all five groups (default, open to change)
@@ -845,3 +1022,202 @@ class EnergyFetcher:
         if text not in self._codes and len(self._codes) < MAX_LOGGED_CODES:
             self._codes.add(text)
             log.warning("history: energy request refused: %s", text)
+
+
+# The card's refresh_interval is ignored: a stated gap (default, open to change).
+HISTORY_SECONDS = 900.0
+HISTORY_TIMEOUT_SECONDS = 60.0  # per request (default, open to change)
+
+
+@dataclass(frozen=True)
+class HistorySnapshot:
+    """The last good series per (entity id, hours). A request that never answered is absent, so
+    unknown differs from a known empty series."""
+
+    series: Mapping[tuple[str, int], HistorySeries]
+
+    def get(self, entity_id: str, hours: int) -> HistorySeries | None:
+        return self.series.get((entity_id, hours))
+
+
+class HistorySink(Protocol):
+    """Receives the snapshot whenever a series changed."""
+
+    def on_history(self, snapshot: HistorySnapshot) -> None: ...
+
+
+def _row_time(row: object) -> float | None:
+    if not isinstance(row, Mapping):
+        return None
+    t = _number(row.get("lu"))
+    return t if t is not None else _number(row.get("lc"))
+
+
+def _merge(results: Mapping[HistoryRequest, HistorySeries]) -> HistorySnapshot:
+    return HistorySnapshot({(r.entity_id, r.hours): s for r, s in results.items()})
+
+
+class FakeHistory:
+    """Answers the same requests from a scenario's `history.json` (fake mode, no network).
+
+    `data` maps an entity id to HA-shaped compressed rows `{s, lu}`. Every fetch moves all times
+    by one shift so the newest row of the fixture falls at the injected now, so a scenario never
+    depends on the date, then reads each request through `parse_history`. `run()` fetches once,
+    then every HISTORY_SECONDS on the injected sleep. The sink is told only when a series changed.
+    """
+
+    def __init__(
+        self,
+        data: Mapping[str, Any],
+        sink: HistorySink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._data = data
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._requests: tuple[HistoryRequest, ...] = ()
+        self._published: HistorySnapshot | None = None
+        self.fetches = 0
+
+    def set_requests(self, requests: tuple[HistoryRequest, ...]) -> None:
+        self._requests = tuple(requests)
+
+    def _shifted(self) -> dict[str, list[Any]]:
+        times = [
+            t
+            for rows in self._data.values() if isinstance(rows, (list, tuple))
+            for t in map(_row_time, rows) if t is not None
+        ]
+        shift = self._now().timestamp() - max(times) if times else 0.0
+        out: dict[str, list[Any]] = {}
+        for eid, rows in self._data.items():
+            if not isinstance(rows, (list, tuple)):
+                continue
+            moved: list[Any] = []
+            for row in rows:
+                t = _row_time(row)
+                if t is None or not isinstance(row, Mapping):
+                    continue
+                moved.append({"s": row.get("s"), "lu": t + shift})
+            out[eid] = moved
+        return out
+
+    def fetch(self) -> None:
+        self.fetches += 1
+        data = self._shifted()
+        results: dict[HistoryRequest, HistorySeries] = {}
+        for request in self._requests:
+            series = parse_history(data, request)
+            if series is not None:
+                results[request] = series
+        snapshot = _merge(results)
+        if snapshot != self._published:
+            self._published = snapshot
+            self._sink.on_history(snapshot)
+
+    async def run(self) -> None:
+        while True:
+            self.fetch()
+            await self._sleep(HISTORY_SECONDS)
+
+
+class HistoryFetcher:
+    """Polls `history/history_during_period` over the live connection (M3.10).
+
+    One fetch right after the hand-off on every connection, then every HISTORY_SECONDS and again
+    when `set_requests` changes the set; nothing is sent for an empty set. Requests go one at a
+    time, each under HISTORY_TIMEOUT_SECONDS. A CommandError, a timeout or a malformed result
+    keeps that request's last good series and is retried on the schedule; the code of a
+    CommandError is logged once per code. Only the socket closing ends the session. The sink is
+    told only when a series changed, and a sink that raises is logged by type name only. Entity
+    ids and states are never logged.
+    """
+
+    def __init__(
+        self,
+        sink: HistorySink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeout_factory: Callable[
+            [float], AbstractAsyncContextManager[object]
+        ] = asyncio.timeout,
+    ) -> None:
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._timeout_factory = timeout_factory
+        self._requests: tuple[HistoryRequest, ...] = ()
+        self._results: dict[HistoryRequest, HistorySeries] = {}
+        self._published: HistorySnapshot | None = None
+        self._codes: set[str] = set()
+        self._wake = asyncio.Event()
+        self._connected = False
+
+    def set_requests(self, requests: tuple[HistoryRequest, ...]) -> None:
+        requests = tuple(requests)
+        if requests == self._requests:
+            return
+        self._requests = requests
+        keep = set(requests)
+        self._results = {r: s for r, s in self._results.items() if r in keep}
+        if self._connected:
+            self._wake.set()
+
+    async def on_connected(self, conn: HAConnection) -> None:
+        """Supervisor-side task: fetch, wait for the next time, until the socket closes."""
+        self._connected = True
+        try:
+            while True:
+                self._wake.clear()
+                if self._requests:
+                    try:
+                        await self._fetch_all(conn)
+                    except ConnectionClosed:
+                        return
+                    self._publish()
+                delay = HISTORY_SECONDS if self._requests else None
+                if not await _wait_any(conn, self._sleep, self._wake, delay):
+                    return
+        finally:
+            self._connected = False
+
+    async def _fetch_all(self, conn: HAConnection) -> None:
+        for request in tuple(self._requests):
+            command = history_command(request, self._now())
+            kind = command.pop("type")
+            try:
+                async with self._timeout_factory(HISTORY_TIMEOUT_SECONDS):
+                    result = await conn.send_command(kind, **command)
+            except TimeoutError:
+                _log_once("history request timed out")
+                continue
+            except CommandError as exc:
+                self._log_code(exc.code)
+                continue
+            except ConnectionClosed:
+                raise
+            except HAConnectionError:
+                _log_once("history request failed")
+                continue
+            series = parse_history(result, request)
+            if series is None:
+                continue  # malformed: parse_history logged it, the last series stays
+            self._results[request] = series
+
+    def _log_code(self, code: str) -> None:
+        text = code if _CODE.fullmatch(code) else "unknown"
+        if text not in self._codes and len(self._codes) < MAX_LOGGED_CODES:
+            self._codes.add(text)
+            log.warning("history: history request refused: %s", text)
+
+    def _publish(self) -> None:
+        snapshot = _merge({r: self._results[r] for r in self._requests if r in self._results})
+        if snapshot == self._published or (self._published is None and not snapshot.series):
+            return
+        self._published = snapshot
+        try:
+            self._sink.on_history(snapshot)
+        except Exception as exc:  # must not end the hand-off with every other session
+            log.error("history sink raised %s", type(exc).__name__)

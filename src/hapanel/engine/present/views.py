@@ -29,6 +29,20 @@ and the `CardTree` entries and views of those that joined it, parents first. The
 its own field changes ride as a delta. The receiver removes `removed`, adds `views` (each with its
 parent from `tree`), then applies the frame's deltas.
 
+`HorizonView` (M3.10, horizon-view slice) is the degraded horizon card: the sunrise and sunset
+times and the next event as 12 hour text in Home Assistant's zone, a simple day and night arc and
+the sun marker, all from `present.sunarc` out of the `sun.sun` state. The marker stands at the
+state's `last_updated`, never the clock. A missing, unavailable or malformed `sun.sun` gives the
+fixed note `Sun data not available`. Not drawn: moon, dawn, dusk, noon, azimuth, elevation and the
+`elevation` and `refresh_period` options; while the sun is up the sunrise shown is tomorrow's,
+about a minute off today's.
+
+`FlowView` (M3.10, flow-view slice) is the degraded power flow card: a static node diagram (grid,
+solar, battery, home and up to 8 individual devices) with each node's own state text, a computed
+home balance (`present.flow`) and straight edges to the home node. No animated flows, no direction,
+no state of charge. An unavailable node uses the disabled colours (D40). Note `Some devices are not
+shown` when the individual list was cut by a bound.
+
 `WeatherView` (M3.5 part 5) is the weather-forecast card, current conditions only: the condition
 icon (the `weather` row of the icon table, the frontend's weather states) with its glyph, the
 translated condition, the `temperature` attribute with its `temperature_unit` (rounded to 0 places
@@ -94,7 +108,7 @@ import logging
 import math
 import re
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final
 
@@ -111,7 +125,11 @@ from hapanel.engine.ha.calendar import (
 from hapanel.engine.ha.history import (
     MAX_KWH,
     EnergySnapshot,
+    HistorySeries,
+    HistorySnapshot,
     card_entities,
+    history_hours,
+    rose_entities,
     split_hour,
     stat_params,
 )
@@ -127,6 +145,7 @@ from hapanel.engine.present.charts import (
     MAX_BARS,
     Bar,
     ChartBox,
+    Polyline,
     StatPoint,
     sane_box,
     series_polylines,
@@ -134,6 +153,7 @@ from hapanel.engine.present.charts import (
     time_ticks,
     y_range,
 )
+from hapanel.engine.present.flow import FlowNode, flow_geometry, read_flow
 from hapanel.engine.present.items import (
     MAX_ITEMS,
     MAX_NAME,
@@ -143,7 +163,21 @@ from hapanel.engine.present.items import (
     state_content_text,
     visible_items,
 )
+from hapanel.engine.present.rose import (
+    BEAUFORT_CLASSES,
+    MAX_ROSE_SAMPLES,
+    RoseBins,
+    RoseLabel,
+    RoseRing,
+    RoseSegment,
+    beaufort_color,
+    bin_wind,
+    empty_bins,
+    known_unit,
+    rose_geometry,
+)
 from hapanel.engine.present.rows import build_rows
+from hapanel.engine.present.sunarc import sun_arc, sun_times
 from hapanel.engine.theme import ThemeTokens, card_style, parse_colour
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext, evaluate
@@ -164,6 +198,21 @@ GAUGE_TYPE: Final = "gauge"
 GRAPH_TYPE: Final = "graph"
 ENERGY_TYPE: Final = "energy"
 CALENDAR_TYPE: Final = "calendar"
+WINDROSE_TYPE: Final = "windrose"
+WINDROSE_NOTE_EMPTY: Final = "No wind history"  # fixed words; HA's text never reaches a view
+WINDROSE_NOTE_CUT: Final = "Some wind history is missing"  # truncated or capped history
+WINDROSE_NOTE_UNSUPPORTED: Final = "Wind data not supported"  # unusable unit or attribute entity
+HORIZON_TYPE: Final = "horizon"
+HORIZON_NOTE_UNAVAILABLE: Final = "Sun data not available"  # fixed words; HA's text never shows
+HORIZON_NOTE_NO_EVENT: Final = "No sunrise or sunset today"  # the polar case, neither event near
+HORIZON_TEXT_HEIGHT: Final = 64.0  # px below the arc for the times and the next event (UNVERIFIED)
+FLOW_TYPE: Final = "flow"
+FLOW_ICONS: Final = {  # the glyph of each node kind; the entity's own icon is not read
+    "grid": "mdi:transmission-tower", "solar": "mdi:solar-power", "battery": "mdi:battery",
+    "home": "mdi:home", "individual": "mdi:power-plug",
+}
+FLOW_NOTE_CUT: Final = "Some devices are not shown"  # fixed words; more individuals than the bound
+FLOW_NOTE_EMPTY: Final = "No power flow entities"  # no usable `entities` option
 MAX_CALENDAR_ROWS: Final = 60  # rows (day headings and events) per card (default, open to change)
 CALENDAR_ERROR: Final = "Calendar not available"  # fixed words; HA's text never reaches a view
 CALENDAR_CUT: Final = "Some events may be missing"  # a bound or a bad date dropped events
@@ -452,6 +501,58 @@ class CalendarView(CardView):
     error: str
     has_data: bool  # at least one row
     empty_text: str  # `CALENDAR_EMPTY` when the snapshot is in, nothing failed and no row, else ""
+
+
+@dataclass(frozen=True, slots=True)
+class WindroseLegendEntry:
+    name: str  # a fixed word and the class number, `Bft 4`
+    color: str  # `#rrggbb`
+
+
+@dataclass(frozen=True, slots=True)
+class WindroseView(CardView):
+    title: str
+    cx: float  # centre of the rose in card pixels
+    cy: float
+    radius: float  # outer edge
+    hole: float  # radius of the calm centre
+    rings: tuple[RoseRing, ...]
+    segments: tuple[RoseSegment, ...]  # thick arcs, at most 192
+    labels: tuple[RoseLabel, ...]  # N E S W
+    calm_text: str  # `Calm 12.5%` when the rose has data, else ""
+    legend: tuple[WindroseLegendEntry, ...]  # the Beaufort classes with a petal, ascending
+    has_data: bool  # the rose is drawn (an all-calm rose has no arc)
+    # "" while the history is unknown, else one of the WINDROSE_NOTE_* words or ""
+    note: str
+
+
+@dataclass(frozen=True, slots=True)
+class HorizonView(CardView):
+    title: str
+    plot: Rect  # the arc box in card pixels; every point and the marker lie inside it
+    sunrise_text: str  # "6:31 AM", or "" without a sunrise within a day
+    sunset_text: str
+    next_text: str  # "Sunset 5:32 PM", the earlier event, or ""
+    horizon: Polyline  # the horizon line, empty without data
+    day: tuple[Polyline, ...]  # above the line, at most two pieces
+    night: tuple[Polyline, ...]  # below the line
+    has_marker: bool
+    marker_x: float  # the sun on the curve, 0 without a marker
+    marker_y: float
+    has_data: bool  # `sun.sun` was usable
+    # "" or one of the HORIZON_NOTE_* words
+    note: str
+
+
+@dataclass(frozen=True, slots=True)
+class FlowView(CardView):
+    title: str
+    plot: Rect  # the node area in card pixels; every node and edge lies inside it
+    nodes: tuple[FlowNode, ...]  # placed, with their colours; () without usable entities
+    edges: tuple[Polyline, ...]  # straight, node centre to home centre; no direction, no motion
+    has_data: bool  # at least one node
+    # "" or one of the FLOW_NOTE_* words
+    note: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -1704,4 +1805,213 @@ def calendar_view(
         ),
         title=title, rows=tuple(rows), error=error, has_data=bool(rows),
         empty_text=CALENDAR_EMPTY if known_empty and not rows and not error else "",
+    )
+
+
+# One cached binning per windrose card path: (snapshot, unit, compensation, direction id, speed id,
+# hours, bins). The snapshot is compared by identity, so 40000 points are never compared
+# or binned again on a wind sensor change.
+RoseCache = dict[str, tuple[Any, ...]]
+
+
+def _history_series(snapshot: HistorySnapshot, entity_id: str, hours: int) -> HistorySeries | None:
+    """The series of `entity_id` for `hours`, else the one fetched for the longest period (two
+    cards sharing a sensor are fetched once, with the longer period), else None (unknown)."""
+    exact = snapshot.get(entity_id, hours)
+    if exact is not None:
+        return exact
+    longest = max(
+        (key for key in snapshot.series if key[0] == entity_id), key=lambda key: key[1],
+        default=None,
+    )
+    return snapshot.series[longest] if longest is not None else None
+
+
+def _rose_inputs(
+    node: CardNode, store: EntityStore, snapshot: HistorySnapshot | None
+) -> tuple[HistorySeries, HistorySeries, str | None, float, str, str, int, bool] | str:
+    """The inputs of a binning, or the note that explains why there are none."""
+    direction_id, speed_id = rose_entities(node.fields)
+    if direction_id is None or speed_id is None:
+        return WINDROSE_NOTE_UNSUPPORTED
+    hours, cut = history_hours(node.fields)
+    if snapshot is None:
+        return ""
+    direction = _history_series(snapshot, direction_id, hours)
+    speed = _history_series(snapshot, speed_id, hours)
+    if direction is None or speed is None:
+        return ""
+    state = store.get(speed_id)
+    unit = state.attributes.get("unit_of_measurement") if state is not None else None
+    if not known_unit(unit):
+        return WINDROSE_NOTE_UNSUPPORTED
+    wind = node.fields.get("wind_direction_entity")
+    raw = wind.get("direction_compensation") if isinstance(wind, Mapping) else None
+    comp = (_finite(raw) if isinstance(raw, int | float) else None) or 0.0
+    return direction, speed, str(unit), comp, direction_id, speed_id, hours, cut
+
+
+def windrose_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    tokens: ThemeTokens,
+    snapshot: HistorySnapshot | None,
+    cache: RoseCache | None = None,
+) -> WindroseView:
+    """The view of a windrose card from the fetched history (M3.10, C56).
+
+    Direction and speed series of the card's entities are binned by `present.rose.bin_wind` with
+    the speed unit of the speed sensor's `unit_of_measurement` (an unknown unit is never guessed:
+    the note says so) and the geometry comes from `rose_geometry` inside the card box, so it is
+    finite and clamped. `cache` (the presenter's, one entry per card path) keeps the bins of the
+    last snapshot, so a wind sensor change that alters neither the snapshot nor the unit bins
+    nothing. Notes are fixed words: "" while either series is unknown, `No wind history` when the
+    history is known and holds no usable sample, `Some wind history is missing` when a fetch was
+    truncated, the period was cut to the fetch bound
+    or more than `MAX_ROSE_SAMPLES` points were cut, `Wind data not supported` for an
+    unusable unit or an `attribute` entity."""
+    title_raw = node.fields.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if title else 0.0)
+    box = ChartBox(*sane_box(ChartBox(
+        GRAPH_PAD, top, max(0.0, rect.width - 2 * GRAPH_PAD),
+        max(0.0, rect.height - top - GRAPH_PAD - GRAPH_LEGEND_HEIGHT),
+    )))
+    bins: RoseBins | None = None
+    note = ""
+    inputs = _rose_inputs(node, store, snapshot)
+    if isinstance(inputs, str):
+        note = inputs
+    else:
+        direction, speed, unit, comp, direction_id, speed_id, hours, cut = inputs
+        key = (snapshot, unit, comp, direction_id, speed_id, hours)
+        hit = cache.get(node.path) if cache is not None else None
+        if hit is not None and hit[0] is key[0] and hit[1:6] == key[1:]:
+            bins = hit[6]
+        else:
+            bins = bin_wind(
+                [(p.t, p.state) for p in direction.points],
+                [(p.t, p.state) for p in speed.points],
+                unit,
+                comp,
+            )
+            if cache is not None:
+                cache[node.path] = (*key, bins)
+        if cut or direction.truncated or speed.truncated or max(
+            len(direction.points), len(speed.points)
+        ) > MAX_ROSE_SAMPLES:
+            note = WINDROSE_NOTE_CUT
+        elif bins is None or bins.total == 0:
+            note = WINDROSE_NOTE_EMPTY
+    geometry = rose_geometry(bins if bins is not None else empty_bins(), box)
+    drawn = geometry.radius > 0
+    classes = sorted({
+        k for row in (bins.counts if drawn and bins is not None else ())
+        for k in range(1, BEAUFORT_CLASSES) if row[k] > 0
+    })
+    return WindroseView(
+        path=node.path, type=WINDROSE_TYPE, rect=rect, visible=visible, interactive=False,
+        style=ViewStyle(
+            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+        ),
+        title=title, cx=geometry.cx, cy=geometry.cy, radius=geometry.radius, hole=geometry.hole,
+        rings=geometry.rings, segments=geometry.segments, labels=geometry.labels,
+        calm_text=f"Calm {geometry.calm_percent:g}%" if drawn else "",
+        legend=tuple(WindroseLegendEntry(f"Bft {k}", beaufort_color(k)) for k in classes),
+        has_data=drawn, note=note,
+    )
+
+
+def horizon_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    tokens: ThemeTokens,
+    ha_zone: str | None = None,
+) -> HorizonView:
+    """The view of a horizon card from `sun.sun` (M3.10, C56).
+
+    Times are read in `ha_zone` (Home Assistant's, UTC when unknown). Nothing here reads the clock,
+    so the view is the same for any `now`. The arc stays inside the box under the card padding."""
+    title_raw = node.fields.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if title else 0.0)
+    x, y, w, h = sane_box(ChartBox(
+        GRAPH_PAD, top, max(0.0, rect.width - 2 * GRAPH_PAD),
+        max(0.0, rect.height - top - GRAPH_PAD - HORIZON_TEXT_HEIGHT),
+    ))
+    box = ChartBox(x, y, w, h)
+    style = ViewStyle(
+        tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+    )
+    times = sun_times(store.get("sun.sun"), load_zone(ha_zone) or UTC)
+    if times is None:
+        return HorizonView(
+            path=node.path, type=HORIZON_TYPE, rect=rect, visible=visible, interactive=False,
+            style=style, title=title, plot=Rect(x, y, w, h), sunrise_text="", sunset_text="",
+            next_text="", horizon=Polyline(()), day=(), night=(), has_marker=False,
+            marker_x=0.0, marker_y=0.0, has_data=False, note=HORIZON_NOTE_UNAVAILABLE,
+        )
+    arc = sun_arc(times, box)
+    events = [(label, at) for label, at in (("Sunrise", times.rising), ("Sunset", times.setting))
+              if at is not None]
+    soonest = min(events, key=lambda event: event[1], default=None)
+    marker = arc.marker
+    return HorizonView(
+        path=node.path, type=HORIZON_TYPE, rect=rect, visible=visible, interactive=False,
+        style=style, title=title, plot=Rect(x, y, w, h),
+        sunrise_text=time_text(times.rising) if times.rising is not None else "",
+        sunset_text=time_text(times.setting) if times.setting is not None else "",
+        next_text=f"{soonest[0]} {time_text(soonest[1])}" if soonest is not None else "",
+        horizon=arc.horizon, day=arc.day, night=arc.night, has_marker=marker is not None,
+        marker_x=marker[0] if marker is not None else 0.0,
+        marker_y=marker[1] if marker is not None else 0.0, has_data=True,
+        note="" if events else HORIZON_NOTE_NO_EVENT,
+    )
+
+
+def flow_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    registries: Registries,
+    tokens: ThemeTokens,
+    codepoints: Mapping[str, int] | None = None,
+) -> FlowView:
+    """The view of a static power flow card (M3.10, C56): node values from the store.
+
+    Nothing here reads the clock. Every node and edge stays inside the plot box under the padding.
+    A node whose entity is unavailable, unknown or missing, and a home value that cannot be
+    summed, use the disabled text colour and the state icon colour, never red (D40)."""
+    title_raw = node.fields.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if title else 0.0)
+    x, y, w, h = sane_box(ChartBox(
+        GRAPH_PAD, top, max(0.0, rect.width - 2 * GRAPH_PAD),
+        max(0.0, rect.height - top - GRAPH_PAD),
+    ))
+    style = ViewStyle(
+        tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+    )
+    data = read_flow(node.fields, store, registries)
+    placed, edges = flow_geometry(data.nodes, ChartBox(x, y, w, h))
+    coloured = tuple(
+        replace(
+            n,
+            name_color=tokens.secondary_text if n.available else tokens.disabled_text,
+            value_color=tokens.primary_text if n.available else tokens.disabled_text,
+            icon_color=tokens.state_icon,
+            icon_glyph=glyph_for(FLOW_ICONS[n.key.rstrip("0123456789")], codepoints or {}),
+        )
+        for n in placed
+    )
+    note = FLOW_NOTE_CUT if data.cut else "" if coloured else FLOW_NOTE_EMPTY
+    return FlowView(
+        path=node.path, type=FLOW_TYPE, rect=rect, visible=visible, interactive=False,
+        style=style, title=title, plot=Rect(x, y, w, h), nodes=coloured, edges=edges,
+        has_data=bool(coloured), note=note,
     )

@@ -319,6 +319,10 @@ scenario/
   statistics.json       optional: statistic id -> list of {start, mean, max}
   energy.json           optional: {prefs: energy/get_prefs result, statistics: id -> list of {start, change}};
                         read by FakeEnergy, starts shifted by whole hours to the current hour (max 1 MiB, default, open to change)
+  history.json          optional: {entity id: [{"s": state, "lu": epoch seconds}]} (the compressed rows of
+                        history/history_during_period) for the windrose card's two sensors; read by FakeHistory, times
+                        shifted so the newest row falls at the injected now; absent means the windrose data is
+                        unknown (max 1 MiB, 16 ids, default, open to change)
   calendar.json         optional: {"anchor": "YYYY-MM-DD", "calendars": {calendar entity id: [events in the
                         calendar/event/subscribe shape]}}; read by FakeCalendar, every date shifted by whole local
                         days so the anchor is the first day of the current week window; absent means every
@@ -426,6 +430,7 @@ Each slice is small, shippable and tested, holds at most about four items, and k
 | M3.9 Energy and calendar | (1) energy prefs and statistics; (2) energy-usage bars; (3) E19 calendar; (4) calendar week list | Fixtures for both | M3.8 |
 | | **Status: M3.9 is built** (energy prefs and statistics fetcher, energy-usage view and `EnergyUsageGraph.qml`, `CalendarSession`, calendar week list view and `CalendarList.qml`). Tests pass locally; the Qt tests run only in the CI qt job. All pixel sizes remain UNVERIFIED (M3.13). |
 | M3.10 Degraded natives | (1) history fetcher; (2) windrose; (3) horizon with E11 `sun.sun`; (4) static power flow | Bins, arc and node values from fixtures | M3.9 |
+| | **Status: M3.10 is built** (history fetcher, windrose view and `Windrose.qml`, horizon view with the E11 `sun.sun` subscription and `Horizon.qml`, static power flow view and `PowerFlow.qml`). Tests pass locally; the Qt tests run only in the CI qt job. All pixel sizes remain UNVERIFIED (M3.13). |
 | M3.11 Forecast and pictures | (1) E19 forecast session; (2) weatherwise placeholder with the hourly strip; (3) picture-glance (Q10); (4) coverage check that no main-view node is a placeholder except the radar | The PLAN.md 14.2 M3 exit rule as a test over the synthetic scenario | M3.10 |
 | M3.12 Packaging | (1) `debian/control` Depends for Qt and QML; (2) `qtquickcontrols2.conf` and QML install; (3) `hapanel.service` and the D5-dependent session unit; (4) E25 set-token and `Conflicts=` with the shadow | `tests/test_debian_files.py`, QML import-to-Depends test, CI `deb` job installs and runs `hapanel panel` against a fake scenario with `offscreen` | M3.11 and D5 |
 | M3.13 Bench acceptance | (1) E23 counters; (2) `tools/geometry-dump/` (the browser script Sean runs and a comparator); (3) `docs/BENCH.md` M3 section; (4) the measurement table of 6.4 filled in by Sean | Comparator unit tests; runbook test | M3.12 |

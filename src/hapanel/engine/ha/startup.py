@@ -60,6 +60,11 @@ is not a list, ends the session and the supervisor reconnects. Home Assistant te
    hand-off task; a re-import calls `set_calendars` again, which touches only the difference.
    Without `calendars` (the M2 shadow) nothing calendar-related is sent.
 
+10. history (M3.10): only when `history` is given, the hand-off calls its `set_requests` with
+   `collect_history(model)` (empty without a model) and adds its `on_connected` as a hand-off
+   task; a re-import calls `set_requests` again. Without `history` (the M2 shadow) no
+   `history/` command is sent.
+
 `on_state` fans out to `EntitySession.on_state` and an injected state logger; without it
 `EntitySession.is_stale` never turns false. `startup_complete` is set once the first import has
 run and both sessions have been handed their sets and started; it stays set across reconnects.
@@ -76,7 +81,13 @@ from typing import Any, Protocol
 from hapanel.engine.config import Config
 from hapanel.engine.ha.calendar import collect_calendars
 from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection
-from hapanel.engine.ha.history import StatRequest, collect_statistics, needs_energy
+from hapanel.engine.ha.history import (
+    HistoryRequest,
+    StatRequest,
+    collect_history,
+    collect_statistics,
+    needs_energy,
+)
 from hapanel.engine.ha.logtext import escape_log_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import EntitySession
@@ -161,6 +172,14 @@ class EnergySource(Protocol):
     async def on_connected(self, conn: HAConnection) -> None: ...
 
 
+class HistorySource(Protocol):
+    """The history fetcher as the sequence sees it (M3.10; the M2 shadow passes none)."""
+
+    def set_requests(self, requests: tuple[HistoryRequest, ...]) -> None: ...
+
+    async def on_connected(self, conn: HAConnection) -> None: ...
+
+
 class CalendarSource(Protocol):
     """The calendar session as the sequence sees it (M3.9; the M2 shadow passes none)."""
 
@@ -220,11 +239,14 @@ class StartupSequence:
         theme_sink: ThemeSink | None = None,
         translation_sink: TranslationSink | None = None,
         section_visibility: bool = False,
+        implicit_entities: bool = False,
         statistics: StatisticsSource | None = None,
         energy: EnergySource | None = None,
         calendars: CalendarSource | None = None,
+        history: HistorySource | None = None,
     ) -> None:
         self._calendars = calendars
+        self._history = history
         self._statistics = statistics
         self._energy = energy
         self._config = config
@@ -247,6 +269,7 @@ class StartupSequence:
         self._translation_sink = translation_sink
         self._translations: Translations | None = None
         self._section_visibility = section_visibility
+        self._implicit_entities = implicit_entities
         self._user_id: str | None = None
         self._user_name: str | None = None  # never logged, not in repr
         self._time_zone: str | None = None
@@ -535,7 +558,8 @@ class StartupSequence:
         self, conn: HAConnection, model: Dashboard | None, changed: asyncio.Event
     ) -> None:
         ids = subscription_ids(
-            model, self._config, section_visibility=self._section_visibility
+            model, self._config, section_visibility=self._section_visibility,
+            implicit_entities=self._implicit_entities,
         ).ids
         specs = collect_templates(model, conn.user_name)
         self._ids = frozenset(ids)
@@ -560,6 +584,9 @@ class StartupSequence:
                 collect_calendars(model) if model is not None else ()
             )
             tasks.append(asyncio.ensure_future(self._calendars.on_connected(conn)))
+        if self._history is not None:
+            self._history.set_requests(collect_history(model) if model is not None else ())
+            tasks.append(asyncio.ensure_future(self._history.on_connected(conn)))
         self.startup_complete.set()
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
@@ -658,7 +685,8 @@ class StartupSequence:
         if self._published_hash != self._last_hash:
             self._publish(model)
         ids = subscription_ids(
-            model, self._config, section_visibility=self._section_visibility
+            model, self._config, section_visibility=self._section_visibility,
+            implicit_entities=self._implicit_entities,
         ).ids
         if frozenset(ids) != self._ids:
             self._ids = frozenset(ids)
@@ -674,3 +702,5 @@ class StartupSequence:
             self._energy.set_enabled(needs_energy(model))
         if self._calendars is not None:
             self._calendars.set_calendars(collect_calendars(model))
+        if self._history is not None:
+            self._history.set_requests(collect_history(model))

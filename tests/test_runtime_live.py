@@ -11,7 +11,7 @@ import contextlib
 import json
 import logging
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,6 +20,7 @@ import pytest
 
 from fakeha import TIMEOUT, TOKEN, FakeHA
 from hapanel import shadow
+from hapanel.engine import clocktext
 from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
 from hapanel.engine.ha.auth import AuthLatch
@@ -28,9 +29,17 @@ from hapanel.engine.ha.history import energy_day_window
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import CONSOLE_STATE_ENTITY, UiFrame
-from hapanel.engine.present.views import ROW_EVENT, CalendarView, EnergyView
+from hapanel.engine.present.views import (
+    ROW_EVENT,
+    CalendarView,
+    EnergyView,
+    FlowView,
+    HorizonView,
+    WindroseView,
+)
 from hapanel.engine.runtime import PanelRuntime, PanelRuntimeError, ScrollWindow
 from hapanel.engine.switches import Switches
+from tzfile import chicago
 
 DASHBOARD = {
     "views": [{
@@ -518,6 +527,20 @@ async def test_the_panel_subscribes_to_an_entity_named_only_by_a_section_visibil
     assert "light.kitchen" in ids
 
 
+async def test_the_panel_subscribes_to_the_sun_for_a_horizon_card(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: {
+        "views": [{
+            "path": "home", "type": "sections",
+            "sections": [{"cards": [{"type": "custom:horizon-card"}]}],
+        }]
+    }
+    async with running(fake, tmp_path, creds) as harness:
+        await harness.fake.wait_command(lambda: bool(harness.fake.of_type("subscribe_entities")))
+        assert "sun.sun" in harness.fake.of_type("subscribe_entities")[0]["entity_ids"]
+
+
 def test_state_file_names_match_the_shadow() -> None:
     assert runtime_module.MODEL_FILE == shadow.MODEL_FILE
     assert runtime_module.LATCH_FILE == shadow.LATCH_FILE
@@ -863,6 +886,245 @@ async def test_no_energy_is_fetched_while_the_token_is_latched(
         assert fake.connections == 0
         assert fake.of_type("energy/get_prefs") == []
         assert fake.of_type("recorder/statistics_during_period") == []
+
+
+# -- wind history (M3.10 wind-runtime) --------------------------------------------------------
+
+WIND_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{
+            "type": "custom:windrose-card", "title": "Wind",
+            "wind_direction_entity": {"entity": "sensor.wind_dir"},
+            "windspeed_entities": [{"entity": "sensor.wind_spd"}],
+        }]}],
+    }]
+}
+
+
+def _wind_result(data: dict[str, Any]) -> dict[str, Any]:
+    """HA-shaped compressed rows: a northerly then easterly wind, every 10 minutes."""
+    first = STAT_NOW.timestamp() - 3600
+    rows = [(first + 600 * i, "0" if i < 3 else "90", "4.0") for i in range(6)]
+    return {
+        "sensor.wind_dir": [{"s": d, "lu": t} for t, d, _ in rows],
+        "sensor.wind_spd": [{"s": s, "lu": t} for t, _, s in rows],
+    }
+
+
+async def _push_wind_snapshot(live: Live) -> None:
+    await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+    sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+    await live.fake.push(sub_id, {"a": {
+        CONSOLE_STATE_ENTITY: rec("normal"),
+        "sensor.wind_dir": rec("90", unit_of_measurement="deg"),
+        "sensor.wind_spd": rec("4.0", unit_of_measurement="m/s"),
+    }})
+
+
+def _frame_rose_data(frame: UiFrame) -> list[bool]:
+    out = [v.has_data for v in frame.views if isinstance(v, WindroseView)]
+    out += [
+        bool(changes["has_data"])
+        for c in frame.cards if "has_data" in (changes := dict(c.changes))
+    ]
+    return out
+
+
+def _rose_data(frames: Frames) -> list[bool]:
+    """`has_data` of every windrose view in the tree frames and of every windrose card delta."""
+    return [d for f in frames.frames for d in _frame_rose_data(f)]
+
+
+async def test_a_history_result_reaches_the_frame_as_windrose_deltas(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: WIND_DASHBOARD
+    fake.results["history/history_during_period"] = _wind_result
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await _push_wind_snapshot(live)
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        await live.until(lambda: True in _rose_data(live.frames))
+        asked = live.fake.of_type("history/history_during_period")
+        assert sorted(a["entity_ids"][0] for a in asked) == ["sensor.wind_dir", "sensor.wind_spd"]
+        assert all(a["minimal_response"] and a["no_attributes"] for a in asked)
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+async def test_a_refetch_with_the_same_history_result_sends_no_frame(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: WIND_DASHBOARD
+    fake.results["history/history_during_period"] = _wind_result
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await _push_wind_snapshot(live)
+        await live.until(lambda: True in _rose_data(live.frames))
+        first = next(i for i, f in enumerate(live.frames.frames) if True in _frame_rose_data(f))
+        count = len(live.fake.of_type("history/history_during_period"))
+        await live.advance_until(
+            lambda: len(live.fake.of_type("history/history_during_period")) >= 2 * count
+        )
+        # Let every second answer arrive and be handled, with time moving on after it.
+        for _ in range(5):
+            await live.time.advance(1.0)
+            await live.time.settle()
+            await asyncio.sleep(0)
+        # The same answer changed nothing: after the first data frame no frame has a card delta.
+        assert sum(1 for f in live.frames.frames if True in _frame_rose_data(f)) == 1
+        assert not any(f.cards for f in live.frames.frames[first + 1:])
+
+
+async def test_no_history_is_fetched_while_the_token_is_latched(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: WIND_DASHBOARD
+    (tmp_path / "state").mkdir()
+    AuthLatch(tmp_path / "state" / "auth-latch.json").latch(TOKEN, datetime.now(UTC))
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+        await live.time.advance(7200.0)
+        assert fake.connections == 0
+        assert fake.of_type("history/history_during_period") == []
+
+
+async def test_a_rebuilt_presenter_is_given_the_stored_history_snapshot(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: WIND_DASHBOARD
+    fake.results["history/history_during_period"] = _wind_result
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await _push_wind_snapshot(live)
+        runtime = live.runtime
+        await live.until(lambda: runtime._history is not None)  # noqa: SLF001
+        stored = runtime._history  # noqa: SLF001
+        presenter = runtime._new_presenter(Registries())  # noqa: SLF001
+        assert presenter._history is stored  # noqa: SLF001
+
+
+# -- sun (M3.10 horizon-view) -----------------------------------------------------------------
+
+HORIZON_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{"type": "custom:horizon-card", "title": "Sun"}]}],
+    }]
+}
+SUN_UPDATED = datetime(2026, 12, 20, 18, 0, tzinfo=UTC).timestamp()  # noon in the fake's zone
+
+
+def _sun_record(updated: float, rising: str, setting: str) -> dict[str, Any]:
+    record = rec("above_horizon", next_rising=rising, next_setting=setting)
+    record["lu"] = updated
+    return record
+
+
+def _horizons(frames: Frames) -> list[HorizonView]:
+    return [v for f in frames.frames for v in f.views if isinstance(v, HorizonView)]
+
+
+def _horizon_deltas(frames: Frames) -> list[dict[str, Any]]:
+    deltas = [dict(c.changes) for f in frames.frames for c in f.cards]
+    return [d for d in deltas if "next_text" in d]
+
+
+@pytest.fixture
+def chicago_zone(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The fake's zone built in memory, as the host may have no tz database (Windows)."""
+    monkeypatch.setattr(clocktext, "_open_zone", lambda key: chicago())
+    clocktext._zone.cache_clear()  # noqa: SLF001
+    yield
+    clocktext._zone.cache_clear()  # noqa: SLF001
+
+
+@pytest.mark.usefixtures("chicago_zone")
+async def test_a_pushed_sun_event_reaches_the_frame_in_the_ha_zone(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: HORIZON_DASHBOARD
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+        command = live.fake.of_type("subscribe_entities")[-1]
+        assert "sun.sun" in command["entity_ids"]  # E11: a live horizon card needs it
+        await live.fake.push(command["id"], {"a": {
+            CONSOLE_STATE_ENTITY: rec("normal"),
+            "sun.sun": _sun_record(
+                SUN_UPDATED, "2026-12-21T13:25:00+00:00", "2026-12-20T22:23:00+00:00"
+            ),
+        }})
+        await live.until(lambda: any(v.has_data for v in _horizons(live.frames)))
+        view = next(v for v in _horizons(live.frames) if v.has_data)
+        assert (view.sunrise_text, view.sunset_text) == ("7:25 AM", "4:23 PM")  # America/Chicago
+        assert view.next_text == "Sunset 4:23 PM" and view.has_marker
+        # A later sun.sun event moves only the horizon card's fields.
+        await live.fake.push(command["id"], {"c": {"sun.sun": {"+": {
+            "lu": SUN_UPDATED + 3 * 3600,
+            "a": {"next_setting": "2026-12-21T22:24:00+00:00"},
+            "s": "below_horizon",
+        }}}})
+        await live.until(lambda: bool(_horizon_deltas(live.frames)))
+        changes = _horizon_deltas(live.frames)[-1]
+        assert changes["sunset_text"] == "4:24 PM" and changes["next_text"] == "Sunrise 7:25 AM"
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+# -- power flow (M3.10 flow-view) --------------------------------------------------------------
+
+FLOW_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{
+            "type": "custom:power-flow-card-plus", "title": "Flow",
+            "entities": {
+                "grid": {"entity": "sensor.grid"}, "solar": {"entity": "sensor.solar"},
+                "home": {"subtract_individual": True},
+                "individual": [{"entity": "sensor.dev"}],
+            },
+        }]}],
+    }]
+}
+
+
+def _flows(frames: Frames) -> list[FlowView]:
+    return [v for f in frames.frames for v in f.views if isinstance(v, FlowView)]
+
+
+async def test_flow_node_values_follow_pushed_events_without_a_new_command(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: FLOW_DASHBOARD
+    async with running(fake, tmp_path, creds) as live:
+        await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+        command = live.fake.of_type("subscribe_entities")[-1]
+        assert {"sensor.grid", "sensor.solar", "sensor.dev"} <= set(command["entity_ids"])
+        await live.fake.push(command["id"], {"a": {
+            CONSOLE_STATE_ENTITY: rec("normal"),
+            "sensor.grid": rec("300", unit_of_measurement="W"),
+            "sensor.solar": rec("1.2", unit_of_measurement="kW"),
+            "sensor.dev": rec("100", unit_of_measurement="W"),
+        }})
+        await live.until(lambda: any(v.has_data for v in _flows(live.frames)))
+        view = next(v for v in _flows(live.frames) if v.has_data)
+        assert {n.key: n.value_text for n in view.nodes} == {
+            "grid": "300 W", "solar": "1.2 kW", "home": "1400 W",  # in the grid's unit
+            "individual0": "100 W",
+        }
+        sent = len(live.fake.commands)
+        await live.fake.push(command["id"], {"c": {"sensor.grid": {"+": {"s": "unavailable"}}}})
+        await live.until(lambda: any(
+            "nodes" in dict(c.changes) for f in live.frames.frames for c in f.cards
+        ))
+        changes = [dict(c.changes) for f in live.frames.frames for c in f.cards
+                   if "nodes" in dict(c.changes)][-1]
+        assert set(changes) == {"nodes"}
+        nodes = {n.key: n for n in changes["nodes"]}
+        assert nodes["grid"].value_text == "Unavailable" and not nodes["grid"].available
+        assert nodes["home"].value_text == "Unknown"  # never a partial sum
+        new = [c["type"] for c in live.fake.commands[sent:]]
+        assert new == []  # a pushed event sends no command at all
+        assert not live.fake.of_type("history/history_during_period")
+        assert live.frames.frames[-1].layer.content is Content.FULL
 
 
 # -- calendar (M3.9 calendar-wire) ------------------------------------------------------------

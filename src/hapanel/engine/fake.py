@@ -18,6 +18,13 @@ or `..` that leaves it is refused):
   ids and `MAX_POINTS_PER_SERIES` entries per id; a file that breaks that is refused with a message
   that names the key, never a value. `parse_energy_prefs` and `parse_statistics` read it later, as
   they read live results. Absent means no energy data.
+- `history.json` (optional): `{entity id: [{"s": state text, "lu": epoch seconds}, ...]}`, the
+  compressed rows `history/history_during_period` returns for the windrose cards' entities.
+  `FakeHistory` moves every time so the newest row falls at the injected now. At most
+  `HISTORY_MAX_BYTES` bytes, `MAX_HISTORY_IDS` ids and `MAX_HISTORY_POINTS` entries per id, each
+  entry an object; a file that breaks that is refused with a message that names the key, never a
+  value. `parse_history` reads it later, as it reads live results. Absent means the windrose
+  cards' data is unknown.
 - `calendar.json` (optional): `{"anchor": "YYYY-MM-DD", "calendars": {entity id: [event, ...]}}`;
   each event is in the `calendar/event/subscribe` shape (`start`, `end`, `summary`, `location`,
   dates or datetimes as ISO text). `FakeCalendar` moves every date by whole local days so the
@@ -55,6 +62,8 @@ from typing import Any
 from hapanel.engine.ha.calendar import MAX_CALENDARS, MAX_EVENTS_PER_CALENDAR
 from hapanel.engine.ha.history import (
     MAX_ENERGY_IDS,
+    MAX_HISTORY_POINTS,
+    MAX_HISTORY_REQUESTS,
     MAX_ID_LENGTH,
     MAX_POINTS_PER_SERIES,
     MAX_STAT_IDS,
@@ -86,6 +95,9 @@ STATISTICS_JSON = "statistics.json"
 STATISTICS_MAX_BYTES = 1_048_576  # default, open to change
 ENERGY_JSON = "energy.json"
 ENERGY_MAX_BYTES = 1_048_576  # default, open to change
+HISTORY_JSON = "history.json"
+HISTORY_MAX_BYTES = 1_048_576  # default, open to change
+MAX_HISTORY_IDS = MAX_HISTORY_REQUESTS * 2  # default, open to change
 CALENDAR_JSON = "calendar.json"
 CALENDAR_MAX_BYTES = 262_144  # 256 KiB; default, open to change
 SCRIPT_JSONL = "script.jsonl"
@@ -189,6 +201,9 @@ class Scenario:
     )
     energy: Mapping[str, Any] | None = field(default=None, repr=False)  # prefs, statistics
     calendar: Mapping[str, Any] | None = field(default=None, repr=False)  # anchor, calendars
+    history: Mapping[str, tuple[Mapping[str, Any], ...]] | None = field(
+        default=None, repr=False
+    )
 
     def template_result(self, node: CardNode) -> TemplateResult | None:
         """The fixed text of a markdown card from `templates.json`; None when absent.
@@ -363,6 +378,36 @@ def _energy(root: Path) -> Mapping[str, Any] | None:
     return {"prefs": data["prefs"], "statistics": kept}
 
 
+def _history(root: Path) -> Mapping[str, tuple[Mapping[str, Any], ...]] | None:
+    path = _resolve(root, HISTORY_JSON)
+    if not path.is_file():
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        raise ScenarioError(f"{HISTORY_JSON}: cannot be read") from None
+    if size > HISTORY_MAX_BYTES:
+        raise ScenarioError(f"{HISTORY_JSON}: too large")
+    data = _read_json(root, HISTORY_JSON, required=False)
+    shape = ScenarioError(f"{HISTORY_JSON}: not an object of lists of objects")
+    if not isinstance(data, Mapping):
+        raise shape
+    if len(data) > MAX_HISTORY_IDS:
+        raise ScenarioError(f"{HISTORY_JSON}: too many entity ids")
+    out: dict[str, tuple[Mapping[str, Any], ...]] = {}
+    for key, entries in data.items():
+        if not isinstance(key, str) or not key or len(key) > MAX_ID_LENGTH:
+            raise shape
+        if not isinstance(entries, list):
+            raise shape
+        if len(entries) > MAX_HISTORY_POINTS:
+            raise ScenarioError(f"{HISTORY_JSON}: too many entries")
+        if not all(isinstance(entry, Mapping) for entry in entries):
+            raise shape
+        out[key] = tuple(entries)
+    return out
+
+
 def _calendar(root: Path) -> Mapping[str, Any] | None:
     path = _resolve(root, CALENDAR_JSON)
     if not path.is_file():
@@ -438,6 +483,7 @@ def read_scenario(root: str | Path) -> Scenario:
         statistics=_statistics(base),
         energy=_energy(base),
         calendar=_calendar(base),
+        history=_history(base),
     )
 
 
