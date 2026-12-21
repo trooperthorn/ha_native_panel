@@ -2,7 +2,8 @@ import QtQuick
 
 // A calendar week list card: the optional title, then the engine's rows of `card.calendarRows`
 // (a day heading, or an event with a colour bar, its summary, its time and its location), the
-// fixed error line and the fixed empty text. Every Text is Text.PlainText, one line and elided:
+// fixed error line (drawn right under the title, before the rows, so a clipped card never hides
+// it) and the fixed empty text. Every Text is Text.PlainText, one line and elided:
 // Home Assistant text never meets a markup parser and no link is ever loaded. The card is inert
 // (no touch handler). `card` is a CardProxy; `calendarError` and `emptyText` are the engine's
 // fixed words, never the server's text. Pixel sizes the design does not give are UNVERIFIED.
@@ -62,6 +63,18 @@ Rectangle {
             color: root.card ? root.card.nameColor : "transparent"
             font.pixelSize: root.titleSize
             font.bold: true
+            elide: Text.ElideRight
+            maximumLineCount: 1
+            textFormat: Text.PlainText
+        }
+
+        Text {
+            objectName: "errorLine"
+            width: parent.width
+            visible: text !== ""
+            text: root.card ? root.card.calendarError : ""
+            color: root.card ? root.card.stateColor : "transparent"
+            font.pixelSize: root.eventTextSize
             elide: Text.ElideRight
             maximumLineCount: 1
             textFormat: Text.PlainText
@@ -146,18 +159,6 @@ Rectangle {
                     }
                 }
             }
-        }
-
-        Text {
-            objectName: "errorLine"
-            width: parent.width
-            visible: text !== ""
-            text: root.card ? root.card.calendarError : ""
-            color: root.card ? root.card.stateColor : "transparent"
-            font.pixelSize: root.eventTextSize
-            elide: Text.ElideRight
-            maximumLineCount: 1
-            textFormat: Text.PlainText
         }
 
         Text {

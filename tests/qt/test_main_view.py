@@ -2219,6 +2219,11 @@ def test_a_calendar_card_lists_the_rows_in_order_as_plain_text_and_is_inert(card
     assert days == [r.text for r in view.rows if r.kind == "day"]
     rows = calendar.find_all("calendarDay") + calendar.find_all("calendarEvent")
     assert len(rows) == len(view.rows)
+    # One Repeater: the drawn rows, sorted top to bottom, are the view's rows in order.
+    drawn = sorted(rows, key=lambda r: float(r.mapToItem(calendar.item, 0, 0).y()))
+    assert [str(r.property("objectName")) == "calendarDay" for r in drawn] == [
+        r.kind == "day" for r in view.rows
+    ]
     events = [t.property("text") for t in calendar.find_all("eventText") if t.property("text")]
     assert events == [r.text for r in view.rows if r.kind == "event"]
     # Markup shows literally.
@@ -2228,7 +2233,13 @@ def test_a_calendar_card_lists_the_rows_in_order_as_plain_text_and_is_inert(card
     assert times == [r.time_text for r in view.rows if r.kind == "event" and r.time_text]
     places = [t.property("text") for t in calendar.find_all("eventLocation") if t.property("text")]
     assert places == ["Main St <i>1</i>"]
-    assert len(calendar.find_all("colorBar")) == len(view.rows)
+    bars = calendar.find_all("colorBar")
+    assert len(bars) == len(view.rows)
+    drawn_bars = [b for b in bars if bool(b.property("visible"))]
+    assert len(drawn_bars) == len([r for r in view.rows if r.kind == "event"])
+    assert sorted(b.property("color").name().lower() for b in drawn_bars) == sorted(
+        r.color.lower() for r in view.rows if r.kind == "event"
+    )
     for name in ("titleText", "dayText", "eventText", "eventTime", "eventLocation", "errorLine"):
         for text in calendar.find_all(name):
             assert _qml_true(text, "textFormat === Text.PlainText")
@@ -2250,6 +2261,21 @@ def test_a_calendar_card_shows_the_fixed_error_and_empty_lines(card: Any) -> Non
     assert empty.find("emptyLine").property("text") == "No events"
     assert bool(empty.find("errorLine").property("visible")) is False
     assert empty.find_all("calendarDay") == [] and empty.find_all("calendarEvent") == []
+
+
+def test_a_calendar_error_line_stays_inside_the_card_with_many_rows(card: Any) -> None:
+    many = tuple(
+        CalendarRow("event", f"Event {n}", "10:00 AM", "Room", "#488fc2") for n in range(40)
+    )
+    busy = card("CalendarList.qml", _calendar_view(many, error="Calendar not available"))
+    _drain()
+    assert busy.messages == []
+    line = busy.find("errorLine")
+    assert bool(line.property("visible")) is True
+    top = float(line.mapToItem(busy.item, 0, 0).y())
+    assert top + float(line.property("height")) <= float(busy.item.property("height"))
+    first = busy.find_all("calendarEvent")[0]
+    assert top < float(first.mapToItem(busy.item, 0, 0).y())
 
 
 def test_a_calendar_rows_delta_fires_only_calendar_rows(card: Any) -> None:
