@@ -176,7 +176,7 @@ class Receiver:
         webrtc.emit("create-offer", None, promise)
 
     def _on_offer(self, promise: Any, webrtc: Any, stream: int) -> None:
-        reply = promise.get_reply()
+        reply = promise.get_reply()  # held: the offer lives only as long as this wrapper
         offer = None if reply is None else reply.get_value("offer")
         if offer is None:
             self._report(VideoState(stream, False))
