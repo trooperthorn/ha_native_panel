@@ -210,6 +210,21 @@ def test_panel_rollback_steps_in_order() -> None:
     assert "Sean-only" in section
 
 
+def test_bench_section_names_every_health_field_and_cleans_up() -> None:
+    from hapanel.engine.health import GuiStats
+
+    text = _text()
+    start = text.index("## 6. M3 bench acceptance")
+    section = text[start : text.index("\n## Reading", start)]
+    for part in GuiStats().take().split():
+        assert f"`{part.split('=')[0]}`" in section, part
+    assert "Sean-only" in section
+    dropin = "/etc/systemd/system/hapanel.service.d/bench.conf"
+    assert section.index(dropin) < section.index(f"sudo rm {dropin}")
+    for tool in re.findall(r"tools/[\w./-]+\w", section):
+        assert (ROOT / tool).is_file(), tool
+
+
 def test_runbook_never_mentions_boot_files() -> None:
     lowered = _text().lower()
     assert "cmdline.txt" not in lowered

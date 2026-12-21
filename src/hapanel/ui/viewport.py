@@ -36,6 +36,7 @@ class ViewportReporter(QObject):
         self._scale = float(display_scale)
         self._gate = HeightGate(MAX_GATED_PATHS)
         self._window: tuple[float, float] | None = None
+        self.logical_width: float | None = None  # the last reported width, for the bench dump
 
     def _get_display_scale(self) -> float:
         return self._scale
@@ -46,6 +47,7 @@ class ViewportReporter(QObject):
     def report(self, width: float, height: float) -> None:
         if not (math.isfinite(width) and math.isfinite(height)) or width <= 0 or height <= 0:
             return
+        self.logical_width = float(width) / self._scale
         self._send(Viewport(float(width), float(height)))
 
     @Slot(float, float)

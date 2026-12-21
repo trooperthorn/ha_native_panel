@@ -316,7 +316,9 @@ def _cmd_panel(args: argparse.Namespace, err: TextIO) -> int:
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
     try:
-        return app.run(config, switches, state_dir, env=os.environ)
+        return app.run(
+            config, switches, state_dir, env=os.environ, geometry_out=args.geometry_out
+        )
     except (ConfigError, PanelRuntimeError, NotImplementedError, ValueError) as error:
         raise _CliError(str(error)) from None
 
@@ -362,6 +364,11 @@ def _parser() -> argparse.ArgumentParser:
         "--state-dir", type=Path, default=None,
         help="holds layer.json (live also auth-latch.json and model.json; default "
         "$STATE_DIRECTORY, then /var/lib/hapanel); fake: a temporary directory removed at exit",
+    )
+    panel.add_argument(
+        "--geometry-out", type=Path, default=None, metavar="FILE",
+        help="bench only: write the card rectangles as JSON when the panel stops in the main "
+        "view (overwrites FILE)",
     )
     dig = sub.add_parser("digest", help="print the shadow digest prefix of an entity's state")
     dig.add_argument("entity_id")

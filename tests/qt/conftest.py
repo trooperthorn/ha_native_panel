@@ -19,3 +19,13 @@ def _require_pyside6() -> None:
     pytest.importorskip(
         "PySide6", reason="PySide6 is not installed; these tests run in the CI qt job"
     )
+
+
+@pytest.fixture(autouse=True)
+def _closing_a_window_quits_nothing(_require_pyside6: None) -> None:
+    """The whole pytest process shares one application. By default the last window to close posts
+    a quit event to it; the next `processEvents` outside `exec` then makes every later event loop
+    return at once."""
+    from PySide6.QtGui import QGuiApplication
+
+    QGuiApplication.setQuitOnLastWindowClosed(False)

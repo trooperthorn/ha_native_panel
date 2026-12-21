@@ -11,6 +11,7 @@ per datagram, so nothing touches the network stack at import time. `watchdog_int
 import asyncio
 import logging
 import socket
+import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
@@ -187,11 +188,18 @@ async def run_ticker(
     clock: Callable[[], float],
     sleep: Callable[[float], Awaitable[None]],
     period: float = LOOP_TICK_PERIOD_S,
+    on_lag: Callable[[float], None] | None = None,
 ) -> None:
-    """Record a tick every `period` seconds; a stalled engine loop stops it."""
+    """Record a tick every `period` seconds; a stalled engine loop stops it.
+
+    `on_lag`, when given, gets the seconds each wake came late: how long the loop was busy.
+    """
     while True:
-        tick.beat(clock())
+        start = clock()
+        tick.beat(start)
         await sleep(period)
+        if on_lag is not None:
+            on_lag(max(0.0, clock() - start - period))
 
 
 async def run_watchdog(
@@ -347,6 +355,77 @@ def read_cgroup_memory(
     )
 
 
+LATENCY_EVERY = 50  # one delta frame in this many is timed to the glass (GUI-DESIGN.md 6.4)
+
+
+class GuiStats:
+    """Bench measurements of the panel (E23), written by the GUI thread and the engine loop.
+
+    `take` returns the fields of a health line and starts a new window, so every line covers
+    only the time since the line before it. A maximum with no sample is None. A frame that
+    builds the whole card tree counts in `build_ms`, not in `max_batch_ms`.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._since_sample = 0
+        self._reset()
+
+    def _reset(self) -> None:
+        self._frames = 0
+        self._deltas = 0
+        self._batch: float | None = None
+        self._build: float | None = None
+        self._latency: float | None = None
+        self._samples = 0
+        self._lag: float | None = None
+
+    def on_frame(self, deltas: int, seconds: float, *, build: bool) -> bool:
+        """Count one applied frame; True when this frame's latency should be sampled."""
+        with self._lock:
+            self._frames += 1
+            self._deltas += deltas
+            if build:
+                self._build = _larger(self._build, seconds)
+                return False
+            self._batch = _larger(self._batch, seconds)
+            if deltas == 0:
+                return False
+            self._since_sample += 1
+            if self._since_sample < LATENCY_EVERY:
+                return False
+            self._since_sample = 0
+            return True
+
+    def on_latency(self, seconds: float) -> None:
+        with self._lock:
+            self._latency = _larger(self._latency, seconds)
+            self._samples += 1
+
+    def on_loop_lag(self, seconds: float) -> None:
+        with self._lock:
+            self._lag = _larger(self._lag, seconds)
+
+    def take(self) -> str:
+        with self._lock:
+            text = (
+                f"frames={self._frames} deltas={self._deltas}"
+                f" max_batch_ms={_ms(self._batch)} build_ms={_ms(self._build)}"
+                f" latency_ms={_ms(self._latency)} latency_samples={self._samples}"
+                f" loop_lag_ms={_ms(self._lag)}"
+            )
+            self._reset()
+            return text
+
+
+def _larger(old: float | None, new: float) -> float:
+    return new if old is None else max(old, new)
+
+
+def _ms(seconds: float | None) -> str:
+    return _NONE if seconds is None else f"{seconds * 1000:.1f}"
+
+
 def _num(value: int | None) -> str:
     return _NONE if value is None else str(value)
 
@@ -355,7 +434,8 @@ class HealthReporter:
     """Logs one `key=value` health line at start, every interval and at stop (PLAN.md 12.7).
 
     Only numbers and fixed reason codes are logged. `memory_target` is the proposed 600 MB
-    ceiling (U42), logged for comparison; nothing enforces it in M2.
+    ceiling (U42), logged for comparison; nothing enforces it in M2. The panel passes `gui`,
+    whose fields end the line; the shadow passes none and its line does not change.
     """
 
     def __init__(
@@ -368,8 +448,10 @@ class HealthReporter:
         proc_status: Path = Path("/proc/self/status"),
         proc_cgroup: Path = Path("/proc/self/cgroup"),
         cgroup_root: Path = Path("/sys/fs/cgroup"),
+        gui: GuiStats | None = None,
     ) -> None:
         self._counters = counters
+        self._gui = gui
         self._interval = interval
         self._sleep = sleep
         self._monotonic = monotonic
@@ -393,6 +475,7 @@ class HealthReporter:
             f" latched_events={snap['latched_events']} auth_failures={snap['auth_failures']}"
             f" bans={snap['bans']} admin_refused={snap['admin_refused']}"
             f" disconnects={reasons}"
+            + ("" if self._gui is None else f" {self._gui.take()}")
         )
 
     async def run(self) -> None:

@@ -15,6 +15,8 @@ hapanel \- Home Assistant wall panel, headless shadow and offline tools
 .IR FILE ]
 .RB [ \-\-state\-dir
 .IR DIR ]
+.RB [ \-\-geometry\-out
+.IR FILE ]
 .br
 .B hapanel import \-\-root
 .I DIR
@@ -83,6 +85,10 @@ Directory that holds layer.json, and for the live source also auth\-latch.json a
 model.json.
 The default is $STATE_DIRECTORY, then /var/lib/hapanel.
 With HAPANEL_FAKE it is a temporary directory removed at exit unless given.
+.TP
+.BI \-\-geometry\-out " FILE"
+Bench only: write the card rectangles as JSON to FILE, overwriting it, when the panel is
+stopped while it shows the main view.
 .SS Environment
 .TP
 .B HAPANEL_FAKE

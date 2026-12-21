@@ -30,11 +30,14 @@ from PySide6.QtCore import QObject, QTimer, QUrl
 from PySide6.QtGui import QFontDatabase, QGuiApplication, QWindow
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory
+from PySide6.QtQuick import QQuickWindow
 
 from hapanel.engine.config import Config
+from hapanel.engine.health import GuiStats
 from hapanel.engine.icons import MDI_FONT_FAMILY, MDI_FONT_PATH, load_codepoints
 from hapanel.engine.runtime import PanelRuntime
 from hapanel.engine.switches import Switches
+from hapanel.ui.bench import FrameTimer, write_geometry
 from hapanel.ui.bridge import BridgeSink, UiBridge
 from hapanel.ui.layer_model import LayerModel
 from hapanel.ui.stills import PROVIDER_ID, StillDecoder, StillsProvider
@@ -119,14 +122,21 @@ def run(
     state_dir: Path | None,
     argv: Sequence[str] = (),
     env: Mapping[str, str] | None = None,
+    geometry_out: Path | None = None,
 ) -> int:
-    """Run the panel until the event loop ends. Returns 0, or 1 when the QML did not load."""
+    """Run the panel until the event loop ends. Returns 0, or 1 when the QML did not load.
+
+    `geometry_out` (bench only) gets the card rectangles when the loop ends in the main view.
+    """
     configure_environment()
     app = QGuiApplication.instance() or QGuiApplication([sys.argv[0], *argv])
     codepoints = load_icon_codepoints()
     bridge = UiBridge()
+    stats = GuiStats()
+    timer = FrameTimer(stats)
     runtime = PanelRuntime(
-        config, switches, state_dir, BridgeSink(bridge), env=env, codepoints=codepoints
+        config, switches, state_dir, BridgeSink(bridge), env=env, codepoints=codepoints,
+        stats=stats,
     )
     bridge.set_heartbeat(runtime.gui_heartbeat)
     layer_model = LayerModel()
@@ -137,7 +147,7 @@ def run(
     provider = StillsProvider()  # the engine owns it once added; Python keeps its own reference
     decoder = StillDecoder(provider)
     decoder.ready.connect(view_root.set_still_ready)
-    bridge.route(layer_model, theme, view_root, decoder)
+    bridge.route(layer_model, theme, view_root, decoder, timer)
     clock_timer = QTimer()
     clock_timer.setInterval(CLOCK_MS)
     clock_timer.timeout.connect(layer_model.refresh_clock)
@@ -153,10 +163,11 @@ def run(
     if not engine.rootObjects():
         log.error(LOAD_FAILED)
         return 1
-    if wants_full_screen(QGuiApplication.platformName()):
-        root = engine.rootObjects()[0]
-        if isinstance(root, QWindow):
-            root.showFullScreen()
+    root = engine.rootObjects()[0]
+    if isinstance(root, QQuickWindow):
+        timer.watch(root)
+    if wants_full_screen(QGuiApplication.platformName()) and isinstance(root, QWindow):
+        root.showFullScreen()
     restore_signals = install_stop_handlers(app)
     try:
         runtime.start()
@@ -164,7 +175,10 @@ def run(
             try:
                 bridge.start_heartbeat()
                 clock_timer.start()
-                return int(app.exec())
+                code = int(app.exec())
+                if geometry_out is not None:
+                    write_geometry(geometry_out, view_root, reporter.logical_width)
+                return code
             finally:
                 try:
                     clock_timer.stop()

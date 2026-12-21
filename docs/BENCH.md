@@ -279,6 +279,88 @@ Nothing on Home Assistant changes in this rollback. The token stays valid; secti
 says how to revoke it. Never edit the boot command line or any boot file for the panel,
 in either direction.
 
+## 6. M3 bench acceptance (Sean-only, UNVERIFIED until run)
+
+Run this after section 4 works and `screen main` shows the real dashboard. Every step uses one
+temporary drop-in, `/etc/systemd/system/hapanel.service.d/bench.conf`, which step 5 removes.
+Targets come from GUI-DESIGN.md 6.4; if M0 measured a different value, use M0's.
+
+### Reading the panel's health line
+
+`journalctl -u hapanel | grep "health event="` shows one line at start, every 1800 s and at
+stop, with the shadow's fields and then these. Each line covers only the time since the line
+before it. `none` means nothing was measured.
+
+| Field | Meaning |
+|---|---|
+| `frames`, `deltas` | frames applied, and card changes in them |
+| `max_batch_ms` | the longest frame slot on the GUI thread, without full builds |
+| `build_ms` | the longest slot that built the whole view (entering the main view) |
+| `latency_ms`, `latency_samples` | the longest time from the engine's offer to the next drawn frame, one frame in 50 sampled; the WebSocket parse and the 16 ms batch window come before it and are not in it |
+| `loop_lag_ms` | how late the engine's one-second tick woke at worst: a long history or statistics parse shows here |
+
+### Steps
+
+1. **Geometry.** Create the drop-in with this content (the empty `ExecStart=` line clears the
+   packaged command first):
+
+   ```
+   [Service]
+   ExecStart=
+   ExecStart=/usr/bin/hapanel panel --config /etc/hapanel/config.toml --geometry-out /var/lib/hapanel/geometry.json
+   ```
+
+   Run `sudo systemctl daemon-reload && sudo systemctl restart hapanel`, wait for `screen main`
+   and one more minute, then `sudo systemctl stop hapanel`. The journal says
+   `geometry written`. Copy the file out with
+   `sudo install -m 644 /var/lib/hapanel/geometry.json /tmp/panel-geometry.json` and `scp`, then
+   remove both with `sudo rm`.
+   On a desktop browser, open the same dashboard with the sidebar and header hidden as the
+   kiosk does, and set the page to the `viewport_width` in that file with the developer tools'
+   device toolbar. Paste `tools/geometry-dump/dump.js` into the console; it downloads
+   `hapanel-browser-geometry.json`. Do both within a few minutes, so the same text is on screen.
+   Then, in a checkout of this repository:
+   `python tools/geometry-dump/compare.py panel-geometry.json hapanel-browser-geometry.json`.
+   Exit code 0 is a pass. Fix the `size` lines first: they move every card below them. Keep both
+   files in the bench notes, not in the repository.
+2. **Idle and live cost.** Put the drop-in back to the plain command (remove
+   `--geometry-out` and its file name) and add the line `Environment=QSG_RENDER_TIMING=1`. Run
+   `sudo systemctl daemon-reload && sudo systemctl restart hapanel`, wait for `screen main` and
+   five more minutes, then run `systemctl show -p CPUUsageNSec hapanel` twice, 600 s apart. The
+   difference divided by 6000000000 is the percentage of one core. Read the frame times with
+   `journalctl -u hapanel | grep -i "render"`, once with the wind rose on screen and once
+   scrolled away from it.
+3. **Load.** Get the real rate first, from the shadow's soak: the changes in one busy hour,
+   `journalctl -u hapanel-shadow --since "DATE 18:00" --until "DATE 19:00" | grep -o "changed [0-9]*" | awk '{s+=$2} END {print s/3600}'`.
+   In the checkout run `python tools/make_load_scenario.py --rate RATE load1` and again with ten
+   times the rate into `load10`. Copy them to the Pi as `/opt/hapanel-bench/load1` and
+   `/opt/hapanel-bench/load10`, readable by everyone. Make a configuration without the address:
+   `sudo sh -c 'sed "/^url/d" /etc/hapanel/config.toml > /opt/hapanel-bench/config.toml'`.
+   In the drop-in, change the `--config` path to that file and add the line
+   `Environment=HAPANEL_FAKE=/opt/hapanel-bench/load1`. Reload and restart, leave it 10 minutes,
+   stop the panel and read the `event=stop` health line. Repeat with `load10`. This run shows the
+   synthetic scenario and never contacts Home Assistant.
+4. **Memory.** After a day on the live source, read `rss` and `memory_peak` in the last health
+   line. `memory_peak` also counts the page cache of the unit.
+5. **Clean up.** `sudo rm /etc/systemd/system/hapanel.service.d/bench.conf`,
+   `sudo rm -r /opt/hapanel-bench`, then
+   `sudo systemctl daemon-reload && sudo systemctl restart hapanel`.
+
+### Results
+
+| Measurement | Where | Target | Result |
+|---|---|---|---|
+| Geometry | step 1 | exit code 0, 4 px | |
+| Idle CPU | step 2 | under 2 percent of one core | |
+| Frame time while a tile updates | step 2 | under 16 ms | |
+| Frame time with the wind rose on screen | step 2 | recorded | |
+| `loop_lag_ms`, first line after start (history parse) | step 2 | recorded | |
+| `build_ms`, entering the main view | step 2 | recorded; decides Q6 | |
+| `max_batch_ms` at the real rate | step 3 | under 2 ms | |
+| `latency_ms` at the real rate | step 3 | under 100 ms | |
+| `max_batch_ms`, `latency_ms` and frame time at 10 times the rate | step 3 | no frame over 16 ms from the slot | |
+| `rss` and `memory_peak` | step 4 | under 600 MB | |
+
 ## Reading the panel's stop and screen lines
 
 `hapanel panel` logs one INFO line, `screen main`, `screen limited`, `screen locked` or
