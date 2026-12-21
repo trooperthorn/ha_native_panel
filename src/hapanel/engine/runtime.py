@@ -192,6 +192,9 @@ from hapanel.engine.ha.supervisor import ConnectionSupervisor, ConnState
 from hapanel.engine.ha.templates import TemplateResult, TemplateSession
 from hapanel.engine.health import (
     GuiHeartbeat,
+    GuiStats,
+    HealthCounters,
+    HealthReporter,
     LoopTick,
     SdNotifier,
     run_ticker,
@@ -322,6 +325,7 @@ class PanelRuntime:
         notifier: PanelNotifier | None = None,
         codepoints: Mapping[str, int] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        stats: GuiStats | None = None,
     ) -> None:
         live: _Live | None = None
         if switches.fake is None:
@@ -336,6 +340,8 @@ class PanelRuntime:
         self._clock = clock
         self._sleep = sleep
         self._now = now
+        self._stats = stats  # the bench counters; without them no health line is logged
+        self._counters = HealthCounters()
         self._given_dir = state_dir
         self._state_dir: Path | None = state_dir
         self._made_dir = False
@@ -614,6 +620,15 @@ class PanelRuntime:
         )
         runner.add_done_callback(_log_source_end)
         poll_tasks: list[asyncio.Future[None]] = []
+        if self._stats is not None:
+            for work in (
+                self._reporter(self._stats).run(),
+                run_ticker(
+                    LoopTick(), self._clock, self._sleep, on_lag=self._stats.on_loop_lag
+                ),
+            ):
+                poll_tasks.append(asyncio.ensure_future(work))
+                poll_tasks[-1].add_done_callback(_log_helper_end)
         if scenario.statistics is not None and self._model is not None:
             fake_stats = FakeStatistics(
                 scenario.statistics, _StatsSink(self), self._now, self._sleep
@@ -680,6 +695,11 @@ class PanelRuntime:
             await batcher.aclose()
             await self._cancel_pump()
 
+    def _reporter(self, stats: GuiStats) -> HealthReporter:
+        return HealthReporter(
+            self._counters, sleep=self._sleep, monotonic=self._clock, gui=stats
+        )
+
     async def _main_live(self, live: _Live) -> None:
         """The real supervisor, entity session and startup sequence, as `hapanel shadow` builds
         them. The model and the layer are read before any network I/O, so the first frame is
@@ -716,15 +736,21 @@ class PanelRuntime:
         supervisor = ConnectionSupervisor(
             live.url, live.token, AuthLatch(live.state_dir / LATCH_FILE),
             aiohttp.ClientSession, lambda: datetime.now(UTC), sequence.on_state,
-            on_connected=sequence.on_connected, sleep=self._sleep, monotonic=self._clock,
+            on_connected=sequence.on_connected, on_closed=self._counters.on_closed,
+            sleep=self._sleep, monotonic=self._clock,
         )
         tick = LoopTick()
         tick.beat(self._clock())
         tasks: list[asyncio.Future[None]] = [
             asyncio.ensure_future(supervisor.run()),
-            asyncio.ensure_future(run_ticker(tick, self._clock, self._sleep)),
+            asyncio.ensure_future(run_ticker(
+                tick, self._clock, self._sleep,
+                on_lag=None if self._stats is None else self._stats.on_loop_lag,
+            )),
             asyncio.ensure_future(self._run_live_timer()),
         ]
+        if self._stats is not None:
+            tasks.append(asyncio.ensure_future(self._reporter(self._stats).run()))
         fetcher: StillsFetcher | None = None
         if self._stills_allowed:
             fetcher = StillsFetcher(
@@ -1084,6 +1110,7 @@ class PanelRuntime:
     def _on_live_state(self, state: ConnState) -> None:
         """The startup sequence's state logger: runs after `EntitySession.on_state`."""
         self._conn = state
+        self._counters.on_state(state)
         if self._fetcher is not None:
             if state is ConnState.CONNECTED:
                 self._fetcher.authenticated()

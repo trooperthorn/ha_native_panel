@@ -6,7 +6,7 @@ connect with `Qt.QueuedConnection`, so its slot runs on the main thread. The bri
 connection does the same, keeps the newest frame in `latest` and routes it on the main thread: the
 layer to the LayerModel, the theme to the `theme` context property, then the tree and cards to the
 ViewRoot, in that order (the layer first, so a screen's Loader is gone before its proxies), and
-last the frame's stills to the StillDecoder (M3.7). The
+last the frame's stills to the StillDecoder (M3.7); a FrameTimer, when named, times it all. The
 payload is a frozen dataclass tree, so it is shared across threads without a copy. A QTimer on
 the main thread calls `runtime.gui_heartbeat` every 5 s.
 """
@@ -17,6 +17,7 @@ from typing import Any
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from hapanel.engine.present.frame import UiFrame
+from hapanel.ui.bench import FrameTimer
 from hapanel.ui.layer_model import LayerModel
 from hapanel.ui.stills import StillDecoder
 from hapanel.ui.theme import Theme
@@ -37,6 +38,7 @@ class UiBridge(QObject):
         self._theme: Theme | None = None
         self._view_root: ViewRoot | None = None
         self._stills: StillDecoder | None = None
+        self._timer: FrameTimer | None = None
         self._heartbeat_call = heartbeat
         self.frame.connect(self._remember, Qt.ConnectionType.QueuedConnection)
         self.heartbeat_timer = QTimer(self)
@@ -49,12 +51,14 @@ class UiBridge(QObject):
         theme: Theme | None = None,
         view_root: ViewRoot | None = None,
         stills: StillDecoder | None = None,
+        timer: FrameTimer | None = None,
     ) -> None:
         """Name the objects each frame is applied to. The caller keeps them alive."""
         self._layer_model = layer_model
         self._theme = theme
         self._view_root = view_root
         self._stills = stills
+        self._timer = timer
 
     def set_heartbeat(self, heartbeat: Callable[[], Any]) -> None:
         self._heartbeat_call = heartbeat
@@ -68,6 +72,7 @@ class UiBridge(QObject):
     @Slot(object)
     def _remember(self, frame: object) -> None:
         if isinstance(frame, UiFrame):
+            started = 0.0 if self._timer is None else self._timer.now()
             self.latest = frame
             if self._layer_model is not None:
                 self._layer_model.apply(frame)
@@ -77,6 +82,8 @@ class UiBridge(QObject):
                 self._view_root.apply(frame)
             if self._stills is not None:
                 self._stills.on_frame(frame)  # after the cards: a still names a slot they made
+            if self._timer is not None:
+                self._timer.applied(frame, started)
 
     @Slot()
     def _beat(self) -> None:

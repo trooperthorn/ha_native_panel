@@ -66,8 +66,8 @@ def test_the_panel_logs_its_screen_and_stops_on_sigterm(tmp_path: Path) -> None:
 
 
 def _in_own_process(tmp_path: Path, body: str) -> None:
-    """Run `body` in a fresh interpreter: quitting the application would leave the one that the
-    whole pytest process shares unable to run an event loop."""
+    """Run `body` in a fresh interpreter: three later tests failed in CI when
+    these ran in the application that the whole pytest process shares."""
     head = f"""
 import os, signal
 from pathlib import Path

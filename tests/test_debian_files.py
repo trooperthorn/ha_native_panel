@@ -402,7 +402,7 @@ def _man_panel_options() -> list[str]:
 def test_hapanel_man_page_documents_panel_and_its_options() -> None:
     page = _text("hapanel.1")
     options = _man_panel_options()
-    assert options == ["--config", "--state-dir"]
+    assert options == ["--config", "--geometry-out", "--state-dir"]
     synopsis = page.split(".SH SYNOPSIS", 1)[1].split(".SH ", 1)[0]
     assert ".B hapanel panel" in synopsis
     panel_options = page.split(".SS panel", 1)[1].split(".SS ", 1)[0]
