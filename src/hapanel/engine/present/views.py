@@ -733,7 +733,19 @@ def _entry_start(entry: ForecastEntry, zone: tzinfo) -> datetime | None:
         start = datetime.fromisoformat(entry.datetime)
     except ValueError:
         return None
-    return start.replace(tzinfo=zone) if start.tzinfo is None else start.astimezone(zone)
+    try:
+        return start.replace(tzinfo=zone) if start.tzinfo is None else start.astimezone(zone)
+    except OverflowError:  # year 1 or 9999 does not survive the zone shift: skip the entry
+        return None
+
+
+def _ended(start: datetime, period: timedelta, now: datetime) -> bool | None:
+    """Whether the period that began at `start` ended by `now`, compared in UTC so a clock
+    change cannot move the end. None when the end cannot be held (the entry is skipped)."""
+    try:
+        return start.astimezone(UTC) + period <= now
+    except OverflowError:
+        return None
 
 
 def _radar_slot(
@@ -785,7 +797,12 @@ def radar_view(
     inert and every text is built here or cleaned."""
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
-    unavailable = entity_id is None or state is None or state.state == UNAVAILABLE
+    has_strip = radar_has_strip(node)
+    # A card without the strip shows no weather and is not indexed for the entity, so it keeps
+    # the normal colours.
+    unavailable = has_strip and (
+        entity_id is None or state is None or state.state == UNAVAILABLE
+    )
     if unavailable:
         card = card_style(UNAVAILABLE, tokens)
         style = ViewStyle(card.background, card.icon, card.name_text, card.state_text)
@@ -796,7 +813,7 @@ def radar_view(
     label = ""
     note = ""
     slots: tuple[ForecastSlot, ...] = ()
-    if radar_has_strip(node):
+    if has_strip:
         held: EntityForecast | None = None
         if snapshot is not None and entity_id is not None:
             held = next((f for f in snapshot.forecasts if f.entity_id == entity_id), None)
@@ -804,7 +821,7 @@ def radar_view(
         kind = held.forecast_type if held is not None else forecast_type(features)
         if kind in RADAR_LABELS:
             label = RADAR_LABELS[kind]
-        if entity_id is None:
+        if entity_id is None or state is None:  # no card names one, or Home Assistant lacks it
             note = RADAR_NOTE_NO_ENTITY
         elif held is not None and kind in _RADAR_PERIODS:
             slots = _radar_slots(node, rect, held, state, now, time_zone, codepoints or {})
@@ -839,8 +856,12 @@ def _radar_slots(
     dated: list[tuple[datetime, ForecastEntry]] = []
     for entry in held.entries:
         start = _entry_start(entry, zone)
-        if start is None or (now is not None and start + period <= now):
+        if start is None:
             continue
+        if now is not None:
+            ended = _ended(start, period, now)
+            if ended is None or ended:
+                continue
         if measure_text(entry.temperature, unit, 0) == "":  # no usable temperature, no slot
             continue
         dated.append((start, entry))

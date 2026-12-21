@@ -35,8 +35,9 @@ Clock (M3.5 part 4). The runtime takes `now: Callable[[], datetime]` (default
 `datetime.now(UTC)`, the only place a default wall clock exists). One helper task, in the fake and
 the live path, sleeps (through the injected `sleep`) until the next wall minute boundary of `now`
 (each second while a clock card shows seconds, `Presenter.clock_period`) and calls
-`Presenter.tick_clock`; the deltas of the clock cards whose text changed go through the same
-throttle as any change, so an idle panel draws at most one frame a minute. The time zone is the
+`Presenter.tick_clock`; the deltas of the clock and radar cards whose content changed go through
+the same throttle as any change, so an idle panel draws at most one frame a minute.
+The time zone is the
 card's own, else the sequence's `time_zone` (Home Assistant's `get_config`, read at each tick),
 else the host's (D43).
 

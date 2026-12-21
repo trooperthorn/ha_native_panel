@@ -85,7 +85,7 @@ def _snap(
 
 
 def _state(features: int | None = 3, state: str = "sunny", **attrs: Any) -> EntityState:
-    attributes: dict[str, Any] = {"temperature_unit": "°C", **attrs}
+    attributes: dict[str, Any] = {"temperature_unit": "\u00b0C", **attrs}
     if features is not None:
         attributes["supported_features"] = features
     return EntityState(HOME, state, attributes)
@@ -145,7 +145,7 @@ def test_a_metro_card_shows_the_hourly_strip() -> None:
     view = _radar(_snap(_hours(3, templow=10.0, precip=30.0)))
     assert view.type == "radar" and view.strip_label == "Hourly forecast" and view.note == ""
     assert view.slots[0] == ForecastSlot(
-        "6:00 PM", chr(CODEPOINTS["weather-cloudy"]), "20 °C", "10 °C", "30%"
+        "6:00 PM", chr(CODEPOINTS["weather-cloudy"]), "20 \u00b0C", "10 \u00b0C", "30%"
     )
     assert [s.time_text for s in view.slots] == ["6:00 PM", "7:00 PM", "8:00 PM"]
     metro = _radar(_snap(_hours(3)), cards=(WEATHER, {**RADAR, "view": "metro"}))
@@ -231,10 +231,10 @@ def test_a_missing_or_unavailable_entity_takes_the_unavailable_colours() -> None
 
 
 def test_units_come_from_the_entity() -> None:
-    view = _radar(_snap(_hours(1, templow=3.0, precip=10.0)), _state(temperature_unit="°F"))
+    view = _radar(_snap(_hours(1, templow=3.0, precip=10.0)), _state(temperature_unit="\u00b0F"))
     slot = view.slots[0]
     assert (slot.temperature_text, slot.low_text, slot.precipitation_text) == (
-        "20 °F", "3 °F", "10%"
+        "20 \u00b0F", "3 \u00b0F", "10%"
     )
     bare = _radar(_snap(_hours(1)), _state(temperature_unit=None))
     assert bare.slots[0].temperature_text == "20" and bare.slots[0].low_text == ""
@@ -293,7 +293,7 @@ def test_no_slot_is_built_from_nan() -> None:
         ForecastEntry(NOW.isoformat(), "sunny", 2.0, math.nan, math.nan),
     )
     view = _radar(_snap(entries))
-    assert [s.temperature_text for s in view.slots] == ["2 °C"]
+    assert [s.temperature_text for s in view.slots] == ["2 \u00b0C"]
     assert view.slots[0].low_text == "" and view.slots[0].precipitation_text == ""
 
 
@@ -329,15 +329,18 @@ def test_the_entity_state_changing_rebuilds_the_strip() -> None:
     rig = Rig(state=_state())
     rig.presenter.set_forecast(_snap(_hours(1)))
     rig.updates.clear()
-    rig.store._set(_state(temperature_unit="°F"))
+    rig.store._set(_state(temperature_unit="\u00b0F"))
     rig.presenter.on_changes([Change(HOME, ChangeKind.CHANGED)])
     assert [d.path for u in rig.updates for d in u.deltas] == [RADAR_PATH]
-    assert rig.view().slots[0].temperature_text == "20 °F"
+    assert rig.view().slots[0].temperature_text == "20 \u00b0F"
 
 
 def test_the_first_live_weather_card_names_the_entity() -> None:
     other = {"type": "weather-forecast", "entity": "weather.other"}
     rig = Rig(cards=(other, WEATHER, RADAR), state=_state())
+    assert rig.view().note == RADAR_NOTE_NO_ENTITY  # weather.other is not in the store
+    rig.store._set(EntityState("weather.other", "sunny", {"supported_features": 3}))
+    rig.presenter.on_changes([Change("weather.other", ChangeKind.ADDED)])
     assert rig.view().note == RADAR_NOTE_WAITING
     rig.presenter.set_forecast(_snap(_hours(1)))  # held for weather.home, not weather.other
     assert rig.view().slots == ()
@@ -363,3 +366,66 @@ def test_the_auto_heights() -> None:
     assert content_height(node(view="state"), 500.0) == ROW_HEIGHT
     assert content_height(node(show_hourly=False), 500.0) == ROW_HEIGHT
     assert content_height(node(view=5), 500.0) == ROW_HEIGHT  # invalid: a generic placeholder
+
+
+def test_an_entry_whose_time_cannot_be_held_is_skipped_alone() -> None:
+    entries = (
+        ForecastEntry("0001-01-01T00:00:00+00:00", "sunny", 1.0),
+        ForecastEntry("9999-12-31T23:30:00+00:00", "sunny", 2.0),
+        ForecastEntry(NOW.isoformat(), "sunny", 3.0),
+    )
+    for zone in ("America/Chicago", "UTC"):
+        for wall in (Wall(), Wall(NOW)):
+            rig = Rig(state=_state(), zone=zone, wall=wall)
+            rig.presenter.set_forecast(_snap(entries, kind="daily"))
+            assert [s.temperature_text for s in rig.view().slots][-1] == "3 \u00b0C"
+            rig.presenter.set_time_zone(zone)
+            rig.presenter.tick_clock()
+    no_now = Presenter(
+        EntityStore(), Registries(), TOKENS, 4000.0, lambda _u: None, time_zone="America/Chicago",
+        codepoints=CODEPOINTS,
+    )
+    assert no_now.set_forecast(_snap(entries)) is False  # stored before the first model
+
+
+def test_a_forecast_stored_before_the_model_with_extreme_times_still_builds() -> None:
+    rig = Rig.__new__(Rig)
+    raw = {"views": [{"type": "sections", "max_columns": 1,
+                      "sections": [{"type": "grid", "cards": [WEATHER, RADAR]}]}]}
+    rig.model, rig.digest = _import(raw, Registries(), {})
+    rig.store = EntityStore()
+    rig.store._set(_state())
+    rig.wall = Wall()
+    rig.updates = []
+    rig.presenter = Presenter(
+        rig.store, Registries(), TOKENS, 4000.0, rig.updates.append, now=rig.wall,
+        time_zone="America/Chicago", codepoints=CODEPOINTS,
+    )
+    entries = (
+        ForecastEntry("0001-01-01T00:00:00+00:00", "sunny", 1.0),
+        ForecastEntry("9999-12-31T23:30:00+00:00", "sunny", 2.0),
+        ForecastEntry(NOW.isoformat(), "sunny", 3.0),
+    )
+    assert rig.presenter.set_forecast(_snap(entries, kind="hourly")) is False
+    rig.presenter.on_model(rig.model, rig.digest)
+    assert [s.temperature_text for s in rig.view().slots] == ["3 \u00b0C"]
+
+
+def test_an_ended_hour_leaves_at_the_autumn_clock_change() -> None:
+    first = datetime(2026, 11, 1, 6, 0, tzinfo=UTC)  # 1:00 AM CDT; the hour ended at 07:00Z
+    entries = _hours(3, first)
+    now = datetime(2026, 11, 1, 7, 5, tzinfo=UTC)
+    rig = Rig(state=_state(), zone="America/Chicago", wall=Wall(now))
+    rig.presenter.set_forecast(_snap(entries))
+    assert [s.temperature_text for s in rig.view().slots] == ["21 \u00b0C", "22 \u00b0C"]
+
+
+def test_a_missing_entity_says_so_and_a_card_without_a_strip_keeps_normal_colours() -> None:
+    missing = Rig((WEATHER, RADAR), None).view()
+    assert missing.note == RADAR_NOTE_NO_ENTITY
+    plain = {"type": "custom:weatherwise-card", "title": "Radar", "show_hourly": False}
+    for state in (None, _state(state="unavailable")):
+        view = Rig((WEATHER, plain), state).view()
+        assert view.style.background == TOKENS.card_background
+        assert view.style.name_color == TOKENS.primary_text
+        assert view.note == "" and view.slots == ()

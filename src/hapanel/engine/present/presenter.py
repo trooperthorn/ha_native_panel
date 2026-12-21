@@ -94,7 +94,8 @@ Clock (M3.5 part 4): a native `clock` card is drawn as a `ClockView` with its ti
 formatted in the engine from the injected `now` (`Presenter(now=...)`; the runtime gives the wall
 clock, a test a fake) in the card's `time_zone`, else the zone `set_time_zone` was given (Home
 Assistant's), else the host's (D43). Nothing in the store changes it, so `tick_clock()` rebuilds
-the clock views and emits `CardDelta`s for the ones whose text changed, none otherwise;
+the clock views and the radar cards (the strip moves on with the hour) and emits
+`CardDelta`s for the ones whose content changed, none otherwise;
 `clock_period()` says how often to call it (60 s, or 1 s while a clock shows seconds). Without a
 `now` the clock text is empty.
 
