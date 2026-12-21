@@ -109,8 +109,8 @@ class Receiver:
     def answer(self, stream: int, sdp: str) -> None:
         if stream != self._id:
             return
-        _result, message = self._sdp.SDPMessage.new()
-        if self._sdp.sdp_message_parse_buffer(sdp.encode(), message) != self._sdp.SDPResult.OK:
+        result, message = self._sdp.SDPMessage.new_from_text(sdp)
+        if result != self._sdp.SDPResult.OK:
             self._report(VideoState(stream, False))
             return
         self._webrtc.emit(

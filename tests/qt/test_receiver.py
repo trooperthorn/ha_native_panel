@@ -59,8 +59,8 @@ class Sender:
         # webrtcbin rejects the offered video while its own input has no format yet.
         pad = self.webrtc.sinkpads[0]
         _until(lambda: pad.get_current_caps() is not None, "the sender's format", lambda: None)
-        _result, message = self.sdp.SDPMessage.new()
-        self.sdp.sdp_message_parse_buffer(offer.encode(), message)
+        _result, message = self.sdp.SDPMessage.new_from_text(offer)
+        self.notes = [f"parsed: {message.as_text()!r}"]
         kind = self.rtc.WebRTCSDPType.OFFER
         self.webrtc.emit(
             "set-remote-description", self.rtc.WebRTCSessionDescription.new(kind, message),
@@ -74,6 +74,10 @@ class Sender:
 
     def _made(self, promise: Any) -> None:
         answer = promise.get_reply().get_value("answer")
+        self.notes.append(f"reply: {promise.get_reply().to_string()!r}")
+        remote = self.webrtc.get_property("remote-description")
+        self.notes.append(f"remote: {None if remote is None else remote.sdp.as_text()!r}")
+        self.notes.append(f"first: {answer.sdp.as_text()!r}")
         self.webrtc.emit("set-local-description", answer, self.gst.Promise.new())
         self.to_panel("answer", 0, answer.sdp.as_text())
 
@@ -109,7 +113,7 @@ class Bench:
                 self.from_sender.remove((kind, line, text))
                 if kind == "answer":
                     answer = usable_answer(text)
-                    assert answer is not None, f"offer:\n{sdp}\nanswer:\n{text}"
+                    assert answer is not None, (text, sender.notes)
                     self.receiver.answer(stream, answer)
                 elif is_host_candidate(text):
                     self.receiver.candidate(VideoCandidate(stream, line, text))
