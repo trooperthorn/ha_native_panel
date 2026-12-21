@@ -4,7 +4,7 @@ import QtQuick.Shapes
 // A statistics-graph card: the title, one polyline per series run drawn with Qt Quick Shapes, plain
 // text y labels and time ticks, and a legend of coloured squares and names. `card` is a CardProxy.
 // Every point comes from the engine in card pixels and lies inside `card.plot` (C56), so the
-// polylines are given to PathPolyline as they are: no PathSvg, no fill, so the triangulator never
+// polylines are given to PathPolyline as they are: no SVG path string, no fill, so the triangulator never
 // runs on HA data. The card is inert: no touch handler. All text is plain text. Every pixel value
 // here is UNVERIFIED against a browser dump (M3.13).
 Rectangle {
