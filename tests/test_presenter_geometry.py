@@ -977,6 +977,28 @@ def test_the_height_loop_settles_in_two_rounds(
     assert gui.round() is False  # a repeat report emits nothing
 
 
+def test_a_calendar_with_rows_auto_settles_through_the_measured_height_loop(
+    tmp_path: Path,
+) -> None:
+    card = {"type": "calendar", "entities": ["calendar.home"],
+            "grid_options": {"rows": "auto", "columns": "full"}}
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+        {"type": "grid", "cards": [card]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    path = model.views[0].sections[0].cards[0].path
+    rig = Rig(model, digest, 1000.0, Registries())
+    assert rig.rects()[path].height > 0  # the fallback until the GUI measures it
+    gui = _FakeGui(rig, {path: 900}, tmp_path)
+    assert gui.settle() <= 2
+    assert rig.rects()[path].height == _md_height(rig.rects()[path].width, 900)
+    assert gui.round() is False  # a repeat report emits nothing
+    from hapanel.engine.present.presenter import MAX_MEASURED_HEIGHT
+
+    width = rig.rects()[path].width
+    rig.presenter.report_height(path, width, MAX_MEASURED_HEIGHT + 1.0)
+    assert rig.moved() == set()  # above the cap: ignored, as for any auto-row card
+
+
 def test_the_loop_settles_again_after_a_viewport_change(tmp_path: Path) -> None:
     rig, paths = _md_rig([3000, 700])
     gui = _FakeGui(rig, paths, tmp_path)
@@ -1054,3 +1076,18 @@ def test_an_auto_rows_graph_is_a_fixed_height_and_follows_the_viewport() -> None
     rig.presenter.set_viewport(500.0)
     assert node.path in rig.moved()
     assert rig.presenter.snapshot() is not None
+
+
+def test_an_auto_rows_energy_card_is_a_fixed_height_and_follows_the_viewport() -> None:
+    from hapanel.engine.layout import ENERGY_HEIGHT
+
+    card = {"type": "energy-usage-graph", "grid_options": {"rows": "auto", "columns": "full"}}
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+        {"type": "grid", "cards": [card]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    node = model.views[0].sections[0].cards[0]
+    assert content_height(node, 320.0, 999.0) == ENERGY_HEIGHT  # the measured height is ignored
+    rig = Rig(model, digest, 1000.0, Registries())
+    assert rig.rects()[node.path].height == ENERGY_HEIGHT
+    rig.presenter.set_viewport(500.0)
+    assert node.path in rig.moved()

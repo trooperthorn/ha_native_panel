@@ -73,7 +73,7 @@ def test_a_placeholder_container_has_no_nested_views() -> None:
 
 def test_a_nested_card_that_is_not_drawn_is_a_placeholder_in_the_container() -> None:
     rig = _rig({"type": "vertical-stack", "cards": [
-        {"type": "tile", "entity": "light.a"}, {"type": "calendar", "entities": ["calendar.x"]}]})
+        {"type": "tile", "entity": "light.a"}, {"type": "thermostat", "entity": "climate.x"}]})
     assert rig.full.tree is not None
     assert rig.full.tree.types == ("container", "tile", "placeholder")
     assert rig.full.tree.parents == ("views[0].sections[0]", ROOT, ROOT)

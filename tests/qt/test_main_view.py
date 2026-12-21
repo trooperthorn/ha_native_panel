@@ -10,14 +10,19 @@ from test_layer_screens import QML_DIR, Loaded, _frame
 
 from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
+from hapanel.engine.present.charts import Bar, BarSegment
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.views import (
     BadgesView,
     BubbleButtonView,
+    CalendarRow,
+    CalendarView,
     CardTree,
     CardView,
     ClockView,
     ContainerView,
+    EnergyLegendEntry,
+    EnergyView,
     EntitiesView,
     GaugeLevel,
     GaugeView,
@@ -70,10 +75,12 @@ INSIDE_BY_TYPE = {
     "picture": "pictureBody",
     "gauge": "gaugeBody",
     "graph": "graphBody",
+    "energy": "energyBody",
+    "calendar": "calendarBody",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
-# Empty now; a slice that adds a view type before its component lists it here.
+# A slice that adds a view type before its component lists it here.
 NO_COMPONENT_YET: dict[str, str] = {}
 
 
@@ -179,6 +186,50 @@ def _graph_view(
         "Energy <b>t</b>", Rect(20.0, 48.0, 264.0, 124.0), series,
         (GraphTick(172.0, "0 <b>W</b>"), GraphTick(48.0, "9 W")),
         (GraphTick(20.0, "Mon"), GraphTick(284.0, "Tue")), True, True,
+    )  # fmt: skip
+
+
+def _energy_view(has_data: bool = True) -> EnergyView:
+    bars = (
+        (
+            Bar(30.0, 12.0, (
+                BarSegment(60.0, 40.0, "#488fc2"), BarSegment(100.0, 20.0, "#4db6ac"))),
+            Bar(60.0, 12.0, (
+                BarSegment(80.0, 30.0, "#488fc2"), BarSegment(110.0, 10.0, "#8353d1"))),
+        )
+        if has_data
+        else ()
+    )
+    return EnergyView(
+        "en0", "energy", Rect(0.0, 0.0, 300.0, 240.0), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        "Usage <b>t</b>", Rect(20.0, 48.0, 264.0, 124.0), bars,
+        (EnergyLegendEntry("Grid", "#488fc2"), EnergyLegendEntry("Solar <b>", "#4db6ac"))
+        if has_data
+        else (),
+        (GraphTick(172.0, "0 kWh"), GraphTick(48.0, "2 kWh")) if has_data else (),
+        (GraphTick(20.0, "00"), GraphTick(284.0, "12")) if has_data else (),
+        True, has_data,
+    )  # fmt: skip
+
+
+def _calendar_view(
+    rows: tuple[CalendarRow, ...] | None = None, error: str = "", empty_text: str = ""
+) -> CalendarView:
+    if rows is None:
+        rows = (
+            CalendarRow("day", "Mon, Jan 5", "", "", ""),
+            CalendarRow(
+                "event", "Dentist <b>tags</b>", "9:00 AM - 10:00 AM", "Main St <i>1</i>", "#488fc2"
+            ),
+            CalendarRow("event", "Holiday", "", "", "#4db6ac"),
+            CalendarRow("day", "Tue, Jan 6", "", "", ""),
+            CalendarRow("event", "Call", "Until 10:00 AM", "", "#8353d1"),
+        )
+    return CalendarView(
+        "cal0", "calendar", Rect(0.0, 0.0, 300.0, 240.0), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        "Week <b>t</b>", rows, error, bool(rows), empty_text,
     )  # fmt: skip
 
 
@@ -711,7 +762,8 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
-            "markdown", "container", "placeholder", "picture", "gauge", "graph",
+            "markdown", "container", "placeholder", "picture", "gauge", "graph", "energy",
+            "calendar",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -1550,6 +1602,8 @@ def _dummy_view(key: str) -> CardView:
         "picture": _picture_view,
         "gauge": _gauge_view,
         "graph": _graph_view,
+        "energy": _energy_view,
+        "calendar": _calendar_view,
         "placeholder": _placeholder_view,
     }[key]()
 
@@ -1812,6 +1866,29 @@ def _steps_are_a_pixel(heights: list[Any]) -> bool:
     return all(abs(a.height - b.height) >= 1.0 for a, b in zip(heights, heights[1:], strict=False))
 
 
+class _Shown:
+    """Context manager: put a card item in a shown QQuickWindow, settle, and tear down."""
+
+    def __init__(self, handle: Any) -> None:
+        self.handle = handle
+
+    def __enter__(self) -> None:
+        from PySide6.QtQuick import QQuickWindow
+
+        self.window = QQuickWindow()
+        self.window.resize(400, 600)
+        self.handle.item.setParentItem(self.window.contentItem())
+        self.window.show()
+        _settle(self.handle.app)
+        _drain()
+
+    def __exit__(self, *exc: Any) -> None:
+        self.handle.item.setParentItem(None)
+        self.window.close()
+        self.window.deleteLater()
+        _drain()
+
+
 def _settle(app: Any) -> None:
     """Lay out every positioner the way a frame's polish step would, deepest first, then deliver
     the signals that follow. Positioners (Column, Flow) lay out only when polished, and a plain
@@ -2063,3 +2140,257 @@ def test_a_series_delta_rebuilds_only_this_graph(card: Any) -> None:
     assert len(other.find_all("graphLine")) == 1
     assert first.proxy.apply([("series", _graph_view(_TWO_LINES, ("A", "B")).series)]) == []
     assert first.messages == [] and other.messages == []
+
+
+# --- Energy-usage graph (M3.9, energy-ui) --------------------------------------------------------
+
+
+def test_an_energy_card_draws_plain_text_has_no_touch_handler_and_one_rectangle_per_segment(
+    card: Any,
+) -> None:
+    energy = card("EnergyUsageGraph.qml", _energy_view())
+    assert energy.messages == []
+    assert not any("Handler" in i.metaObject().className() for i in energy.items())
+    assert len(energy.find_all("energyBar")) == 2
+    assert len(energy.find_all("energySegment")) == 4
+    assert energy.find("energyTitle").property("text") == "Usage <b>t</b>"
+    assert [t.property("text") for t in energy.find_all("yLabel")] == ["0 kWh", "2 kWh"]
+    assert [t.property("text") for t in energy.find_all("xTick")] == ["00", "12"]
+    assert [t.property("text") for t in energy.find_all("legendName")] == ["Grid", "Solar <b>"]
+    assert len(energy.find_all("legendSquare")) == 2
+    assert bool(energy.find("noData").property("visible")) is False
+    for name in ("energyTitle", "yLabel", "xTick", "legendName", "noData"):
+        for text in energy.find_all(name):
+            assert _qml_true(text, "textFormat === Text.PlainText")
+    source = (QML_DIR / "cards" / "EnergyUsageGraph.qml").read_text(encoding="utf-8")
+    assert "PathSvg" not in source and "MouseArea" not in source and "Handler" not in source
+
+
+def test_an_energy_card_without_data_shows_the_fixed_line_and_no_bar(card: Any) -> None:
+    energy = card("EnergyUsageGraph.qml", _energy_view(has_data=False))
+    assert energy.messages == []
+    assert energy.find_all("energyBar") == []
+    assert energy.find_all("yLabel") == [] and energy.find_all("xTick") == []
+    assert bool(energy.find("energyLegend").property("visible")) is False
+    line = energy.find("noData")
+    assert bool(line.property("visible")) is True
+    assert line.property("text") == "No data"
+
+
+def test_energy_segment_rectangles_sit_at_the_engine_rects_in_a_window(card: Any) -> None:
+    from PySide6.QtCore import QPointF
+    from PySide6.QtQuick import QQuickWindow
+
+    view = _energy_view()
+    energy = card("EnergyUsageGraph.qml", view)
+    window = QQuickWindow()
+    try:
+        window.resize(400, 300)
+        energy.item.setParentItem(window.contentItem())
+        window.show()
+        _settle(energy.app)
+        _drain()
+        assert energy.messages == []
+        segments = sorted(
+            energy.find_all("energySegment"),
+            key=lambda s: (s.mapToItem(energy.item, QPointF(0.0, 0.0)).x(), s.property("y")),
+        )
+        wanted = sorted(
+            (bar.x, seg.y, bar.width, seg.height) for bar in view.bars for seg in bar.segments
+        )
+        assert len(segments) == len(wanted)
+        for item, (x, y, width, height) in zip(segments, wanted, strict=True):
+            origin = item.mapToItem(energy.item, QPointF(0.0, 0.0))
+            assert abs(origin.x() - x) <= QUARTER_PX
+            assert abs(origin.y() - y) <= QUARTER_PX
+            assert abs(item.width() - width) <= QUARTER_PX
+            assert abs(item.height() - height) <= QUARTER_PX
+    finally:
+        energy.item.setParentItem(None)
+        window.close()
+        window.deleteLater()
+        _drain()
+
+
+def test_an_energy_bars_delta_fires_only_energy_bars_and_rebuilds_only_this_card(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.ui.proxy import FIELDS
+
+    first = card("EnergyUsageGraph.qml", _energy_view())
+    other = card("EnergyUsageGraph.qml", _energy_view())
+    spies = {names[0]: QSignalSpy(getattr(first.proxy, names[1])) for names in FIELDS.values()}
+    one = (Bar(40.0, 12.0, (BarSegment(70.0, 30.0, "#488fc2"),)),)
+    assert first.proxy.apply([("bars", one)]) == ["energyBars"]
+    assert {name: spy.count() for name, spy in spies.items() if spy.count()} == {"energyBars": 1}
+    assert len(first.find_all("energySegment")) == 1
+    assert len(other.find_all("energySegment")) == 4
+    assert first.proxy.apply([("bars", one)]) == []
+    assert first.messages == [] and other.messages == []
+
+
+# --- Calendar week list (M3.9, calendar-ui) -------------------------------------------------------
+
+
+def test_a_calendar_card_lists_the_rows_in_order_as_plain_text_and_is_inert(card: Any) -> None:
+    view = _calendar_view()
+    calendar = card("CalendarList.qml", view)
+    _drain()
+    assert calendar.messages == []
+    assert not any("Handler" in i.metaObject().className() for i in calendar.items())
+    days = [t.property("text") for t in calendar.find_all("dayText") if t.property("text")]
+    assert days == [r.text for r in view.rows if r.kind == "day"]
+    rows = calendar.find_all("calendarDay") + calendar.find_all("calendarEvent")
+    assert len(rows) == len(view.rows)
+    # One Repeater: the drawn rows, sorted top to bottom, are the view's rows in order.
+    from PySide6.QtCore import QPointF
+
+    with _Shown(calendar):
+        drawn = sorted(
+            rows, key=lambda r: float(r.mapToItem(calendar.item, QPointF(0.0, 0.0)).y())
+        )
+        # Read while shown: an item taken out of its window reports itself as not visible.
+        bars = calendar.find_all("colorBar")
+        drawn_bars = [b for b in bars if bool(b.property("visible"))]
+    assert [str(r.property("objectName")) == "calendarDay" for r in drawn] == [
+        r.kind == "day" for r in view.rows
+    ]
+    events = [t.property("text") for t in calendar.find_all("eventText") if t.property("text")]
+    assert events == [r.text for r in view.rows if r.kind == "event"]
+    # Markup shows literally.
+    assert "Dentist <b>tags</b>" in events
+    assert calendar.find("titleText").property("text") == "Week <b>t</b>"
+    times = [t.property("text") for t in calendar.find_all("eventTime") if t.property("text")]
+    assert times == [r.time_text for r in view.rows if r.kind == "event" and r.time_text]
+    places = [t.property("text") for t in calendar.find_all("eventLocation") if t.property("text")]
+    assert places == ["Main St <i>1</i>"]
+    assert len(bars) == len(view.rows)
+    assert len(drawn_bars) == len([r for r in view.rows if r.kind == "event"])
+    assert sorted(b.property("color").name().lower() for b in drawn_bars) == sorted(
+        r.color.lower() for r in view.rows if r.kind == "event"
+    )
+    for name in ("titleText", "dayText", "eventText", "eventTime", "eventLocation", "errorLine"):
+        for text in calendar.find_all(name):
+            assert _qml_true(text, "textFormat === Text.PlainText")
+            assert _qml_true(text, "maximumLineCount === 1")
+    source = (QML_DIR / "cards" / "CalendarList.qml").read_text(encoding="utf-8")
+    assert "PathSvg" not in source and "MouseArea" not in source and "Handler" not in source
+
+
+def test_a_calendar_card_shows_the_fixed_error_and_empty_lines(card: Any) -> None:
+    failed = card("CalendarList.qml", _calendar_view((), error="Calendar not available"))
+    _drain()
+    assert failed.messages == []
+    line = failed.find("errorLine")
+    assert bool(line.property("visible")) is True
+    assert line.property("text") == "Calendar not available"
+    assert bool(failed.find("emptyLine").property("visible")) is False
+    empty = card("CalendarList.qml", _calendar_view((), empty_text="No events"))
+    _drain()
+    assert empty.find("emptyLine").property("text") == "No events"
+    assert bool(empty.find("errorLine").property("visible")) is False
+    assert empty.find_all("calendarDay") == [] and empty.find_all("calendarEvent") == []
+
+
+def test_a_calendar_error_line_stays_inside_the_card_with_many_rows(card: Any) -> None:
+    many = tuple(
+        CalendarRow("event", f"Event {n}", "10:00 AM", "Room", "#488fc2") for n in range(40)
+    )
+    from PySide6.QtCore import QPointF
+
+    busy = card("CalendarList.qml", _calendar_view(many, error="Calendar not available"))
+    _drain()
+    assert busy.messages == []
+    line = busy.find("errorLine")
+    assert bool(line.property("visible")) is True
+    with _Shown(busy):
+        top = float(line.mapToItem(busy.item, QPointF(0.0, 0.0)).y())
+        first = busy.find_all("calendarEvent")[0]
+        first_top = float(first.mapToItem(busy.item, QPointF(0.0, 0.0)).y())
+    assert top + float(line.property("height")) <= float(busy.item.property("height"))
+    assert top < first_top
+
+
+def test_a_calendar_rows_delta_fires_only_calendar_rows(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.ui.proxy import FIELDS
+
+    first = card("CalendarList.qml", _calendar_view())
+    other = card("CalendarList.qml", _calendar_view())
+    spies = {names[0]: QSignalSpy(getattr(first.proxy, names[1])) for names in FIELDS.values()}
+    one = (CalendarRow("event", "Only", "", "", "#488fc2"),)
+    assert first.proxy.apply([("rows", one)]) == ["calendarRows"]
+    assert {name: spy.count() for name, spy in spies.items() if spy.count()} == {
+        "calendarRows": 1
+    }
+    _drain()
+    assert len(first.find_all("calendarEvent")) == 1
+    assert len(other.find_all("calendarEvent")) == 3
+    assert first.proxy.apply([("rows", one)]) == []
+    assert first.messages == [] and other.messages == []
+
+
+def test_a_calendar_card_reports_its_height_and_the_loop_settles_in_a_window() -> None:
+    from PySide6.QtCore import QObject, QUrl, qInstallMessageHandler
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQuick import QQuickWindow
+
+    from hapanel.engine.present.frame import ConnView, LayerView, UiFrame
+    from hapanel.ui.view_root import ViewRoot
+    from hapanel.ui.viewport import ViewportReporter
+
+    messages: list[str] = []
+    qInstallMessageHandler(lambda _mode, _ctx, message: messages.append(message))
+    app = QGuiApplication.instance() or QGuiApplication([])
+    view_root = ViewRoot()
+    layer = LayerView(Content.FULL, False, False, "normal", False, None, "connected", None)
+    conn = ConnView("connected", False, None)
+    view = _calendar_view()
+    tree = CardTree((view.path,), ("calendar",), ("s",))
+    view_root.apply(UiFrame(1, 0.0, layer, conn, "h1", tree, (), (), (view,)))
+    sent: list[Any] = []
+    reporter = ViewportReporter(sent.append)
+    engine = QQmlEngine()
+    engine.warnings.connect(lambda ws: messages.extend(w.toString() for w in ws))
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(QML_DIR / "MainView.qml")))
+    try:
+        assert component.status() == QQmlComponent.Status.Ready, component.errorString()
+        made = component.createWithInitialProperties(
+            {"cards": view_root, "reporter": reporter}
+        )
+        assert made is not None, component.errorString()
+        QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
+        window = QQuickWindow()
+        window.resize(800, 600)
+        made.setParentItem(window.contentItem())
+        window.show()
+        _settle(app)
+        _drain()
+        heights = [m for m in sent if isinstance(m, MeasuredHeight)]
+        assert heights and all(m.path == view.path for m in heights)
+        assert _steps_are_a_pixel(heights)
+        before = len(heights)
+        view_root.proxy(view.path).apply([("rows", view.rows)])
+        _settle(app)
+        assert len([m for m in sent if isinstance(m, MeasuredHeight)]) == before
+        more = view.rows + tuple(CalendarRow("event", "More", "", "", "#488fc2") for _ in range(3))
+        view_root.proxy(view.path).apply([("rows", more)])
+        _settle(app)
+        _drain()
+        heights = [m for m in sent if isinstance(m, MeasuredHeight)]
+        assert len(heights) > before
+        item = made.findChild(QObject, f"card:{view.path}")
+        assert item is not None
+        assert heights[-1].height == pytest.approx(float(item.property("wanted")), abs=1.0)
+        assert _steps_are_a_pixel(heights)
+        assert messages == []
+        made.deleteLater()
+        window.close()
+        window.deleteLater()
+        _drain()
+    finally:
+        qInstallMessageHandler(None)
+        engine.deleteLater()
+        _drain()

@@ -242,6 +242,38 @@ async def test_message_order_ids_and_handoff_payloads(
     assert rig.states == [ConnState.CONNECTED]
 
 
+async def test_the_sequence_without_energy_sends_exactly_the_same_commands(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: {"views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{"type": "tile", "entity": "light.kitchen"},
+                                {"type": "markdown", "content": TEMPLATE},
+                                {"type": "energy-usage-graph"}]}],
+    }]}
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert types(fake) == FETCH_TYPES
+    assert not [c for c in fake.commands if c["type"].startswith(("energy/", "recorder/"))]
+
+
+async def test_the_sequence_without_calendars_sends_exactly_the_same_commands(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: {"views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{"type": "tile", "entity": "light.kitchen"},
+                                {"type": "markdown", "content": TEMPLATE},
+                                {"type": "calendar", "entities": ["calendar.home"]}]}],
+    }]}
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert types(fake) == FETCH_TYPES
+    assert not [c for c in fake.commands if c["type"].startswith("calendar/")]
+
+
 async def test_config_is_logged_without_any_url_or_location(
     fake: FakeHA, make_rig: Callable[..., Rig], caplog: pytest.LogCaptureFixture
 ) -> None:

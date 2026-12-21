@@ -309,3 +309,120 @@ def test_nightly_always_finite_and_inside(data, min_y, max_y, fit) -> None:
     assert math.isfinite(span[0]) and math.isfinite(span[1]) and span[0] < span[1]
     _inside(series_polylines(points, T, span, BOX))
     _inside(series_polylines(points, T, (min_y or 0.0, max_y or 0.0), BOX))
+
+
+# --- stacked_bars (M3.9) ------------------------------------------------------------------------
+
+HOUR_RANGE = (0.0, 24 * 3600.0)
+BAR_BOX = ChartBox(10.0, 20.0, 240.0, 100.0)  # one hour is 10 px wide
+EPS = 1e-6
+
+
+def _bars_inside(bars, box=BAR_BOX) -> None:
+    for bar in bars:
+        assert math.isfinite(bar.x) and math.isfinite(bar.width) and bar.width >= 0
+        assert box.x - EPS <= bar.x and bar.x + bar.width <= box.x + box.width + EPS
+        assert bar.segments
+        for seg in bar.segments:
+            assert math.isfinite(seg.y) and math.isfinite(seg.height) and seg.height > 0
+            assert box.y - EPS <= seg.y and seg.y + seg.height <= box.y + box.height + EPS
+            assert round(seg.y, 2) == seg.y and round(seg.height, 2) == seg.height
+
+
+def test_bars_stack_up_from_zero_and_negatives_go_below() -> None:
+    buckets = [(3600.0, ((1.0, "#a"), (3.0, "#b"), (-2.0, "#c")))]
+    (bar,) = charts.stacked_bars(buckets, HOUR_RANGE, (-2.0, 4.0), BAR_BOX)
+    # y span 6 over 100 px: zero is at 20 + 100 * 4 / 6
+    zero = 20 + 100 * 4 / 6
+    a, b, c = bar.segments
+    assert (a.color, b.color, c.color) == ("#a", "#b", "#c")
+    assert a.y + a.height == pytest.approx(zero, abs=0.01)
+    assert b.y + b.height == pytest.approx(a.y, abs=0.01)  # the second stacks on the first
+    assert b.y == pytest.approx(20.0, abs=0.01)  # 1 + 3 reaches the top of the span
+    assert c.y == pytest.approx(zero, abs=0.01)  # the negative one hangs below zero
+    assert c.y + c.height == pytest.approx(120.0, abs=0.01)
+    assert bar.x == pytest.approx(10 + 10 + 1.0, abs=0.01)  # slot 10 px, 80 % fill, centred
+    assert bar.width == pytest.approx(8.0, abs=0.01)
+    _bars_inside((bar,))
+
+
+def test_bars_drop_bad_values_and_clamp_huge_ones() -> None:
+    buckets = [(
+        0.0,
+        ((NAN, "#n"), (INF, "#i"), (None, "#o"), (-INF, "#m"), (0.0, "#z"), (1e300, "#big")),
+    )]
+    (bar,) = charts.stacked_bars(buckets, HOUR_RANGE, (0.0, 1e12), BAR_BOX)
+    assert [s.color for s in bar.segments] == ["#big"]  # clamped to MAX_ABS_VALUE, the rest gone
+    assert bar.segments[0].y == 20.0 and bar.segments[0].height == 100.0
+    _bars_inside((bar,))
+
+
+def test_bars_stay_inside_the_box_for_a_span_that_does_not_fit_the_data() -> None:
+    buckets = [(t * 3600.0, ((50.0, "#a"), (-50.0, "#b"))) for t in range(24)]
+    bars = charts.stacked_bars(buckets, HOUR_RANGE, (-1.0, 1.0), BAR_BOX)
+    assert len(bars) == 24
+    _bars_inside(bars)
+    for bar in bars:  # the clamped segments fill exactly the two halves
+        assert bar.segments[0].y == 20.0 and bar.segments[1].y + bar.segments[1].height == 120.0
+
+
+def test_bars_drop_buckets_with_a_bad_or_out_of_range_time() -> None:
+    seg = ((1.0, "#a"),)
+    buckets = [(NAN, seg), (None, seg), (-3600.0, seg), (24 * 3600.0, seg), (7200.0, seg)]
+    (bar,) = charts.stacked_bars(buckets, HOUR_RANGE, (0.0, 1.0), BAR_BOX)
+    assert bar.x == pytest.approx(10 + 20 + 1.0, abs=0.01)
+
+
+def test_bar_and_segment_bounds() -> None:
+    many = [(float(i) * 60.0, ((1.0, "#a"),)) for i in range(charts.MAX_BARS + 30)]
+    bars = charts.stacked_bars(many, (0.0, 1e6), (0.0, 1.0), BAR_BOX)
+    assert len(bars) == charts.MAX_BARS
+    tall = [(0.0, tuple((1.0, f"#{i}") for i in range(charts.MAX_SEGMENTS_PER_BAR + 5)))]
+    (bar,) = charts.stacked_bars(tall, HOUR_RANGE, (0.0, 20.0), BAR_BOX)
+    assert len(bar.segments) == charts.MAX_SEGMENTS_PER_BAR
+    assert charts.MAX_BARS == 50 and charts.MAX_SEGMENTS_PER_BAR == 8
+
+
+def test_the_newest_bars_are_kept() -> None:
+    many = [(i * 3600.0, ((1.0, "#a"),)) for i in range(24)]
+    bars = charts.stacked_bars(many, (0.0, 24 * 3600.0 * 3), (0.0, 1.0), BAR_BOX)
+    assert len(bars) == 24  # all fit; a longer list would keep the newest
+    longer = [(i * 3600.0, ((1.0, "#a"),)) for i in range(60)]
+    kept = charts.stacked_bars(longer, (0.0, 60 * 3600.0), (0.0, 1.0), BAR_BOX)
+    assert len(kept) == charts.MAX_BARS
+    assert kept[-1].x > kept[0].x and kept[-1].x + kept[-1].width <= 250.0 + EPS
+
+
+@pytest.mark.parametrize(
+    "box",
+    [
+        ChartBox(0, 0, 0, 100), ChartBox(0, 0, 100, 0), ChartBox(0, 0, -5, 100),
+        ChartBox(NAN, 0, 0, 0),
+    ],
+)
+def test_a_degenerate_box_gives_no_bars(box) -> None:
+    assert charts.stacked_bars([(0.0, ((1.0, "#a"),))], HOUR_RANGE, (0.0, 1.0), box) == ()
+
+
+@pytest.mark.parametrize("t_range", [(5.0, 5.0), (9.0, 1.0), (NAN, 1.0), (0.0, INF)])
+def test_bad_time_ranges_give_no_bars(t_range) -> None:
+    assert charts.stacked_bars([(0.0, ((1.0, "#a"),))], t_range, (0.0, 1.0), BAR_BOX) == ()
+
+
+def test_a_bad_y_span_falls_back_to_the_default() -> None:
+    (bar,) = charts.stacked_bars([(0.0, ((1.0, "#a"),))], HOUR_RANGE, (NAN, 5.0), BAR_BOX)
+    assert bar.segments[0].y == 20.0 and bar.segments[0].height == 100.0
+
+
+def test_a_box_off_the_pixel_grid_keeps_every_coordinate_rounded_and_inside() -> None:
+    box = ChartBox(10.004, 20.003, 240.007, 100.009)
+    parts = ((9.0, "#a"), (-9.0, "#b"))  # past the span, so the bars reach both box edges
+    buckets = [(h * 3600.0 + off, parts) for h in range(24) for off in (0.0, 1800.0)]
+    bars = charts.stacked_bars(buckets, HOUR_RANGE, (-2.0, 4.0), box)
+    assert bars
+    for bar in bars:
+        assert round(bar.x, 2) == bar.x and round(bar.width, 2) == bar.width
+        assert box.x <= bar.x and bar.x + bar.width <= box.x + box.width
+        for seg in bar.segments:
+            assert round(seg.y, 2) == seg.y and round(seg.height, 2) == seg.height
+            assert box.y <= seg.y and seg.y + seg.height <= box.y + box.height

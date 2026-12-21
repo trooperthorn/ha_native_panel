@@ -1,0 +1,24 @@
+{
+  "anchor": "2026-12-20",
+  "calendars": {
+    "calendar.fx_family": [
+      {"start": "2026-12-20", "end": "2026-12-21", "summary": "Fixture open day"},
+      {
+        "start": "2026-12-21T09:00:00+00:00",
+        "end": "2026-12-21T10:30:00+00:00",
+        "summary": "<b>Fixture</b> planning & <i>review</i>",
+        "location": "Room <1>"
+      },
+      {
+        "start": "2026-12-23T14:00:00+00:00",
+        "end": "2026-12-23T15:00:00+00:00",
+        "summary": "Fixture sync"
+      },
+      {
+        "start": "2026-12-25",
+        "end": "2026-12-27",
+        "summary": "Fixture long break"
+      }
+    ]
+  }
+}

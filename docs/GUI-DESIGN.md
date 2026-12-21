@@ -317,6 +317,12 @@ scenario/
                         frontend/get_translations; absent means no translations
   stills/<entity>.jpg   optional JPEGs, served through the same validation as live stills
   statistics.json       optional: statistic id -> list of {start, mean, max}
+  energy.json           optional: {prefs: energy/get_prefs result, statistics: id -> list of {start, change}};
+                        read by FakeEnergy, starts shifted by whole hours to the current hour (max 1 MiB, default, open to change)
+  calendar.json         optional: {"anchor": "YYYY-MM-DD", "calendars": {calendar entity id: [events in the
+                        calendar/event/subscribe shape]}}; read by FakeCalendar, every date shifted by whole local
+                        days so the anchor is the first day of the current week window; absent means every
+                        calendar of the model is known empty (max 256 KiB, default, open to change)
   script.jsonl          optional timeline: {"at": 2.0, "event": <subscribe_entities event>}
                         or {"at": 5.0, "conn": "RECONNECTING"}, {"at": 9.0, "conn": "CONNECTED"},
                         {"at": 12.0, "conn": "LATCHED"}; "loop": true repeats it
@@ -418,6 +424,7 @@ Each slice is small, shippable and tested, holds at most about four items, and k
 | M3.8 Gauge and statistics | (1) gauge in Shapes; (2) E18 statistics fetcher; (3) E20 chart points; (4) statistics-graph | C56: NaN, infinities and huge values are dropped or clamped | M3.7 |
 | | **Status: M3.8 is built** (gauge view and `Gauge.qml`, statistics fetcher, chart points, graph view and `StatisticsGraph.qml`). Tests pass locally; the Qt tests run only in the CI qt job. All pixel sizes remain UNVERIFIED (M3.13). |
 | M3.9 Energy and calendar | (1) energy prefs and statistics; (2) energy-usage bars; (3) E19 calendar; (4) calendar week list | Fixtures for both | M3.8 |
+| | **Status: M3.9 is built** (energy prefs and statistics fetcher, energy-usage view and `EnergyUsageGraph.qml`, `CalendarSession`, calendar week list view and `CalendarList.qml`). Tests pass locally; the Qt tests run only in the CI qt job. All pixel sizes remain UNVERIFIED (M3.13). |
 | M3.10 Degraded natives | (1) history fetcher; (2) windrose; (3) horizon with E11 `sun.sun`; (4) static power flow | Bins, arc and node values from fixtures | M3.9 |
 | M3.11 Forecast and pictures | (1) E19 forecast session; (2) weatherwise placeholder with the hourly strip; (3) picture-glance (Q10); (4) coverage check that no main-view node is a placeholder except the radar | The PLAN.md 14.2 M3 exit rule as a test over the synthetic scenario | M3.10 |
 | M3.12 Packaging | (1) `debian/control` Depends for Qt and QML; (2) `qtquickcontrols2.conf` and QML install; (3) `hapanel.service` and the D5-dependent session unit; (4) E25 set-token and `Conflicts=` with the shadow | `tests/test_debian_files.py`, QML import-to-Depends test, CI `deb` job installs and runs `hapanel panel` against a fake scenario with `offscreen` | M3.11 and D5 |

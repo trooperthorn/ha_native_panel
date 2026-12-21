@@ -23,8 +23,12 @@ from hapanel import shadow
 from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
 from hapanel.engine.ha.auth import AuthLatch
+from hapanel.engine.ha.calendar import week_window
+from hapanel.engine.ha.history import energy_day_window
+from hapanel.engine.ha.registries import Registries
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import CONSOLE_STATE_ENTITY, UiFrame
+from hapanel.engine.present.views import ROW_EVENT, CalendarView, EnergyView
 from hapanel.engine.runtime import PanelRuntime, PanelRuntimeError, ScrollWindow
 from hapanel.engine.switches import Switches
 
@@ -771,3 +775,206 @@ async def test_nothing_is_fetched_while_the_token_is_latched(
         assert fake.connections == 0
         assert fake.of_type("recorder/statistics_during_period") == []
 
+
+
+# -- energy (M3.9 energy-wire) ----------------------------------------------------------------
+
+ENERGY_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{"type": "energy-usage-graph"}]}],
+    }]
+}
+ENERGY_PREFS = {"energy_sources": [
+    {"type": "grid", "flow_from": [{"stat_energy_from": "sensor.grid_in"}], "flow_to": []},
+    {"type": "solar", "stat_energy_from": "sensor.solar_in"},
+]}
+
+
+def _energy_result() -> dict[str, Any]:
+    """Hourly `change` entries for 08:00 to 12:00 of STAT_NOW's day."""
+    first = int(datetime(2026, 12, 20, 8, tzinfo=UTC).timestamp() * 1000)
+    return {
+        "sensor.grid_in": [{"start": first + 3_600_000 * i, "change": 1.0 + i} for i in range(5)],
+        "sensor.solar_in": [{"start": first + 3_600_000 * i, "change": 0.5 * i} for i in range(5)],
+    }
+
+
+def _frame_bars(frame: UiFrame) -> Any:
+    """The bars a frame carries: in an energy view of a tree frame or as a card delta."""
+    bars = [v.bars for v in frame.views if isinstance(v, EnergyView) and v.bars]
+    bars += [dict(c.changes)["bars"] for c in frame.cards if dict(c.changes).get("bars")]
+    return bars
+
+
+def _energy_deltas(frames: Frames) -> list[Any]:
+    return [b for frame in frames.frames for b in _frame_bars(frame)]
+
+
+async def test_an_energy_result_reaches_the_frame_as_energy_deltas(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: ENERGY_DASHBOARD
+    fake.results["energy/get_prefs"] = lambda _d: ENERGY_PREFS
+    fake.results["recorder/statistics_during_period"] = lambda _d: _energy_result()
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        await live.until(lambda: bool(_energy_deltas(live.frames)))
+        asked = live.fake.of_type("recorder/statistics_during_period")
+        assert asked and asked[0]["statistic_ids"] == ["sensor.grid_in", "sensor.solar_in"]
+        assert asked[0]["types"] == ["change"] and asked[0]["period"] == "hour"
+        assert len(live.fake.of_type("energy/get_prefs")) >= 1
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+async def test_a_refetch_with_the_same_energy_result_sends_no_frame(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: ENERGY_DASHBOARD
+    fake.results["energy/get_prefs"] = lambda _d: ENERGY_PREFS
+    fake.results["recorder/statistics_during_period"] = lambda _d: _energy_result()
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        await live.until(lambda: bool(_energy_deltas(live.frames)))
+        await live.advance_until(lambda: len(live.fake.of_type("energy/get_prefs")) >= 2)
+        await live.until(lambda: len(live.fake.of_type("recorder/statistics_during_period")) >= 2)
+        first = next(i for i, f in enumerate(live.frames.frames) if _frame_bars(f))
+        before = len(live.frames.frames)
+        await live.time.advance(1.0)
+        # The same result again changed nothing: no new frame carries energy data or a card delta
+        # (the 1 s layer timer may still offer a frame of its own).
+        assert not any(_frame_bars(f) for f in live.frames.frames[before:])
+        assert len(_energy_deltas(live.frames)) == 1
+        assert not any(f.cards for f in live.frames.frames[first + 1:])
+
+
+async def test_no_energy_is_fetched_while_the_token_is_latched(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: ENERGY_DASHBOARD
+    (tmp_path / "state").mkdir()
+    AuthLatch(tmp_path / "state" / "auth-latch.json").latch(TOKEN, datetime.now(UTC))
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+        await live.time.advance(7200.0)
+        assert fake.connections == 0
+        assert fake.of_type("energy/get_prefs") == []
+        assert fake.of_type("recorder/statistics_during_period") == []
+
+
+# -- calendar (M3.9 calendar-wire) ------------------------------------------------------------
+
+CALENDAR_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [
+            {"type": "calendar", "entities": ["calendar.home", "calendar.work"]},
+            {"type": "tile", "entity": "calendar.not_a_calendar_card"},
+        ]}],
+    }]
+}
+
+
+def _calendar_texts(frames: Frames) -> list[str]:
+    """The summaries of every event row any frame carried, as a tree view or as a card delta."""
+    rows: list[Any] = []
+    for frame in frames.frames:
+        for view in frame.views:
+            if isinstance(view, CalendarView):
+                rows += view.rows
+        for card in frame.cards:
+            rows += dict(card.changes).get("rows", ())
+    return [r.text for r in rows if r.kind == ROW_EVENT]
+
+
+async def test_a_pushed_calendar_event_reaches_the_frame_as_calendar_deltas(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: CALENDAR_DASHBOARD
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        await live.fake.wait_command(
+            lambda: len(live.fake.of_type("calendar/event/subscribe")) >= 2
+        )
+        assert _calendar_texts(live.frames) == []
+        sub_id = live.fake.of_type("calendar/event/subscribe")[0]["id"]
+        await live.fake.push(sub_id, {"events": [{
+            "start": "2026-12-21T15:00:00+00:00", "end": "2026-12-21T16:00:00+00:00",
+            "summary": "<b>Dentist</b>",
+        }]})
+        await live.until(lambda: bool(_calendar_texts(live.frames)))
+        assert _calendar_texts(live.frames) == ["<b>Dentist</b>"]  # plain text, markup literal
+        deltas = [dict(c.changes) for f in live.frames.frames for c in f.cards]
+        assert any("rows" in d for d in deltas)
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+async def test_nothing_is_subscribed_to_a_calendar_while_the_token_is_latched(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: CALENDAR_DASHBOARD
+    (tmp_path / "state").mkdir()
+    AuthLatch(tmp_path / "state" / "auth-latch.json").latch(TOKEN, datetime.now(UTC))
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+        await live.time.advance(7200.0)
+        assert fake.connections == 0
+        assert fake.of_type("calendar/event/subscribe") == []
+
+
+async def test_only_the_models_calendar_ids_are_subscribed(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: CALENDAR_DASHBOARD
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        await live.fake.wait_command(
+            lambda: len(live.fake.of_type("calendar/event/subscribe")) >= 2
+        )
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        asked = live.fake.of_type("calendar/event/subscribe")
+        assert [c["entity_id"] for c in asked] == ["calendar.home", "calendar.work"]
+        # The week of the zone Home Assistant reported (the host's tz data decides its offset).
+        window = week_window(STAT_NOW, CONFIG_RESULT["time_zone"])
+        assert asked[0]["start"] == window[0].isoformat()
+        assert asked[0]["end"] == window[1].isoformat()
+
+
+@pytest.mark.parametrize("kind", ["energy", "calendar"])
+async def test_a_rebuilt_presenter_is_given_the_stored_snapshot(
+    fake: FakeHA, tmp_path: Path, creds: Path, kind: str
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: (
+        ENERGY_DASHBOARD if kind == "energy" else CALENDAR_DASHBOARD
+    )
+    fake.results["energy/get_prefs"] = lambda _d: ENERGY_PREFS
+    fake.results["recorder/statistics_during_period"] = lambda _d: _energy_result()
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        runtime = live.runtime
+        await live.until(lambda: getattr(runtime, f"_{kind}") is not None)
+        stored = getattr(runtime, f"_{kind}")
+        presenter = runtime._new_presenter(Registries())  # noqa: SLF001
+        assert getattr(presenter, f"_{kind}") is stored
+
+
+async def test_the_energy_day_is_home_assistants_local_day(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: ENERGY_DASHBOARD
+    fake.results["energy/get_prefs"] = lambda _d: ENERGY_PREFS
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        await live.fake.wait_command(
+            lambda: bool(live.fake.of_type("recorder/statistics_during_period"))
+        )
+        asked = live.fake.of_type("recorder/statistics_during_period")[0]
+        start, end = energy_day_window(STAT_NOW, CONFIG_RESULT["time_zone"])
+        assert datetime.fromisoformat(asked["start_time"]) == start
+        assert datetime.fromisoformat(asked["end_time"]) == end

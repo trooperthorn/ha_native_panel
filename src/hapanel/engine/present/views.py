@@ -95,12 +95,26 @@ import math
 import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, fields
-from datetime import datetime
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final
 
 from hapanel.engine.clocktext import date_text, load_zone, local_time, resolve_zone, time_text
 from hapanel.engine.format import MAX_TEXT, clean_text, measure_text, state_text
-from hapanel.engine.ha.history import card_entities, stat_params
+from hapanel.engine.ha.calendar import (
+    MAX_CALENDARS,
+    MAX_LOCATION,
+    MAX_SUMMARY,
+    CalendarEvent,
+    CalendarSnapshot,
+    card_calendars,
+)
+from hapanel.engine.ha.history import (
+    MAX_KWH,
+    EnergySnapshot,
+    card_entities,
+    split_hour,
+    stat_params,
+)
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.ha.templates import TemplateResult, has_template
@@ -110,10 +124,13 @@ from hapanel.engine.importer.model import CardNode
 from hapanel.engine.layout import glance_columns, glance_elements
 from hapanel.engine.markdown import MdBlock, tokenize
 from hapanel.engine.present.charts import (
+    MAX_BARS,
+    Bar,
     ChartBox,
     StatPoint,
     sane_box,
     series_polylines,
+    stacked_bars,
     time_ticks,
     y_range,
 )
@@ -145,6 +162,15 @@ MARKDOWN_TYPE: Final = "markdown"
 PICTURE_TYPE: Final = "picture"
 GAUGE_TYPE: Final = "gauge"
 GRAPH_TYPE: Final = "graph"
+ENERGY_TYPE: Final = "energy"
+CALENDAR_TYPE: Final = "calendar"
+MAX_CALENDAR_ROWS: Final = 60  # rows (day headings and events) per card (default, open to change)
+CALENDAR_ERROR: Final = "Calendar not available"  # fixed words; HA's text never reaches a view
+CALENDAR_CUT: Final = "Some events may be missing"  # a bound or a bad date dropped events
+CALENDAR_EMPTY: Final = "No events"
+CALENDAR_NO_TITLE: Final = "No title"  # an event whose summary is empty
+ROW_DAY: Final = "day"
+ROW_EVENT: Final = "event"
 TEMPLATE_ERROR: Final = "Template error"  # fixed words; the server's text never reaches a view
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
@@ -173,6 +199,24 @@ GRAPH_PALETTE: Final = (
     "#4269d0", "#f4bd4a", "#ff725c", "#6cc5b0", "#a463f2", "#ff8ab7",
     "#9c6b4e", "#97bbf5", "#01ab63", "#094bad", "#c99000", "#d84f3e",
 )  # fmt: skip
+# The energy-usage bars' colours: the frontend's default `--energy-*-color` values (hass_frontend
+# 20260930.5). The frontend sets a second `--energy-grid-return-color` (#a280db) in its dark-theme
+# variable block (next to the dark codemirror colours and the inverted map filter), so it is the
+# dark value; this module does not use it, and every dark-mode value is UNVERIFIED.
+ENERGY_COLOR_TO_BATTERY: Final = "#f06292"
+ENERGY_COLOR_TO_GRID: Final = "#8353d1"
+ENERGY_COLOR_USED_SOLAR: Final = "#ff9800"
+ENERGY_COLOR_USED_BATTERY: Final = "#4db6ac"
+ENERGY_COLOR_USED_GRID: Final = "#488fc2"
+# The bar categories in the frontend's order (energy usage graph, series `order`), with the fixed
+# English legend words (default, open to change; HA text never reaches the legend).
+ENERGY_CATEGORIES: Final = (
+    ("to_battery", "Battery in", ENERGY_COLOR_TO_BATTERY),
+    ("to_grid", "Grid return", ENERGY_COLOR_TO_GRID),
+    ("used_solar", "Solar", ENERGY_COLOR_USED_SOLAR),
+    ("used_battery", "Battery out", ENERGY_COLOR_USED_BATTERY),
+    ("used_grid", "Grid", ENERGY_COLOR_USED_GRID),
+)
 _BASE_FIELDS: Final = frozenset({"path", "type"})
 _logged: set[str] = set()
 
@@ -370,6 +414,44 @@ class GraphView(CardView):
     x_ticks: tuple[GraphTick, ...]
     show_legend: bool
     has_data: bool  # at least one polyline
+
+
+@dataclass(frozen=True, slots=True)
+class EnergyLegendEntry:
+    name: str  # a fixed English word
+    color: str  # `#rrggbb`
+
+
+@dataclass(frozen=True, slots=True)
+class EnergyView(CardView):
+    title: str
+    plot: Rect  # the axis box in card pixels; every bar lies inside it
+    bars: tuple[Bar, ...]  # one per hour with data, at most `MAX_BARS`
+    legend: tuple[EnergyLegendEntry, ...]  # the categories that have a bar, in drawing order
+    y_labels: tuple[GraphTick, ...]  # bottom, middle, top, each with the kWh unit
+    x_ticks: tuple[GraphTick, ...]
+    show_legend: bool
+    has_data: bool  # at least one bar
+
+
+@dataclass(frozen=True, slots=True)
+class CalendarRow:
+    kind: str  # `day` (a heading) or `event`
+    text: str  # the day label or the event summary, plain text
+    time_text: str  # "" for a heading and for an all-day event
+    location: str  # "" when none
+    color: str  # `#rrggbb` from `GRAPH_PALETTE` for an event, "" for a heading
+
+
+@dataclass(frozen=True, slots=True)
+class CalendarView(CardView):
+    title: str
+    rows: tuple[CalendarRow, ...]  # at most `MAX_CALENDAR_ROWS`
+    # `CALENDAR_ERROR` when a calendar of the card failed, else `CALENDAR_CUT` when events or
+    # calendars were dropped, else ""
+    error: str
+    has_data: bool  # at least one row
+    empty_text: str  # `CALENDAR_EMPTY` when the snapshot is in, nothing failed and no row, else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1399,4 +1481,227 @@ def graph_view(
         ),
         title=title, plot=plot, series=tuple(series) if has_data else (),
         y_labels=y_labels, x_ticks=x_ticks, show_legend=legend, has_data=has_data,
+    )
+
+
+def _hourly_sums(
+    snapshot: EnergySnapshot, ids: tuple[str, ...], start: float, end: float
+) -> dict[float, float]:
+    """The summed `change` of `ids` per hour start inside [start, end), each value finite,
+    at least 0 and at most `MAX_KWH` (the split treats negatives as 0 too)."""
+    sums: dict[float, float] = {}
+    for sid in dict.fromkeys(ids):
+        for point in snapshot.series.get((sid, "change"), ()):
+            t = point.t
+            value = point.value
+            if (
+                not isinstance(t, int | float) or not math.isfinite(t) or not start <= t < end
+                or isinstance(value, bool) or not isinstance(value, int | float)
+                or not math.isfinite(value)
+            ):
+                continue
+            sums[t] = min(sums.get(t, 0.0) + min(max(float(value), 0.0), MAX_KWH), MAX_KWH)
+    return sums
+
+
+def energy_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    tokens: ThemeTokens,
+    snapshot: EnergySnapshot | None,
+    time_zone: str | None,
+) -> EnergyView:
+    """The view of an energy-usage-graph card from today's energy statistics (C56, E18).
+
+    Per hour the summed `change` of each prefs group goes through `split_hour`. The bars follow
+    the frontend: `to_battery` and `to_grid` are the summed charge and export drawn below zero
+    (the frontend negates both; the design text names only `to_grid`), then `used_solar`,
+    `used_battery` and `used_grid` above it. The day window is the snapshot's. Coordinates come
+    from `present.charts` (`y_range` with zero included, then `stacked_bars` and `time_ticks`),
+    so they are finite and inside `plot`. The legend lists the categories with a bar. Without a
+    snapshot or any usable hour `has_data` is false and there are no bars, labels, ticks or
+    legend. `show_legend` is false only when the card sets `show_legend: false`, as the frontend
+    does; then the plot box is taller, as for a statistics graph without a legend."""
+    title_raw = node.fields.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    show_legend = node.fields.get("show_legend") is not False
+    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title), show_legend)))
+    plot = Rect(box.x, box.y, box.width, box.height)
+    bars: tuple[Bar, ...] = ()
+    legend: tuple[EnergyLegendEntry, ...] = ()
+    y_labels: tuple[GraphTick, ...] = ()
+    x_ticks: tuple[GraphTick, ...] = ()
+    if snapshot is not None:
+        t_range = (snapshot.day_start.timestamp(), snapshot.day_end.timestamp())
+        prefs = snapshot.prefs
+        sums = {
+            name: _hourly_sums(snapshot, ids, *t_range)
+            for name, ids in (
+                ("from_grid", prefs.from_grid), ("to_grid", prefs.to_grid),
+                ("solar", prefs.solar), ("to_battery", prefs.to_battery),
+                ("from_battery", prefs.from_battery),
+            )
+        }  # fmt: skip
+        hours = sorted({t for per in sums.values() for t in per})[-MAX_BARS:]
+        buckets: list[tuple[float, tuple[tuple[float | None, str], ...]]] = []
+        extremes: list[float | None] = []
+        for t in hours:
+            got = {name: per.get(t, 0.0) for name, per in sums.items()}
+            split = split_hour(
+                got["from_grid"], got["to_grid"], got["solar"], got["to_battery"],
+                got["from_battery"],
+            )
+            values = {
+                "to_battery": -got["to_battery"], "to_grid": -got["to_grid"],
+                "used_solar": split.used_solar, "used_battery": split.used_battery,
+                "used_grid": split.used_grid,
+            }  # fmt: skip
+            buckets.append((t, tuple((values[n], c) for n, _word, c in ENERGY_CATEGORIES)))
+            extremes.append(sum(v for v in values.values() if v > 0))
+            extremes.append(sum(v for v in values.values() if v < 0))
+        span = y_range(extremes, include_zero=True)
+        bars = stacked_bars(buckets, t_range, span, box)
+        if bars:
+            drawn = {seg.color for bar in bars for seg in bar.segments}
+            legend = tuple(
+                EnergyLegendEntry(word, color)
+                for _name, word, color in ENERGY_CATEGORIES
+                if color in drawn
+            )
+            steps = GRAPH_Y_LABELS - 1
+            y_labels = tuple(
+                GraphTick(
+                    round(box.y + box.height * (1 - i / steps), 2),
+                    _axis_text(span[0] + (span[1] - span[0]) * i / steps) + " kWh",
+                )
+                for i in range(GRAPH_Y_LABELS)
+            )
+            x_ticks = tuple(GraphTick(x, text) for x, text in time_ticks(
+                t_range, box, time_zone or "UTC"))
+    return EnergyView(
+        path=node.path, type=ENERGY_TYPE, rect=rect, visible=visible, interactive=False,
+        style=ViewStyle(
+            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+        ),
+        title=title, plot=plot, bars=bars, legend=legend, y_labels=y_labels, x_ticks=x_ticks,
+        show_legend=show_legend, has_data=bool(bars),
+    )
+
+
+def _event_span(
+    event: CalendarEvent, zone: tzinfo
+) -> tuple[bool, datetime, date, date, datetime | None, datetime | None] | None:
+    """(all_day, start instant, first day, last day, local start, local end) of an event, the
+    days being local and inclusive. An all-day end is exclusive; a timed event ending exactly at
+    local midnight does not cover that day. None when a time does not parse or lies outside the
+    range datetime can hold (the event is skipped)."""
+    try:
+        if event.all_day:
+            first = date.fromisoformat(event.start[:10])
+            end = date.fromisoformat(event.end[:10])
+            last = max(first, end - timedelta(days=1))
+            return True, datetime.combine(first, time(), tzinfo=zone), first, last, None, None
+        start = datetime.fromisoformat(event.start)
+        end_at = datetime.fromisoformat(event.end)
+        start = start if start.tzinfo else start.replace(tzinfo=UTC)
+        end_at = end_at if end_at.tzinfo else end_at.replace(tzinfo=UTC)
+        local_start, local_end = start.astimezone(zone), end_at.astimezone(zone)
+        last = local_end.date()
+        if local_end > local_start and local_end.time() == time():
+            last -= timedelta(days=1)
+    except (ValueError, OverflowError):
+        return None
+    return False, start, local_start.date(), last, local_start, local_end
+
+
+def calendar_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    tokens: ThemeTokens,
+    snapshot: CalendarSnapshot | None,
+    time_zone: str | None,
+) -> CalendarView:
+    """The view of a calendar card: the week list of its own calendars' events (E19, M3.9).
+
+    Events are grouped by local day inside the snapshot's window (days without events get no
+    heading); all-day events come first, then timed ones by start, then by summary (a timed
+    event continuing from an earlier day is timed, so it follows the all-day events). A multi-day
+    event appears on each day it covers inside the window: all-day and middle days show no time,
+    the first day shows the start (and the end when it is the same day), the last day shows
+    "Until <end>". Day labels are fixed English names and times 12 hour, as the clock card. At most
+    `MAX_CALENDAR_ROWS` rows; a heading is added only with room for its first event. The colour is
+    `GRAPH_PALETTE` by the calendar's index on the card, as the frontend does by index; the
+    registry's calendar colour option is ignored (a stated gap). A calendar of the card that
+    reported an error sets the fixed `CALENDAR_ERROR`; otherwise events dropped by a bound or for
+    a date that cannot be held, or a card listing more entries than are read, set the fixed
+    `CALENDAR_CUT`, so a cut list never passes for a whole one. The clock is never read, so the view
+    changes only with the snapshot. The card is inert; every text is cleaned again."""
+    title_raw = node.fields.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    zone = load_zone(time_zone) or UTC
+    calendars = card_calendars(node)
+    rows: list[CalendarRow] = []
+    error = ""
+    known_empty = False
+    if snapshot is not None:
+        error = CALENDAR_ERROR if any(c in snapshot.errors for c in calendars) else ""
+        by_id = dict(snapshot.events)
+        # Empty is known only when every calendar of the card answered (a cut sets `error`).
+        known_empty = all(c in by_id or c in snapshot.errors for c in calendars)
+        raw = node.fields.get("entities")
+        listed = len(raw) if isinstance(raw, (list, tuple)) else 0
+        cut = snapshot.truncated or (len(calendars) == MAX_CALENDARS and listed > MAX_CALENDARS)
+        first_day = snapshot.window[0].astimezone(zone).date()
+        last_day = snapshot.window[1].astimezone(zone).date() - timedelta(days=1)
+        days: dict[date, list[tuple[Any, ...]]] = {}
+        for index, calendar in enumerate(calendars):
+            for event in by_id.get(calendar, ()):
+                span = _event_span(event, zone)
+                if span is None:
+                    cut = True
+                    continue
+                all_day, start, first, last, local_start, local_end = span
+                summary = clean_text(event.summary, MAX_SUMMARY).strip() or CALENDAR_NO_TITLE
+                location = clean_text(event.location, MAX_LOCATION).strip()
+                color = GRAPH_PALETTE[index % len(GRAPH_PALETTE)]
+                day = max(first, first_day)
+                while day <= min(last, last_day):
+                    if all_day or local_start is None or local_end is None:
+                        text = ""
+                    elif day == first and day == last:
+                        text = f"{time_text(local_start)} - {time_text(local_end)}"
+                    elif day == first:
+                        text = time_text(local_start)
+                    elif day == last:
+                        text = f"Until {time_text(local_end)}"
+                    else:
+                        text = ""
+                    key = (not all_day, start, summary, index)
+                    days.setdefault(day, []).append(
+                        (key, CalendarRow(ROW_EVENT, summary, text, location, color))
+                    )
+                    day += timedelta(days=1)
+        for day in sorted(days):
+            if len(rows) + 2 > MAX_CALENDAR_ROWS:
+                cut = True
+                break
+            rows.append(
+                CalendarRow(ROW_DAY, date_text(datetime.combine(day, time())), "", "", "")
+            )
+            for _key, row in sorted(days[day], key=lambda pair: pair[0]):
+                if len(rows) >= MAX_CALENDAR_ROWS:
+                    cut = True
+                    break
+                rows.append(row)
+        if cut and not error:
+            error = CALENDAR_CUT
+    return CalendarView(
+        path=node.path, type=CALENDAR_TYPE, rect=rect, visible=visible, interactive=False,
+        style=ViewStyle(
+            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+        ),
+        title=title, rows=tuple(rows), error=error, has_data=bool(rows),
+        empty_text=CALENDAR_EMPTY if known_empty and not rows and not error else "",
     )

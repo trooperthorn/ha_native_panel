@@ -99,7 +99,27 @@ async def test_once_completes_with_env_url(
     # Read-only: the run sends no service call.
     assert fake.of_type("call_service") == []
     assert not [c for c in fake.commands if c["type"].startswith("recorder/")]
+    assert not [
+        c for c in fake.commands if c["type"].startswith(("energy/", "calendar/"))
+    ]
     assert_no_secrets(caplog, capsys)
+
+
+async def test_the_shadow_sends_no_energy_or_calendar_command(
+    fake: FakeHA, tmp_path: Path, env: dict[str, str]
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: {"views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [
+            {"type": "energy-usage-graph"},
+            {"type": "calendar", "entities": ["calendar.home"]},
+        ]}],
+    }]}
+    assert await shadow(tmp_path, write_config(tmp_path, fake.url), "--once") == EXIT_OK
+    assert fake.commands
+    assert not [
+        c for c in fake.commands if c["type"].startswith(("energy/", "calendar/"))
+    ]
 
 
 async def test_once_with_config_url_logs_the_source(

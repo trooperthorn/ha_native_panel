@@ -15,9 +15,10 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any, Protocol
 
+from hapanel.engine.clocktext import load_zone
 from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection, HAConnectionError
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import Dashboard
@@ -212,6 +213,188 @@ def parse_statistics(
     return out
 
 
+ENERGY_COMMAND_UNITS = {"energy": "kWh"}  # as the frontend sends
+MAX_ENERGY_SOURCES = 16  # energy_sources entries read (default, open to change)
+MAX_ENERGY_IDS = 32  # statistic ids kept over all five groups (default, open to change)
+MAX_ENERGY_ID_LENGTH = 255  # (default, open to change)
+MAX_KWH = 1e9  # per-hour input cap so the split stays finite (default, open to change)
+_ENERGY_ID_RE = re.compile(r"[a-z0-9_]+[.:][a-z0-9_]+")  # entity id or external domain:name
+
+
+@dataclass(frozen=True)
+class EnergyPrefs:
+    from_grid: tuple[str, ...] = ()
+    to_grid: tuple[str, ...] = ()
+    solar: tuple[str, ...] = ()
+    to_battery: tuple[str, ...] = ()
+    from_battery: tuple[str, ...] = ()
+
+
+def _energy_ids(source: Mapping[str, Any], key: str, flows: str | None) -> list[str]:
+    """Ids of `key` on the source itself and, for a grid, inside its `flows` list."""
+    raw: list[object] = [source.get(key)]
+    entries = source.get(flows) if flows else None
+    if isinstance(entries, (list, tuple)):
+        raw.extend(e.get(key) for e in entries[:MAX_ENERGY_IDS] if isinstance(e, Mapping))
+    out: list[str] = []
+    for item in raw:
+        if item is None:
+            continue
+        if (
+            isinstance(item, str)
+            and len(item) <= MAX_ENERGY_ID_LENGTH
+            and _ENERGY_ID_RE.fullmatch(item)
+        ):
+            out.append(item)
+        else:
+            _log_once("energy statistic id skipped")
+    return out
+
+
+def parse_energy_prefs(result: object) -> EnergyPrefs:
+    """The statistic ids of the grid, solar and battery sources in an `energy/get_prefs` result.
+    Gas, water and device consumption are ignored. A non-map result or a malformed
+    `energy_sources` gives empty prefs and a fixed word in the log, once. Ids are never logged."""
+    if not isinstance(result, Mapping):
+        _log_once("energy prefs result is not a map")
+        return EnergyPrefs()
+    sources = result.get("energy_sources")
+    if not isinstance(sources, (list, tuple)):
+        if sources is not None:
+            _log_once("energy sources malformed")
+        return EnergyPrefs()
+    if len(sources) > MAX_ENERGY_SOURCES:
+        _log_once("energy source limit reached")
+    groups: dict[str, list[str]] = {
+        "from_grid": [], "to_grid": [], "solar": [], "to_battery": [], "from_battery": [],
+    }
+    for source in sources[:MAX_ENERGY_SOURCES]:
+        if not isinstance(source, Mapping):
+            continue
+        kind = source.get("type")
+        if kind == "grid":
+            groups["from_grid"] += _energy_ids(source, "stat_energy_from", "flow_from")
+            groups["to_grid"] += _energy_ids(source, "stat_energy_to", "flow_to")
+        elif kind == "solar":
+            groups["solar"] += _energy_ids(source, "stat_energy_from", None)
+        elif kind == "battery":
+            groups["from_battery"] += _energy_ids(source, "stat_energy_from", None)
+            groups["to_battery"] += _energy_ids(source, "stat_energy_to", None)
+    kept: dict[str, tuple[str, ...]] = {}
+    total = 0
+    for name, ids in groups.items():
+        unique = list(dict.fromkeys(ids))
+        room = MAX_ENERGY_IDS - total
+        if len(unique) > room:
+            _log_once("energy id limit reached")
+            unique = unique[:room]
+        total += len(unique)
+        kept[name] = tuple(unique)
+    return EnergyPrefs(**kept)
+
+
+def energy_day_window(now: datetime, time_zone: str | None) -> tuple[datetime, datetime]:
+    """Local midnight to the next local midnight (UTC datetimes) in `time_zone`, UTC when the
+    zone is unknown. A 23 h or 25 h day on a DST change keeps its real length. `now` must be
+    aware."""
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    zone = load_zone(time_zone) or UTC
+    day = now.astimezone(zone).date()
+    start = datetime.combine(day, time(), tzinfo=zone)
+    end = datetime.combine(day + timedelta(days=1), time(), tzinfo=zone)
+    return start.astimezone(UTC), end.astimezone(UTC)
+
+
+def energy_command(prefs: EnergyPrefs, window: tuple[datetime, datetime]) -> dict[str, Any]:
+    """The read-only hourly `change` request for the ids in `prefs` over `window`, in kWh as the
+    frontend asks. Ids are deduplicated and bounded."""
+    ids: list[str] = []
+    for group in (
+        prefs.from_grid, prefs.to_grid, prefs.solar, prefs.to_battery, prefs.from_battery
+    ):
+        for sid in group:
+            if sid not in ids and len(ids) < MAX_ENERGY_IDS:
+                ids.append(sid)
+    start, end = window
+    if start.tzinfo is None or end.tzinfo is None:
+        raise ValueError("window must be timezone-aware")
+    return {
+        "type": STATISTICS_COMMAND,
+        "start_time": start.astimezone(UTC).isoformat(),
+        "end_time": end.astimezone(UTC).isoformat(),
+        "statistic_ids": ids,
+        "period": "hour",
+        "types": ["change"],
+        "units": dict(ENERGY_COMMAND_UNITS),
+    }
+
+
+def needs_energy(model: Dashboard) -> bool:
+    """True when a live node is a non-placeholder native energy-usage-graph."""
+    return any(
+        n.type == "energy-usage-graph" and n.card_class is CardClass.NATIVE
+        for n in model.live_nodes()
+    )
+
+
+@dataclass(frozen=True)
+class HourSplit:
+    used_solar: float
+    used_grid: float
+    used_battery: float
+    used_total: float
+    grid_to_battery: float
+    battery_to_grid: float
+    solar_to_battery: float
+    solar_to_grid: float
+
+
+def split_hour(
+    from_grid: float, to_grid: float, solar: float, to_battery: float, from_battery: float
+) -> HourSplit:
+    """The frontend's hourly consumption split (hass_frontend 20260930.5, chunk 96523, `yt`).
+    Negative inputs count as 0 and each is capped at `MAX_KWH`, so every result is finite.
+    NaN, infinities and non-numbers are refused with ValueError before the split."""
+    values = (from_grid, to_grid, solar, to_battery, from_battery)
+    for v in values:
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise ValueError("energy value must be a finite number")
+    n, e, r, o, s = (min(max(float(v), 0.0), MAX_KWH) for v in values)
+    total = n + r + s - e - o
+    c = max(total, 0.0)
+    i = 0.0
+    x = max(0.0, min(o, n - c))  # grid charges the battery
+    i += x
+    o -= x
+    n -= x
+    solar_to_battery = min(r, o)
+    o -= solar_to_battery
+    r -= solar_to_battery
+    solar_to_grid = min(r, e)
+    e -= solar_to_grid
+    r -= solar_to_grid
+    battery_to_grid = min(s, e)
+    s -= battery_to_grid
+    g = min(n, o)
+    i += g
+    n -= g
+    used_solar = min(c, r)
+    c -= used_solar
+    used_battery = min(s, c)
+    c -= used_battery
+    return HourSplit(
+        used_solar=used_solar,
+        used_grid=min(c, n),
+        used_battery=used_battery,
+        used_total=total,
+        grid_to_battery=i,
+        battery_to_grid=battery_to_grid,
+        solar_to_battery=solar_to_battery,
+        solar_to_grid=solar_to_grid,
+    )
+
+
 Snapshot = Mapping[tuple[str, str], tuple[StatPoint, ...]]
 
 
@@ -240,7 +423,12 @@ def fetch_interval(requests: tuple[StatRequest, ...], now: datetime) -> float:
 
 
 def _plain_number(value: object) -> bool:
-    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    if not isinstance(value, int | float) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too large for a float
+        return False
 
 
 class FakeStatistics:
@@ -421,3 +609,239 @@ class StatisticsFetcher:
         if merged != self._published:
             self._published = merged
             self._sink.on_statistics(merged)
+
+
+ENERGY_TIMEOUT_SECONDS = 60.0  # per request (default, open to change)
+ENERGY_PREFS_COMMAND = "energy/get_prefs"
+
+
+@dataclass(frozen=True)
+class EnergySnapshot:
+    """The energy prefs, the hourly `change` series of their ids and the day they cover."""
+
+    prefs: EnergyPrefs
+    series: Snapshot
+    day_start: datetime
+    day_end: datetime
+
+
+class EnergySink(Protocol):
+    """Receives the energy snapshot whenever it changes."""
+
+    def on_energy(self, snapshot: EnergySnapshot) -> None: ...
+
+
+async def _wait_any(
+    conn: HAConnection,
+    sleep: Callable[[float], Awaitable[None]],
+    wake: asyncio.Event,
+    delay: float | None,
+) -> bool:
+    """True when the delay passed or `wake` was set; False when the socket closed. A delay of
+    None waits only for the wake or the close."""
+    tasks = [asyncio.ensure_future(wake.wait()), asyncio.ensure_future(conn.wait_closed())]
+    if delay is not None:
+        tasks.append(asyncio.ensure_future(sleep(delay)))
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        return not tasks[1].done()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def energy_delay(now: datetime, time_zone: str | None) -> float:
+    """Seconds to the next HH:20 or the next local midnight, whichever comes first."""
+    _start, end = energy_day_window(now, time_zone)
+    return min(next_fetch_delay(now), (end - now).total_seconds())
+
+
+class FakeEnergy:
+    """Answers the energy fetch from a scenario's `energy.json` (fake mode, no network).
+
+    `data` is `{"prefs": <get_prefs result>, "statistics": {id: [{start, change}]}}`. Every fetch
+    reads the prefs through `parse_energy_prefs`, moves every `start` by whole hours so the
+    newest entry is the current hour of the injected clock, keeps only the entries inside
+    today's window and reads them through `parse_statistics`, so a scenario never depends on the
+    date. `run()` fetches once, then at the fetcher's times (`energy_delay`) on the injected
+    sleep. The sink is told only when the snapshot changed.
+    """
+
+    def __init__(
+        self,
+        data: Mapping[str, Any],
+        sink: EnergySink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        time_zone: Callable[[], str | None] = lambda: None,
+    ) -> None:
+        self._data = data
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._time_zone = time_zone
+        self._published: EnergySnapshot | None = None
+        self.fetches = 0
+
+    def _shifted(self, window: tuple[datetime, datetime]) -> dict[str, list[Any]]:
+        stats = self._data.get("statistics")
+        if not isinstance(stats, Mapping):
+            return {}
+        starts = [
+            e["start"]
+            for entries in stats.values() if isinstance(entries, (list, tuple))
+            for e in entries
+            if isinstance(e, Mapping) and _plain_number(e.get("start"))
+        ]
+        hour_ms = 3_600_000.0
+        shift = 0.0
+        if starts:
+            now_hour = self._now().replace(minute=0, second=0, microsecond=0)
+            shift = round((now_hour.timestamp() * 1000.0 - max(starts)) / hour_ms) * hour_ms
+        low, high = window[0].timestamp() * 1000.0, window[1].timestamp() * 1000.0
+        out: dict[str, list[Any]] = {}
+        for sid, entries in stats.items():
+            if not isinstance(entries, (list, tuple)):
+                continue
+            out[sid] = [
+                {**e, "start": e["start"] + shift}
+                for e in entries
+                if isinstance(e, Mapping) and _plain_number(e.get("start"))
+                and low <= e["start"] + shift < high
+            ]
+        return out
+
+    def fetch(self) -> None:
+        self.fetches += 1
+        prefs = parse_energy_prefs(self._data.get("prefs"))
+        window = energy_day_window(self._now(), self._time_zone())
+        command = energy_command(prefs, window)
+        request = StatRequest(tuple(command["statistic_ids"]), "hour", ("change",), 1)
+        series = parse_statistics(self._shifted(window), request) if request.statistic_ids else {}
+        snapshot = EnergySnapshot(prefs, series, window[0], window[1])
+        if snapshot != self._published:
+            self._published = snapshot
+            self._sink.on_energy(snapshot)
+
+    async def run(self) -> None:
+        while True:
+            self.fetch()
+            await self._sleep(energy_delay(self._now(), self._time_zone()))
+
+
+class EnergyFetcher:
+    """Reads `energy/get_prefs` and today's hourly energy statistics over the live connection
+    (E18 EnergyPrefs, M3.9).
+
+    While enabled, each connection fetches the prefs and then the `change` statistics of their
+    ids for the local day, again at the next HH:20 or the next local midnight (whichever comes
+    first) and whenever `set_enabled` turns true. One request is outstanding at a time and each
+    runs under its own timeout. A CommandError (`not_found` when energy is not configured)
+    keeps the last snapshot and logs its code once per code; a timeout or a malformed result
+    logs a fixed word once. Neither ends the session; only the socket closing does. The sink is
+    told only when the snapshot changed. Ids and values are never logged.
+    """
+
+    def __init__(
+        self,
+        sink: EnergySink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeout_factory: Callable[
+            [float], AbstractAsyncContextManager[object]
+        ] = asyncio.timeout,
+        time_zone: Callable[[], str | None] = lambda: None,
+    ) -> None:
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._timeout_factory = timeout_factory
+        self._time_zone = time_zone
+        self._enabled = False
+        self._published: EnergySnapshot | None = None
+        self._codes: set[str] = set()
+        self._wake = asyncio.Event()
+        self._connected = False
+
+    def set_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self._enabled:
+            return
+        self._enabled = enabled
+        if self._connected:
+            self._wake.set()
+
+    def _delay(self) -> float:
+        return energy_delay(self._now(), self._time_zone())
+
+    async def on_connected(self, conn: HAConnection) -> None:
+        """Supervisor-side task: fetch, wait for the next time, until the socket closes."""
+        self._connected = True
+        try:
+            while True:
+                self._wake.clear()
+                if self._enabled:
+                    try:
+                        await self._fetch(conn)
+                    except ConnectionClosed:
+                        return
+                delay = self._delay() if self._enabled else None
+                if not await _wait_any(conn, self._sleep, self._wake, delay):
+                    return
+        finally:
+            self._connected = False
+
+    async def _request(
+        self, conn: HAConnection, kind: str, **fields: Any
+    ) -> Mapping[str, Any] | None:
+        """The result map of one command, or None after a logged failure."""
+        try:
+            async with self._timeout_factory(ENERGY_TIMEOUT_SECONDS):
+                result = await conn.send_command(kind, **fields)
+        except TimeoutError:
+            _log_once("energy request timed out")
+            return None
+        except CommandError as exc:
+            self._log_code(exc.code)
+            return None
+        except ConnectionClosed:
+            raise
+        except HAConnectionError:
+            _log_once("energy request failed")
+            return None
+        if not isinstance(result, Mapping):
+            _log_once("energy result malformed")
+            return None
+        return result
+
+    async def _fetch(self, conn: HAConnection) -> None:
+        prefs_result = await self._request(conn, ENERGY_PREFS_COMMAND)
+        if prefs_result is None:
+            return
+        prefs = parse_energy_prefs(prefs_result)
+        if not isinstance(prefs_result.get("energy_sources"), (list, tuple)):
+            return  # malformed: keep the last snapshot
+        window = energy_day_window(self._now(), self._time_zone())
+        command = energy_command(prefs, window)
+        series: Snapshot = {}
+        if command["statistic_ids"]:
+            kind = command.pop("type")
+            result = await self._request(conn, kind, **command)
+            if result is None:
+                return
+            request = StatRequest(tuple(command["statistic_ids"]), "hour", ("change",), 1)
+            series = parse_statistics(result, request)
+        snapshot = EnergySnapshot(prefs, series, window[0], window[1])
+        if snapshot != self._published:
+            self._published = snapshot
+            try:
+                self._sink.on_energy(snapshot)
+            except Exception as exc:  # must not end the hand-off with every other session
+                log.error("energy sink raised %s", type(exc).__name__)
+
+    def _log_code(self, code: str) -> None:
+        text = code if _CODE.fullmatch(code) else "unknown"
+        if text not in self._codes and len(self._codes) < MAX_LOGGED_CODES:
+            self._codes.add(text)
+            log.warning("history: energy request refused: %s", text)

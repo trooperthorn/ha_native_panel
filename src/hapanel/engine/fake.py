@@ -13,6 +13,18 @@ or `..` that leaves it is refused):
   bytes, `MAX_STAT_IDS` ids and `MAX_POINTS_PER_SERIES` entries per id, each entry an object; a
   file that breaks that is refused with a fixed message. Values are checked later, by
   `parse_statistics`, which drops every non-finite or non-number one. Absent means no statistics.
+- `energy.json` (optional): `{"prefs": <an energy/get_prefs result>, "statistics": {statistic id:
+  [{"start": epoch ms, "change": n}, ...]}}`. At most `ENERGY_MAX_BYTES` bytes, `MAX_ENERGY_IDS`
+  ids and `MAX_POINTS_PER_SERIES` entries per id; a file that breaks that is refused with a message
+  that names the key, never a value. `parse_energy_prefs` and `parse_statistics` read it later, as
+  they read live results. Absent means no energy data.
+- `calendar.json` (optional): `{"anchor": "YYYY-MM-DD", "calendars": {entity id: [event, ...]}}`;
+  each event is in the `calendar/event/subscribe` shape (`start`, `end`, `summary`, `location`,
+  dates or datetimes as ISO text). `FakeCalendar` moves every date by whole local days so the
+  anchor falls on the first day of the current week window. At most `CALENDAR_MAX_BYTES` bytes,
+  `MAX_CALENDARS` calendars and `MAX_EVENTS_PER_CALENDAR` events each; a file that breaks that is
+  refused with a message that names the key, never a value. Absent means every calendar of the
+  model is known empty.
 - `translations.json` (optional): `{"entity_component": {...}, "entity": {...}}`, the `resources`
   maps of the two `frontend/get_translations` categories (each key optional, each value an object);
   absent means no translations. Entries the table does not keep are dropped, as live ones are.
@@ -36,10 +48,17 @@ import logging
 import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any
 
-from hapanel.engine.ha.history import MAX_ID_LENGTH, MAX_POINTS_PER_SERIES, MAX_STAT_IDS
+from hapanel.engine.ha.calendar import MAX_CALENDARS, MAX_EVENTS_PER_CALENDAR
+from hapanel.engine.ha.history import (
+    MAX_ENERGY_IDS,
+    MAX_ID_LENGTH,
+    MAX_POINTS_PER_SERIES,
+    MAX_STAT_IDS,
+)
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import (
     Change,
@@ -65,6 +84,10 @@ TEMPLATES_JSON = "templates.json"
 TRANSLATIONS_JSON = "translations.json"
 STATISTICS_JSON = "statistics.json"
 STATISTICS_MAX_BYTES = 1_048_576  # default, open to change
+ENERGY_JSON = "energy.json"
+ENERGY_MAX_BYTES = 1_048_576  # default, open to change
+CALENDAR_JSON = "calendar.json"
+CALENDAR_MAX_BYTES = 262_144  # 256 KiB; default, open to change
 SCRIPT_JSONL = "script.jsonl"
 _REGISTRY_KEYS = ("entities", "devices", "areas", "floors", "labels")
 
@@ -164,6 +187,8 @@ class Scenario:
     statistics: Mapping[str, tuple[Mapping[str, Any], ...]] | None = field(
         default=None, repr=False
     )
+    energy: Mapping[str, Any] | None = field(default=None, repr=False)  # prefs, statistics
+    calendar: Mapping[str, Any] | None = field(default=None, repr=False)  # anchor, calendars
 
     def template_result(self, node: CardNode) -> TemplateResult | None:
         """The fixed text of a markdown card from `templates.json`; None when absent.
@@ -307,6 +332,75 @@ def _statistics(root: Path) -> Mapping[str, tuple[Mapping[str, Any], ...]] | Non
     return out
 
 
+def _energy(root: Path) -> Mapping[str, Any] | None:
+    path = _resolve(root, ENERGY_JSON)
+    if not path.is_file():
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        raise ScenarioError(f"{ENERGY_JSON}: cannot be read") from None
+    if size > ENERGY_MAX_BYTES:
+        raise ScenarioError(f"{ENERGY_JSON}: too large")
+    data = _read_json(root, ENERGY_JSON, required=False)
+    if not isinstance(data, Mapping) or not set(data) <= {"prefs", "statistics"}:
+        raise ScenarioError(f"{ENERGY_JSON}: not an object with only the keys prefs and statistics")
+    if not isinstance(data.get("prefs"), Mapping):
+        raise ScenarioError(f"{ENERGY_JSON}: prefs is not an object")
+    stats = data.get("statistics", {})
+    shape = ScenarioError(f"{ENERGY_JSON}: statistics is not an object of lists of objects")
+    if not isinstance(stats, Mapping) or len(stats) > MAX_ENERGY_IDS:
+        raise shape
+    kept: dict[str, tuple[Mapping[str, Any], ...]] = {}
+    for key, entries in stats.items():
+        if not isinstance(key, str) or not key or len(key) > MAX_ID_LENGTH:
+            raise shape
+        if not isinstance(entries, list) or len(entries) > MAX_POINTS_PER_SERIES:
+            raise shape
+        if not all(isinstance(entry, Mapping) for entry in entries):
+            raise shape
+        kept[key] = tuple(entries)
+    return {"prefs": data["prefs"], "statistics": kept}
+
+
+def _calendar(root: Path) -> Mapping[str, Any] | None:
+    path = _resolve(root, CALENDAR_JSON)
+    if not path.is_file():
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        raise ScenarioError(f"{CALENDAR_JSON}: cannot be read") from None
+    if size > CALENDAR_MAX_BYTES:
+        raise ScenarioError(f"{CALENDAR_JSON}: too large")
+    data = _read_json(root, CALENDAR_JSON, required=False)
+    if not isinstance(data, Mapping) or set(data) != {"anchor", "calendars"}:
+        raise ScenarioError(
+            f"{CALENDAR_JSON}: not an object with exactly the keys anchor and calendars"
+        )
+    anchor = data["anchor"]
+    try:
+        valid = isinstance(anchor, str) and len(anchor) == 10 and bool(date.fromisoformat(anchor))
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ScenarioError(f"{CALENDAR_JSON}: anchor is not a YYYY-MM-DD date")
+    calendars = data["calendars"]
+    shape = ScenarioError(f"{CALENDAR_JSON}: calendars is not an object of lists of objects")
+    if not isinstance(calendars, Mapping) or len(calendars) > MAX_CALENDARS:
+        raise shape
+    kept: dict[str, tuple[Mapping[str, Any], ...]] = {}
+    for key, events in calendars.items():
+        if not isinstance(key, str) or not key or len(key) > MAX_ID_LENGTH:
+            raise shape
+        if not isinstance(events, list) or len(events) > MAX_EVENTS_PER_CALENDAR:
+            raise shape
+        if not all(isinstance(event, Mapping) for event in events):
+            raise shape
+        kept[key] = tuple(events)
+    return {"anchor": anchor, "calendars": kept}
+
+
 def _load_yaml(tree: Path, relative: str | Path) -> Any:
     try:
         return load_dashboard(tree, relative)
@@ -342,6 +436,8 @@ def read_scenario(root: str | Path) -> Scenario:
         templates=_templates(base),
         translations=_translations(base),
         statistics=_statistics(base),
+        energy=_energy(base),
+        calendar=_calendar(base),
     )
 
 

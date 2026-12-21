@@ -424,7 +424,7 @@ def test_an_invalid_tile_config_is_a_placeholder_and_its_reason_is_capped() -> N
 
 
 def test_a_placeholder_does_not_move_with_its_entity(rig: Rig) -> None:
-    placeholder = rig.view("views[0].sections[0].cards[5]")  # a card not drawn natively (calendar)
+    placeholder = rig.view("views[0].sections[2].cards[3]")  # not drawn natively (picture-glance)
     assert isinstance(placeholder, PlaceholderView)
     rig.event("light.fx_beta", s="off", lu=5.0)
     assert placeholder.path not in [d.path for d in rig.deltas()]

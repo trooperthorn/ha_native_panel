@@ -19,6 +19,9 @@ MAX_TICKS = 8  # time labels per axis (default, open to change)
 Y_PAD = 1.0  # half-width given to a degenerate y range (default, open to change)
 COORD_DECIMALS = 2  # coordinates are rounded to 0.01 px (default, open to change)
 MAX_TICK_EPOCH = 1e11  # seconds; time ticks are skipped for ranges outside +-this (UNVERIFIED)
+MAX_BARS = 50  # bars per chart; a 25 h DST day fits (default, open to change)
+MAX_SEGMENTS_PER_BAR = 8  # segments per bar; later ones are dropped (default, open to change)
+BAR_FILL = 0.8  # the share of an hour's slot a bar fills (UNVERIFIED)
 MAX_BOX_PX = 1e6  # a box origin or size is clamped to +-this so sums stay finite (UNVERIFIED)
 _DEFAULT_Y = (0.0, 1.0)  # the range when there is no usable data and no bound
 
@@ -47,6 +50,20 @@ class ChartBox:
 @dataclass(frozen=True)
 class Polyline:
     points: tuple[float, ...]  # flat x, y pairs in card pixels
+
+
+@dataclass(frozen=True)
+class BarSegment:
+    y: float  # top edge in card pixels
+    height: float
+    color: str
+
+
+@dataclass(frozen=True)
+class Bar:
+    x: float  # left edge in card pixels
+    width: float
+    segments: tuple[BarSegment, ...]
 
 
 def _num(value: object) -> float | None:
@@ -133,6 +150,18 @@ def _px(value: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, round(value, COORD_DECIMALS)))
 
 
+def _inward(lo: float, hi: float) -> tuple[float, float]:
+    """`lo` and `hi` moved inward onto the 0.01 px grid, so a rounded coordinate between them
+    stays between the exact edges."""
+    step = 10.0**-COORD_DECIMALS
+    a, b = round(lo, COORD_DECIMALS), round(hi, COORD_DECIMALS)
+    if a < lo - 1e-9:
+        a = round(a + step, COORD_DECIMALS)
+    if b > hi + 1e-9:
+        b = round(b - step, COORD_DECIMALS)
+    return a, max(a, b)
+
+
 def series_polylines(
     points: "list[StatPoint] | tuple[StatPoint, ...]",
     t_range: tuple[float, float],
@@ -190,6 +219,71 @@ def series_polylines(
                 trimmed.append(kept)
         runs = trimmed
     return tuple(Polyline(tuple(c for pt in run for c in pt)) for run in runs)
+
+
+def stacked_bars(
+    buckets: "list[tuple[float, tuple[tuple[float | None, str], ...]]]"
+    " | tuple[tuple[float, tuple[tuple[float | None, str], ...]], ...]",
+    t_range: tuple[float, float],
+    y_span: tuple[float, float],
+    box: ChartBox,
+) -> tuple[Bar, ...]:
+    """Stacked hourly bars, every rect finite and inside `box`.
+
+    A bucket is `(t, ((value, color), ...))`, `t` the start of its hour. Buckets with a bad or
+    out-of-range `t` are dropped, as are non-finite values and zeros; a value past `MAX_ABS_VALUE`
+    is clamped. Positive values stack up from zero and negative ones down, each in the order
+    given. A bar keeps at most `MAX_SEGMENTS_PER_BAR` segments and a chart the newest `MAX_BARS`
+    bars. A bar is `BAR_FILL` of its hour's slot, centred in it. Coordinates are rounded to
+    0.01 px. An empty or degenerate box or range gives no bars."""
+    rt0, rt1 = _num(t_range[0]), _num(t_range[1])
+    if rt0 is None or rt1 is None or rt1 <= rt0:
+        return ()
+    bx, by, bw, bh = sane_box(box)
+    if bw <= 0 or bh <= 0:
+        return ()
+    rlo, rhi = _num(y_span[0]), _num(y_span[1])
+    lo, hi = _DEFAULT_Y if rlo is None or rhi is None else (rlo, rhi)
+    lo, hi = _widen(_clamp_value(lo), _clamp_value(hi))
+    slot = bw * _HOUR / (rt1 - rt0)
+    inset = slot * (1 - BAR_FILL) / 2
+
+    x0, x1 = _inward(bx, bx + bw)
+    y0, y1 = _inward(by, by + bh)
+
+    def edge(value: float) -> float:
+        return _px(by + bh - _unit((value - lo) / (hi - lo)) * bh, y0, y1)
+
+    timed = [(_num(t), parts) for t, parts in buckets]
+    ordered = sorted(
+        ((t, parts) for t, parts in timed if t is not None and rt0 <= t < rt1),
+        key=lambda item: item[0],
+    )
+    bars: list[Bar] = []
+    for t, parts in ordered[-MAX_BARS:]:
+        up = down = 0.0
+        segments: list[BarSegment] = []
+        for raw, color in parts:
+            value = _num(raw)
+            if value is None or value == 0:
+                continue
+            value = _clamp_value(value)
+            start = up if value > 0 else down
+            end = _clamp_value(start + value)
+            if value > 0:
+                up = end
+            else:
+                down = end
+            top, bottom = edge(max(start, end)), edge(min(start, end))
+            height = round(bottom - top, COORD_DECIMALS)
+            if height > 0 and len(segments) < MAX_SEGMENTS_PER_BAR:
+                segments.append(BarSegment(top, height, str(color)))
+        if not segments:
+            continue
+        x = _px(bx + _unit((t - rt0) / (rt1 - rt0)) * bw + inset, x0, x1)
+        width = round(min(slot * BAR_FILL, x1 - x), COORD_DECIMALS)
+        bars.append(Bar(x, max(0.0, width), tuple(segments)))
+    return tuple(bars)
 
 
 def _zone(tz: str) -> tzinfo:

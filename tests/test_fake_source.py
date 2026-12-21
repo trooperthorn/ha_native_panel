@@ -181,6 +181,19 @@ def test_statistics_file_that_leaves_the_scenario_is_refused(
         read_scenario(scenario_copy)
 
 
+def test_energy_file_that_leaves_the_scenario_is_refused(
+    scenario_copy: Path, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="ascii")
+    try:
+        (scenario_copy / "energy.json").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    with pytest.raises(ScenarioError, match="leaves the scenario"):
+        read_scenario(scenario_copy)
+
+
 def test_a_directory_where_statistics_belong_is_ignored(scenario_copy: Path) -> None:
     (scenario_copy / "statistics.json").unlink()
     (scenario_copy / "statistics.json").mkdir()

@@ -128,6 +128,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from types import MappingProxyType
 
+from hapanel.engine.ha.calendar import CalendarSnapshot
+from hapanel.engine.ha.history import EnergySnapshot
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import validate_entity_ids
 from hapanel.engine.ha.store import Change, EntityStore
@@ -169,8 +171,10 @@ from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.views import (
     BADGES_TYPE,
     BUBBLE_TYPE,
+    CALENDAR_TYPE,
     CLOCK_TYPE,
     CONTAINER_TYPE,
+    ENERGY_TYPE,
     ENTITIES_TYPE,
     GAUGE_TYPE,
     GLANCE_TYPE,
@@ -190,9 +194,11 @@ from hapanel.engine.present.views import (
     badge_shown,
     badges_view,
     bubble_button_view,
+    calendar_view,
     clock_view,
     container_view,
     diff_fields,
+    energy_view,
     entities_view,
     gauge_view,
     glance_view,
@@ -455,6 +461,8 @@ class Presenter:
         self._time_zone = time_zone
         self._stats: Mapping[tuple[str, str], tuple[StatPoint, ...]] = {}  # fetched series
         self._stats_at: float | None = None  # epoch seconds of the fetch that made them
+        self._energy: EnergySnapshot | None = None  # today's energy prefs and statistics
+        self._calendar: CalendarSnapshot | None = None  # this week's events
         self._store = store
         self._registries = registries
         self._tokens = tokens
@@ -852,6 +860,40 @@ class Presenter:
             raise
         return any(self._sent.get(p) is not sent[p] for p in paths)
 
+    def set_energy(self, snapshot: EnergySnapshot | None) -> bool:
+        """Store the energy snapshot and rebuild only the energy-usage cards, emitting their
+        changed fields; False when nothing was sent. The same snapshot again changes nothing. A
+        raise restores the previous snapshot."""
+        before = self._energy
+        self._energy = snapshot
+        if self._hash is None:
+            return False
+        paths = tuple(p for p, n in self._nodes.items() if self._view_type(n) == ENERGY_TYPE)
+        sent = {p: self._sent.get(p) for p in paths}
+        try:
+            self._refresh(paths, self._hash)
+        except Exception:
+            self._energy = before
+            raise
+        return any(self._sent.get(p) is not sent[p] for p in paths)
+
+    def set_calendar(self, snapshot: CalendarSnapshot | None) -> bool:
+        """Store the calendar snapshot and rebuild only the calendar cards, emitting their
+        changed fields; False when nothing was sent. The same snapshot again changes nothing. A
+        raise restores the previous snapshot."""
+        before = self._calendar
+        self._calendar = snapshot
+        if self._hash is None:
+            return False
+        paths = tuple(p for p, n in self._nodes.items() if self._view_type(n) == CALENDAR_TYPE)
+        sent = {p: self._sent.get(p) for p in paths}
+        try:
+            self._refresh(paths, self._hash)
+        except Exception:
+            self._calendar = before
+            raise
+        return any(self._sent.get(p) is not sent[p] for p in paths)
+
     def _slot_of(self, path: str) -> int:
         """The slot of a picture card: the next free integer the first time it is built."""
         slot = self._slots.get(path)
@@ -1240,6 +1282,14 @@ class Presenter:
                 node, rect, visible, self._store, self._tokens, self._stats, self._stats_at,
                 self._time_zone,
             )
+        if self._view_type(node) == ENERGY_TYPE:
+            return energy_view(
+                node, rect, visible, self._tokens, self._energy, self._time_zone
+            )
+        if self._view_type(node) == CALENDAR_TYPE:
+            return calendar_view(
+                node, rect, visible, self._tokens, self._calendar, self._time_zone
+            )
         if self._view_type(node) == CONTAINER_TYPE:
             return container_view(
                 node, rect, visible, self._tokens, tuple(child.path for child in node.children)
@@ -1376,6 +1426,8 @@ _DRAWN_TYPES = {
     "picture-entity": PICTURE_TYPE,
     "gauge": GAUGE_TYPE,
     "statistics-graph": GRAPH_TYPE,
+    "energy-usage-graph": ENERGY_TYPE,
+    "calendar": CALENDAR_TYPE,
     **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }
 
