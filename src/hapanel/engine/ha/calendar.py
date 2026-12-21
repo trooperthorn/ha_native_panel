@@ -417,3 +417,115 @@ class CalendarSession:
         if text not in self._codes and len(self._codes) < MAX_LOGGED_CODES:
             self._codes.add(text)
             log.warning("calendar: request refused: %s", text)
+
+
+def _shift_when(value: object, days: int, zone: Any) -> object:
+    """`value`, an ISO date or datetime string, moved by whole local days; anything else (or a
+    string that does not parse) is returned unchanged, and `parse_events` then drops it. A date
+    keeps its form; a datetime keeps its local wall time in `zone` (naive values are taken as
+    they are), so a shift over a DST change does not move the clock time."""
+    if not isinstance(value, str):
+        return value
+    text = value.strip()
+    try:
+        if _DATE_RE.fullmatch(text):
+            return (date.fromisoformat(text) + timedelta(days=days)).isoformat()
+        if not _DATETIME_RE.fullmatch(text):
+            return value
+        moment = datetime.fromisoformat(text)
+        if moment.tzinfo is None:
+            return (moment + timedelta(days=days)).isoformat()
+        local = moment.astimezone(zone).replace(tzinfo=None) + timedelta(days=days)
+        return local.replace(tzinfo=zone).isoformat()
+    except (ValueError, OverflowError):
+        return value
+
+
+class FakeCalendar:
+    """Answers the calendar subscriptions from a scenario's `calendar.json` (fake mode, no
+    network).
+
+    `data` is `{"anchor": "YYYY-MM-DD", "calendars": {entity id: [events in the subscribe event
+    shape]}}`, or None when the scenario has no such file. Only the calendars given to
+    `set_calendars` (the model's) are answered; one the file does not list answers with no events.
+    Every date and datetime of the file is moved by whole local days so the anchor falls on the
+    first day of the current week window of the injected clock, so a scenario never depends on the
+    date. Events go through `parse_events`, as live ones do. `run()` answers once and again at the
+    window boundary (at least hourly, as the session), waiting on the injected sleep. The sink is
+    told only when the snapshot changed.
+    """
+
+    def __init__(
+        self,
+        data: Mapping[str, Any] | None,
+        sink: CalendarSink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        time_zone: Callable[[], str | None] = lambda: None,
+    ) -> None:
+        self._data = data
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._time_zone = time_zone
+        self._ids: tuple[str, ...] = ()
+        self._published: CalendarSnapshot | None = None
+        self.fetches = 0
+
+    def set_calendars(self, ids: tuple[str, ...]) -> None:
+        self._ids = tuple(dict.fromkeys(ids))[:MAX_CALENDARS]
+
+    def _days(self, window: tuple[datetime, datetime], zone: Any) -> int:
+        """Whole days from the anchor to the first local day of the window; 0 without one."""
+        anchor = self._data.get("anchor") if self._data is not None else None
+        if not isinstance(anchor, str) or not _DATE_RE.fullmatch(anchor):
+            return 0
+        try:
+            return (window[0].astimezone(zone).date() - date.fromisoformat(anchor)).days
+        except ValueError:
+            return 0
+
+    def fetch(self) -> None:
+        self.fetches += 1
+        if not self._ids:
+            return
+        window = week_window(self._now(), self._time_zone())
+        zone = load_zone(self._time_zone()) or UTC
+        days = self._days(window, zone)
+        calendars = self._data.get("calendars") if self._data is not None else None
+        events: list[tuple[str, tuple[CalendarEvent, ...]]] = []
+        errors: list[str] = []
+        left = MAX_CALENDAR_EVENTS
+        truncated = False
+        for calendar in self._ids:
+            raw = calendars.get(calendar, ()) if isinstance(calendars, Mapping) else ()
+            shifted = [
+                {
+                    **item,
+                    "start": _shift_when(item.get("start"), days, zone),
+                    "end": _shift_when(item.get("end"), days, zone),
+                } if isinstance(item, Mapping) else item
+                for item in (raw if isinstance(raw, (list, tuple)) else ())
+            ]
+            parsed = parse_events({"events": shifted}, calendar)
+            if parsed is None:  # cannot happen: `shifted` is a list
+                errors.append(calendar)
+                continue
+            if len(parsed) > left:
+                truncated = True
+            if len(parsed) >= MAX_EVENTS_PER_CALENDAR:
+                truncated = True
+            kept = parsed[:left]
+            left -= len(kept)
+            events.append((calendar, kept))
+        snapshot = CalendarSnapshot(window, tuple(events), tuple(errors), truncated)
+        if snapshot != self._published:
+            self._published = snapshot
+            self._sink.on_calendar(snapshot)
+
+    async def run(self) -> None:
+        while True:
+            self.fetch()
+            window = week_window(self._now(), self._time_zone())
+            delay = min(max((window[1] - self._now()).total_seconds(), 0.0), MAX_WAKE_SECONDS)
+            await self._sleep(delay)

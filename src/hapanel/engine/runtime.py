@@ -80,6 +80,15 @@ live connection. In fake mode a scenario with `energy.json` and an energy-usage 
 (`_on_energy`), goes to `Presenter.set_energy`, and a frame is offered only when it changed a card.
 The latest snapshot is kept and given to a rebuilt presenter.
 
+Calendar (M3.9). Live, `CalendarSession` (ha/calendar.py) is built with the runtime's `now`, `sleep`
+and the sequence's time zone and handed to the `StartupSequence`; it subscribes
+`calendar/event/subscribe` for the model's calendars only and, like the statistics, runs only on a
+live connection, so nothing is subscribed while the token is latched. In fake mode a model that
+names calendars gets a `FakeCalendar` helper that answers from `calendar.json` (dates shifted to the
+injected clock; a scenario without the file answers every calendar as known empty). The snapshot
+arrives on the loop thread (`_on_calendar`), goes to `Presenter.set_calendar`, and a frame is
+offered only when it changed a card. The latest snapshot is kept and given to a rebuilt presenter.
+
 Stills (M3.7). With `HAPANEL_MEDIA=stills` (or `on` in fake mode) the loop runs one more helper,
 `StillsPoller` (ha/stills.py), one tick per second on the injected sleep. The GUI reports the
 visible part of the scroll area with `ScrollWindow(top, height)` (physical pixels, divided by
@@ -123,6 +132,12 @@ from hapanel.engine.config import (
 )
 from hapanel.engine.fake import FakeSource, Scenario, read_scenario
 from hapanel.engine.ha.auth import AuthLatch
+from hapanel.engine.ha.calendar import (
+    CalendarSession,
+    CalendarSnapshot,
+    FakeCalendar,
+    collect_calendars,
+)
 from hapanel.engine.ha.history import (
     EnergyFetcher,
     EnergySnapshot,
@@ -327,6 +342,7 @@ class PanelRuntime:
         self._presenter_user_id: str | None = None  # fake mode has none; never logged
         self._statistics: tuple[Snapshot, datetime] | None = None  # latest series, fetch time
         self._energy: EnergySnapshot | None = None  # latest energy snapshot
+        self._calendar: CalendarSnapshot | None = None  # latest calendar snapshot
         if self._scenario is not None:
             self._tokens = load_fake_tokens(self._scenario.root)
             self._translations = self._scenario.translations
@@ -352,6 +368,7 @@ class PanelRuntime:
         self._poller: StillsPoller | None = None
         self._fake_statistics: FakeStatistics | None = None
         self._fake_energy: FakeEnergy | None = None
+        self._fake_calendar: FakeCalendar | None = None
         self._fetcher: StillsFetcher | None = None
         self._pending_stills: dict[int, StillDelta] = {}
         self._logged_kinds: set[str] = set()
@@ -379,6 +396,8 @@ class PanelRuntime:
             presenter.set_statistics(*self._statistics)
         if self._energy is not None:
             presenter.set_energy(self._energy)
+        if self._calendar is not None:
+            presenter.set_calendar(self._calendar)
         return presenter
 
     def _template_lookup(self) -> Callable[[CardNode], TemplateResult | None] | None:
@@ -571,6 +590,16 @@ class PanelRuntime:
             self._fake_energy = fake_energy
             poll_tasks.append(asyncio.ensure_future(fake_energy.run()))
             poll_tasks[-1].add_done_callback(_log_helper_end)
+        calendars = collect_calendars(self._model) if self._model is not None else ()
+        if calendars:
+            fake_calendar = FakeCalendar(
+                scenario.calendar, _CalendarSink(self), self._now, self._sleep,
+                time_zone=self._ha_time_zone,
+            )
+            fake_calendar.set_calendars(calendars)
+            self._fake_calendar = fake_calendar
+            poll_tasks.append(asyncio.ensure_future(fake_calendar.run()))
+            poll_tasks[-1].add_done_callback(_log_helper_end)
         if self._stills_allowed:
             poller = self._new_poller(
                 FakeStills(scenario.root, self._config.camera_allowlist).fetch
@@ -607,6 +636,9 @@ class PanelRuntime:
             statistics=StatisticsFetcher(_StatsSink(self), self._now, self._sleep),
             energy=EnergyFetcher(
                 _EnergySink(self), self._now, self._sleep, time_zone=self._ha_time_zone
+            ),
+            calendars=CalendarSession(
+                _CalendarSink(self), self._now, self._sleep, time_zone=self._ha_time_zone
             ),
         )
         self._entities, self._sequence = entities, sequence
@@ -884,6 +916,25 @@ class PanelRuntime:
         if emitted or not self._gui_has_tree:
             self._evaluate()
 
+    def _on_calendar(self, snapshot: CalendarSnapshot) -> None:
+        """A fresh calendar snapshot (loop thread): keep it, give it to the presenter and offer a
+        frame when it changed a card."""
+        self._calendar = snapshot
+        presenter = self._presenter
+        if presenter is None:
+            return
+        try:
+            emitted = presenter.set_calendar(snapshot)
+        except Exception as error:
+            self._gui_has_tree = False
+            self._log_once(
+                "calendar_presenter", logging.ERROR,
+                "the presenter raised %s; the next full frame resyncs", type(error).__name__,
+            )
+            emitted = True
+        if emitted or not self._gui_has_tree:
+            self._evaluate()
+
     def _on_heartbeat(self) -> None:
         self._heartbeat = self._clock()
         self._gui_beat.beat(self._heartbeat)
@@ -1130,6 +1181,16 @@ class _EnergySink:
 
     def on_energy(self, snapshot: EnergySnapshot) -> None:
         self._runtime._on_energy(snapshot)  # noqa: SLF001
+
+
+class _CalendarSink:
+    """The calendar session's sink: forwards the snapshot to the runtime on the loop thread."""
+
+    def __init__(self, runtime: PanelRuntime) -> None:
+        self._runtime = runtime
+
+    def on_calendar(self, snapshot: CalendarSnapshot) -> None:
+        self._runtime._on_calendar(snapshot)  # noqa: SLF001
 
 
 def _log_source_end(task: asyncio.Future[None]) -> None:

@@ -18,6 +18,7 @@ import pytest
 from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
 from hapanel.engine.fake import ScenarioError, read_scenario
+from hapanel.engine.ha.calendar import CalendarSnapshot, FakeCalendar
 from hapanel.engine.ha.history import FakeEnergy, FakeStatistics, energy_delay
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.stills import FakeStills, StillsPoller
@@ -28,6 +29,10 @@ from hapanel.engine.present.frame import StillDelta, UiFrame
 from hapanel.engine.present.presenter import Presenter
 from hapanel.engine.present.views import (
     PICTURE_TYPE,
+    ROW_DAY,
+    ROW_EVENT,
+    CalendarRow,
+    CalendarView,
     EnergyView,
     GraphView,
     MarkdownView,
@@ -108,16 +113,25 @@ def _scenario(
     *,
     statistics: bool = False,
     energy: bool = False,
+    calendar: bool = False,
 ) -> Path:
     """A copy of the synthetic scenario with `script`. Without `statistics` the copy has no
     statistics.json, so the frames never depend on the wall clock (graph data draws only while
-    the clock is within `days_to_show` of the fixture's times)."""
+    the clock is within `days_to_show` of the fixture's times). Without `calendar` the calendar
+    card lists no calendar entity, so no calendar helper runs and no calendar frame is drawn."""
     target = tmp_path / "scenario"
     shutil.copytree(SCENARIO, target)
     if not statistics:
         (target / "statistics.json").unlink()
     if not energy:
         (target / "energy.json").unlink()
+    if not calendar:
+        yaml_file = target / "dashboard" / "overview.yaml"
+        text = yaml_file.read_text(encoding="utf-8")
+        assert text.count("- calendar.fx_family") == 1
+        yaml_file.write_text(
+            text.replace("- calendar.fx_family", "- sensor.fx_not_a_calendar"), encoding="utf-8"
+        )
     lines = [json.dumps(entry) for entry in script]
     (target / "script.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return target
@@ -1558,3 +1572,166 @@ def test_an_oversized_energy_json_is_refused(tmp_path: Path) -> None:
     (scenario / "energy.json").write_text(" " * 1_048_577, encoding="utf-8")
     with pytest.raises(ScenarioError, match="energy.json: too large"):
         read_scenario(scenario)
+
+
+# --- calendar (M3.9 calendar-wire) -----------------------------------------------------------
+
+
+def _calendar_state(frames: list[UiFrame]) -> dict[str, Any]:
+    """The newest `rows` and `empty_text` of the calendar card over the tree frames and deltas."""
+    state: dict[str, Any] = {"rows": (), "empty_text": "", "seen": False}
+    for frame in frames:
+        for view in frame.views:
+            if isinstance(view, CalendarView):
+                state.update(rows=view.rows, empty_text=view.empty_text, seen=True)
+        for card in frame.cards:
+            changes = dict(card.changes)
+            if "rows" in changes or "empty_text" in changes:
+                state["rows"] = changes.get("rows", state["rows"])
+                state["empty_text"] = changes.get("empty_text", state["empty_text"])
+    return state
+
+
+def _calendar_rows(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], now: datetime
+) -> tuple[CalendarRow, ...]:
+    scenario = _scenario(tmp_path, [], calendar=True)
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink, now=lambda: now)
+    runtime.start()
+    assert sink.wait_frame(lambda f: bool(_calendar_state([f])["rows"]))
+    runtime.stop()
+    assert runtime._fake_calendar is not None  # noqa: SLF001
+    rows: tuple[CalendarRow, ...] = _calendar_state(sink.frames)["rows"]
+    return rows
+
+
+def test_the_synthetic_calendar_draws_events_whatever_the_date_and_only_the_dates_differ(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    december = _calendar_rows(
+        tmp_path / "a", clock, made, datetime(2026, 12, 23, 13, 5, tzinfo=UTC)
+    )
+    february = _calendar_rows(
+        tmp_path / "b", clock, made, datetime(2027, 1, 23, 13, 5, tzinfo=UTC)
+    )
+    events = [r for r in december if r.kind == ROW_EVENT]
+    assert [r.text for r in events] == [
+        "Fixture open day", "<b>Fixture</b> planning & <i>review</i>", "Fixture sync",
+        "Fixture long break", "Fixture long break",
+    ]
+    assert events[1].location == "Room <1>"  # markup stays literal text
+    assert events[0].time_text == "" and events[1].time_text != ""
+    assert len([r for r in december if r.kind == ROW_DAY]) == 5
+    # The same rows a month later; only the day headings (the dates) differ.
+    assert [r for r in december if r.kind == ROW_EVENT] == [
+        r for r in february if r.kind == ROW_EVENT
+    ]
+    headings = [r.text for r in december if r.kind == ROW_DAY]
+    later = [r.text for r in february if r.kind == ROW_DAY]
+    assert headings != later
+    assert [h.split(",")[0] for h in headings] == [h.split(",")[0] for h in later]
+    assert headings[0] == "Sunday, December 20"
+    assert later[0] == "Sunday, January 17"
+
+
+def test_a_scenario_without_calendar_json_shows_the_calendar_as_empty(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    scenario = _scenario(tmp_path, [], calendar=True)
+    (scenario / "calendar.json").unlink()
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: bool(_calendar_state([f])["empty_text"]))
+    runtime.stop()
+    state = _calendar_state(sink.frames)
+    assert state["rows"] == () and state["empty_text"]
+
+
+@pytest.mark.parametrize(
+    ("text", "named"),
+    [
+        ("not json", "not valid JSON"),
+        ("[]", "keys anchor and calendars"),
+        ('{"anchor": "2026-12-20"}', "keys anchor and calendars"),
+        ('{"anchor": "2026-12-20", "calendars": {}, "other": 1}', "keys anchor and calendars"),
+        ('{"anchor": 5, "calendars": {}}', "anchor is not"),
+        ('{"anchor": "2026-13-45", "calendars": {}}', "anchor is not"),
+        ('{"anchor": "20261220", "calendars": {}}', "anchor is not"),
+        ('{"anchor": "2026-12-20", "calendars": []}', "calendars is not"),
+        ('{"anchor": "2026-12-20", "calendars": {"calendar.a": {}}}', "calendars is not"),
+        ('{"anchor": "2026-12-20", "calendars": {"calendar.a": [1]}}', "calendars is not"),
+        (
+            '{"anchor": "2026-12-20", "calendars": {"calendar.a": [' + "{}," * 100 + "{}]}}",
+            "calendars is not",
+        ),
+        (
+            '{"anchor": "2026-12-20", "calendars": {'
+            + ",".join(f'"calendar.c{i}": []' for i in range(9)) + "}}",
+            "calendars is not",
+        ),
+    ],
+)
+def test_a_bad_calendar_json_raises_a_scenario_error_naming_the_key(
+    tmp_path: Path, text: str, named: str
+) -> None:
+    scenario = _scenario(tmp_path, [], calendar=True)
+    (scenario / "calendar.json").write_text(text, encoding="utf-8")
+    with pytest.raises(ScenarioError, match="calendar.json") as error:
+        read_scenario(scenario)
+    assert named in str(error.value)
+    assert "calendar.a" not in str(error.value)
+    assert "other" not in str(error.value)
+
+
+def test_an_oversized_calendar_json_is_refused(tmp_path: Path) -> None:
+    scenario = _scenario(tmp_path, [], calendar=True)
+    (scenario / "calendar.json").write_text(" " * 262_145, encoding="utf-8")
+    with pytest.raises(ScenarioError, match="calendar.json: too large"):
+        read_scenario(scenario)
+
+
+def test_the_fake_calendar_answers_only_the_models_calendars_and_republishes_at_the_boundary() -> (
+    None
+):
+    scenario = read_scenario(SCENARIO)
+    assert scenario.calendar is not None
+    seen: list[CalendarSnapshot] = []
+
+    class Sink:
+        def on_calendar(self, snapshot: CalendarSnapshot) -> None:
+            seen.append(snapshot)
+
+    now = [datetime(2026, 12, 23, 13, 5, tzinfo=UTC)]
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 3:
+            raise asyncio.CancelledError
+        now[0] = datetime(2026, 12, 27, 0, 0, 1, tzinfo=UTC)  # past the boundary
+
+    data = {**scenario.calendar, "calendars": {
+        **scenario.calendar["calendars"], "calendar.not_in_the_model": [
+            {"start": "2026-12-21", "end": "2026-12-21", "summary": "x"}]}}
+    fake_calendar = FakeCalendar(data, Sink(), lambda: now[0], sleep)
+    fake_calendar.set_calendars(("calendar.fx_family", "calendar.empty"))
+
+    async def go() -> None:
+        with pytest.raises(asyncio.CancelledError):
+            await fake_calendar.run()
+
+    asyncio.run(go())
+    assert fake_calendar.fetches == 3
+    assert [s.window[0] for s in seen] == [
+        datetime(2026, 12, 20, tzinfo=UTC), datetime(2026, 12, 27, tzinfo=UTC)
+    ]
+    assert [c for c, _ in seen[0].events] == ["calendar.fx_family", "calendar.empty"]
+    assert dict(seen[0].events)["calendar.empty"] == ()
+    assert waits[0] == 3600.0  # at least hourly
+    first = dict(seen[0].events)["calendar.fx_family"]
+    second = dict(seen[1].events)["calendar.fx_family"]
+    assert first[0].start == "2026-12-20" and second[0].start == "2026-12-27"
+    assert first[1].start == "2026-12-21T09:00:00+00:00"
+    assert second[1].start == "2026-12-28T09:00:00+00:00"

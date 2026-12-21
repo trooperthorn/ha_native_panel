@@ -23,9 +23,10 @@ from hapanel import shadow
 from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
 from hapanel.engine.ha.auth import AuthLatch
+from hapanel.engine.ha.calendar import week_window
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import CONSOLE_STATE_ENTITY, UiFrame
-from hapanel.engine.present.views import EnergyView
+from hapanel.engine.present.views import ROW_EVENT, CalendarView, EnergyView
 from hapanel.engine.runtime import PanelRuntime, PanelRuntimeError, ScrollWindow
 from hapanel.engine.switches import Switches
 
@@ -860,3 +861,84 @@ async def test_no_energy_is_fetched_while_the_token_is_latched(
         assert fake.connections == 0
         assert fake.of_type("energy/get_prefs") == []
         assert fake.of_type("recorder/statistics_during_period") == []
+
+
+# -- calendar (M3.9 calendar-wire) ------------------------------------------------------------
+
+CALENDAR_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [
+            {"type": "calendar", "entities": ["calendar.home", "calendar.work"]},
+            {"type": "tile", "entity": "calendar.not_a_calendar_card"},
+        ]}],
+    }]
+}
+
+
+def _calendar_texts(frames: Frames) -> list[str]:
+    """The summaries of every event row any frame carried, as a tree view or as a card delta."""
+    rows: list[Any] = []
+    for frame in frames.frames:
+        for view in frame.views:
+            if isinstance(view, CalendarView):
+                rows += view.rows
+        for card in frame.cards:
+            rows += dict(card.changes).get("rows", ())
+    return [r.text for r in rows if r.kind == ROW_EVENT]
+
+
+async def test_a_pushed_calendar_event_reaches_the_frame_as_calendar_deltas(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: CALENDAR_DASHBOARD
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        await live.fake.wait_command(
+            lambda: len(live.fake.of_type("calendar/event/subscribe")) >= 2
+        )
+        assert _calendar_texts(live.frames) == []
+        sub_id = live.fake.of_type("calendar/event/subscribe")[0]["id"]
+        await live.fake.push(sub_id, {"events": [{
+            "start": "2026-12-21T15:00:00+00:00", "end": "2026-12-21T16:00:00+00:00",
+            "summary": "<b>Dentist</b>",
+        }]})
+        await live.until(lambda: bool(_calendar_texts(live.frames)))
+        assert _calendar_texts(live.frames) == ["<b>Dentist</b>"]  # plain text, markup literal
+        deltas = [dict(c.changes) for f in live.frames.frames for c in f.cards]
+        assert any("rows" in d for d in deltas)
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+async def test_nothing_is_subscribed_to_a_calendar_while_the_token_is_latched(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: CALENDAR_DASHBOARD
+    (tmp_path / "state").mkdir()
+    AuthLatch(tmp_path / "state" / "auth-latch.json").latch(TOKEN, datetime.now(UTC))
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+        await live.time.advance(7200.0)
+        assert fake.connections == 0
+        assert fake.of_type("calendar/event/subscribe") == []
+
+
+async def test_only_the_models_calendar_ids_are_subscribed(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: CALENDAR_DASHBOARD
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        await live.fake.wait_command(
+            lambda: len(live.fake.of_type("calendar/event/subscribe")) >= 2
+        )
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        asked = live.fake.of_type("calendar/event/subscribe")
+        assert [c["entity_id"] for c in asked] == ["calendar.home", "calendar.work"]
+        # The week of the zone Home Assistant reported (the host's tz data decides its offset).
+        window = week_window(STAT_NOW, CONFIG_RESULT["time_zone"])
+        assert asked[0]["start"] == window[0].isoformat()
+        assert asked[0]["end"] == window[1].isoformat()

@@ -319,6 +319,10 @@ scenario/
   statistics.json       optional: statistic id -> list of {start, mean, max}
   energy.json           optional: {prefs: energy/get_prefs result, statistics: id -> list of {start, change}};
                         read by FakeEnergy, starts shifted by whole hours to the current hour (max 1 MiB, default, open to change)
+  calendar.json         optional: {"anchor": "YYYY-MM-DD", "calendars": {calendar entity id: [events in the
+                        calendar/event/subscribe shape]}}; read by FakeCalendar, every date shifted by whole local
+                        days so the anchor is the first day of the current week window; absent means every
+                        calendar of the model is known empty (max 256 KiB, default, open to change)
   script.jsonl          optional timeline: {"at": 2.0, "event": <subscribe_entities event>}
                         or {"at": 5.0, "conn": "RECONNECTING"}, {"at": 9.0, "conn": "CONNECTED"},
                         {"at": 12.0, "conn": "LATCHED"}; "loop": true repeats it
