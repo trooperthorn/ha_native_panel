@@ -160,23 +160,27 @@ Nothing here touches Home Assistant, the boot command line or any boot file.
 The package installs `hapanel.service` (the panel), `hapanel-session.service` (labwc as
 user `hapanel` on tty1), the read-only labwc configuration under `/etc/hapanel/labwc` and
 `/etc/pam.d/hapanel-session`, and it enables and starts none of them. An `apt upgrade`
-therefore leaves a running `hapanel-shadow` as it is and leaves `getty@tty1` alone.
+therefore does not enable or start the panel and leaves `getty@tty1` alone. It does
+restart a running `hapanel-shadow`, as section 1 "Updating" says, which resets its
+counters and `memory_peak`: record the last health report before the upgrade.
 Starting the panel stops the shadow (`Conflicts=`) and starts the session, which stops
 `getty@tty1`. That takes tty1, so a keyboard on the Pi has no login prompt any more.
 Check, from another machine, that SSH to the Pi works before step 6, and keep that
 session open until the panel is proven. Do not start the session without it.
 
-1. Before the upgrade, simulate it and read the list of new packages:
-   `apt-get -s install hapanel`. Expect the Qt, labwc and font packages that
+1. Refresh the package lists, then simulate the upgrade and read the list of new
+   packages: `sudo apt update`, then `apt-get -s install hapanel`. Without the refresh
+   apt simulates against stale lists and shows nothing new. Expect the packages that
    `Depends` names (`labwc`, `wlr-randr`, `qt6-wayland`, `fonts-roboto`, the
-   `python3-pyside6.*` and `qml6-module-*` packages) and nothing else. Stop and read
-   any line that starts with `Remv`, which would be a package removed. Then run
-   `sudo apt update && sudo apt upgrade`.
+   `python3-pyside6.*` and `qml6-module-*` packages) and also their transitive
+   dependencies and Recommends (Qt 6 libraries, wlroots, shiboken and similar), so a
+   long list is normal. Stop and read any line that starts with `Remv`, which would be
+   a package removed. Only then run `sudo apt upgrade`.
 2. Check that nothing new was enabled or started. `systemctl is-enabled hapanel
    hapanel-session` must print `disabled` and `static` (the session unit has no
    `[Install]` section), `systemctl is-active hapanel hapanel-session` must print
    `inactive` twice, `systemctl is-active getty@tty1` must still print `active`, and the
-   shadow must be as it was before the upgrade.
+   shadow must be running again after its restart, with fresh counters.
 3. Copy the panel address drop-in and reload. The panel unit ships `IPAddressDeny=any`
    with no allow, exactly as the shadow does, so it reaches nothing until this exists:
    `sudo mkdir -p /etc/systemd/system/hapanel.service.d`, then
@@ -185,8 +189,8 @@ session open until the panel is proven. Do not start the session without it.
    `sudo systemctl daemon-reload`. The `[ha] url` in `/etc/hapanel/config.toml` must hold
    the same IP literal (section 1, step 4). The token in
    `/etc/credstore/hapanel-ha-token` is the shadow's; nothing new to mint.
-4. Optional: the output and rotation file, from the optional examples below. Do it before the
-   first start if the screen needs rotating.
+4. Nothing to do here. The optional examples below are applied only after the by-hand
+   start in step 6 showed one is needed. None of them starts the session.
 5. Stop and disable the shadow before the panel is enabled:
    `sudo systemctl disable --now hapanel-shadow`. Both run the same engine on the same
    state directory and both hold a WebSocket to production, so only one may be enabled.
@@ -214,15 +218,16 @@ session open until the panel is proven. Do not start the session without it.
 These three files change the whole system, not only the panel. The package never
 installs them as active files: they sit under `/usr/share/doc/hapanel/examples` and
 nothing reads them there. Each one is one manual step with its undo. Do none of them
-unless the by-hand start in step 6 showed it is needed.
+unless the by-hand start in step 6 showed it is needed, and never before step 6.
 
 - `labwc-output.sh.example`, the output and rotation file. Manual step: copy
   `/usr/share/doc/hapanel/examples/labwc-output.sh.example` to
   `/etc/hapanel/labwc-output.sh`, set the connector name and the transform in it, and
-  restart the session with `sudo systemctl restart hapanel-session`. The labwc
+  restart a running session with `sudo systemctl try-restart hapanel-session`
+  (`restart` would start a stopped session, which takes tty1). The labwc
   autostart sources it only when it exists. Rotation comes from this file and not yet
-  from `config.toml`. Undo: `sudo rm /etc/hapanel/labwc-output.sh` and restart the
-  session.
+  from `config.toml`. Undo: `sudo rm /etc/hapanel/labwc-output.sh`, then
+  `sudo systemctl try-restart hapanel-session` if the session is running.
 - `logind-hapanel.conf.example`, a logind drop-in that sets `NAutoVTs=0` and
   `ReserveVT=0` so logind starts no login prompt of its own on the virtual terminals.
   Manual step: copy `/usr/share/doc/hapanel/examples/logind-hapanel.conf.example` to
@@ -252,10 +257,12 @@ gives back the normal login.
    boot.
 4. Remove the address drop-in and any example you copied:
    `sudo rm -rf /etc/systemd/system/hapanel.service.d`, then, for each file you
-   copied from the optional examples in section 4, its undo there (`/etc/hapanel/labwc-output.sh`,
-   `/etc/systemd/logind.conf.d/hapanel.conf` with a restart of `systemd-logind`, and
-   `/etc/udev/rules.d/70-hapanel-touch.rules` with the two `udevadm` commands). Then
-   `sudo systemctl daemon-reload`.
+   copied from the optional examples in section 4, its undo there, with one exception:
+   for `/etc/hapanel/labwc-output.sh` only remove the file and do not restart the
+   session, which is stopped (a restart would start it and stop `getty@tty1` again).
+   The others are `/etc/systemd/logind.conf.d/hapanel.conf` with a restart of
+   `systemd-logind`, and `/etc/udev/rules.d/70-hapanel-touch.rules` with the two
+   `udevadm` commands. Then `sudo systemctl daemon-reload`.
 5. If the shadow was in use before, enable it again:
    `sudo systemctl enable --now hapanel-shadow`, and read `journalctl -u hapanel-shadow -b`.
 6. To go back to the previous version, finish steps 1 to 4 first, because the old package

@@ -171,7 +171,8 @@ def test_panel_sections_marked_sean_only() -> None:
 def test_panel_install_steps_in_order() -> None:
     section = _panel_install_section()
     needles = [
-        "apt-get -s install hapanel",
+        "sudo apt update`, then `apt-get -s install hapanel",
+        "sudo apt upgrade",
         "systemctl is-enabled",
         "panel-ha-address.conf.example",
         "daemon-reload",
@@ -230,3 +231,19 @@ def test_every_example_has_a_manual_step_and_an_undo() -> None:
         flat = " ".join(match.group(0).split())
         assert "Manual step:" in flat, name
         assert "Undo:" in flat, name
+
+
+def test_output_example_never_starts_the_session() -> None:
+    section = _panel_install_section()
+    flat = " ".join(section.split())
+    assert "systemctl restart hapanel-session" not in flat.replace("`restart` would", "")
+    assert "systemctl try-restart hapanel-session" in flat
+    rollback = " ".join(_panel_rollback_section().split())
+    assert "do not restart the session" in rollback
+    assert "systemctl restart hapanel-session" not in rollback
+
+
+def test_install_section_warns_about_shadow_restart() -> None:
+    flat = " ".join(_panel_install_section().split())
+    assert "restart a running `hapanel-shadow`" in flat
+    assert "leaves a running `hapanel-shadow` as it is" not in flat
