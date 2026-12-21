@@ -332,7 +332,7 @@ def _energy(root: Path) -> Mapping[str, Any] | None:
         raise ScenarioError(f"{ENERGY_JSON}: too large")
     data = _read_json(root, ENERGY_JSON, required=False)
     if not isinstance(data, Mapping) or not set(data) <= {"prefs", "statistics"}:
-        raise ScenarioError(f"{ENERGY_JSON}: not an object of prefs and statistics")
+        raise ScenarioError(f"{ENERGY_JSON}: not an object with only the keys prefs and statistics")
     if not isinstance(data.get("prefs"), Mapping):
         raise ScenarioError(f"{ENERGY_JSON}: prefs is not an object")
     stats = data.get("statistics", {})

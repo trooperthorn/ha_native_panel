@@ -837,8 +837,11 @@ async def test_a_refetch_with_the_same_energy_result_sends_no_frame(
         await live.advance_until(lambda: len(live.fake.of_type("energy/get_prefs")) >= 2)
         await live.until(lambda: len(live.fake.of_type("recorder/statistics_during_period")) >= 2)
         first = next(i for i, f in enumerate(live.frames.frames) if _frame_bars(f))
+        before = len(live.frames.frames)
         await live.time.advance(1.0)
-        # The same result again changed nothing: no later frame carries a card delta at all.
+        # The same result again changed nothing: no new frame carries energy data or a card delta
+        # (the 1 s layer timer may still offer a frame of its own).
+        assert not any(_frame_bars(f) for f in live.frames.frames[before:])
         assert len(_energy_deltas(live.frames)) == 1
         assert not any(f.cards for f in live.frames.frames[first + 1:])
 

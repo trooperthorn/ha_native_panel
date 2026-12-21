@@ -18,7 +18,7 @@ import pytest
 from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
 from hapanel.engine.fake import ScenarioError, read_scenario
-from hapanel.engine.ha.history import FakeEnergy, FakeStatistics
+from hapanel.engine.ha.history import FakeEnergy, FakeStatistics, energy_delay
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.stills import FakeStills, StillsPoller
 from hapanel.engine.ha.subscriptions import subscription_ids
@@ -1490,25 +1490,67 @@ def test_a_scenario_without_energy_json_leaves_the_energy_card_without_data(
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "named"),
     [
-        "not json",
-        "[]",
-        '{"prefs": []}',
-        '{"prefs": {}, "statistics": []}',
-        '{"prefs": {}, "statistics": {"sensor.a": {}}}',
-        '{"prefs": {}, "statistics": {"sensor.a": [1]}}',
-        '{"prefs": {}, "other": 1}',
+        ("not json", "energy.json"),
+        ("[]", "prefs and statistics"),
+        ('{"prefs": []}', "prefs is not an object"),
+        ('{"prefs": {}, "statistics": []}', "statistics is not an object"),
+        ('{"prefs": {}, "statistics": {"sensor.a": {}}}', "statistics is not an object"),
+        ('{"prefs": {}, "statistics": {"sensor.a": [1]}}', "statistics is not an object"),
+        ('{"prefs": {}, "other": 1}', "prefs and statistics"),
     ],
 )
 def test_a_bad_energy_json_raises_a_scenario_error_naming_the_key(
-    tmp_path: Path, text: str
+    tmp_path: Path, text: str, named: str
 ) -> None:
     scenario = _scenario(tmp_path, [])
     (scenario / "energy.json").write_text(text, encoding="utf-8")
     with pytest.raises(ScenarioError, match="energy.json") as error:
         read_scenario(scenario)
+    assert named in str(error.value)
     assert "sensor.a" not in str(error.value)
+    assert "other" not in str(error.value)
+
+
+def test_an_energy_start_too_large_for_a_float_is_dropped() -> None:
+    data = {
+        "prefs": {"energy_sources": [{"type": "grid", "flow_from": [
+            {"stat_energy_from": "sensor.a"}], "flow_to": [], "cost_adjustment_day": 0}]},
+        "statistics": {"sensor.a": [{"start": 10**400, "change": 1.0}]},
+    }
+    seen: list[Any] = []
+
+    class Sink:
+        def on_energy(self, snapshot: Any) -> None:
+            seen.append(snapshot)
+
+    now = datetime(2031, 3, 9, 17, 40, tzinfo=UTC)
+    FakeEnergy(data, Sink(), lambda: now, asyncio.sleep).fetch()
+    assert all(not points for snapshot in seen for points in snapshot.series.values())
+
+
+async def test_the_fake_energy_refreshes_on_the_energy_schedule() -> None:
+    now = datetime(2031, 3, 9, 17, 40, tzinfo=UTC)
+    scenario = read_scenario(SCENARIO)
+    assert scenario.energy is not None
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 2:
+            raise asyncio.CancelledError
+
+    class Sink:
+        def on_energy(self, snapshot: Any) -> None:
+            pass
+
+    fake_energy = FakeEnergy(scenario.energy, Sink(), lambda: now, sleep)
+    with pytest.raises(asyncio.CancelledError):
+        await fake_energy.run()
+    assert fake_energy.fetches == 2
+    assert waits == [energy_delay(now, None)] * 2
+    assert waits[0] == 40 * 60.0  # the next HH:20 is 18:20
 
 
 def test_an_oversized_energy_json_is_refused(tmp_path: Path) -> None:
