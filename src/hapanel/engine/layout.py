@@ -594,6 +594,7 @@ ENERGY_HEIGHT = 300.0  # UNVERIFIED against a browser dump: an energy-usage-grap
 ROSE_HEIGHT = 300.0  # UNVERIFIED against a browser dump: a windrose card's fixed height
 FLOW_HEIGHT = 300.0  # UNVERIFIED against a browser dump: a power flow card's fixed height
 HORIZON_HEIGHT = 200.0  # UNVERIFIED against a browser dump: a horizon card's fixed height
+RADAR_HEIGHT = 220.0  # UNVERIFIED against a browser dump: a radar card with its forecast strip
 GLANCE_MAX_ENTITIES = 200  # equals present.items.MAX_ITEMS (a test keeps them equal)
 GLANCE_MAX_COLUMNS = 5  # the default column count never exceeds this
 GLANCE_TITLE_HEIGHT = 72.8  # card header: 20 above, 28.8 line (24 px x 1.2), 24 below (UNVERIFIED)
@@ -740,7 +741,8 @@ def content_height(
     Structural cards have fixed heights and ignore `measured`: a gauge (`GAUGE_HEIGHT`), a
     statistics-graph (`GRAPH_HEIGHT`), an energy-usage-graph (`ENERGY_HEIGHT`), a windrose
     (`ROSE_HEIGHT`), a horizon (`HORIZON_HEIGHT`), a power flow (`FLOW_HEIGHT`), a tile, a
-    placeholder (a card of class PLACEHOLDER), a heading, a bubble room button (`_bubble_height`)
+    placeholder (a card of class PLACEHOLDER; a radar card with a strip is `RADAR_HEIGHT`, one
+    without it `ROW_HEIGHT`), a heading, a bubble room button (`_bubble_height`)
     and a glance. A glance's height comes from its title, its column count, its entity count and
     its three show flags (`GLANCE_*`, UNVERIFIED). Every other type takes the height the GUI
     measured for it (its `implicitHeight`) when one was reported, else `FALLBACK_HEIGHT`. A drawn
@@ -758,6 +760,8 @@ def content_height(
     disabled child never does. An empty container is 0 tall. `leaf_height(child, width)`, when
     given, is the height of every child that is not itself a drawn container (the presenter knows
     the row heights of an entities card); containers inside still follow this rule."""
+    if is_radar_card(node) and radar_has_strip(node):
+        return RADAR_HEIGHT
     if node.type == "tile" or node.card_class is CardClass.PLACEHOLDER:
         return ROW_HEIGHT
     if node.type in CONTAINER_TYPES:

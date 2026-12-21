@@ -24,6 +24,7 @@ from hapanel.engine.present.views import (
     GlanceView,
     HeadingView,
     PlaceholderView,
+    RadarView,
     TileView,
     WeatherView,
 )
@@ -401,10 +402,10 @@ def test_an_unknown_type_is_a_placeholder_with_a_fixed_reason() -> None:
     assert hostile not in repr(updates[0])
     assert isinstance(native, WeatherView)
     assert (native.type, native.state_text) == ("weather", "Unavailable")
-    assert isinstance(gap, PlaceholderView)
-    assert gap.reason == "radar not available on this display"
+    assert isinstance(gap, RadarView)
+    assert gap.message == "Radar not available on this display"
     assert updates[0].tree is not None
-    assert updates[0].tree.types == ("placeholder", "weather", "placeholder")
+    assert updates[0].tree.types == ("placeholder", "weather", "radar")
     assert not any(v.interactive for v in updates[0].views)
 
 

@@ -129,7 +129,7 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 
 from hapanel.engine.ha.calendar import CalendarSnapshot
-from hapanel.engine.ha.forecast import forecast_entity
+from hapanel.engine.ha.forecast import ForecastSnapshot, forecast_entity
 from hapanel.engine.ha.history import EnergySnapshot, HistorySnapshot
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import validate_entity_ids
@@ -162,6 +162,7 @@ from hapanel.engine.layout import (
     content_height,
     is_bubble_button,
     is_camera_picture,
+    is_radar_card,
     place_cards,
     place_descendants,
     place_sections,
@@ -188,6 +189,7 @@ from hapanel.engine.present.views import (
     NO_RECT,
     PICTURE_TYPE,
     PLACEHOLDER_TYPE,
+    RADAR_TYPE,
     TILE_TYPE,
     WEATHER_TYPE,
     WINDROSE_TYPE,
@@ -215,6 +217,7 @@ from hapanel.engine.present.views import (
     markdown_view,
     picture_view,
     placeholder_view,
+    radar_view,
     tile_view,
     weather_view,
     windrose_view,
@@ -474,6 +477,8 @@ class Presenter:
         self._stats_at: float | None = None  # epoch seconds of the fetch that made them
         self._energy: EnergySnapshot | None = None  # today's energy prefs and statistics
         self._calendar: CalendarSnapshot | None = None  # this week's events
+        self._forecast: ForecastSnapshot | None = None  # the forecast of the radar strip entity
+        self._forecast_id: str | None = None  # that entity: the first live weather card's
         self._history: HistorySnapshot | None = None  # wind history of the windrose cards
         self._rose_cache: RoseCache = {}  # windrose path -> last bins, keyed by snapshot and unit
         self._store = store
@@ -519,14 +524,16 @@ class Presenter:
     def set_time_zone(self, name: str | None) -> None:
         """Record Home Assistant's `time_zone` (D43); the next tick or view build uses it. A
         horizon card shows times that change with the zone and `sun.sun` may not change for 20
-        minutes, so a changed zone builds the horizon cards again and emits what differs. A raise
-        restores the previous zone."""
+        minutes, so a changed zone builds the horizon and radar cards again and emits what
+        differs. A raise restores the previous zone."""
         zone = name if isinstance(name, str) and name else None
         before = self._time_zone
         self._time_zone = zone
         if zone == before or self._hash is None:
             return
-        paths = tuple(p for p, n in self._nodes.items() if self._view_type(n) == HORIZON_TYPE)
+        paths = tuple(
+            p for p, n in self._nodes.items() if self._view_type(n) in (HORIZON_TYPE, RADAR_TYPE)
+        )
         try:
             self._refresh(paths, self._hash)
         except Exception:
@@ -536,6 +543,9 @@ class Presenter:
     def _clock_paths(self) -> tuple[str, ...]:
         return tuple(p for p, n in self._nodes.items() if self._view_type(n) == CLOCK_TYPE)
 
+    def _radar_paths(self) -> tuple[str, ...]:
+        return tuple(p for p, n in self._nodes.items() if self._view_type(n) == RADAR_TYPE)
+
     def clock_period(self) -> int:
         """Seconds between clock ticks: 1 while any clock card shows seconds, else 60."""
         seconds = any(
@@ -544,13 +554,14 @@ class Presenter:
         return 1 if seconds else 60
 
     def tick_clock(self) -> bool:
-        """Build every clock card again from `now`; emit a delta for each whose text changed.
+        """Build every clock and radar card again from `now`; emit a delta for each whose text
+        changed (a radar strip drops the entries that have ended).
 
         Nothing is emitted when no text changed (or before a model); returns True if a delta went
         out. The caller offers the update to the frame throttle."""
         if self._hash is None or self._now is None:
             return False
-        paths = self._clock_paths()
+        paths = self._clock_paths() + self._radar_paths()  # the strip moves on with the hour
         before = {p: self._sent.get(p) for p in paths}
         self._refresh(paths, self._hash)
         return any(self._sent.get(p) is not before[p] for p in paths)
@@ -673,10 +684,12 @@ class Presenter:
         if not keep_measured:
             self._measured = {}
         self._dirty = False
+        old_forecast_id, self._forecast_id = self._forecast_id, forecast_entity(model)
         try:
             index, nodes, view_model, rects, tree, hidden, keep, kinds, live = self._load(model)
             views = tuple(self._view(nodes[path], rects, keep) for path in nodes)
         except Exception:
+            self._forecast_id = old_forecast_id
             self._measured, self._dirty = old_measured, old_dirty
             self._slots, self._stills = old_slots, old_stills
             raise
@@ -702,13 +715,16 @@ class Presenter:
         if structure is None:
             return False
         old = (self._model, self._index, self._view_model, self._live, self._nodes, self._tree)
+        old_forecast_id = self._forecast_id
         self._model, self._index = model, DependencyIndex.build(model)
+        self._forecast_id = forecast_entity(model)
         self._view_model, self._live, self._nodes, self._tree = view, live, nodes, tree
         try:
             self._reevaluate(tuple(self._nodes), model_hash, structure)
         except Exception:
             (self._model, self._index, self._view_model, self._live, self._nodes,
              self._tree) = old
+            self._forecast_id = old_forecast_id
             raise
         return True
 
@@ -939,6 +955,23 @@ class Presenter:
             self._refresh(paths, self._hash)
         except Exception:
             self._calendar = before
+            raise
+        return any(self._sent.get(p) is not sent[p] for p in paths)
+
+    def set_forecast(self, snapshot: ForecastSnapshot | None) -> bool:
+        """Store the forecast snapshot and rebuild only the radar cards, emitting their changed
+        fields; False when nothing was sent. The same snapshot again changes nothing. A raise
+        restores the previous snapshot."""
+        before = self._forecast
+        self._forecast = snapshot
+        if self._hash is None:
+            return False
+        paths = self._radar_paths()
+        sent = {p: self._sent.get(p) for p in paths}
+        try:
+            self._refresh(paths, self._hash)
+        except Exception:
+            self._forecast = before
             raise
         return any(self._sent.get(p) is not sent[p] for p in paths)
 
@@ -1263,6 +1296,8 @@ class Presenter:
     def _view_type(node: CardNode) -> str:
         """The component key: "tile", "heading", "glance", "entities", "bubble" or "container" for a
         drawn card, else "placeholder"."""
+        if is_radar_card(node):
+            return RADAR_TYPE
         if node.card_class is CardClass.PLACEHOLDER:
             return PLACEHOLDER_TYPE
         if node.type == "custom:bubble-card":
@@ -1347,6 +1382,14 @@ class Presenter:
         if self._view_type(node) == CALENDAR_TYPE:
             return calendar_view(
                 node, rect, visible, self._tokens, self._calendar, self._time_zone
+            )
+        if self._view_type(node) == RADAR_TYPE:
+            entity = self._forecast_id
+            return radar_view(
+                node, rect, visible, self._tokens, entity,
+                self._store.get(entity) if entity is not None else None,
+                self._forecast, self._now() if self._now is not None else None,
+                self._time_zone, self._codepoints,
             )
         if self._view_type(node) == CONTAINER_TYPE:
             return container_view(

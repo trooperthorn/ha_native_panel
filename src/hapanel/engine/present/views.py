@@ -122,6 +122,12 @@ from hapanel.engine.ha.calendar import (
     CalendarSnapshot,
     card_calendars,
 )
+from hapanel.engine.ha.forecast import (
+    EntityForecast,
+    ForecastEntry,
+    ForecastSnapshot,
+    forecast_type,
+)
 from hapanel.engine.ha.history import (
     MAX_KWH,
     EnergySnapshot,
@@ -139,7 +145,7 @@ from hapanel.engine.ha.templates import TemplateResult, has_template
 from hapanel.engine.icons import glyph_for, icon_for
 from hapanel.engine.importer.cards import REGISTRY, CardClass
 from hapanel.engine.importer.model import CardNode
-from hapanel.engine.layout import glance_columns, glance_elements
+from hapanel.engine.layout import glance_columns, glance_elements, radar_has_strip
 from hapanel.engine.markdown import MdBlock, tokenize
 from hapanel.engine.present.charts import (
     MAX_BARS,
@@ -198,6 +204,22 @@ GAUGE_TYPE: Final = "gauge"
 GRAPH_TYPE: Final = "graph"
 ENERGY_TYPE: Final = "energy"
 CALENDAR_TYPE: Final = "calendar"
+RADAR_TYPE: Final = "radar"
+RADAR_MESSAGE: Final = "Radar not available on this display"  # fixed words; the frame's text
+RADAR_LABELS: Final = {  # the kind of forecast the strip shows
+    "hourly": "Hourly forecast", "twice_daily": "Twice daily forecast", "daily": "Daily forecast",
+}
+RADAR_NOTE_NO_ENTITY: Final = "No weather entity"  # no live weather-forecast card names one
+RADAR_NOTE_UNSUPPORTED: Final = "Forecast not supported"  # the entity has no forecast feature
+RADAR_NOTE_UNAVAILABLE: Final = "Forecast not available"  # refused, malformed or all past
+RADAR_NOTE_WAITING: Final = "Waiting for forecast"  # nothing reported yet
+RADAR_DEFAULT_COUNT: Final = 12  # slots when `hourly_count` is not usable (the fork's default)
+RADAR_MAX_COUNT: Final = 48  # slots at most, whatever `hourly_count` says
+RADAR_MIN_SLOT_WIDTH: Final = 72.0  # px a slot needs (UNVERIFIED: no browser dump yet)
+RADAR_PAD: Final = 16.0  # px of card padding each side of the strip (UNVERIFIED)
+_RADAR_PERIODS: Final = {  # how long one entry covers, in hours
+    "hourly": 1, "twice_daily": 12, "daily": 24,
+}
 WINDROSE_TYPE: Final = "windrose"
 WINDROSE_NOTE_EMPTY: Final = "No wind history"  # fixed words; HA's text never reaches a view
 WINDROSE_NOTE_CUT: Final = "Some wind history is missing"  # truncated or capped history
@@ -504,6 +526,24 @@ class CalendarView(CardView):
 
 
 @dataclass(frozen=True, slots=True)
+class ForecastSlot:
+    time_text: str  # an hour ("5:00 PM") or a day name ("Mon", "Mon night")
+    icon_glyph: str  # the weather condition glyph, "" when the condition is unknown
+    temperature_text: str
+    low_text: str  # "" unless the entry has a low
+    precipitation_text: str  # "" unless the entry has a chance of precipitation
+
+
+@dataclass(frozen=True, slots=True)
+class RadarView(CardView):
+    title: str
+    message: str  # `RADAR_MESSAGE`
+    strip_label: str  # one of `RADAR_LABELS`, or "" when no kind is known or there is no strip
+    slots: tuple[ForecastSlot, ...]
+    note: str  # one of the fixed `RADAR_NOTE_*` words, or ""
+
+
+@dataclass(frozen=True, slots=True)
 class WindroseLegendEntry:
     name: str  # a fixed word and the class number, `Bft 4`
     color: str  # `#rrggbb`
@@ -674,6 +714,147 @@ def placeholder_view(
         type_name=name,
         reason=clean_text(reason, MAX_REASON),
     )
+
+
+def _radar_count(node: CardNode, width: float) -> int:
+    """The slots of the strip: `hourly_count` (default 12) up to 48 and up to what the width
+    holds at `RADAR_MIN_SLOT_WIDTH`, at least 1."""
+    raw = node.fields.get("hourly_count")
+    wanted = (
+        raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1
+        else RADAR_DEFAULT_COUNT
+    )
+    fits = math.floor(max(width - 2 * RADAR_PAD, 0.0) / RADAR_MIN_SLOT_WIDTH)
+    return max(1, min(wanted, RADAR_MAX_COUNT, fits))
+
+
+def _entry_start(entry: ForecastEntry, zone: tzinfo) -> datetime | None:
+    try:
+        start = datetime.fromisoformat(entry.datetime)
+    except ValueError:
+        return None
+    return start.replace(tzinfo=zone) if start.tzinfo is None else start.astimezone(zone)
+
+
+def _radar_slot(
+    entry: ForecastEntry, start: datetime, kind: str, codepoints: Mapping[str, int]
+) -> ForecastSlot:
+    if kind == "hourly":
+        when = time_text(start)
+    else:
+        when = date_text(start).split(",")[0][:3]
+        if kind == "twice_daily" and entry.is_daytime is False:
+            when += " night"
+    condition = entry.condition
+    if condition == "sunny" and entry.is_daytime is False:
+        condition = "clear-night"
+    icon = (
+        icon_for(None, EntityState("weather.forecast", condition), None) if condition else ""
+    )
+    return ForecastSlot(
+        when,
+        glyph_for(icon, codepoints) if icon else "",
+        "",
+        "",
+        "",
+    )
+
+
+def radar_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    tokens: ThemeTokens,
+    entity_id: str | None,
+    state: EntityState | None,
+    snapshot: ForecastSnapshot | None,
+    now: datetime | None,
+    time_zone: str | None,
+    codepoints: Mapping[str, int] | None = None,
+) -> RadarView:
+    """The view of the weatherwise card: a frame, the title, the fixed `RADAR_MESSAGE` and, when
+    the card shows the hourly strip (D17), the forecast of `entity_id` (the first live
+    weather-forecast card's entity, default, open to change).
+
+    The kind comes from the forecast held, else from the entity's `supported_features`
+    (`forecast_type`); the label says which. Entries whose period has ended before `now` are
+    dropped (none are when `now` is None), the rest are shown in order, at most `_radar_count`.
+    Hourly times are in Home Assistant's zone, daily ones are day names. A bound never makes a
+    `note`: only a missing entity, no forecast feature, a refused or fully past forecast, or no
+    answer yet do. A missing or unavailable entity takes the unavailable colours. The card is
+    inert and every text is built here or cleaned."""
+    title_raw = node.fields.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    unavailable = entity_id is None or state is None or state.state == UNAVAILABLE
+    if unavailable:
+        card = card_style(UNAVAILABLE, tokens)
+        style = ViewStyle(card.background, card.icon, card.name_text, card.state_text)
+    else:
+        style = ViewStyle(
+            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+        )
+    label = ""
+    note = ""
+    slots: tuple[ForecastSlot, ...] = ()
+    if radar_has_strip(node):
+        held: EntityForecast | None = None
+        if snapshot is not None and entity_id is not None:
+            held = next((f for f in snapshot.forecasts if f.entity_id == entity_id), None)
+        features = state.attributes.get("supported_features") if state is not None else None
+        kind = held.forecast_type if held is not None else forecast_type(features)
+        if kind in RADAR_LABELS:
+            label = RADAR_LABELS[kind]
+        if entity_id is None:
+            note = RADAR_NOTE_NO_ENTITY
+        elif held is not None and kind in _RADAR_PERIODS:
+            slots = _radar_slots(node, rect, held, state, now, time_zone, codepoints or {})
+            note = "" if slots else RADAR_NOTE_UNAVAILABLE
+        elif (
+            snapshot is not None and entity_id in snapshot.unsupported
+        ) or (state is not None and not unavailable and kind is None and features is not None):
+            note = RADAR_NOTE_UNSUPPORTED
+        elif snapshot is not None and entity_id in snapshot.errors:
+            note = RADAR_NOTE_UNAVAILABLE
+        else:
+            note = RADAR_NOTE_WAITING
+    return RadarView(
+        path=node.path, type=RADAR_TYPE, rect=rect, visible=visible, interactive=False,
+        style=style, title=title, message=RADAR_MESSAGE, strip_label=label, slots=slots,
+        note=note,
+    )
+
+
+def _radar_slots(
+    node: CardNode,
+    rect: Rect,
+    held: EntityForecast,
+    state: EntityState | None,
+    now: datetime | None,
+    time_zone: str | None,
+    codepoints: Mapping[str, int],
+) -> tuple[ForecastSlot, ...]:
+    zone = load_zone(time_zone) or UTC
+    unit = state.attributes.get("temperature_unit") if state is not None else None
+    period = timedelta(hours=_RADAR_PERIODS[held.forecast_type])
+    dated: list[tuple[datetime, ForecastEntry]] = []
+    for entry in held.entries:
+        start = _entry_start(entry, zone)
+        if start is None or (now is not None and start + period <= now):
+            continue
+        if measure_text(entry.temperature, unit, 0) == "":  # no usable temperature, no slot
+            continue
+        dated.append((start, entry))
+    dated.sort(key=lambda pair: pair[0])
+    out: list[ForecastSlot] = []
+    for start, entry in dated[: _radar_count(node, rect.width)]:
+        base = _radar_slot(entry, start, held.forecast_type, codepoints)
+        out.append(replace(
+            base,
+            temperature_text=measure_text(entry.temperature, unit, 0),
+            low_text=measure_text(entry.templow, unit, 0),
+            precipitation_text=measure_text(entry.precipitation_probability, "%", 0),
+        ))
+    return tuple(out)
 
 
 def container_view(
