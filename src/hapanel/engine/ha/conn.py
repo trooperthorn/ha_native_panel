@@ -10,6 +10,7 @@ message and never shown by repr.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
@@ -101,6 +102,8 @@ class HAConnection:
         self._results: dict[int, asyncio.Future[Any]] = {}
         self._pongs: dict[int, asyncio.Future[None]] = {}
         self._subs: dict[int, EventCallback] = {}
+        self._abandoned: set[int] = set()  # subscribes given up on before their answer came
+        self._drops: set[asyncio.Task[None]] = set()
         self._reader: asyncio.Task[None] | None = None
         self._pinger: asyncio.Task[None] | None = None
         self._closed = asyncio.Event()
@@ -165,19 +168,32 @@ class HAConnection:
         """Send one command and return its result. Raises CommandError on a result error."""
         async with self._slots:
             future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
-            await self._send(type_, fields, future)
-            return await future
+            msg_id = await self._send(type_, fields, future)
+            try:
+                return await future
+            finally:
+                self._results.pop(msg_id, None)  # a caller that timed out leaves nothing behind
 
     async def subscribe(self, type_: str, callback: EventCallback, **fields: Any) -> int:
         """Send a subscribing command; return its id. Events go to `callback(event)`.
 
         The callback is registered before the command is sent, so an event that arrives in the
         same coalesced frame as the result is delivered. An error result removes it.
+        A caller that gives up first (a timeout) leaves nothing behind: its callback is dropped,
+        and if Home Assistant accepts the subscription later it is unsubscribed then.
         """
         async with self._slots:
             future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
             sub_id = await self._send(type_, fields, future, callback)
-            await future
+            try:
+                await future
+            except asyncio.CancelledError:
+                self._subs.pop(sub_id, None)
+                if self._results.pop(sub_id, None) is not None:
+                    self._abandoned.add(sub_id)
+                elif not future.cancelled() and future.exception() is None:
+                    self._drop_late(sub_id)  # accepted at the moment the caller gave up
+                raise
             return sub_id
 
     async def unsubscribe(self, sub_id: int) -> None:
@@ -191,6 +207,18 @@ class HAConnection:
         except CommandError as exc:
             if exc.code != "not_found":
                 raise
+
+    def _drop_late(self, sub_id: int) -> None:
+        """End a subscription nobody waits for; its answer is not read."""
+
+        async def drop() -> None:
+            with contextlib.suppress(ConnectionClosed):
+                await self._send("unsubscribe_events", {"subscription": sub_id}, None)
+
+        if not self._torn_down:
+            task = asyncio.get_running_loop().create_task(drop())
+            self._drops.add(task)
+            task.add_done_callback(self._drops.discard)
 
     async def ping(self) -> None:
         """Send a ping and wait for its pong. Ping is not counted against the command cap."""
@@ -294,6 +322,11 @@ class HAConnection:
                 pong.set_result(None)
         elif kind == "result":
             future = self._results.pop(msg_id, None)
+            if msg_id in self._abandoned:
+                self._abandoned.discard(msg_id)
+                if message.get("success"):
+                    self._drop_late(msg_id)
+                return
             if message.get("success"):
                 if future is not None and not future.done():
                     future.set_result(message.get("result"))
@@ -351,7 +384,10 @@ class HAConnection:
         self._torn_down = True
         self._reason = reason
         current = asyncio.current_task()
-        tasks = [t for t in (self._reader, self._pinger) if t is not None and t is not current]
+        tasks = [
+            t for t in (self._reader, self._pinger, *self._drops)
+            if t is not None and t is not current
+        ]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -365,6 +401,7 @@ class HAConnection:
         self._results.clear()
         self._pongs.clear()
         self._subs.clear()
+        self._abandoned.clear()
         try:
             if self._ws is not None:
                 await self._ws.close()
