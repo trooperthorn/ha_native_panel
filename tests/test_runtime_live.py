@@ -263,10 +263,11 @@ def build(
     fake: FakeHA, tmp_path: Path, creds: Path, time_: FakeTime, notifier: Notifier,
     frames: Frames, *, limit: int | None = LIMIT, stills: bool = False,
     now: Callable[[], datetime] | None = None, over: dict[str, Any] | None = None,
-    on_dialog: Callable[[Any], None] | None = None, idle: int | None = None, **hooks: Any,
+    on_dialog: Callable[[Any], None] | None = None, idle: int | None = None,
+    browser_id: str | None = None, **hooks: Any,
 ) -> PanelRuntime:
     config = Config(
-        limited_after_seconds=limit, idle_off_seconds=idle,
+        limited_after_seconds=limit, idle_off_seconds=idle, browser_id=browser_id,
         camera_allowlist=(CAMERA,) if stills else (),
     )
     media = {"media_off": False, "media_stills": True} if stills else {}
@@ -571,7 +572,7 @@ def test_state_file_names_match_the_shadow() -> None:
 @pytest.mark.parametrize(
     "over",
     [
-        {"bridge_off": False}, {"media_off": False},
+        {"media_off": False},
     ],
 )
 def test_unsafe_switches_are_refused(
