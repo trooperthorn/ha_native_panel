@@ -592,6 +592,7 @@ GAUGE_HEIGHT = 112.0  # UNVERIFIED against a browser dump: a gauge card's fixed 
 GRAPH_HEIGHT = 240.0  # UNVERIFIED against a browser dump: a statistics-graph card's fixed height
 ENERGY_HEIGHT = 300.0  # UNVERIFIED against a browser dump: an energy-usage-graph card's height
 ROSE_HEIGHT = 300.0  # UNVERIFIED against a browser dump: a windrose card's fixed height
+FLOW_HEIGHT = 300.0  # UNVERIFIED against a browser dump: a power flow card's fixed height
 HORIZON_HEIGHT = 200.0  # UNVERIFIED against a browser dump: a horizon card's fixed height
 GLANCE_MAX_ENTITIES = 200  # equals present.items.MAX_ITEMS (a test keeps them equal)
 GLANCE_MAX_COLUMNS = 5  # the default column count never exceeds this
@@ -717,8 +718,8 @@ def content_height(
 
     Structural cards have fixed heights and ignore `measured`: a gauge (`GAUGE_HEIGHT`), a
     statistics-graph (`GRAPH_HEIGHT`), an energy-usage-graph (`ENERGY_HEIGHT`), a windrose
-    (`ROSE_HEIGHT`), a horizon (`HORIZON_HEIGHT`), a tile, a placeholder (a card of class
-    PLACEHOLDER), a heading, a bubble room button (`_bubble_height`)
+    (`ROSE_HEIGHT`), a horizon (`HORIZON_HEIGHT`), a power flow (`FLOW_HEIGHT`), a tile, a
+    placeholder (a card of class PLACEHOLDER), a heading, a bubble room button (`_bubble_height`)
     and a glance. A glance's height comes from its title, its column count, its entity count and
     its three show flags (`GLANCE_*`, UNVERIFIED). Every other type takes the height the GUI
     measured for it (its `implicitHeight`) when one was reported, else `FALLBACK_HEIGHT`. A drawn
@@ -771,6 +772,8 @@ def content_height(
         return ROSE_HEIGHT
     if node.type == "custom:horizon-card":
         return HORIZON_HEIGHT
+    if node.type == "custom:power-flow-card-plus":
+        return FLOW_HEIGHT
     if measured is not None and math.isfinite(measured) and measured >= 0:
         return float(measured)
     return FALLBACK_HEIGHT

@@ -177,6 +177,7 @@ from hapanel.engine.present.views import (
     CONTAINER_TYPE,
     ENERGY_TYPE,
     ENTITIES_TYPE,
+    FLOW_TYPE,
     GAUGE_TYPE,
     GLANCE_TYPE,
     GRAPH_TYPE,
@@ -204,6 +205,7 @@ from hapanel.engine.present.views import (
     diff_fields,
     energy_view,
     entities_view,
+    flow_view,
     gauge_view,
     glance_view,
     graph_view,
@@ -1332,6 +1334,8 @@ class Presenter:
             )
         if self._view_type(node) == HORIZON_TYPE:
             return horizon_view(node, rect, visible, self._store, self._tokens, self._time_zone)
+        if self._view_type(node) == FLOW_TYPE:
+            return flow_view(node, rect, visible, self._store, self._registries, self._tokens)
         if self._view_type(node) == CALENDAR_TYPE:
             return calendar_view(
                 node, rect, visible, self._tokens, self._calendar, self._time_zone
@@ -1476,6 +1480,7 @@ _DRAWN_TYPES = {
     "calendar": CALENDAR_TYPE,
     "custom:windrose-card": WINDROSE_TYPE,
     "custom:horizon-card": HORIZON_TYPE,
+    "custom:power-flow-card-plus": FLOW_TYPE,
     **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }
 

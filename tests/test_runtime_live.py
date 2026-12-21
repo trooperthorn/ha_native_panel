@@ -33,6 +33,7 @@ from hapanel.engine.present.views import (
     ROW_EVENT,
     CalendarView,
     EnergyView,
+    FlowView,
     HorizonView,
     WindroseView,
 )
@@ -1051,6 +1052,64 @@ async def test_a_pushed_sun_event_reaches_the_frame_in_the_ha_zone(
         await live.until(lambda: bool(_horizon_deltas(live.frames)))
         changes = _horizon_deltas(live.frames)[-1]
         assert changes["sunset_text"] == "4:24 PM" and changes["next_text"] == "Sunrise 7:25 AM"
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+# -- power flow (M3.10 flow-view) --------------------------------------------------------------
+
+FLOW_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{
+            "type": "custom:power-flow-card-plus", "title": "Flow",
+            "entities": {
+                "grid": {"entity": "sensor.grid"}, "solar": {"entity": "sensor.solar"},
+                "home": {"subtract_individual": True},
+                "individual": [{"entity": "sensor.dev"}],
+            },
+        }]}],
+    }]
+}
+
+
+def _flows(frames: Frames) -> list[FlowView]:
+    return [v for f in frames.frames for v in f.views if isinstance(v, FlowView)]
+
+
+async def test_flow_node_values_follow_pushed_events_without_a_new_command(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: FLOW_DASHBOARD
+    async with running(fake, tmp_path, creds) as live:
+        await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+        command = live.fake.of_type("subscribe_entities")[-1]
+        assert {"sensor.grid", "sensor.solar", "sensor.dev"} <= set(command["entity_ids"])
+        await live.fake.push(command["id"], {"a": {
+            CONSOLE_STATE_ENTITY: rec("normal"),
+            "sensor.grid": rec("300", unit_of_measurement="W"),
+            "sensor.solar": rec("1.2", unit_of_measurement="kW"),
+            "sensor.dev": rec("100", unit_of_measurement="W"),
+        }})
+        await live.until(lambda: any(v.has_data for v in _flows(live.frames)))
+        view = next(v for v in _flows(live.frames) if v.has_data)
+        assert {n.key: n.value_text for n in view.nodes} == {
+            "grid": "300 W", "solar": "1.2 kW", "home": "1400 W",  # in the grid's unit
+            "individual0": "100 W",
+        }
+        sent = len(live.fake.commands)
+        await live.fake.push(command["id"], {"c": {"sensor.grid": {"+": {"s": "unavailable"}}}})
+        await live.until(lambda: any(
+            "nodes" in dict(c.changes) for f in live.frames.frames for c in f.cards
+        ))
+        changes = [dict(c.changes) for f in live.frames.frames for c in f.cards
+                   if "nodes" in dict(c.changes)][-1]
+        assert set(changes) == {"nodes"}
+        nodes = {n.key: n for n in changes["nodes"]}
+        assert nodes["grid"].value_text == "Unavailable" and not nodes["grid"].available
+        assert nodes["home"].value_text == "Unknown"  # never a partial sum
+        new = [c["type"] for c in live.fake.commands[sent:]]
+        assert not any(t.startswith("history/") or t.startswith("recorder/") for t in new)
+        assert not live.fake.of_type("history/history_during_period")
         assert live.frames.frames[-1].layer.content is Content.FULL
 
 

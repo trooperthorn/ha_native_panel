@@ -382,8 +382,8 @@ def test_nonfinite_and_huge_rows_import(rows: float, placeholder: bool) -> None:
 # CardNode gained `auto_template`.
 RECORDED = {
     "synthetic": (
-        "a17d04348ff53f4b5e1e3d13eb880cd65d448ca486f764fbb61b7cbf577e4ef5",
-        "2ce3014f4d975bc664aa7e17005540a1ba6da3e405f2fb63bed0e01339d8d910",
+        "27667786025319d02e53070052cef9b7893dd4820b810c57182ffa97308699e6",
+        "af14a9195200b89fc290bb91f10f95e1cebf635453a60944e4b2f2d26f688397",
     ),
     "model_fixture": (
         "fd06098f99692fe396eb1fb48b5b15ee99f9363793f98e1a1a7e288bddc7af70",

@@ -87,7 +87,7 @@ INSIDE_BY_TYPE = {
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
 # A slice that adds a view type before its component lists it here.
-NO_COMPONENT_YET: dict[str, str] = {}
+NO_COMPONENT_YET: dict[str, str] = {"flow": "typeText"}
 
 
 def _drain() -> None:
@@ -822,7 +822,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
             "markdown", "container", "placeholder", "picture", "gauge", "graph", "energy",
-            "calendar", "windrose", "horizon",
+            "calendar", "windrose", "horizon", "flow",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click

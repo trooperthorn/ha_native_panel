@@ -41,6 +41,7 @@ from hapanel.engine.present.views import (
     CalendarRow,
     CalendarView,
     EnergyView,
+    FlowView,
     GraphView,
     HorizonView,
     MarkdownView,
@@ -1728,6 +1729,32 @@ def test_the_synthetic_scenario_draws_the_arc_and_times_whatever_the_date(
     # The fixture's sun.sun, read in UTC (the fake mode has no HA zone): 13:05 and 22:32.
     assert (view.sunrise_text, view.sunset_text) == ("1:05 PM", "10:32 PM")
     assert view.next_text == "Sunset 10:32 PM"  # the marker is `last_updated`, not the clock
+
+
+# --- power flow (M3.10 flow-view) -------------------------------------------------------------
+
+
+def test_the_synthetic_scenario_shows_node_values_and_a_pushed_event_updates_them(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    event = {"c": {"sensor.fx_solar_power": {"+": {"s": "900", "lu": 1796205601.0}}}}
+    scenario = _scenario(tmp_path, [{"at": 1.0, "event": event}])
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(
+        lambda f: any(dict(c.changes).get("nodes") for c in f.cards)
+    )
+    runtime.stop()
+    (first,) = [v for f in sink.frames for v in f.views if isinstance(v, FlowView)]
+    assert {n.key: n.value_text for n in first.nodes} == {
+        "grid": "300 W", "solar": "1200 W", "battery": "-200 W", "home": "1100 W",
+        "individual0": "150 W", "individual1": "50 W",
+    }
+    changes = [dict(c.changes) for f in sink.frames for c in f.cards if "nodes" in dict(c.changes)]
+    assert len(changes) == 1 and set(changes[0]) == {"nodes"}  # only the changed field
+    nodes = {n.key: n.value_text for n in changes[0]["nodes"]}
+    assert (nodes["solar"], nodes["home"]) == ("900 W", "800 W")
 
 
 # --- calendar (M3.9 calendar-wire) -----------------------------------------------------------

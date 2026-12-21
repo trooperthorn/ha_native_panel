@@ -37,6 +37,12 @@ fixed note `Sun data not available`. Not drawn: moon, dawn, dusk, noon, azimuth,
 `elevation` and `refresh_period` options; while the sun is up the sunrise shown is tomorrow's,
 about a minute off today's.
 
+`FlowView` (M3.10, flow-view slice) is the degraded power flow card: a static node diagram (grid,
+solar, battery, home and up to 8 individual devices) with each node's own state text, a computed
+home balance (`present.flow`) and straight edges to the home node. No animated flows, no direction,
+no state of charge. An unavailable node uses the disabled colours (D40). Note `Some devices are not
+shown` when the individual list was cut by a bound.
+
 `WeatherView` (M3.5 part 5) is the weather-forecast card, current conditions only: the condition
 icon (the `weather` row of the icon table, the frontend's weather states) with its glyph, the
 translated condition, the `temperature` attribute with its `temperature_unit` (rounded to 0 places
@@ -102,7 +108,7 @@ import logging
 import math
 import re
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final
 
@@ -147,6 +153,7 @@ from hapanel.engine.present.charts import (
     time_ticks,
     y_range,
 )
+from hapanel.engine.present.flow import FlowNode, flow_geometry, read_flow
 from hapanel.engine.present.items import (
     MAX_ITEMS,
     MAX_NAME,
@@ -199,6 +206,9 @@ HORIZON_TYPE: Final = "horizon"
 HORIZON_NOTE_UNAVAILABLE: Final = "Sun data not available"  # fixed words; HA's text never shows
 HORIZON_NOTE_NO_EVENT: Final = "No sunrise or sunset today"  # the polar case, neither event near
 HORIZON_TEXT_HEIGHT: Final = 64.0  # px below the arc for the times and the next event (UNVERIFIED)
+FLOW_TYPE: Final = "flow"
+FLOW_NOTE_CUT: Final = "Some devices are not shown"  # fixed words; more individuals than the bound
+FLOW_NOTE_EMPTY: Final = "No power flow entities"  # no usable `entities` option
 MAX_CALENDAR_ROWS: Final = 60  # rows (day headings and events) per card (default, open to change)
 CALENDAR_ERROR: Final = "Calendar not available"  # fixed words; HA's text never reaches a view
 CALENDAR_CUT: Final = "Some events may be missing"  # a bound or a bad date dropped events
@@ -527,6 +537,17 @@ class HorizonView(CardView):
     marker_y: float
     has_data: bool  # `sun.sun` was usable
     # "" or one of the HORIZON_NOTE_* words
+    note: str
+
+
+@dataclass(frozen=True, slots=True)
+class FlowView(CardView):
+    title: str
+    plot: Rect  # the node area in card pixels; every node and edge lies inside it
+    nodes: tuple[FlowNode, ...]  # placed, with their colours; () without usable entities
+    edges: tuple[Polyline, ...]  # straight, node centre to home centre; no direction, no motion
+    has_data: bool  # at least one node
+    # "" or one of the FLOW_NOTE_* words
     note: str
 
 
@@ -1945,4 +1966,46 @@ def horizon_view(
         marker_x=marker[0] if marker is not None else 0.0,
         marker_y=marker[1] if marker is not None else 0.0, has_data=True,
         note="" if events else HORIZON_NOTE_NO_EVENT,
+    )
+
+
+def flow_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    registries: Registries,
+    tokens: ThemeTokens,
+) -> FlowView:
+    """The view of a static power flow card (M3.10, C56): node values from the store.
+
+    Nothing here reads the clock. Every node and edge stays inside the plot box under the padding.
+    A node whose entity is unavailable, unknown or missing, and a home value that cannot be
+    summed, use the disabled text colour and the state icon colour, never red (D40)."""
+    title_raw = node.fields.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if title else 0.0)
+    x, y, w, h = sane_box(ChartBox(
+        GRAPH_PAD, top, max(0.0, rect.width - 2 * GRAPH_PAD),
+        max(0.0, rect.height - top - GRAPH_PAD),
+    ))
+    style = ViewStyle(
+        tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+    )
+    data = read_flow(node.fields, store, registries)
+    placed, edges = flow_geometry(data.nodes, ChartBox(x, y, w, h))
+    coloured = tuple(
+        replace(
+            n,
+            name_color=tokens.secondary_text if n.available else tokens.disabled_text,
+            value_color=tokens.primary_text if n.available else tokens.disabled_text,
+            icon_color=tokens.state_icon,
+        )
+        for n in placed
+    )
+    note = FLOW_NOTE_CUT if data.cut else "" if coloured else FLOW_NOTE_EMPTY
+    return FlowView(
+        path=node.path, type=FLOW_TYPE, rect=rect, visible=visible, interactive=False,
+        style=style, title=title, plot=Rect(x, y, w, h), nodes=coloured, edges=edges,
+        has_data=bool(coloured), note=note,
     )
