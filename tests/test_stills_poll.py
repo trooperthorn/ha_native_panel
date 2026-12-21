@@ -11,6 +11,8 @@ import pytest
 
 from hapanel.engine.ha import stills as stills_module
 from hapanel.engine.ha.stills import (
+    IMAGE_REFRESH_SECONDS,
+    IMAGE_RETRY_SECONDS,
     MAX_STILL_BYTES,
     STILL_REFRESH_SECONDS,
     STILL_REUSE_SECONDS,
@@ -279,6 +281,123 @@ async def test_repr_never_shows_bytes() -> None:
     assert repr(rig.poller) == "StillsPoller(held=1)"
     held = next(iter(rig.poller._held.values()))  # noqa: SLF001
     assert repr(GOOD) not in repr(held)
+
+
+# --- uploaded images ----------------------------------------------------------------------------
+
+IMG = "/api/image/serve/" + "a" * 32 + "/512x512"
+IMG2 = "/api/image/serve/" + "b" * 32 + "/original"
+
+
+def _by(rig: Rig, source: str) -> list[float]:
+    return [t for t, s in rig.fetches if s == source]
+
+
+async def test_the_camera_requests_are_the_same_with_and_without_an_image_wanted() -> None:
+    plain, mixed = Rig(), Rig()
+    plain.wanted = [(0, A), (1, B)]
+    mixed.wanted = [(0, A), (1, B), (2, IMG)]
+    for _ in range(95):
+        await plain.tick()
+        await mixed.tick()
+    for camera in (A, B):
+        assert _by(plain, camera) == _by(mixed, camera)
+    assert len(_by(mixed, IMG)) == 1
+
+
+async def test_never_two_requests_in_one_tick_and_the_camera_goes_first() -> None:
+    rig = Rig()
+    rig.wanted = [(0, IMG), (1, A)]
+    await rig.tick()
+    assert rig.fetches == [(501.0, A)]
+    await rig.tick()
+    assert [s for _t, s in rig.fetches] == [A, IMG]
+    for _ in range(40):
+        before = len(rig.fetches)
+        await rig.tick()
+        assert len(rig.fetches) - before <= 1
+
+
+async def test_a_held_image_is_fetched_once_then_again_after_900_seconds() -> None:
+    rig = Rig()
+    rig.wanted = [(0, IMG)]
+    await rig.tick()
+    for _ in range(int(IMAGE_REFRESH_SECONDS) - 1):
+        await rig.tick()
+    assert len(rig.fetches) == 1
+    await rig.tick()
+    assert len(rig.fetches) == 2
+    assert _by(rig, IMG)[1] - _by(rig, IMG)[0] == IMAGE_REFRESH_SECONDS
+    assert [gen for _slot, gen in rig.images()] == [1, 2]
+
+
+async def test_a_failed_image_is_retried_at_300_seconds_and_not_before() -> None:
+    rig = Rig()
+    rig.wanted = [(0, IMG)]
+    rig.results[IMG] = None
+    await rig.tick()
+    for _ in range(int(IMAGE_RETRY_SECONDS) - 1):
+        await rig.tick()
+    assert len(rig.fetches) == 1
+    await rig.tick()
+    assert len(rig.fetches) == 2
+    assert rig.events == []
+    rig.results[IMG] = GOOD
+    for _ in range(int(IMAGE_RETRY_SECONDS)):
+        await rig.tick()
+    assert len(rig.fetches) == 3
+    assert len(rig.images()) == 1
+
+
+async def test_an_image_scrolled_out_and_back_is_fetched_again_after_ten_seconds() -> None:
+    rig = Rig()
+    rig.wanted = [(0, IMG)]
+    await rig.tick()
+    rig.wanted = []
+    await rig.tick()
+    rig.wanted = [(0, IMG)]
+    await rig.tick()
+    assert len(rig.fetches) == 1  # inside the 10 s bound
+    for _ in range(int(STILL_REFRESH_SECONDS)):
+        await rig.tick()
+    assert len(rig.fetches) == 2
+
+
+async def test_a_closed_gate_drops_the_image_bytes_and_resend_is_empty() -> None:
+    rig = Rig()
+    rig.wanted = [(0, IMG)]
+    await rig.tick()
+    assert rig.poller.resend() != ()
+    rig.open = False
+    await rig.tick()
+    assert rig.poller.resend() == ()
+    assert len(rig.fetches) == 1
+    rig.open = True
+    for _ in range(int(STILL_REFRESH_SECONDS)):
+        await rig.tick()
+    assert len(rig.fetches) == 2
+    assert rig.poller.resend() != ()
+
+
+async def test_a_second_slot_with_the_same_path_takes_the_held_bytes_at_any_age() -> None:
+    rig = Rig()
+    rig.wanted = [(0, IMG)]
+    await rig.tick()
+    rig.wanted = [(0, IMG), (1, IMG)]
+    await rig.tick(100.0)
+    assert len(rig.fetches) == 1
+    assert {slot for slot, _gen in rig.images()} == {0, 1}
+    assert len({gen for _slot, gen in rig.images()}) == 2
+
+
+async def test_a_slot_leaving_during_an_image_fetch_gets_nothing() -> None:
+    rig = Rig()
+    rig.wanted = [(0, IMG), (1, IMG2)]
+    rig.on_fetch = lambda: rig.wanted.__setitem__(slice(0, 1), [])
+    await rig.tick()
+    assert [s for _t, s in rig.fetches] == [IMG]
+    assert rig.events == []
+    assert rig.poller.resend() == ()
 
 
 # --- the frames ---------------------------------------------------------------------------------

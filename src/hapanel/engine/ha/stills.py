@@ -13,7 +13,16 @@ at most one camera otherwise (one request in flight), each camera at most every
 another slot of the same camera. A slot that leaves the wanted set is forgotten at once, and all
 held bytes go when the gate closes (C30); the attempt times stay, so the rate bound survives a
 card scrolling out and back. Generations come from one counter that never repeats, so an image
-key is never reused. No Qt.
+key is never reused.
+
+A wanted source is a camera entity or an uploaded image path (`image_path`). Cameras follow the
+rule above unchanged. An image is fetched only on a tick where no camera is due, so a camera that
+is due on every tick (many cameras, one request per tick) delays an image. A held image is
+fetched again after `IMAGE_REFRESH_SECONDS`, so one whose decode the GUI dropped comes back. A
+failed one is retried after `IMAGE_RETRY_SECONDS`. One that is no longer held (scrolled out, or
+the gate closed) may be fetched again after `STILL_REFRESH_SECONDS`. A slot that has no image
+takes the held bytes of another slot with the same path at any age, because an uploaded image
+does not change. No Qt.
 """
 
 import asyncio
@@ -43,6 +52,10 @@ MAX_JPEG_MARKERS = 256
 STILL_REFRESH_SECONDS = 10.0
 STILL_REUSE_SECONDS = 2.0
 STILL_TICK_SECONDS = 1.0
+# Default, open to change: a held uploaded image is fetched again this often, a failed one
+# is retried after the retry age.
+IMAGE_REFRESH_SECONDS = 900.0
+IMAGE_RETRY_SECONDS = 300.0
 MAX_POLLED_SLOTS = 16  # a defensive bound; the presenter offers at most MAX_STILL_SLOTS
 
 _SOF_MARKERS = frozenset(
@@ -514,6 +527,7 @@ class StillsPoller:
         self._sleep = sleep
         self._held: dict[int, _Held] = {}
         self._attempts: dict[str, float] = {}
+        self._image_failed: set[str] = set()
         self._generation = 0
         self._logged = False
 
@@ -567,15 +581,35 @@ class StillsPoller:
             if slot not in self._held:
                 self._reuse(slot, entity, now)
         for _slot, entity in wanted:
+            if image_path(entity) is not None:
+                continue
             last = self._attempts.get(entity)
             if last is None or now - last >= STILL_REFRESH_SECONDS:
                 self._attempts[entity] = now
                 await self._fetch_one(entity)
                 return  # one request per tick
+        held_sources = {held.entity for held in self._held.values()}
+        for _slot, source in wanted:  # no camera is due: an image may use this tick
+            if image_path(source) is not None and self._image_due(source, now, held_sources):
+                self._attempts[source] = now
+                await self._fetch_one(source)
+                return
+
+    def _image_due(self, path: str, now: float, held_sources: set[str]) -> bool:
+        last = self._attempts.get(path)
+        if last is None:
+            return True
+        if path in self._image_failed:
+            return now - last >= IMAGE_RETRY_SECONDS
+        if path in held_sources:
+            return now - last >= IMAGE_REFRESH_SECONDS
+        return now - last >= STILL_REFRESH_SECONDS
 
     def _reuse(self, slot: int, entity: str, now: float) -> None:
         for other in self._held.values():
-            if other.entity == entity and now - other.fetched_at < STILL_REUSE_SECONDS:
+            if other.entity == entity and (
+                image_path(entity) is not None or now - other.fetched_at < STILL_REUSE_SECONDS
+            ):
                 self._store(slot, entity, other.data, other.fetched_at, now)
                 return
 
@@ -586,6 +620,11 @@ class StillsPoller:
 
     async def _fetch_one(self, entity: str) -> None:
         data = await self._fetch(entity)
+        if image_path(entity) is not None:
+            if data is None:
+                self._image_failed.add(entity)
+            else:
+                self._image_failed.discard(entity)
         if data is None or not self._gate():
             return
         now = self._clock()
