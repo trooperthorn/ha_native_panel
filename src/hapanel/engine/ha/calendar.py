@@ -6,16 +6,27 @@ non-placeholder calendar card lists; `week_window` is the local week the card sh
 into frozen `CalendarEvent`s. Text is plain: summary and location are cleaned and capped, a tag
 stays literal text, and description, uid, rrule and recurrence_id are never kept. Skips log a
 fixed word once and never a value.
+
+`CalendarSession` is the live part (E19): `calendar/event/subscribe` for the calendars the model
+names and no others, one subscription per calendar for the local week, renewed at the week
+boundary of the injected clock. Subscribes go one at a time, each under its own timeout; an
+unanswered one is logged once and the next calendar still goes. Events are merged into a
+`CalendarSnapshot` bounded by MAX_CALENDAR_EVENTS and sent to the sink only when it changed.
 """
 
+import asyncio
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from typing import Any, Protocol
 
 from hapanel.engine.clocktext import load_zone
 from hapanel.engine.format import clean_text
+from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection, HAConnectionError
+from hapanel.engine.ha.history import _wait_any
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import Dashboard
 
@@ -23,6 +34,9 @@ log = logging.getLogger(__name__)
 
 MAX_CALENDARS = 8  # distinct calendar entities per dashboard (default, open to change)
 MAX_EVENTS_PER_CALENDAR = 100  # (default, open to change)
+MAX_CALENDAR_EVENTS = 400  # events in one snapshot, over all calendars (default, open to change)
+CALENDAR_TIMEOUT_SECONDS = 60.0  # per subscribe or unsubscribe (default, open to change)
+MAX_LOGGED_CODES = 16
 MAX_SUMMARY = 128  # (default, open to change)
 MAX_LOCATION = 64  # (default, open to change)
 MAX_ENTITY_ITEMS = 32  # entries read from one card's `entities` (default, open to change)
@@ -31,6 +45,7 @@ MAX_TIME_LENGTH = 64
 # The en listWeek start is Sunday; UNVERIFIED (default, open to change). Monday is 0.
 DEFAULT_FIRST_WEEKDAY = 6
 
+_CODE = re.compile(r"[a-z0-9_]{1,64}")
 _ID_RE = re.compile(r"calendar\.[a-z0-9_]+")
 _DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _DATETIME_RE = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\S.*")
@@ -173,3 +188,205 @@ def parse_events(event: object, calendar: str = "") -> tuple[CalendarEvent, ...]
             _text(item.get("summary"), MAX_SUMMARY), _text(item.get("location"), MAX_LOCATION),
         ))
     return tuple(out)
+
+
+@dataclass(frozen=True)
+class CalendarSnapshot:
+    """The week window, the events of each subscribed calendar and the calendars in error.
+
+    `events` pairs a calendar id with its events, in the model's calendar order, for the
+    calendars that answered; `errors` lists, in the same order, the calendars whose subscribe
+    failed, timed out or pushed `events: null`. At most MAX_CALENDAR_EVENTS events in all.
+    """
+
+    window: tuple[datetime, datetime]
+    events: tuple[tuple[str, tuple[CalendarEvent, ...]], ...]
+    errors: tuple[str, ...]
+
+
+class CalendarSink(Protocol):
+    """Receives the calendar snapshot whenever it changes."""
+
+    def on_calendar(self, snapshot: CalendarSnapshot) -> None: ...
+
+
+class CalendarSession:
+    """Holds `calendar/event/subscribe` subscriptions on the live connection (E19, M3.9).
+
+    Only the calendars given to `set_calendars` (the model's) are subscribed, one at a time and
+    each under CALENDAR_TIMEOUT_SECONDS, for the local week of the injected clock. At the week
+    boundary every subscription is dropped and the new window subscribed. `set_calendars` while
+    connected touches only the difference. A CommandError marks that calendar as an error and
+    logs its code once per code; a timeout logs a fixed word once and the next calendar still
+    goes. A calendar in error is tried again on the next connection or week. Neither ends the
+    session; only the socket closing does. Subscription ids restart on every connection, so
+    nothing carries over. Ids, text and values are never logged.
+    """
+
+    def __init__(
+        self,
+        sink: CalendarSink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeout_factory: Callable[
+            [float], AbstractAsyncContextManager[object]
+        ] = asyncio.timeout,
+        time_zone: Callable[[], str | None] = lambda: None,
+    ) -> None:
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._timeout_factory = timeout_factory
+        self._time_zone = time_zone
+        self._ids: tuple[str, ...] = ()
+        self._window: tuple[datetime, datetime] | None = None
+        self._events: dict[str, tuple[CalendarEvent, ...]] = {}
+        self._errors: set[str] = set()
+        self._attempted: set[str] = set()
+        self._subs: dict[str, int] = {}
+        self._published: CalendarSnapshot | None = None
+        self._codes: set[str] = set()
+        self._wake = asyncio.Event()
+        self._connected = False
+
+    def set_calendars(self, ids: tuple[str, ...]) -> None:
+        ids = tuple(dict.fromkeys(ids))[:MAX_CALENDARS]
+        if ids == self._ids:
+            return
+        self._ids = ids
+        if self._connected:
+            self._wake.set()
+
+    async def on_connected(self, conn: HAConnection) -> None:
+        """Supervisor-side task: subscribe, renew at the week boundary, until the socket closes."""
+        self._connected = True
+        self._window = None
+        self._attempted = set()
+        self._subs = {}
+        try:
+            while True:
+                self._wake.clear()
+                try:
+                    window = week_window(self._now(), self._time_zone())
+                    if window != self._window:
+                        await self._drop_all(conn)
+                        self._window = window
+                        self._events = {}
+                        self._errors = set()
+                    await self._sync(conn, window)
+                except ConnectionClosed:
+                    return
+                self._publish()
+                delay = max((window[1] - self._now()).total_seconds(), 0.0)
+                if not await _wait_any(conn, self._sleep, self._wake, delay):
+                    return
+        finally:
+            self._connected = False
+
+    async def _drop_all(self, conn: HAConnection) -> None:
+        for calendar in tuple(self._subs):
+            await self._unsubscribe(conn, calendar)
+        self._attempted = set()
+
+    async def _sync(self, conn: HAConnection, window: tuple[datetime, datetime]) -> None:
+        wanted = set(self._ids)
+        for calendar in sorted(self._attempted - wanted):
+            await self._unsubscribe(conn, calendar)
+            self._attempted.discard(calendar)
+            self._events.pop(calendar, None)
+            self._errors.discard(calendar)
+        for calendar in self._ids:
+            if calendar in self._attempted:
+                continue
+            self._attempted.add(calendar)
+            await self._subscribe(conn, calendar, window)
+
+    async def _subscribe(
+        self, conn: HAConnection, calendar: str, window: tuple[datetime, datetime]
+    ) -> None:
+        def on_event(event: Any) -> None:
+            self._receive(calendar, window, event)
+
+        try:
+            async with self._timeout_factory(CALENDAR_TIMEOUT_SECONDS):
+                self._subs[calendar] = await conn.subscribe(
+                    "calendar/event/subscribe", on_event, **subscribe_fields(calendar, window)
+                )
+        except TimeoutError:
+            _log_once("subscribe timed out")
+        except CommandError as exc:
+            self._log_code(exc.code)
+        except ConnectionClosed:
+            raise
+        except HAConnectionError:
+            _log_once("subscribe failed")
+        else:
+            return
+        self._errors.add(calendar)
+
+    async def _unsubscribe(self, conn: HAConnection, calendar: str) -> None:
+        sub_id = self._subs.pop(calendar, None)
+        if sub_id is None:
+            return
+        try:
+            async with self._timeout_factory(CALENDAR_TIMEOUT_SECONDS):
+                await conn.unsubscribe(sub_id)
+        except TimeoutError:
+            _log_once("unsubscribe timed out")
+        except CommandError as exc:
+            self._log_code(exc.code)
+        except ConnectionClosed:
+            raise
+        except HAConnectionError:
+            _log_once("unsubscribe failed")
+
+    def _receive(
+        self, calendar: str, window: tuple[datetime, datetime], event: Any
+    ) -> None:
+        """One pushed payload; one for a dropped calendar or an old window is ignored."""
+        if window != self._window or calendar not in self._ids:
+            return
+        events = parse_events(event, calendar)
+        if events is None:
+            _log_once("events missing")
+            self._events.pop(calendar, None)
+            self._errors.add(calendar)
+        else:
+            self._events[calendar] = events
+            self._errors.discard(calendar)
+        self._publish()
+
+    def _snapshot(self) -> CalendarSnapshot | None:
+        if self._window is None:
+            return None
+        room = MAX_CALENDAR_EVENTS
+        events: list[tuple[str, tuple[CalendarEvent, ...]]] = []
+        for calendar in self._ids:
+            found = self._events.get(calendar)
+            if found is None:
+                continue
+            if len(found) > room:
+                _log_once("snapshot limit reached")
+            kept = found[:room]
+            room -= len(kept)
+            events.append((calendar, kept))
+        errors = tuple(c for c in self._ids if c in self._errors)
+        return CalendarSnapshot(self._window, tuple(events), errors)
+
+    def _publish(self) -> None:
+        snapshot = self._snapshot()
+        if snapshot is None or snapshot == self._published:
+            return
+        if self._published is None and not self._ids:
+            return  # nothing to show and nothing shown before
+        self._published = snapshot
+        try:
+            self._sink.on_calendar(snapshot)
+        except Exception as exc:
+            log.error("calendar sink raised %s", type(exc).__name__)
+
+    def _log_code(self, code: str) -> None:
+        text = code if _CODE.fullmatch(code) else "unknown"
+        if text not in self._codes and len(self._codes) < MAX_LOGGED_CODES:
+            self._codes.add(text)
+            log.warning("calendar: request refused: %s", text)

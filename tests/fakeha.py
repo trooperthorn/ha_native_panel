@@ -4,7 +4,8 @@ It answers the handshake, `supported_features`, `auth/current_user`, `ping`, `un
 and every other command with a null success, and records each command it receives. Hooks let a
 test shape the answers: `reject` returns an error `(code, message)` for a command, `on_command`
 runs after the result is sent, `results` maps a command type to a callable that gives its
-success result. `push` sends an event to a subscription id, `drop` closes the
+success result. `silent` returns True for a command that is recorded but never answered.
+`push` sends an event to a subscription id, `drop` closes the
 socket. Nothing here waits on the wall clock; tests wait on `connected` and `wait_command`.
 """
 
@@ -35,6 +36,7 @@ class FakeHA:
         self.connections = 0
         self.connected = asyncio.Event()
         self.reject: Reject | None = None
+        self.silent: Callable[[dict[str, Any]], bool] | None = None
         self.on_command: OnCommand | None = None
         # Command type to a callable that gives the success result for that command.
         self.results: dict[str, Result] = {}
@@ -123,6 +125,10 @@ class FakeHA:
             await ws.send_json({"id": data["id"], "type": "pong"})
             return
         self.commands.append(data)
+        if self.silent is not None and self.silent(data):
+            async with self._arrived:
+                self._arrived.notify_all()
+            return
         error = self.reject(data) if self.reject is not None else None
         if error is not None:
             body = {"code": error[0], "message": error[1]}
