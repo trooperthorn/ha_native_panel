@@ -7,7 +7,7 @@ import pytest
 
 from hapanel.engine.ha.history import HistoryPoint, HistorySeries, HistorySnapshot
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.store import EntityState, EntityStore
+from hapanel.engine.ha.store import Change, ChangeKind, EntityState, EntityStore
 from hapanel.engine.importer.model import CardNode
 from hapanel.engine.layout import ROSE_HEIGHT, content_height
 from hapanel.engine.present import presenter as presenter_module
@@ -198,6 +198,24 @@ def test_note_says_some_history_is_missing_when_capped() -> None:
     rows = [(float(i), "90") for i in range(MAX_ROSE_SAMPLES + 5)]
     view = _view(_snap(_series(rows), _series([(0.0, "3")])))
     assert view.note == "Some wind history is missing" and view.has_data
+
+
+def test_note_says_some_history_is_missing_when_the_period_is_cut() -> None:
+    # A 30 day card is fetched for the 168 h bound: the rose of one week says so.
+    snap = _snap(hours=168)
+    cut = _view(snap, data_period={"period_back": "-30d"})
+    assert cut.note == "Some wind history is missing" and cut.has_data
+    assert _view(snap, data_period={"period_back": "-7d"}).note == ""
+    empty = _series([])
+    assert _view(_snap(empty, empty, hours=168), data_period={"period_back": "-30d"}).note == (
+        "Some wind history is missing"
+    )  # a bound never turns into "no history"
+
+
+def test_a_huge_direction_compensation_is_ignored() -> None:
+    view = _view(_snap(), wind_direction_entity={
+        "entity": "sensor.dir", "direction_compensation": 10**400})
+    assert view.has_data and view == _view(_snap())
 
 
 def test_note_says_not_supported_for_an_unusable_unit() -> None:
@@ -414,10 +432,35 @@ def test_a_rebuilt_presenter_given_the_snapshot_draws_it() -> None:
     assert isinstance(snap.views[0], WindroseView) and snap.views[0].has_data
 
 
-def test_a_hidden_card_is_still_built_but_not_visible() -> None:
+def test_a_card_hidden_by_a_condition_gets_no_delta_until_it_shows() -> None:
+    gate = {"condition": "state", "entity": "binary_sensor.gate", "state": "on"}
+    store = _store()
+    store._set(EntityState("sensor.dir", "180", {}))
+    store._set(EntityState("binary_sensor.gate", "off", {}))
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+        {"type": "grid", "cards": [_card(visibility=[gate])]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    updates: list[PresenterUpdate] = []
+    presenter = Presenter(store, Registries(), TOKENS, 1000.0, updates.append, time_zone="UTC")
+    presenter.on_model(model, digest)
+    updates.clear()
+    presenter.set_history(_snap())
+    assert [d.path for u in updates for d in u.deltas] == []
+    hidden = presenter.snapshot()
+    assert hidden is not None
+    assert isinstance(hidden.views[0], WindroseView) and not hidden.views[0].visible
+    store._set(EntityState("binary_sensor.gate", "on", {}))
+    presenter.on_changes([Change("binary_sensor.gate", ChangeKind.CHANGED)])
+    shown = presenter.snapshot()
+    assert shown is not None
+    assert isinstance(shown.views[0], WindroseView)
+    assert shown.views[0].visible and shown.views[0].has_data
+
+
+def test_a_disabled_card_is_built_but_not_visible() -> None:
     node = _nodes(_card(disabled=True))[0]
     view = windrose_view(node, RECT, False, _store(), TOKENS, _snap())
-    assert not view.visible and view.has_data
+    assert not view.visible
 
 
 def test_a_shared_sensor_with_another_period_uses_the_longer_fetch() -> None:

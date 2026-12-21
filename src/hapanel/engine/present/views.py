@@ -493,7 +493,7 @@ class WindroseView(CardView):
     labels: tuple[RoseLabel, ...]  # N E S W
     calm_text: str  # `Calm 12.5%` when the rose has data, else ""
     legend: tuple[WindroseLegendEntry, ...]  # the Beaufort classes with a petal, ascending
-    has_data: bool  # at least one arc
+    has_data: bool  # the rose is drawn (an all-calm rose has no arc)
     # "" while the history is unknown, else one of the WINDROSE_NOTE_* words or ""
     note: str
 
@@ -1752,7 +1752,7 @@ def calendar_view(
 
 
 # One cached binning per windrose card path: (snapshot, unit, compensation, direction id, speed id,
-# hours, capped, bins). The snapshot is compared by identity, so 40000 points are never compared
+# hours, bins). The snapshot is compared by identity, so 40000 points are never compared
 # or binned again on a wind sensor change.
 RoseCache = dict[str, tuple[Any, ...]]
 
@@ -1772,12 +1772,12 @@ def _history_series(snapshot: HistorySnapshot, entity_id: str, hours: int) -> Hi
 
 def _rose_inputs(
     node: CardNode, store: EntityStore, snapshot: HistorySnapshot | None
-) -> tuple[HistorySeries, HistorySeries, str | None, float, str, str, int] | str:
+) -> tuple[HistorySeries, HistorySeries, str | None, float, str, str, int, bool] | str:
     """The inputs of a binning, or the note that explains why there are none."""
     direction_id, speed_id = rose_entities(node.fields)
     if direction_id is None or speed_id is None:
         return WINDROSE_NOTE_UNSUPPORTED
-    hours, _cut = history_hours(node.fields)
+    hours, cut = history_hours(node.fields)
     if snapshot is None:
         return ""
     direction = _history_series(snapshot, direction_id, hours)
@@ -1790,10 +1790,8 @@ def _rose_inputs(
         return WINDROSE_NOTE_UNSUPPORTED
     wind = node.fields.get("wind_direction_entity")
     raw = wind.get("direction_compensation") if isinstance(wind, Mapping) else None
-    comp = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else 0.0
-    if not math.isfinite(comp):
-        comp = 0.0
-    return direction, speed, str(unit), comp, direction_id, speed_id, hours
+    comp = (_finite(raw) if isinstance(raw, int | float) else None) or 0.0
+    return direction, speed, str(unit), comp, direction_id, speed_id, hours, cut
 
 
 def windrose_view(
@@ -1814,7 +1812,8 @@ def windrose_view(
     last snapshot, so a wind sensor change that alters neither the snapshot nor the unit bins
     nothing. Notes are fixed words: "" while either series is unknown, `No wind history` when the
     history is known and holds no usable sample, `Some wind history is missing` when a fetch was
-    truncated or more than `MAX_ROSE_SAMPLES` points were cut, `Wind data not supported` for an
+    truncated, the period was cut to the fetch bound
+    or more than `MAX_ROSE_SAMPLES` points were cut, `Wind data not supported` for an
     unusable unit or an `attribute` entity."""
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
@@ -1829,7 +1828,7 @@ def windrose_view(
     if isinstance(inputs, str):
         note = inputs
     else:
-        direction, speed, unit, comp, direction_id, speed_id, hours = inputs
+        direction, speed, unit, comp, direction_id, speed_id, hours, cut = inputs
         key = (snapshot, unit, comp, direction_id, speed_id, hours)
         hit = cache.get(node.path) if cache is not None else None
         if hit is not None and hit[0] is key[0] and hit[1:6] == key[1:]:
@@ -1843,7 +1842,7 @@ def windrose_view(
             )
             if cache is not None:
                 cache[node.path] = (*key, bins)
-        if direction.truncated or speed.truncated or max(
+        if cut or direction.truncated or speed.truncated or max(
             len(direction.points), len(speed.points)
         ) > MAX_ROSE_SAMPLES:
             note = WINDROSE_NOTE_CUT
