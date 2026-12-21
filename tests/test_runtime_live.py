@@ -55,6 +55,15 @@ PICTURE_DASHBOARD = {
         "sections": [{"cards": [{"type": "picture-entity", "entity": CAMERA}]}],
     }]
 }
+IMAGE_PATH = "/api/image/serve/" + "ab" * 16 + "/512x512"
+IMAGE_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [
+            {"type": "picture-glance", "entities": ["light.kitchen"], "image": IMAGE_PATH}
+        ]}],
+    }]
+}
 CONFIG_RESULT = {"state": "RUNNING", "time_zone": "America/Chicago", "version": "2026.12.0"}
 # WATCHDOG_USEC of 8 s: a ping every 4 s; the GUI heartbeat and the loop tick are fresh for 10 s.
 WATCHDOG_USEC = "8000000"
@@ -1440,3 +1449,51 @@ async def test_the_energy_day_is_home_assistants_local_day(
         start, end = energy_day_window(STAT_NOW, CONFIG_RESULT["time_zone"])
         assert datetime.fromisoformat(asked["start_time"]) == start
         assert datetime.fromisoformat(asked["end_time"]) == end
+
+
+# -- picture-glance images (M3.11 picture-glance-view) --------------------------------------
+
+
+@contextlib.asynccontextmanager
+async def image_panel(fake: FakeHA, tmp_path: Path, creds: Path) -> AsyncIterator[Live]:
+    """A live panel with stills allowed, showing one picture-glance card with an uploaded image."""
+    fake.results["lovelace/config"] = lambda _d: IMAGE_DASHBOARD
+    fake.still_body = STILL
+    async with running(fake, tmp_path, creds, stills=True) as live:
+        await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+        sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+        await live.fake.push(sub_id, {"a": {
+            CONSOLE_STATE_ENTITY: rec("normal"), "light.kitchen": rec("on"),
+        }})
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        assert live.runtime.ui_input(ScrollWindow(0.0, 100000.0))
+        yield live
+
+
+async def test_a_picture_glance_image_is_requested_once_without_a_token(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    async with image_panel(fake, tmp_path, creds) as live:
+        await live.advance_until(lambda: live.frames.has(lambda f: bool(f.stills)))
+        frame = next(f for f in live.frames.frames if f.stills)
+        assert frame.layer.content is Content.FULL
+        assert frame.stills[0].data == STILL and frame.stills[0].generation == 1
+        assert fake.still_requests == [{"path": IMAGE_PATH, "query": "", "has_auth": False}]
+        await live.time.advance(30.0)  # a held image is not fetched again for 900 s
+        assert len(fake.still_requests) == 1
+        fetcher = live.runtime._fetcher  # noqa: SLF001
+    assert fetcher is not None and fetcher._session is None  # noqa: SLF001  (closed on stop)
+
+
+async def test_a_401_on_a_picture_glance_image_leaves_the_layer_full_and_the_token_unlatched(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.still_status = 401
+    async with image_panel(fake, tmp_path, creds) as live:
+        await live.advance_until(lambda: bool(fake.still_requests))
+        await live.time.advance(3.0)
+        assert not live.frames.has(lambda f: bool(f.stills))
+        assert not live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        assert live.frames.frames[-1].layer.content is Content.FULL
+        assert not AuthLatch(live.state_dir / "auth-latch.json").is_latched_for(TOKEN)
+        assert all(not r["has_auth"] for r in fake.still_requests)

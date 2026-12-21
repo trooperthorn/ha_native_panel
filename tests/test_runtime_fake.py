@@ -2168,3 +2168,70 @@ def test_an_oversized_forecast_json_is_refused(tmp_path: Path) -> None:
     (scenario / "forecast.json").write_text(" " * 262_145, encoding="ascii")
     with pytest.raises(ScenarioError, match="forecast.json: too large"):
         read_scenario(scenario)
+
+
+# --- picture-glance images (M3.11 picture-glance-view) --------------------------------------
+
+GLANCE_IMAGE_ID = "ab" * 16
+GLANCE_IMAGE = f"/api/image/serve/{GLANCE_IMAGE_ID}/512x512"
+_GLANCE_OLD = "            image: /local/fx_porch.jpg\n            camera_image: camera.fx_porch\n"
+
+
+def _glance_image_scenario(tmp_path: Path, image: str | None, data: bytes | None) -> Path:
+    """A temporary scenario copy whose picture-glance card has `image` (the card's camera_image
+    is removed so the image applies) and, when `data` is given, images/<id>.jpg."""
+    target = _scenario(tmp_path, [{"at": 1.0, "conn": "CONNECTED"}])
+    yaml_file = target / "dashboard" / "overview.yaml"
+    text = yaml_file.read_text(encoding="utf-8")
+    assert text.count(_GLANCE_OLD) == 1
+    if image is not None:
+        yaml_file.write_text(text.replace(_GLANCE_OLD, f"            image: {image}\n"),
+                             encoding="utf-8")
+    if data is not None:
+        (target / "images").mkdir()
+        (target / "images" / f"{GLANCE_IMAGE_ID}.jpg").write_bytes(data)
+    return target
+
+
+def test_a_picture_glance_image_arrives_as_a_still_delta(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    data = _still_jpeg(16, 9)
+    sink = Recorder()
+    scenario = _glance_image_scenario(tmp_path, GLANCE_IMAGE, data)
+    runtime = _stills_runtime(made, clock, scenario, tmp_path, sink, allowlist=())
+    runtime.start()
+    assert sink.wait_frame(lambda f: f.tree is not None)
+    assert runtime.ui_input(WINDOW)
+    assert sink.wait_frame(lambda f: bool(f.stills))
+    runtime.stop()
+    with sink._lock:
+        frames = list(sink.frames)
+    still = next(f for f in frames if f.stills).stills[0]
+    assert still.data == data and still.generation >= 1
+    tree = next(f for f in frames if f.tree is not None)
+    assert tree.tree is not None
+    card = next(v for v in tree.views if getattr(v, "slot", None) == still.slot)
+    assert tree.tree.types[tree.tree.paths.index(card.path)] == "picture_glance"
+
+
+@pytest.mark.parametrize("case", ["media_off", "local_image", "no_file"])
+def test_no_picture_glance_image_is_delivered_without_media_a_valid_path_or_a_file(
+    case: str, tmp_path: Path, clock: ManualClock, made: list[PanelRuntime],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    arm, ticked = _count_ticks(monkeypatch, 3)
+    image = "/local/fx_porch.jpg" if case == "local_image" else GLANCE_IMAGE
+    data = None if case == "no_file" else _still_jpeg()
+    sink = Recorder()
+    scenario = _glance_image_scenario(tmp_path, image, data)
+    runtime = _stills_runtime(made, clock, scenario, tmp_path, sink, allowed=case != "media_off",
+                              allowlist=())
+    runtime.start()
+    assert sink.wait_frame(lambda f: f.tree is not None)
+    arm()
+    assert runtime.ui_input(WINDOW)
+    if case != "media_off":
+        assert ticked.wait(WAIT)
+    runtime.stop()
+    assert not any(f.stills for f in sink.frames)

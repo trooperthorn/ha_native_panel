@@ -664,7 +664,7 @@ class PanelRuntime:
             poll_tasks[-1].add_done_callback(_log_helper_end)
         if self._stills_allowed:
             poller = self._new_poller(
-                FakeStills(scenario.root, self._config.camera_allowlist).fetch
+                FakeStills(scenario.root, self._config.camera_allowlist).fetch_source
             )
             poll_tasks.append(asyncio.ensure_future(poller.run()))
             poll_tasks[-1].add_done_callback(_log_helper_end)
@@ -730,7 +730,7 @@ class PanelRuntime:
                 live.url, live.token, self._config.camera_allowlist, supervisor.latch_and_stop
             )
             self._fetcher = fetcher
-            tasks.append(asyncio.ensure_future(self._new_poller(fetcher.fetch).run()))
+            tasks.append(asyncio.ensure_future(self._new_poller(fetcher.fetch_source).run()))
         self._start_clock()
         period = watchdog_interval(live.env, os.getpid())
         if period is not None:

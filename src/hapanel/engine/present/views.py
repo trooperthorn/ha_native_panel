@@ -140,6 +140,7 @@ from hapanel.engine.ha.history import (
     stat_params,
 )
 from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.stills import image_path
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.ha.templates import TemplateResult, has_template
 from hapanel.engine.icons import glyph_for, icon_for
@@ -200,6 +201,10 @@ CLOCK_TYPE: Final = "clock"
 WEATHER_TYPE: Final = "weather"
 MARKDOWN_TYPE: Final = "markdown"
 PICTURE_TYPE: Final = "picture"
+PICTURE_GLANCE_TYPE: Final = "picture_glance"
+MAX_PICTURE_GLANCE_ITEMS: Final = 8  # default, open to change: entity icons drawn per card
+PICTURE_GLANCE_EMPTY_ICON: Final = "mdi:image-off-outline"  # the empty image area's glyph
+NO_SLOT: Final = -1  # a picture-glance card with no valid image path has no still slot
 GAUGE_TYPE: Final = "gauge"
 GRAPH_TYPE: Final = "graph"
 ENERGY_TYPE: Final = "energy"
@@ -442,6 +447,16 @@ class PictureView(CardView):
     show_state: bool  # default true
     allowlisted: bool  # the entity is on the camera allowlist
     icon_glyph: str  # the camera icon's one-character glyph, or "" when the table has none
+
+
+@dataclass(frozen=True, slots=True)
+class PictureGlanceView(CardView):
+    title: str  # cleaned and capped, or "" for none
+    items: tuple[ItemView, ...]  # the entity icons with state, at most `MAX_PICTURE_GLANCE_ITEMS`
+    slot: int  # the still slot of a card with a valid image path, else `NO_SLOT`
+    generation: int  # 0 until the first image arrived, then the fetcher's counter
+    has_still: bool  # generation > 0
+    icon_glyph: str  # the empty image area's glyph, or "" when the table has none
 
 
 @dataclass(frozen=True, slots=True)
@@ -899,6 +914,7 @@ _LOG_LINES: Final = {
     "weather_forecast": "views: weather-forecast forecast not drawn yet; current conditions only",
     "gauge_range": "views: gauge min is not below max; the needle stays at the start",
     "clock_zone": "views: clock time_zone is not a known zone; using the next zone",
+    "picture_glance_cut": "views: picture-glance entities cut to the bound; the rest not drawn",
 }
 
 
@@ -1503,6 +1519,64 @@ def picture_view(
         show_state=config.get("show_state") is not False,
         allowlisted=allowlisted,
         icon_glyph=glyph_for(icon, codepoints or {}),
+    )
+
+
+def picture_glance_image(node: CardNode) -> str | None:
+    """The uploaded image path of a picture-glance card that the panel may fetch, else None.
+
+    Only `image` is read, and only a strict /api/image/serve/ path passes (`image_path`). When
+    `camera_image`, `image_entity` or `state_image` is set, Home Assistant shows that instead, so
+    the card has no image path (a stated gap, default, open to change)."""
+    fields_ = node.fields
+    if any(fields_.get(key) for key in ("camera_image", "image_entity", "state_image")):
+        return None
+    return image_path(fields_.get("image"))
+
+
+def picture_glance_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    registries: Registries,
+    tokens: ThemeTokens,
+    translations: Translations | None = None,
+    codepoints: Mapping[str, int] | None = None,
+    *,
+    slot: int = NO_SLOT,
+    generation: int = 0,
+) -> PictureGlanceView:
+    """The view of a picture-glance card: its title and the entity icons with state, inert.
+
+    The image itself is the still of `slot`; without one the image area stays empty. A missing
+    entity reads as Unavailable in the disabled colours (D40)."""
+    fields_ = node.fields
+    elements = glance_elements(fields_)
+    if len(elements) > MAX_PICTURE_GLANCE_ITEMS:
+        _log_once("picture_glance_cut")
+    show_state = fields_.get("show_state") is not False
+    items = tuple(
+        entity_item(element, store, registries, tokens, translations, codepoints,
+                    show_state=show_state)
+        for element in elements[:MAX_PICTURE_GLANCE_ITEMS]
+    )
+    title = fields_.get("title")
+    generation = generation if isinstance(generation, int) and generation > 0 else 0
+    return PictureGlanceView(
+        path=node.path,
+        type=PICTURE_GLANCE_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=False,
+        style=ViewStyle(tokens.card_background, tokens.state_icon, tokens.primary_text,
+                        tokens.secondary_text),
+        title=clean_text(title.strip(), MAX_NAME) if isinstance(title, str) else "",
+        items=items,
+        slot=slot,
+        generation=generation,
+        has_still=generation > 0,
+        icon_glyph=glyph_for(PICTURE_GLANCE_EMPTY_ICON, codepoints or {}),
     )
 
 

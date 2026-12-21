@@ -706,6 +706,11 @@ def is_camera_picture(node: CardNode) -> bool:
     )
 
 
+def is_picture_glance(node: CardNode) -> bool:
+    """A drawn `picture-glance` card (one that is not a placeholder)."""
+    return node.type == "picture-glance" and node.card_class is not CardClass.PLACEHOLDER
+
+
 RADAR_TYPE = "custom:weatherwise-card"
 RADAR_GAP = "radar not available on this display"  # the registry gap text of the radar card
 
@@ -748,8 +753,8 @@ def content_height(
     measured for it (its `implicitHeight`) when one was reported, else `FALLBACK_HEIGHT`. A drawn
     entities card does not use this: the presenter takes `rows_height` of its rows and ignores a
     measurement. A measured value that is not a finite number of at
-    least 0 is ignored. A camera `picture-entity` is `width * PICTURE_ASPECT` tall (ignores
-    `measured`).
+    least 0 is ignored. A camera `picture-entity` and a drawn `picture-glance` are
+    `width * PICTURE_ASPECT` tall (they ignore `measured`; UNVERIFIED for the picture-glance).
     `width` is part of the contract (the GUI measures for a width) and does not change a fixed
     height.
 
@@ -785,7 +790,7 @@ def content_height(
         return _bubble_height(node)
     if node.type == "glance":
         return _r(_glance_height(node.fields))
-    if is_camera_picture(node):
+    if is_camera_picture(node) or is_picture_glance(node):
         return _r(width * PICTURE_ASPECT)
     if node.type == "gauge":
         return GAUGE_HEIGHT

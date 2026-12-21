@@ -115,7 +115,11 @@ records the still state the fetcher reports and emits only the `has_still`, `gen
 `age_text` deltas that changed. `wanted_stills(top, height)` is the (slot, entity id) pairs the
 fetcher may poll now: cards that are shown, not hidden, not disabled, on the camera allowlist and
 whose rectangle intersects the logical window `[top, top + height)`, at most `MAX_STILL_SLOTS`
-(default, open to change), in slot order. The presenter never touches the network or image bytes.
+(default, open to change), in slot order. Picture-glance (M3.11): a card whose `image` is a strict
+/api/image/serve/ path (`picture_glance_image`) also gets a slot, and `wanted_stills` lists those
+paths after the cameras, at most `MAX_IMAGE_SLOTS` (default, open to change) and whatever the
+camera allowlist says; `set_still` covers both card kinds. The presenter never touches the network
+or image bytes.
 
 The presenter runs on the engine thread only and calls `emit` on that thread.
 """
@@ -163,6 +167,7 @@ from hapanel.engine.layout import (
     content_height,
     is_bubble_button,
     is_camera_picture,
+    is_picture_glance,
     is_radar_card,
     place_cards,
     place_descendants,
@@ -188,6 +193,8 @@ from hapanel.engine.present.views import (
     HORIZON_TYPE,
     MARKDOWN_TYPE,
     NO_RECT,
+    NO_SLOT,
+    PICTURE_GLANCE_TYPE,
     PICTURE_TYPE,
     PLACEHOLDER_TYPE,
     RADAR_TYPE,
@@ -216,6 +223,8 @@ from hapanel.engine.present.views import (
     heading_view,
     horizon_view,
     markdown_view,
+    picture_glance_image,
+    picture_glance_view,
     picture_view,
     placeholder_view,
     radar_view,
@@ -237,6 +246,7 @@ _Entry = tuple[str, str, str]  # a tree entry: path, type, parent
 MAX_CONDITIONAL_DEPTH = 8  # wrappers followed down to the drawn card; a deeper one is a placeholder
 MAX_MEASURED_HEIGHT = 20000.0  # UNVERIFIED, default open to change: a taller report is ignored
 MAX_STILL_SLOTS = 8  # default, open to change: at most this many cameras are polled at once
+MAX_IMAGE_SLOTS = 4  # default, open to change: at most this many uploaded images are wanted
 REASON_TOO_DEEP = "nested too deep"  # the fixed reason of a container past MAX_CONTAINER_DEPTH
 
 
@@ -987,7 +997,7 @@ class Presenter:
         return {
             self._slots[path]: node
             for path, node in self._nodes.items()
-            if path in self._slots and self._view_type(node) == PICTURE_TYPE
+            if path in self._slots and self._view_type(node) in (PICTURE_TYPE, PICTURE_GLANCE_TYPE)
         }
 
     def set_still(self, slot: int, generation: int, age_seconds: float) -> bool:
@@ -1016,27 +1026,37 @@ class Presenter:
     def wanted_stills(self, top: float, height: float) -> tuple[tuple[int, str], ...]:
         """The (slot, entity id) pairs to poll now, in slot order, at most `MAX_STILL_SLOTS`: the
         picture cards that are shown (they have a rectangle: not hidden, not disabled), on the
-        camera allowlist and whose rectangle intersects the logical window `[top, top + height)`."""
+        camera allowlist and whose rectangle intersects the logical window `[top, top + height)`;
+        then the uploaded image paths of shown picture-glance cards in the window, at most
+        `MAX_IMAGE_SLOTS`, whatever the camera allowlist says."""
         if not (math.isfinite(top) and math.isfinite(height)) or height <= 0:
             return ()
         wanted: list[tuple[int, str]] = []
+        images: list[tuple[int, str]] = []
         for slot, node in sorted(self._picture_nodes().items()):
-            entity = node.fields.get("entity")
             rect = self._rects.get(node.path)
             if (
                 rect is None
                 or node.disabled
                 or node.path in self._hidden
-                or not isinstance(entity, str)
-                or entity not in self._cameras
                 or rect.height <= 0
                 or rect.y >= top + height
                 or rect.y + rect.height <= top
             ):
                 continue
-            wanted.append((slot, entity))
-            if len(wanted) == MAX_STILL_SLOTS:
-                break
+            if self._view_type(node) == PICTURE_GLANCE_TYPE:
+                source = picture_glance_image(node)
+                if source is not None and len(images) < MAX_IMAGE_SLOTS:
+                    images.append((slot, source))
+                continue
+            entity = node.fields.get("entity")
+            if (
+                isinstance(entity, str)
+                and entity in self._cameras
+                and len(wanted) < MAX_STILL_SLOTS
+            ):
+                wanted.append((slot, entity))
+        wanted.extend(images)
         return tuple(wanted)
 
     def _child_of(self, wrapper: CardNode) -> tuple[CardNode, bool]:
@@ -1305,6 +1325,8 @@ class Presenter:
             return BUBBLE_TYPE if is_bubble_button(node) else PLACEHOLDER_TYPE
         if node.type == "picture-entity" and not is_camera_picture(node):
             return PLACEHOLDER_TYPE
+        if is_picture_glance(node):
+            return PICTURE_GLANCE_TYPE
         return _DRAWN_TYPES.get(node.type, PLACEHOLDER_TYPE)
 
     def _view(
@@ -1327,6 +1349,14 @@ class Presenter:
                 self._translations,
                 self._codepoints,
                 keep,
+            )
+        if self._view_type(node) == PICTURE_GLANCE_TYPE:
+            image = picture_glance_image(node)
+            slot = NO_SLOT if image is None else self._slot_of(path)
+            generation, _age = self._stills.get(slot, (0, 0.0))
+            return picture_glance_view(
+                node, rect, visible, self._store, self._registries, self._tokens,
+                self._translations, self._codepoints, slot=slot, generation=generation,
             )
         if self._view_type(node) == PICTURE_TYPE:
             entity = node.fields.get("entity")

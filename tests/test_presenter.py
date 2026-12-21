@@ -23,6 +23,7 @@ from hapanel.engine.present.views import (
     EntitiesView,
     GlanceView,
     HeadingView,
+    PictureGlanceView,
     PlaceholderView,
     RadarView,
     TileView,
@@ -48,6 +49,7 @@ CONTAINERS = (  # the six native containers of the scenario, 15 nested tiles in 
     "views[0].sections[3].cards[3]",  # vertical-stack, 3 tiles
     "views[0].sections[4].cards[6]",  # vertical-stack-in-card, 2 tiles
 )
+PICTURE_GLANCE = "views[0].sections[2].cards[3]"  # picture-glance, entity light.fx_alpha
 TEMPERATURE = "views[0].sections[4].cards[7]"  # tile, sensor.fx_beta_temperature
 TOKENS = ThemeTokens()
 GLYPHS = {"lightbulb": 0xF0335, "lightbulb-off": 0xF0336, "thermometer": 0xF050F}  # synthetic
@@ -424,12 +426,34 @@ def test_an_invalid_tile_config_is_a_placeholder_and_its_reason_is_capped() -> N
     assert len(view.reason) <= 120
 
 
-def test_a_placeholder_does_not_move_with_its_entity(rig: Rig) -> None:
-    placeholder = rig.view("views[0].sections[2].cards[3]")  # not drawn natively (picture-glance)
+def test_a_placeholder_does_not_move_with_its_entity() -> None:
+    raw = {"views": [{"type": "sections", "sections": [{"type": "grid", "cards": [
+        {"type": "custom:unsupported-card", "entity": "light.fx_beta"},
+        {"type": "tile", "entity": "light.fx_beta"},
+    ]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    store = EntityStore()
+    store._set(EntityState("light.fx_beta", "on", {"friendly_name": "Beta"}))
+    updates: list[PresenterUpdate] = []
+    presenter = Presenter(store, Registries(), TOKENS, 1000.0, updates.append)
+    presenter.on_model(model, digest)
+    placeholder, tile = updates.pop().views
     assert isinstance(placeholder, PlaceholderView)
-    rig.event("light.fx_beta", s="off", lu=5.0)
-    assert placeholder.path not in [d.path for d in rig.deltas()]
-    assert [d.path for d in rig.deltas() if d.path in (BETA, LIGHTS)] == [BETA, LIGHTS]
+    changes = store.apply({"c": {"light.fx_beta": {"+": {"s": "off"}}}})
+    presenter.on_changes(changes)
+    paths = [d.path for update in updates for d in update.deltas]
+    assert placeholder.path not in paths
+    assert tile.path in paths
+
+
+def test_a_light_change_moves_the_picture_glance(rig: Rig) -> None:
+    glance = rig.view(PICTURE_GLANCE)
+    assert isinstance(glance, PictureGlanceView)
+    assert glance.items[0].active is True
+    rig.event("light.fx_alpha", s="off", lu=5.0)
+    (delta,) = rig.deltas_for(PICTURE_GLANCE)
+    assert [name for name, _value in delta.changes] == ["items"]
+    assert dict(delta.changes)["items"][0].active is False
 
 
 # --- the dependency index -----------------------------------------------------------------------
