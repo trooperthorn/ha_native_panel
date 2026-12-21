@@ -7,7 +7,8 @@ import QtQuick.Shapes
 // radius, angle, width and label place in card pixels and clamps them inside the card (C56), so
 // nothing is computed from data here. Each arc is a stroked PathAngleArc with a flat cap and no
 // fill. The calm text sits in a box wider than the hole so it is never cut. The legend wraps onto
-// further lines (growing upward) instead of being clipped. The card is inert: no touch handler. All text is plain text. Every pixel value here is
+// further lines (growing upward) instead of being clipped. The card is inert: no touch handler.
+// All text is plain text. Every pixel value here is
 // UNVERIFIED against a browser dump (M3.13).
 Rectangle {
     id: root
@@ -31,7 +32,6 @@ Rectangle {
     readonly property real ringWidth: 1
     readonly property real centerX: card ? card.roseCx : 0
     readonly property real centerY: card ? card.roseCy : 0
-    readonly property real holeRadius: card ? card.roseHole : 0
     readonly property var segments: card ? card.roseSegments : []
     readonly property var rings: card ? card.roseRings : []
     readonly property var labels: card ? card.roseLabels : []
@@ -147,7 +147,7 @@ Rectangle {
         Text {
             objectName: "noteText"
             x: root.padding
-            y: parent.height - root.legendHeight - root.noteHeight
+            y: parent.height - Math.max(root.legendHeight, roseLegend.height) - root.noteHeight
             width: parent.width - 2 * root.padding
             height: root.noteHeight
             visible: text !== ""
@@ -162,6 +162,7 @@ Rectangle {
         }
 
         Flow {
+            id: roseLegend
             objectName: "roseLegend"
             x: root.padding
             y: parent.height - height

@@ -355,6 +355,8 @@ def test_the_windrose_card_draws_engine_arcs_as_plain_text_with_no_touch() -> No
         assert binding in text
     assert "elide: Text.ElideRight" in text  # titles; the calm box is wider than the hole
     assert "width: 2 * root.holeRadius" not in text
+    assert "holeRadius" not in text
+    assert "roseLegend.height" in text  # the note keeps clear of a wrapped legend
 
 
 def test_the_main_view_connects_height_reports_only_to_the_reporter() -> None:

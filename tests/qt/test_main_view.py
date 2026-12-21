@@ -2481,7 +2481,7 @@ def test_the_windrose_arcs_and_labels_stay_inside_the_card_when_shown(card: Any)
             assert _gauge_path_property(arc, element + "startAngle") == pytest.approx(seg.start)
             assert _gauge_path_property(arc, element + "sweepAngle") == pytest.approx(seg.sweep)
             assert _gauge_path_property(arc, "data[0].strokeWidth") == pytest.approx(seg.width)
-            assert _gauge_path_property(arc, "data[0].capStyle") == 0  # ShapePath.FlatCap
+            assert _qml_true(arc, "data[0].capStyle === ShapePath.FlatCap")
             reach = _gauge_path_property(arc, element + "radiusX") + seg.width / 2
             cx = _gauge_path_property(arc, element + "centerX")
             cy = _gauge_path_property(arc, element + "centerY")
@@ -2514,6 +2514,21 @@ def test_the_windrose_calm_text_is_not_truncated_and_the_legend_stays_inside_whe
             origin = entry.mapToItem(rose.item, QPointF(0.0, 0.0))
             assert origin.x() >= 0 and origin.x() + entry.width() <= width
             assert origin.y() >= 0 and origin.y() + entry.height() <= height
+
+
+def test_a_windrose_note_stays_above_a_wrapped_legend_when_shown(card: Any) -> None:
+    from PySide6.QtCore import QPointF
+
+    view = _windrose_view(note="Some wind history is missing", legend_count=12)
+    rose = card("Windrose.qml", view)
+    _drain()
+    with _Shown(rose):
+        legend = rose.find("roseLegend")
+        top = legend.mapToItem(rose.item, QPointF(0.0, 0.0)).y()
+        note = rose.find("noteText")
+        bottom = note.mapToItem(rose.item, QPointF(0.0, 0.0)).y() + note.height()
+        assert legend.height() > 24.0  # twelve classes wrap on a 300 px card
+        assert bottom <= top
 
 
 def test_a_windrose_note_is_shown_only_when_the_view_has_one(card: Any) -> None:
