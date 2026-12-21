@@ -306,3 +306,23 @@ def test_logical_width() -> None:
     for width in (0, -1, float("inf")):
         with pytest.raises(ValueError):
             logical_width(width, 1.0)
+
+
+def test_idle_off_and_keypad_default_to_never_and_off(tmp_path: Path) -> None:
+    assert (Config().idle_off_seconds, Config().keypad) == (None, False)
+    cfg = load_config(
+        write(tmp_path, "[display]\nidle_off_seconds = 600\n[actions]\nkeypad = true")
+    )
+    assert (cfg.idle_off_seconds, cfg.keypad) == (600, True)
+    cfg = load_config(write(tmp_path, '[display]\nidle_off_seconds = "never"'))
+    assert cfg.idle_off_seconds is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[display]\nidle_off_seconds = 29", "[display]\nidle_off_seconds = true",
+     '[display]\nidle_off_seconds = "600"', "[actions]\nkeypad = 1"],
+)
+def test_bad_idle_off_and_keypad_values(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ConfigError):
+        load_config(write(tmp_path, text))

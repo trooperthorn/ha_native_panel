@@ -218,3 +218,54 @@ def test_the_override_bar_is_there_only_in_owner_override(screen: Screen) -> Non
     screen.click(key, key.width() / 2, key.height() / 2)
     assert screen.sent == [EndOverride()]
     assert screen.window.find("mainView").mapToScene(screen.point(key, 0, 0)).y() >= 72
+
+
+def test_a_dark_panel_draws_nothing_and_swallows_the_waking_touch(screen: Screen) -> None:
+    from hapanel.engine.runtime import Touched
+    from hapanel.ui.power import TouchGate
+
+    told: list[Any] = []
+    now = [0.0]
+    gate = TouchGate(lambda: now[0])
+    gate.set_send(told.append)
+    screen.window.context["power"] = gate
+    screen.window.engine.rootContext().setContextProperty("power", gate)
+    screen.window.root.installEventFilter(gate)
+    tile = screen.window.find("card:p0")
+    shown = screen.window.find("screen")
+    screen.click(tile, tile.width() - 10, 10)
+    screen.click(tile, tile.width() - 10, 10)
+    assert told == [Touched()] and len(_gestures(screen)) == 2  # told once a second at most
+    gate.on_power(False)
+    screen.settle()
+    assert shown.property("opacity") == 0
+    screen.click(tile, tile.width() - 10, 10)
+    assert len(told) == 2 and len(_gestures(screen)) == 2
+    gate.on_power(True)
+    screen.settle()
+    assert shown.property("opacity") == 1
+    screen.click(tile, tile.width() - 10, 10)
+    assert len(_gestures(screen)) == 3
+
+
+def test_a_wake_during_the_contact_still_swallows_all_of_it(screen: Screen) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from hapanel.ui.power import TouchGate
+
+    gate = TouchGate()
+    screen.window.root.installEventFilter(gate)
+    gate.on_power(False)
+    screen.settle()
+    tile = screen.window.find("card:p0")
+    where = screen.point(tile, tile.width() - 10, 10)
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    QTest.mousePress(screen.window.root, left, none, where)
+    gate.on_power(True)
+    screen.settle()
+    QTest.mouseRelease(screen.window.root, left, none, where)
+    screen.settle()
+    assert _gestures(screen) == []
+    screen.click(tile, tile.width() - 10, 10)
+    assert _gestures(screen) == [("p0", "tap")]

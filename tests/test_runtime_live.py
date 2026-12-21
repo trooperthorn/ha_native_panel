@@ -39,7 +39,7 @@ from hapanel.engine.present.views import (
     RadarView,
     WindroseView,
 )
-from hapanel.engine.runtime import PanelRuntime, PanelRuntimeError, ScrollWindow
+from hapanel.engine.runtime import PanelRuntime, PanelRuntimeError, ScrollWindow, Touched
 from hapanel.engine.switches import Switches
 from tzfile import chicago
 
@@ -263,16 +263,19 @@ def build(
     fake: FakeHA, tmp_path: Path, creds: Path, time_: FakeTime, notifier: Notifier,
     frames: Frames, *, limit: int | None = LIMIT, stills: bool = False,
     now: Callable[[], datetime] | None = None, over: dict[str, Any] | None = None,
-    on_dialog: Callable[[Any], None] | None = None,
+    on_dialog: Callable[[Any], None] | None = None, idle: int | None = None, **hooks: Any,
 ) -> PanelRuntime:
-    config = Config(limited_after_seconds=limit, camera_allowlist=(CAMERA,) if stills else ())
+    config = Config(
+        limited_after_seconds=limit, idle_off_seconds=idle,
+        camera_allowlist=(CAMERA,) if stills else (),
+    )
     media = {"media_off": False, "media_stills": True} if stills else {}
     extra: dict[str, Any] = {} if now is None else {"now": now}
     return PanelRuntime(
         config, switches(fake.url, **media, **(over or {})), tmp_path / "state", frames,
         time_.clock, sleep=time_.sleep,
         env={"CREDENTIALS_DIRECTORY": str(creds), "WATCHDOG_USEC": WATCHDOG_USEC},
-        notifier=notifier, on_dialog=on_dialog, **extra,
+        notifier=notifier, on_dialog=on_dialog, **hooks, **extra,
     )
 
 
@@ -280,7 +283,7 @@ def build(
 async def running(
     fake: FakeHA, tmp_path: Path, creds: Path, *, limit: int | None = LIMIT, stills: bool = False,
     now_at: datetime | None = None, over: dict[str, Any] | None = None,
-    on_dialog: Callable[[Any], None] | None = None,
+    on_dialog: Callable[[Any], None] | None = None, idle: int | None = None, **hooks: Any,
 ) -> AsyncIterator[Live]:
     """A started runtime; stopped and joined with a timeout on the way out. With `now_at` the
     runtime's wall clock starts there and moves with the injected clock."""
@@ -288,7 +291,7 @@ async def running(
     now = None if now_at is None else (lambda: now_at + timedelta(seconds=time_.now - 1000.0))
     runtime = build(
         fake, tmp_path, creds, time_, notifier, frames, limit=limit, stills=stills, now=now,
-        over=over, on_dialog=on_dialog,
+        over=over, on_dialog=on_dialog, idle=idle, **hooks,
     )
     await asyncio.to_thread(runtime.start)
     time_.loop = runtime._loop  # noqa: SLF001  (the tests drive the runtime's own loop)
@@ -1589,3 +1592,41 @@ async def test_the_input_history_keeps_no_pin_and_no_alarm_code(live: Live) -> N
     await live.until(lambda: len(live.runtime.inputs) == 2)
     kept = [record.message for record in live.runtime.inputs]
     assert kept == [DialogAnswer(1, True), AlarmCode("")]
+
+
+async def test_the_idle_timer_darkens_and_a_touch_wakes(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    power: list[bool] = []
+    display: list[bool] = []
+
+    async def switch(on: bool) -> bool:
+        display.append(on)
+        return True
+
+    async with running(
+        fake, tmp_path, creds, idle=60, on_power=power.append, display=switch
+    ) as live:
+        await live.push_snapshot()
+        await live.until(lambda: Content.FULL in live.frames.contents())
+        await live.until(lambda: display == [True])  # a crash while dark left it off
+        await live.time.advance(40)
+        live.runtime.ui_input(Touched())
+        await live.heartbeat()
+        await live.time.advance(40)
+        assert power == []
+        await live.time.advance(30)
+        await live.until(lambda: display == [True, False])
+        assert power == [False]
+        live.runtime.ui_input(Touched())
+        await live.until(lambda: display == [True, False, True])
+        assert power == [False, True]
+
+
+async def test_the_default_never_goes_dark(fake: FakeHA, tmp_path: Path, creds: Path) -> None:
+    power: list[bool] = []
+    async with running(fake, tmp_path, creds, on_power=power.append) as live:
+        await live.push_snapshot()
+        await live.until(lambda: Content.FULL in live.frames.contents())
+        await live.time.advance(3600)
+        assert power == []

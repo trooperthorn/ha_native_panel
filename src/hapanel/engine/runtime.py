@@ -158,6 +158,7 @@ from hapanel.engine.actions.session import (
     DialogAnswer,
     EndOverride,
 )
+from hapanel.engine.blank import Blanker, Switch, wlopm_switch
 from hapanel.engine.config import (
     Config,
     TokenError,
@@ -214,7 +215,15 @@ from hapanel.engine.health import (
 )
 from hapanel.engine.importer.model import CardNode, Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
-from hapanel.engine.layer import Content, LayerInputs, LayerLoad, LayerStore, resolve_layer
+from hapanel.engine.layer import (
+    Content,
+    LayerInputs,
+    LayerLoad,
+    LayerStore,
+    Power,
+    PowerControl,
+    resolve_layer,
+)
 from hapanel.engine.present.frame import (
     CONSOLE_STATE_ENTITY,
     FRAME_INTERVAL,
@@ -311,9 +320,14 @@ class ScrollWindow:
     height: float
 
 
+@dataclass(frozen=True, slots=True)
+class Touched:
+    """A press reached the window (sent at most once a second); it wakes a dark panel."""
+
+
 UiMessage = (
     UiInput | Viewport | MeasuredHeight | ScrollWindow
-    | CardAction | DialogAnswer | AlarmCode | EndOverride
+    | CardAction | DialogAnswer | AlarmCode | EndOverride | Touched
 )
 
 
@@ -341,6 +355,8 @@ class PanelRuntime:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         stats: GuiStats | None = None,
         on_dialog: Callable[[Dialog | None], None] | None = None,
+        on_power: Callable[[bool], None] | None = None,
+        display: Switch | None = None,
     ) -> None:
         live: _Live | None = None
         if switches.fake is None:
@@ -355,6 +371,13 @@ class PanelRuntime:
         self._clock = clock
         self._sleep = sleep
         self._now = now
+        self._power = PowerControl(config.idle_off_seconds, clock=clock)
+        self._on_power = on_power
+        self._was_on = True
+        if display is None and live is not None and config.display_output is not None:
+            display = wlopm_switch(config.display_output)
+        self._display = display  # None: the GUI draws black and the output stays on
+        self._blanker: Blanker | None = None
         self._stats = stats  # the bench counters; without them no health line is logged
         self._counters = HealthCounters()
         self._given_dir = state_dir
@@ -772,6 +795,9 @@ class PanelRuntime:
             )),
             asyncio.ensure_future(self._run_live_timer()),
         ]
+        if self._display is not None:
+            self._blanker = Blanker(self._display, self._sleep)
+            tasks.append(asyncio.ensure_future(self._blanker.run()))
         if self._stats is not None:
             tasks.append(asyncio.ensure_future(self._reporter(self._stats).run()))
         fetcher: StillsFetcher | None = None
@@ -851,7 +877,20 @@ class PanelRuntime:
         """Re-resolve the layer on a timer: the offline limit has no event of its own."""
         while True:
             await self._sleep(LIVE_TICK_SECONDS)
+            self._apply_power()
             self._evaluate()
+
+    def _apply_power(self) -> None:
+        """Pass a change between ON and DARK to the GUI and then to the display."""
+        on = self._power.power is Power.ON
+        if on is self._was_on:
+            return
+        self._was_on = on
+        log.info("panel %s", "on" if on else "dark")
+        if self._on_power is not None:
+            self._on_power(on)
+        if self._blanker is not None:
+            self._blanker.want(on)
 
     def _start_clock(self) -> None:
         """Start the clock ticker, replacing a running one (its period may have changed)."""
@@ -897,6 +936,9 @@ class PanelRuntime:
             self._actions.on_action(message)
         elif isinstance(message, DialogAnswer):
             self._actions.on_answer(message)
+        elif isinstance(message, Touched):
+            self._power.touch()
+            self._apply_power()
         elif isinstance(message, AlarmCode):
             self._actions.on_alarm_code(message)
         elif isinstance(message, EndOverride):
@@ -951,10 +993,12 @@ class PanelRuntime:
         return presenter.wanted_stills(window[0], window[1])
 
     def _stills_open(self) -> bool:
-        """The poller's gate: FULL, CONNECTED with a fresh snapshot, token not latched."""
+        """The poller's gate: FULL, the panel not dark, CONNECTED with a fresh snapshot, token not
+        latched."""
         fetcher = self._fetcher
         return (
             self._stills_allowed
+            and self._was_on
             and self._layer_content is Content.FULL
             and self._conn is ConnState.CONNECTED
             and not self._stale()

@@ -31,11 +31,12 @@ _MAX_TOKEN_FILE_BYTES = 16384
 _ROTATIONS = (0, 90, 180, 270)
 SCALE_MIN = 0.25
 SCALE_MAX = 4.0
+IDLE_OFF_MIN = 30
 _TLS_PIN = re.compile(r"sha256:[0-9a-f]{64}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}")
 _SCHEMA: dict[str, frozenset[str]] = {
     "ha": frozenset({"url", "tls_pin"}),
-    "display": frozenset({"output", "rotation", "scale"}),
+    "display": frozenset({"output", "rotation", "scale", "idle_off_seconds"}),
     "touch": frozenset({"ids"}),
     "offline": frozenset({"limited_after_seconds"}),
     "bridge": frozenset({"browser_id"}),
@@ -61,6 +62,7 @@ class Config:
     display_output: str | None = None
     display_rotation: int = 0
     display_scale: float = 1.0  # logical viewport width = physical width / scale (Q2)
+    idle_off_seconds: int | None = None  # go dark after this long without a touch; None is never
     touch_ids: tuple[str, ...] = ()
     limited_after_seconds: int | None = DEFAULT_LIMITED_AFTER_SECONDS  # None means never
     browser_id: str | None = None
@@ -116,6 +118,7 @@ def load_config(path: Path) -> Config:
     take("display", "output", _check_name, "display_output")
     take("display", "rotation", _check_rotation, "display_rotation")
     take("display", "scale", _check_scale, "display_scale")
+    take("display", "idle_off_seconds", _check_idle, "idle_off_seconds")
     take("touch", "ids", _check_name_list, "touch_ids")
     take("offline", "limited_after_seconds", _check_offline, "limited_after_seconds")
     take("bridge", "browser_id", _check_name, "browser_id")
@@ -182,6 +185,13 @@ def _check_flag(value: Any) -> bool:
     if not isinstance(value, bool):
         raise ValueError
     return value
+
+
+def _check_idle(value: Any) -> int | None:
+    seconds = _check_offline(value)
+    if seconds is not None and seconds < IDLE_OFF_MIN:
+        raise ValueError
+    return seconds
 
 
 def _check_offline(value: Any) -> int | None:
