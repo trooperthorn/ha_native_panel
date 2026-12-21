@@ -13,6 +13,11 @@ or `..` that leaves it is refused):
   bytes, `MAX_STAT_IDS` ids and `MAX_POINTS_PER_SERIES` entries per id, each entry an object; a
   file that breaks that is refused with a fixed message. Values are checked later, by
   `parse_statistics`, which drops every non-finite or non-number one. Absent means no statistics.
+- `energy.json` (optional): `{"prefs": <an energy/get_prefs result>, "statistics": {statistic id:
+  [{"start": epoch ms, "change": n}, ...]}}`. At most `ENERGY_MAX_BYTES` bytes, `MAX_ENERGY_IDS`
+  ids and `MAX_POINTS_PER_SERIES` entries per id; a file that breaks that is refused with a message
+  that names the key, never a value. `parse_energy_prefs` and `parse_statistics` read it later, as
+  they read live results. Absent means no energy data.
 - `translations.json` (optional): `{"entity_component": {...}, "entity": {...}}`, the `resources`
   maps of the two `frontend/get_translations` categories (each key optional, each value an object);
   absent means no translations. Entries the table does not keep are dropped, as live ones are.
@@ -39,7 +44,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from hapanel.engine.ha.history import MAX_ID_LENGTH, MAX_POINTS_PER_SERIES, MAX_STAT_IDS
+from hapanel.engine.ha.history import (
+    MAX_ENERGY_IDS,
+    MAX_ID_LENGTH,
+    MAX_POINTS_PER_SERIES,
+    MAX_STAT_IDS,
+)
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import (
     Change,
@@ -65,6 +75,8 @@ TEMPLATES_JSON = "templates.json"
 TRANSLATIONS_JSON = "translations.json"
 STATISTICS_JSON = "statistics.json"
 STATISTICS_MAX_BYTES = 1_048_576  # default, open to change
+ENERGY_JSON = "energy.json"
+ENERGY_MAX_BYTES = 1_048_576  # default, open to change
 SCRIPT_JSONL = "script.jsonl"
 _REGISTRY_KEYS = ("entities", "devices", "areas", "floors", "labels")
 
@@ -164,6 +176,7 @@ class Scenario:
     statistics: Mapping[str, tuple[Mapping[str, Any], ...]] | None = field(
         default=None, repr=False
     )
+    energy: Mapping[str, Any] | None = field(default=None, repr=False)  # prefs, statistics
 
     def template_result(self, node: CardNode) -> TemplateResult | None:
         """The fixed text of a markdown card from `templates.json`; None when absent.
@@ -307,6 +320,37 @@ def _statistics(root: Path) -> Mapping[str, tuple[Mapping[str, Any], ...]] | Non
     return out
 
 
+def _energy(root: Path) -> Mapping[str, Any] | None:
+    path = _resolve(root, ENERGY_JSON)
+    if not path.is_file():
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        raise ScenarioError(f"{ENERGY_JSON}: cannot be read") from None
+    if size > ENERGY_MAX_BYTES:
+        raise ScenarioError(f"{ENERGY_JSON}: too large")
+    data = _read_json(root, ENERGY_JSON, required=False)
+    if not isinstance(data, Mapping) or not set(data) <= {"prefs", "statistics"}:
+        raise ScenarioError(f"{ENERGY_JSON}: not an object of prefs and statistics")
+    if not isinstance(data.get("prefs"), Mapping):
+        raise ScenarioError(f"{ENERGY_JSON}: prefs is not an object")
+    stats = data.get("statistics", {})
+    shape = ScenarioError(f"{ENERGY_JSON}: statistics is not an object of lists of objects")
+    if not isinstance(stats, Mapping) or len(stats) > MAX_ENERGY_IDS:
+        raise shape
+    kept: dict[str, tuple[Mapping[str, Any], ...]] = {}
+    for key, entries in stats.items():
+        if not isinstance(key, str) or not key or len(key) > MAX_ID_LENGTH:
+            raise shape
+        if not isinstance(entries, list) or len(entries) > MAX_POINTS_PER_SERIES:
+            raise shape
+        if not all(isinstance(entry, Mapping) for entry in entries):
+            raise shape
+        kept[key] = tuple(entries)
+    return {"prefs": data["prefs"], "statistics": kept}
+
+
 def _load_yaml(tree: Path, relative: str | Path) -> Any:
     try:
         return load_dashboard(tree, relative)
@@ -342,6 +386,7 @@ def read_scenario(root: str | Path) -> Scenario:
         templates=_templates(base),
         translations=_translations(base),
         statistics=_statistics(base),
+        energy=_energy(base),
     )
 
 

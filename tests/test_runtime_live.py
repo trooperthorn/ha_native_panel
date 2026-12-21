@@ -25,6 +25,7 @@ from hapanel.engine.config import Config
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import CONSOLE_STATE_ENTITY, UiFrame
+from hapanel.engine.present.views import EnergyView
 from hapanel.engine.runtime import PanelRuntime, PanelRuntimeError, ScrollWindow
 from hapanel.engine.switches import Switches
 
@@ -771,3 +772,88 @@ async def test_nothing_is_fetched_while_the_token_is_latched(
         assert fake.connections == 0
         assert fake.of_type("recorder/statistics_during_period") == []
 
+
+
+# -- energy (M3.9 energy-wire) ----------------------------------------------------------------
+
+ENERGY_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{"type": "energy-usage-graph"}]}],
+    }]
+}
+ENERGY_PREFS = {"energy_sources": [
+    {"type": "grid", "flow_from": [{"stat_energy_from": "sensor.grid_in"}], "flow_to": []},
+    {"type": "solar", "stat_energy_from": "sensor.solar_in"},
+]}
+
+
+def _energy_result() -> dict[str, Any]:
+    """Hourly `change` entries for 08:00 to 12:00 of STAT_NOW's day."""
+    first = int(datetime(2026, 12, 20, 8, tzinfo=UTC).timestamp() * 1000)
+    return {
+        "sensor.grid_in": [{"start": first + 3_600_000 * i, "change": 1.0 + i} for i in range(5)],
+        "sensor.solar_in": [{"start": first + 3_600_000 * i, "change": 0.5 * i} for i in range(5)],
+    }
+
+
+def _frame_bars(frame: UiFrame) -> Any:
+    """The bars a frame carries: in an energy view of a tree frame or as a card delta."""
+    bars = [v.bars for v in frame.views if isinstance(v, EnergyView) and v.bars]
+    bars += [dict(c.changes)["bars"] for c in frame.cards if dict(c.changes).get("bars")]
+    return bars
+
+
+def _energy_deltas(frames: Frames) -> list[Any]:
+    return [b for frame in frames.frames for b in _frame_bars(frame)]
+
+
+async def test_an_energy_result_reaches_the_frame_as_energy_deltas(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: ENERGY_DASHBOARD
+    fake.results["energy/get_prefs"] = lambda _d: ENERGY_PREFS
+    fake.results["recorder/statistics_during_period"] = lambda _d: _energy_result()
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        await live.until(lambda: bool(_energy_deltas(live.frames)))
+        asked = live.fake.of_type("recorder/statistics_during_period")
+        assert asked and asked[0]["statistic_ids"] == ["sensor.grid_in", "sensor.solar_in"]
+        assert asked[0]["types"] == ["change"] and asked[0]["period"] == "hour"
+        assert len(live.fake.of_type("energy/get_prefs")) >= 1
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+async def test_a_refetch_with_the_same_energy_result_sends_no_frame(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: ENERGY_DASHBOARD
+    fake.results["energy/get_prefs"] = lambda _d: ENERGY_PREFS
+    fake.results["recorder/statistics_during_period"] = lambda _d: _energy_result()
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        await live.until(lambda: bool(_energy_deltas(live.frames)))
+        await live.advance_until(lambda: len(live.fake.of_type("energy/get_prefs")) >= 2)
+        await live.until(lambda: len(live.fake.of_type("recorder/statistics_during_period")) >= 2)
+        first = next(i for i, f in enumerate(live.frames.frames) if _frame_bars(f))
+        await live.time.advance(1.0)
+        # The same result again changed nothing: no later frame carries a card delta at all.
+        assert len(_energy_deltas(live.frames)) == 1
+        assert not any(f.cards for f in live.frames.frames[first + 1:])
+
+
+async def test_no_energy_is_fetched_while_the_token_is_latched(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: ENERGY_DASHBOARD
+    (tmp_path / "state").mkdir()
+    AuthLatch(tmp_path / "state" / "auth-latch.json").latch(TOKEN, datetime.now(UTC))
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+        await live.time.advance(7200.0)
+        assert fake.connections == 0
+        assert fake.of_type("energy/get_prefs") == []
+        assert fake.of_type("recorder/statistics_during_period") == []

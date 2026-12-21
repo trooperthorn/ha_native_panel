@@ -646,6 +646,85 @@ async def _wait_any(
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def energy_delay(now: datetime, time_zone: str | None) -> float:
+    """Seconds to the next HH:20 or the next local midnight, whichever comes first."""
+    _start, end = energy_day_window(now, time_zone)
+    return min(next_fetch_delay(now), (end - now).total_seconds())
+
+
+class FakeEnergy:
+    """Answers the energy fetch from a scenario's `energy.json` (fake mode, no network).
+
+    `data` is `{"prefs": <get_prefs result>, "statistics": {id: [{start, change}]}}`. Every fetch
+    reads the prefs through `parse_energy_prefs`, moves every `start` by whole hours so the
+    newest entry is the current hour of the injected clock, keeps only the entries inside
+    today's window and reads them through `parse_statistics`, so a scenario never depends on the
+    date. `run()` fetches once, then at the fetcher's times (`energy_delay`) on the injected
+    sleep. The sink is told only when the snapshot changed.
+    """
+
+    def __init__(
+        self,
+        data: Mapping[str, Any],
+        sink: EnergySink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        time_zone: Callable[[], str | None] = lambda: None,
+    ) -> None:
+        self._data = data
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._time_zone = time_zone
+        self._published: EnergySnapshot | None = None
+        self.fetches = 0
+
+    def _shifted(self, window: tuple[datetime, datetime]) -> dict[str, list[Any]]:
+        stats = self._data.get("statistics")
+        if not isinstance(stats, Mapping):
+            return {}
+        starts = [
+            e["start"]
+            for entries in stats.values() if isinstance(entries, (list, tuple))
+            for e in entries
+            if isinstance(e, Mapping) and _plain_number(e.get("start"))
+        ]
+        hour_ms = 3_600_000.0
+        shift = 0.0
+        if starts:
+            now_hour = self._now().replace(minute=0, second=0, microsecond=0)
+            shift = round((now_hour.timestamp() * 1000.0 - max(starts)) / hour_ms) * hour_ms
+        low, high = window[0].timestamp() * 1000.0, window[1].timestamp() * 1000.0
+        out: dict[str, list[Any]] = {}
+        for sid, entries in stats.items():
+            if not isinstance(entries, (list, tuple)):
+                continue
+            out[sid] = [
+                {**e, "start": e["start"] + shift}
+                for e in entries
+                if isinstance(e, Mapping) and _plain_number(e.get("start"))
+                and low <= e["start"] + shift < high
+            ]
+        return out
+
+    def fetch(self) -> None:
+        self.fetches += 1
+        prefs = parse_energy_prefs(self._data.get("prefs"))
+        window = energy_day_window(self._now(), self._time_zone())
+        command = energy_command(prefs, window)
+        request = StatRequest(tuple(command["statistic_ids"]), "hour", ("change",), 1)
+        series = parse_statistics(self._shifted(window), request) if request.statistic_ids else {}
+        snapshot = EnergySnapshot(prefs, series, window[0], window[1])
+        if snapshot != self._published:
+            self._published = snapshot
+            self._sink.on_energy(snapshot)
+
+    async def run(self) -> None:
+        while True:
+            self.fetch()
+            await self._sleep(energy_delay(self._now(), self._time_zone()))
+
+
 class EnergyFetcher:
     """Reads `energy/get_prefs` and today's hourly energy statistics over the live connection
     (E18 EnergyPrefs, M3.9).
@@ -689,9 +768,7 @@ class EnergyFetcher:
             self._wake.set()
 
     def _delay(self) -> float:
-        now = self._now()
-        _start, end = energy_day_window(now, self._time_zone())
-        return min(next_fetch_delay(now), (end - now).total_seconds())
+        return energy_delay(self._now(), self._time_zone())
 
     async def on_connected(self, conn: HAConnection) -> None:
         """Supervisor-side task: fetch, wait for the next time, until the socket closes."""

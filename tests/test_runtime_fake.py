@@ -17,7 +17,8 @@ import pytest
 
 from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
-from hapanel.engine.ha.history import FakeStatistics
+from hapanel.engine.fake import ScenarioError, read_scenario
+from hapanel.engine.ha.history import FakeEnergy, FakeStatistics
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.stills import FakeStills, StillsPoller
 from hapanel.engine.ha.subscriptions import subscription_ids
@@ -25,7 +26,13 @@ from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import StillDelta, UiFrame
 from hapanel.engine.present.presenter import Presenter
-from hapanel.engine.present.views import PICTURE_TYPE, GraphView, MarkdownView, TileView
+from hapanel.engine.present.views import (
+    PICTURE_TYPE,
+    EnergyView,
+    GraphView,
+    MarkdownView,
+    TileView,
+)
 from hapanel.engine.runtime import (
     FAKE_DIR_PREFIX,
     MeasuredHeight,
@@ -96,7 +103,11 @@ class Recorder:
 
 
 def _scenario(
-    tmp_path: Path, script: list[dict[str, object]], *, statistics: bool = False
+    tmp_path: Path,
+    script: list[dict[str, object]],
+    *,
+    statistics: bool = False,
+    energy: bool = False,
 ) -> Path:
     """A copy of the synthetic scenario with `script`. Without `statistics` the copy has no
     statistics.json, so the frames never depend on the wall clock (graph data draws only while
@@ -105,6 +116,8 @@ def _scenario(
     shutil.copytree(SCENARIO, target)
     if not statistics:
         (target / "statistics.json").unlink()
+    if not energy:
+        (target / "energy.json").unlink()
     lines = [json.dumps(entry) for entry in script]
     (target / "script.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return target
@@ -1396,3 +1409,110 @@ def test_a_still_the_presenter_could_not_record_is_not_queued(
     monkeypatch.setattr(runtime, "_evaluate", lambda: None)
     runtime._on_still(0, 1, _still_jpeg(), 0.0)  # noqa: SLF001
     assert runtime._pending_stills == {}  # noqa: SLF001
+
+
+# --- energy (M3.9 energy-wire) ---------------------------------------------------------------
+
+
+def _energy_data(frames: list[UiFrame]) -> list[bool]:
+    """`has_data` of every energy view in the tree frames and of every energy card delta."""
+    out = [v.has_data for f in frames for v in f.views if isinstance(v, EnergyView)]
+    for frame in frames:
+        for card in frame.cards:
+            changes = dict(card.changes)
+            if "has_data" in changes:
+                out.append(bool(changes["has_data"]))
+            elif "bars" in changes:
+                out.append(bool(changes["bars"]))
+    return out
+
+
+@pytest.mark.parametrize(
+    "now",
+    [datetime(2026, 12, 20, 13, 5, tzinfo=UTC), datetime(2031, 3, 9, 17, 40, tzinfo=UTC)],
+)
+def test_the_synthetic_scenario_draws_an_energy_view_with_data_whatever_the_date(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], now: datetime
+) -> None:
+    scenario = _scenario(tmp_path, [], energy=True)
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink, now=lambda: now)
+    runtime.start()
+    assert sink.wait_frame(lambda f: any(isinstance(v, EnergyView) for v in f.views))
+    assert sink.wait_frame(lambda f: any(isinstance(v, EnergyView) and v.has_data for v in f.views)
+                           or any(dict(c.changes).get("bars") for c in f.cards))
+    runtime.stop()
+    assert runtime._fake_energy is not None  # noqa: SLF001
+
+
+def _fake_energy_snapshots(now: datetime) -> list[Any]:
+    snapshots: list[Any] = []
+
+    class Sink:
+        def on_energy(self, snapshot: Any) -> None:
+            snapshots.append(snapshot)
+
+    scenario = read_scenario(SCENARIO)
+    assert scenario.energy is not None
+    FakeEnergy(scenario.energy, Sink(), lambda: now, asyncio.sleep).fetch()
+    return snapshots
+
+
+def test_the_energy_fixture_shifts_to_the_current_hour_and_keeps_only_today() -> None:
+    now = datetime(2031, 3, 9, 17, 40, tzinfo=UTC)
+    (snapshot,) = _fake_energy_snapshots(now)
+    assert snapshot.day_start == datetime(2031, 3, 9, tzinfo=UTC)
+    times = sorted({p.t for points in snapshot.series.values() for p in points})
+    assert times[-1] == datetime(2031, 3, 9, 17, tzinfo=UTC).timestamp()  # the current hour
+    assert times[0] == snapshot.day_start.timestamp()  # the 24 hourly entries, cut at midnight
+    assert len(times) == 18
+    assert all(b - a == 3600.0 for a, b in zip(times, times[1:], strict=False))
+    # Just after midnight only the current hour of the fixture is left.
+    early = datetime(2031, 3, 9, 0, 30, tzinfo=UTC)
+    (snapshot,) = _fake_energy_snapshots(early)
+    assert {p.t for points in snapshot.series.values() for p in points} == {
+        datetime(2031, 3, 9, tzinfo=UTC).timestamp()
+    }
+
+
+def test_a_scenario_without_energy_json_leaves_the_energy_card_without_data(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    scenario = _scenario(tmp_path, [])
+    assert not (scenario / "energy.json").exists()
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: any(isinstance(v, EnergyView) for v in f.views))
+    runtime.stop()
+    assert runtime._fake_energy is None  # noqa: SLF001
+    assert _energy_data(sink.frames) == [False]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "not json",
+        "[]",
+        '{"prefs": []}',
+        '{"prefs": {}, "statistics": []}',
+        '{"prefs": {}, "statistics": {"sensor.a": {}}}',
+        '{"prefs": {}, "statistics": {"sensor.a": [1]}}',
+        '{"prefs": {}, "other": 1}',
+    ],
+)
+def test_a_bad_energy_json_raises_a_scenario_error_naming_the_key(
+    tmp_path: Path, text: str
+) -> None:
+    scenario = _scenario(tmp_path, [])
+    (scenario / "energy.json").write_text(text, encoding="utf-8")
+    with pytest.raises(ScenarioError, match="energy.json") as error:
+        read_scenario(scenario)
+    assert "sensor.a" not in str(error.value)
+
+
+def test_an_oversized_energy_json_is_refused(tmp_path: Path) -> None:
+    scenario = _scenario(tmp_path, [])
+    (scenario / "energy.json").write_text(" " * 1_048_577, encoding="utf-8")
+    with pytest.raises(ScenarioError, match="energy.json: too large"):
+        read_scenario(scenario)

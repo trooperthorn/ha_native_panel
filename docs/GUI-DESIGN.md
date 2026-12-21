@@ -317,6 +317,8 @@ scenario/
                         frontend/get_translations; absent means no translations
   stills/<entity>.jpg   optional JPEGs, served through the same validation as live stills
   statistics.json       optional: statistic id -> list of {start, mean, max}
+  energy.json           optional: {prefs: energy/get_prefs result, statistics: id -> list of {start, change}};
+                        read by FakeEnergy, starts shifted by whole hours to the current hour (max 1 MiB, default, open to change)
   script.jsonl          optional timeline: {"at": 2.0, "event": <subscribe_entities event>}
                         or {"at": 5.0, "conn": "RECONNECTING"}, {"at": 9.0, "conn": "CONNECTED"},
                         {"at": 12.0, "conn": "LATCHED"}; "loop": true repeats it
