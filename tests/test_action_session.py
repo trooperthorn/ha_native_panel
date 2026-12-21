@@ -40,6 +40,7 @@ CARDS: list[dict[str, Any]] = [
     {"type": "tile", "entity": "lock.front", "features": [{"type": "lock-commands"}]},
     {"type": "tile", "entity": "cover.shade", "hold_action": {"action": "more-info"},
      "features": [{"type": "cover-open-close"}, {"type": "cover-position"}]},
+    {"type": "entities", "entities": ["cover.shade", "light.lamp", "sensor.temp"]},
 ]
 
 
@@ -413,6 +414,18 @@ def test_no_code_in_a_repr() -> None:
 
 
 LOCK, SHADE = 5, 6
+
+
+async def test_an_entity_rows_control_runs_by_its_place_in_the_config() -> None:
+    rig = Rig()
+    path = f"views[0].sections[0].cards[{len(CARDS) - 1}]"
+    rig.session.on_control(CardControl(path, 3, "Toggle"))
+    await rig.drain()
+    assert rig.calls() == ["light.turn_off"]
+    assert rig.sent[0]["target"] == {"entity_id": ["light.lamp"]}
+    rig.session.on_control(CardControl(path, 0, "Toggle"))
+    await rig.drain()
+    assert len(rig.sent) == 1
 
 
 async def test_a_slider_value_reaches_the_gate_and_is_clamped() -> None:

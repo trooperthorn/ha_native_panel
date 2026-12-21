@@ -2,8 +2,8 @@ import QtQuick
 
 // An entities card: an optional title line with an optional icon, then one row per drawn row of
 // `card.items` (kinds from the engine: entity, attribute, toggle, divider, section, unsupported).
-// `card` is a CardProxy. Everything is inert: no touch handler anywhere, and a toggle is drawn as
-// plain shapes (a track and a knob) that do nothing. All text is plain text, one line and elided.
+// `card` is a CardProxy. Only a row's controls take a touch: a toggle is a track and a knob, any
+// other control a ControlStrip in place of the state text. All text is plain text, one line and elided.
 // Row heights are fixed, not measured: the engine sets the card height from the same numbers
 // (layout.rows_height), so the values from titleHeight to sectionHeight are layout.py's
 // ENTITIES_* constants and a test keeps them equal. Every pixel value here, those included, is
@@ -14,6 +14,8 @@ Rectangle {
     id: root
 
     property QtObject card: null
+    signal control(int index, string label, real value)
+
     property bool stale: false  // set by the main view; a small mark while the data is stale
     readonly property real titleHeight: 72.8
     readonly property real padTop: 16
@@ -94,6 +96,10 @@ Rectangle {
                 readonly property bool isDivider: modelData.kind === "divider"
                 readonly property bool isSection: modelData.kind === "section"
                 readonly property bool isToggle: modelData.kind === "toggle"
+                readonly property var controls: modelData.controls ? modelData.controls : []
+                readonly property bool hasStrip: !isToggle && controls.length > 0
+                readonly property bool slides: hasStrip && controls.some(
+                    function(entry) { return entry.kind === "slider" })
                 readonly property real contentWidth: width - 2 * root.sidePadding
 
                 objectName: "entitiesRow" + index
@@ -147,6 +153,7 @@ Rectangle {
                     x: root.sidePadding + root.glyphWidth + root.iconGap
                     width: Math.max(0, row.contentWidth - root.glyphWidth - root.iconGap
                         - (row.isToggle ? root.toggleWidth + root.stateGap
+                            : row.hasStrip ? rowStrip.width + root.stateGap
                             : (rowState.visible ? rowState.width + root.stateGap : 0)))
                     height: parent.height
                     visible: !row.isDivider && !row.isSection
@@ -166,7 +173,8 @@ Rectangle {
                     x: parent.width - root.sidePadding - width
                     width: Math.min(implicitWidth, row.contentWidth / 2)
                     height: parent.height
-                    visible: !row.isDivider && !row.isSection && !row.isToggle && text !== ""
+                    visible: !row.isDivider && !row.isSection && !row.isToggle && !row.hasStrip
+                        && text !== ""
                     text: modelData.stateText
                     color: modelData.stateColor
                     font.pixelSize: root.textFontSize
@@ -177,7 +185,37 @@ Rectangle {
                     textFormat: Text.PlainText
                 }
 
-                // The toggle: a track and a knob, plain shapes, inert.
+                ControlStrip {
+                    id: rowStrip
+
+                    objectName: "rowStrip"
+                    width: Math.min(row.contentWidth / 2, row.slides ? 1000 : 90 * row.controls.length)
+                    x: parent.width - root.sidePadding - width
+                    y: 2
+                    rowHeight: parent.height - 4
+                    visible: row.hasStrip
+                    controls: row.hasStrip ? row.controls : []
+                    onPicked: (index, label, value) => root.control(
+                        row.controls.slice(index, index + 1).pop().index, label, value)
+                }
+
+                // Wider than the drawn switch, so a finger finds it.
+                Item {
+                    objectName: "rowToggleArea"
+                    x: parent.width - width
+                    width: root.toggleWidth + 2 * root.sidePadding
+                    height: parent.height
+                    visible: row.isToggle && row.controls.length > 0
+
+                    TapHandler {
+                        onTapped: {
+                            var entry = row.controls.slice(0, 1).pop()
+                            root.control(entry.index, entry.label, 0)
+                        }
+                    }
+                }
+
+                // The toggle: a track and a knob, plain shapes.
                 Item {
                     objectName: "rowToggle"
                     x: parent.width - root.sidePadding - root.toggleWidth

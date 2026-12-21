@@ -165,6 +165,7 @@ from hapanel.engine.layout import (
     MAX_CONTAINER_DEPTH,
     Placement,
     content_height,
+    control_card_height,
     is_bubble_button,
     is_camera_picture,
     is_picture_glance,
@@ -175,6 +176,7 @@ from hapanel.engine.layout import (
     rows_height,
 )
 from hapanel.engine.present.charts import StatPoint
+from hapanel.engine.present.controls import control_rows, is_control_card
 from hapanel.engine.present.measure import MEASURE_EPSILON, WIDTH_EPSILON
 from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.views import (
@@ -622,6 +624,8 @@ class Presenter:
         if self._height_override is not None:
             return self._height_override(drawn, width)
         rows = (self._kinds if kinds is None else kinds).get(drawn.path)
+        if rows is not None and is_control_card(drawn):
+            return control_card_height(len(rows))
         if rows is not None:
             return rows_height(drawn.fields.get("title"), rows)
         return content_height(drawn, width, self._measured_for(drawn.path, width))
@@ -1157,7 +1161,8 @@ class Presenter:
         return index, nodes, view_model, rects, tree, hidden, keep, kinds, live
 
     def _row_kinds(self, nodes: Mapping[str, CardNode]) -> RowKinds:
-        """The kinds of the rows each drawn entities card shows now: the engine's height input."""
+        """The kinds of the rows each drawn entities card shows now, and the control rows of a
+        control card: the engine's height input."""
         ctx = EvalContext(self._viewport_width, self._user_id)
         return {
             path: tuple(
@@ -1174,6 +1179,10 @@ class Presenter:
             )
             for path, node in nodes.items()
             if self._view_type(node) == ENTITIES_TYPE
+        } | {
+            path: ("control",) * control_rows(node, self._store.get(str(node.fields.get("entity"))))
+            for path, node in nodes.items()
+            if is_control_card(node)
         }
 
     def _evaluate_hidden(
@@ -1327,6 +1336,8 @@ class Presenter:
             return RADAR_TYPE
         if node.card_class is CardClass.PLACEHOLDER:
             return PLACEHOLDER_TYPE
+        if is_control_card(node):
+            return TILE_TYPE
         if node.type == "custom:bubble-card":
             return BUBBLE_TYPE if is_bubble_button(node) else PLACEHOLDER_TYPE
         if node.type == "picture-entity" and not is_camera_picture(node):
@@ -1432,7 +1443,7 @@ class Presenter:
             return container_view(
                 node, rect, visible, self._tokens, tuple(child.path for child in node.children)
             )
-        if _is_tile(node):
+        if self._view_type(node) == TILE_TYPE:
             entity = node.fields.get("entity")
             state = self._store.get(entity) if isinstance(entity, str) else None
             return tile_view(
@@ -1572,6 +1583,3 @@ _DRAWN_TYPES = {
     **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }
 
-
-def _is_tile(node: CardNode) -> bool:
-    return node.type == "tile" and node.card_class is not CardClass.PLACEHOLDER

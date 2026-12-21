@@ -48,7 +48,7 @@ from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import Change, EntityState, EntityStore
 from hapanel.engine.importer.actions import ActionSpec
 from hapanel.engine.importer.model import CardNode, Dashboard
-from hapanel.engine.present.controls import VERBS, ControlView, build_controls
+from hapanel.engine.present.controls import VERBS, ControlView, build_controls, card_controls
 from hapanel.engine.present.items import entity_name
 from hapanel.engine.switches import Switches
 from hapanel.engine.translations import Translations
@@ -273,12 +273,10 @@ class ActionSession:
         if not self._ready() or (dialog is not None and dialog.kind not in (NOTICE, INFO)):
             return
         node = self._node(used.path)
-        entity = None if node is None else node.fields.get("entity")
-        state = self._store.get(entity) if isinstance(entity, str) else None
-        controls = () if node is None else build_controls(node, state)
-        if not 0 <= used.index < len(controls) or state is None:
+        control = None if node is None else card_controls(node, self._store).get(used.index)
+        state = None if control is None else self._store.get(control.spec.entity_id or "")
+        if control is None or state is None:
             return
-        control = controls[used.index]
         if control.view.label != used.label or not math.isfinite(used.value):
             return
         if dialog is not None and dialog.kind == INFO:

@@ -30,6 +30,7 @@ from hapanel.engine.format import MAX_TEXT, clean_text, state_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.icons import glyph_for, icon_for
+from hapanel.engine.present.controls import ControlView
 from hapanel.engine.theme import ThemeTokens, card_style
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext, evaluate
@@ -59,6 +60,7 @@ class ItemView:
     name_color: str
     state_color: str
     active: bool
+    controls: tuple[ControlView, ...] = ()  # an entities row's own
 
 
 def entity_name(configured: object, state: EntityState | None, entity_id: str) -> str:

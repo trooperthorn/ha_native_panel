@@ -6,7 +6,7 @@ order, at most `MAX_ITEMS` elements considered. Row kinds (the `ItemView.kind` f
 - "entity": an entity id or a map with `entity` (and `name`, `icon`), drawn as `items.entity_item`
   does (name, state text, icon, D40 colours). A domain in `TOGGLE_DOMAINS` whose state is on, off,
   unavailable or unknown (or missing) is drawn with an on/off control instead: kind "toggle", with
-  `active` true only for "on" (inert, read only); any other state of such a domain stays text.
+  `active` true only for "on"; any other state of such a domain stays text.
   fan, valve and group rows also draw the control under their own rules (see the comment at
   `TOGGLE_DOMAINS`). Every other domain stays text only. An id that is not a valid entity id, as a
   string element or in a map, makes the element malformed. The domain list and the state rule come
@@ -23,12 +23,15 @@ order, at most `MAX_ITEMS` elements considered. Row kinds (the `ItemView.kind` f
   rows) and any malformed element give one inert row of kind "unsupported" with the fixed text
   `UNSUPPORTED_TEXT`; no config value, name or entity reaches it. Nothing here raises.
 
-Rows are inert: there is no action, and a toggle does not call a service.
+A row carries the controls `controls` holds for its entity (`controls.row_controls`): a toggle is
+then a switch to tap, and the others are drawn in place of the state text. A row itself has no
+action, so a tap beside its control does nothing.
 """
 
 import logging
 from collections.abc import Mapping
 from dataclasses import replace
+from types import MappingProxyType
 from typing import Final
 
 from hapanel.engine.format import MAX_TEXT, clean_text
@@ -36,6 +39,7 @@ from hapanel.engine.ha.digest import is_entity_id
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.icons import glyph_for, icon_for
+from hapanel.engine.present.controls import Control
 from hapanel.engine.present.items import (
     _INACTIVE,
     MAX_ITEMS,
@@ -48,6 +52,8 @@ from hapanel.engine.present.items import (
 from hapanel.engine.theme import ThemeTokens, card_style
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext, evaluate
+
+RowControls = Mapping[str, tuple[Control, ...]]
 
 log = logging.getLogger(__name__)
 
@@ -220,8 +226,11 @@ def _entity_row(
     tokens: ThemeTokens,
     translations: Translations | None,
     codepoints: Mapping[str, int] | None,
+    controls: RowControls,
 ) -> ItemView:
     item = entity_item(config, store, registries, tokens, translations, codepoints)
+    own = controls.get(_entity_id(config), ())
+    item = replace(item, controls=tuple(control.view for control in own))
     active = _toggle_active(store, _entity_id(config))
     if active is None:
         return item
@@ -236,18 +245,21 @@ def _row(
     ctx: EvalContext,
     translations: Translations | None,
     codepoints: Mapping[str, int] | None,
+    controls: RowControls,
     depth: int,
 ) -> ItemView | None:
     if isinstance(config, str):
         if not is_entity_id(config):
             return _unsupported(tokens)
-        return _entity_row(config, store, registries, tokens, translations, codepoints)
+        return _entity_row(config, store, registries, tokens, translations, codepoints, controls)
     if not isinstance(config, Mapping):
         return _unsupported(tokens)
     kind = config.get("type")
     if kind is None or kind == "entity":
         if is_entity_id(_entity_id(config)):
-            return _entity_row(config, store, registries, tokens, translations, codepoints)
+            return _entity_row(
+                config, store, registries, tokens, translations, codepoints, controls
+            )
         return _unsupported(tokens)
     if kind == "attribute":
         if is_entity_id(_entity_id(config)):
@@ -265,7 +277,8 @@ def _row(
         if depth >= MAX_DEPTH or not isinstance(config.get("row"), Mapping | str):
             return _unsupported(tokens)
         return _row(
-            config["row"], store, registries, tokens, ctx, translations, codepoints, depth + 1
+            config["row"], store, registries, tokens, ctx, translations, codepoints, controls,
+            depth + 1,
         )
     return _unsupported(tokens)
 
@@ -278,6 +291,7 @@ def build_rows(
     ctx: EvalContext,
     translations: Translations | None = None,
     codepoints: Mapping[str, int] | None = None,
+    controls: RowControls = MappingProxyType({}),
 ) -> tuple[ItemView, ...]:
     """The rows of an entities card, in order; a non-list gives no rows. Never raises."""
     if not isinstance(entities, list | tuple):
@@ -287,7 +301,7 @@ def build_rows(
         _logged.add("bound")
         log.warning("rows: entities list over the bound; extra elements dropped")
     for config in entities[:MAX_ITEMS]:
-        row = _row(config, store, registries, tokens, ctx, translations, codepoints, 0)
+        row = _row(config, store, registries, tokens, ctx, translations, codepoints, controls, 0)
         if row is not None:
             rows.append(row)
     return tuple(rows)
