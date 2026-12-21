@@ -16,6 +16,7 @@ SCENARIO = Path(__file__).parent.parent / "fixtures" / "scenarios" / "overview-s
 
 def test_a_sampled_frame_is_timed_to_the_next_swap() -> None:
     _app()
+    from PySide6.QtCore import QCoreApplication
     from PySide6.QtQuick import QQuickWindow
 
     from hapanel.ui.bench import FrameTimer
@@ -29,9 +30,9 @@ def test_a_sampled_frame_is_timed_to_the_next_swap() -> None:
     for _ in range(LATENCY_EVERY):
         timer.applied(frame, 99.998)
     window.frameSwapped.emit()
-    _drain()
+    QCoreApplication.processEvents()  # the connection is queued
     window.frameSwapped.emit()  # nothing is pending: not a second sample
-    _drain()
+    QCoreApplication.processEvents()
     text = stats.take()
     assert f"frames={LATENCY_EVERY + 1} deltas={LATENCY_EVERY} " in text
     assert "max_batch_ms=2.0 build_ms=500.0" in text
