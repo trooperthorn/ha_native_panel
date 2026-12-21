@@ -1866,6 +1866,29 @@ def _steps_are_a_pixel(heights: list[Any]) -> bool:
     return all(abs(a.height - b.height) >= 1.0 for a, b in zip(heights, heights[1:], strict=False))
 
 
+class _Shown:
+    """Context manager: put a card item in a shown QQuickWindow, settle, and tear down."""
+
+    def __init__(self, handle: Any) -> None:
+        self.handle = handle
+
+    def __enter__(self) -> None:
+        from PySide6.QtQuick import QQuickWindow
+
+        self.window = QQuickWindow()
+        self.window.resize(400, 600)
+        self.handle.item.setParentItem(self.window.contentItem())
+        self.window.show()
+        _settle(self.handle.app)
+        _drain()
+
+    def __exit__(self, *exc: Any) -> None:
+        self.handle.item.setParentItem(None)
+        self.window.close()
+        self.window.deleteLater()
+        _drain()
+
+
 def _settle(app: Any) -> None:
     """Lay out every positioner the way a frame's polish step would, deepest first, then deliver
     the signals that follow. Positioners (Column, Flow) lay out only when polished, and a plain
@@ -2220,7 +2243,12 @@ def test_a_calendar_card_lists_the_rows_in_order_as_plain_text_and_is_inert(card
     rows = calendar.find_all("calendarDay") + calendar.find_all("calendarEvent")
     assert len(rows) == len(view.rows)
     # One Repeater: the drawn rows, sorted top to bottom, are the view's rows in order.
-    drawn = sorted(rows, key=lambda r: float(r.mapToItem(calendar.item, 0, 0).y()))
+    from PySide6.QtCore import QPointF
+
+    with _Shown(calendar):
+        drawn = sorted(
+            rows, key=lambda r: float(r.mapToItem(calendar.item, QPointF(0.0, 0.0)).y())
+        )
     assert [str(r.property("objectName")) == "calendarDay" for r in drawn] == [
         r.kind == "day" for r in view.rows
     ]
@@ -2267,15 +2295,19 @@ def test_a_calendar_error_line_stays_inside_the_card_with_many_rows(card: Any) -
     many = tuple(
         CalendarRow("event", f"Event {n}", "10:00 AM", "Room", "#488fc2") for n in range(40)
     )
+    from PySide6.QtCore import QPointF
+
     busy = card("CalendarList.qml", _calendar_view(many, error="Calendar not available"))
     _drain()
     assert busy.messages == []
     line = busy.find("errorLine")
     assert bool(line.property("visible")) is True
-    top = float(line.mapToItem(busy.item, 0, 0).y())
+    with _Shown(busy):
+        top = float(line.mapToItem(busy.item, QPointF(0.0, 0.0)).y())
+        first = busy.find_all("calendarEvent")[0]
+        first_top = float(first.mapToItem(busy.item, QPointF(0.0, 0.0)).y())
     assert top + float(line.property("height")) <= float(busy.item.property("height"))
-    first = busy.find_all("calendarEvent")[0]
-    assert top < float(first.mapToItem(busy.item, 0, 0).y())
+    assert top < first_top
 
 
 def test_a_calendar_rows_delta_fires_only_calendar_rows(card: Any) -> None:
