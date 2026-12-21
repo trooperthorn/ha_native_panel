@@ -11,6 +11,7 @@ from test_layer_screens import QML_DIR, Loaded, _frame
 from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
 from hapanel.engine.present.charts import Bar, BarSegment, Polyline
+from hapanel.engine.present.flow import FlowNode
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.rose import RoseLabel, RoseRing, RoseSegment
 from hapanel.engine.present.views import (
@@ -25,6 +26,7 @@ from hapanel.engine.present.views import (
     EnergyLegendEntry,
     EnergyView,
     EntitiesView,
+    FlowView,
     GaugeLevel,
     GaugeView,
     GlanceView,
@@ -83,11 +85,12 @@ INSIDE_BY_TYPE = {
     "calendar": "calendarBody",
     "windrose": "roseBody",
     "horizon": "horizonBody",
+    "flow": "flowBody",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
 # A slice that adds a view type before its component lists it here.
-NO_COMPONENT_YET: dict[str, str] = {"flow": "typeText"}
+NO_COMPONENT_YET: dict[str, str] = {}
 
 
 def _drain() -> None:
@@ -252,6 +255,35 @@ def _windrose_view(
         if has_data
         else (),
         has_data, note,
+    )  # fmt: skip
+
+
+def _flow_node(
+    key: str, name: str, value: str, x: float, y: float, available: bool = True, extra: str = ""
+) -> FlowNode:
+    return FlowNode(
+        key, name, value, extra, available, x, y, 112.0, 48.0,
+        "#b0b0b0" if available else "#6f6f6f", "#f0f0f0" if available else "#6f6f6f",
+        "#44739e", "\U000F0001",
+    )
+
+
+def _flow_view(
+    nodes: tuple[FlowNode, ...] | None = None, note: str = "", title: str = "Flow <b>t</b>"
+) -> FlowView:
+    if nodes is None:
+        nodes = (
+            _flow_node("grid", "Grid", "300 W", 16.0, 76.0),
+            _flow_node("solar", "Solar <b>x</b>", "Unavailable", 94.0, 40.0, False),
+            _flow_node("home", "Home", "1100 W", 94.0, 76.0, True, "5 W"),
+        )
+    edges = tuple(
+        Polyline((n.x + 56.0, n.y + 24.0, 150.0, 100.0)) for n in nodes if n.key != "home"
+    )
+    return FlowView(
+        "fl0", "flow", Rect(0.0, 0.0, 300.0, 200.0), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        title, Rect(16.0, 40.0, 268.0, 144.0), nodes, edges, bool(nodes), note,
     )  # fmt: skip
 
 
@@ -1665,6 +1697,7 @@ def _dummy_view(key: str) -> CardView:
         "calendar": _calendar_view,
         "windrose": _windrose_view,
         "horizon": _horizon_view,
+        "flow": _flow_view,
         "placeholder": _placeholder_view,
     }[key]()
 
@@ -2697,4 +2730,94 @@ def test_a_horizon_day_delta_fires_only_arc_day_and_leaves_the_other_card(card: 
     assert len(first.find_all("dayArc")) == 2
     assert len(other.find_all("dayArc")) == 1
     assert first.proxy.apply([("day", one)]) == []
+    assert first.messages == [] and other.messages == []
+
+
+# --- Power flow (M3.10, flow-ui) ------------------------------------------------------------------
+
+
+def test_a_flow_card_loads_with_no_warning_and_draws_the_view_texts(card: Any) -> None:
+    view = _flow_view()
+    flow = card("PowerFlow.qml", view)
+    _drain()
+    assert flow.messages == []
+    assert len(flow.find_all("flowNode")) == len(view.nodes) == 3
+    assert len(flow.find_all("flowEdge")) == len(view.edges) == 2
+    assert [i.property("text") for i in flow.find_all("flowName")] == [n.name for n in view.nodes]
+    assert [i.property("text") for i in flow.find_all("flowValue")] == [
+        "300 W", "Unavailable", "1100 W | 5 W"
+    ]
+    assert [i.property("text") for i in flow.find_all("flowGlyph")] == ["\U000F0001"] * 3
+    assert flow.find("noteText").property("text") == ""
+    assert not any("Handler" in i.metaObject().className() for i in flow.items())
+
+
+def test_the_flow_node_positions_equal_the_views_when_shown(card: Any) -> None:
+    view = _flow_view()
+    flow = card("PowerFlow.qml", view)
+    _drain()
+    with _Shown(flow):
+        for item, node in zip(flow.find_all("flowNode"), view.nodes, strict=True):
+            origin = item.mapToItem(flow.item, item.boundingRect().topLeft())
+            assert abs(origin.x() - node.x) <= QUARTER_PX, node.key
+            assert abs(origin.y() - node.y) <= QUARTER_PX, node.key
+            assert abs(item.width() - node.width) <= QUARTER_PX, node.key
+            assert abs(item.height() - node.height) <= QUARTER_PX, node.key
+        drawn = [
+            [(p.x(), p.y()) for p in line] for line in flow.proxy.property("flowEdges")
+        ]
+        assert drawn == [
+            [(line.points[0], line.points[1]), (line.points[2], line.points[3])]
+            for line in view.edges
+        ]
+
+
+def test_an_unavailable_flow_node_uses_the_disabled_colours(card: Any) -> None:
+    flow = card("PowerFlow.qml", _flow_view())
+    _drain()
+    colours = [
+        (i.property("color").name(), j.property("color").name())
+        for i, j in zip(flow.find_all("flowName"), flow.find_all("flowValue"), strict=True)
+    ]
+    assert colours == [("#b0b0b0", "#f0f0f0"), ("#6f6f6f", "#6f6f6f"), ("#b0b0b0", "#f0f0f0")]
+    assert "#ff" not in {c[0][:3] for c in colours}  # never red
+
+
+def test_a_hostile_flow_name_and_title_show_literally(card: Any) -> None:
+    flow = card("PowerFlow.qml", _flow_view())
+    _drain()
+    assert flow.find("flowTitle").property("text") == "Flow <b>t</b>"
+    assert flow.find_all("flowName")[1].property("text") == "Solar <b>x</b>"
+    for name in ("flowTitle", "flowName", "flowValue", "flowGlyph", "noteText"):
+        assert _qml_true(flow.find(name), "textFormat === Text.PlainText"), name
+
+
+def test_a_flow_note_shows_and_an_empty_card_has_no_nodes(card: Any) -> None:
+    flow = card("PowerFlow.qml", _flow_view((), "No power flow entities"))
+    _drain()
+    assert flow.messages == []
+    assert flow.find_all("flowNode") == [] and flow.find_all("flowEdge") == []
+    note = flow.find("noteText")
+    assert bool(note.property("visible")) is True
+    assert note.property("text") == "No power flow entities"
+
+
+def test_a_flow_value_delta_fires_only_flow_nodes_and_leaves_the_other_card(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.ui.proxy import FIELDS
+
+    first = card("PowerFlow.qml", _flow_view())
+    other = card("PowerFlow.qml", _flow_view())
+    spies = {names[0]: QSignalSpy(getattr(first.proxy, names[1])) for names in FIELDS.values()}
+    one = (
+        _flow_node("grid", "Grid", "999 W", 16.0, 76.0),
+        _flow_node("home", "Home", "1 W", 94.0, 76.0),
+    )
+    assert first.proxy.apply([("nodes", one)]) == ["flowNodes"]
+    assert {name: spy.count() for name, spy in spies.items() if spy.count()} == {"flowNodes": 1}
+    _drain()
+    assert [i.property("text") for i in first.find_all("flowValue")] == ["999 W", "1 W"]
+    assert len(other.find_all("flowValue")) == 3
+    assert first.proxy.apply([("nodes", one)]) == []
     assert first.messages == [] and other.messages == []

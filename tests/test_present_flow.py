@@ -457,6 +457,18 @@ def test_the_view_colours_unavailable_nodes_with_the_disabled_colours() -> None:
     assert view.has_data and view.note == "" and not view.interactive
 
 
+def test_the_view_gives_each_node_kind_its_fixed_glyph_and_none_without_a_table() -> None:
+    store = _store(g=("300", "W"))
+    node = _node({"grid": {"entity": "sensor.g"}, "individual": [{"entity": "sensor.g"}]})
+    table = {"transmission-tower": 0xF0001, "home": 0xF0002, "power-plug": 0xF0003}
+    view = flow_view(node, Rect(0, 0, 400, 300), True, store, Registries(), TOKENS, table)
+    assert {n.key: n.icon_glyph for n in view.nodes} == {
+        "grid": chr(0xF0001), "home": chr(0xF0002), "individual0": chr(0xF0003),
+    }
+    bare = flow_view(node, Rect(0, 0, 400, 300), True, store, Registries(), TOKENS)
+    assert {n.icon_glyph for n in bare.nodes} == {""}
+
+
 def test_the_view_notes() -> None:
     store, fields = _many(MAX_FLOW_INDIVIDUALS + 1)
     view = flow_view(_node(fields), Rect(0, 0, 400, 300), True, store, Registries(), TOKENS)
@@ -566,6 +578,16 @@ def test_a_rebuilt_presenter_shows_the_stored_values() -> None:
 
 
 # --- the synthetic scenario ----------------------------------------------------------------------
+
+
+def test_the_scenarios_only_placeholders_left_are_the_two_m3_11_cards() -> None:
+    from hapanel.engine.present.views import PlaceholderView
+    from test_presenter import Rig
+
+    snap = Rig().presenter.snapshot()
+    assert snap is not None
+    left = sorted(v.type_name for v in snap.views if isinstance(v, PlaceholderView))
+    assert left == ["custom:weatherwise-card", "picture-glance"]  # both are M3.11
 
 
 def test_the_scenarios_flow_card_has_values_and_nodes_that_do_not_overlap() -> None:

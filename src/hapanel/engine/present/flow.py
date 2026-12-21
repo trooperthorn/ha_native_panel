@@ -72,6 +72,7 @@ class FlowNode:
     name_color: str = ""  # set by the view from the theme
     value_color: str = ""
     icon_color: str = ""
+    icon_glyph: str = ""  # a fixed glyph per node kind, set by the view; "" when unknown
 
 
 @dataclass(frozen=True, slots=True)

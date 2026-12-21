@@ -207,6 +207,10 @@ HORIZON_NOTE_UNAVAILABLE: Final = "Sun data not available"  # fixed words; HA's 
 HORIZON_NOTE_NO_EVENT: Final = "No sunrise or sunset today"  # the polar case, neither event near
 HORIZON_TEXT_HEIGHT: Final = 64.0  # px below the arc for the times and the next event (UNVERIFIED)
 FLOW_TYPE: Final = "flow"
+FLOW_ICONS: Final = {  # the glyph of each node kind; the entity's own icon is not read
+    "grid": "mdi:transmission-tower", "solar": "mdi:solar-power", "battery": "mdi:battery",
+    "home": "mdi:home", "individual": "mdi:power-plug",
+}
 FLOW_NOTE_CUT: Final = "Some devices are not shown"  # fixed words; more individuals than the bound
 FLOW_NOTE_EMPTY: Final = "No power flow entities"  # no usable `entities` option
 MAX_CALENDAR_ROWS: Final = 60  # rows (day headings and events) per card (default, open to change)
@@ -1976,6 +1980,7 @@ def flow_view(
     store: EntityStore,
     registries: Registries,
     tokens: ThemeTokens,
+    codepoints: Mapping[str, int] | None = None,
 ) -> FlowView:
     """The view of a static power flow card (M3.10, C56): node values from the store.
 
@@ -2000,6 +2005,7 @@ def flow_view(
             name_color=tokens.secondary_text if n.available else tokens.disabled_text,
             value_color=tokens.primary_text if n.available else tokens.disabled_text,
             icon_color=tokens.state_icon,
+            icon_glyph=glyph_for(FLOW_ICONS[n.key.rstrip("0123456789")], codepoints or {}),
         )
         for n in placed
     )

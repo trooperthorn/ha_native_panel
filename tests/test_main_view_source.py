@@ -69,6 +69,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "CalendarList",
         "Windrose",
         "Horizon",
+        "PowerFlow",
         "Placeholder",
     ]
     assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
@@ -89,6 +90,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("calendar", "calendar"),
         ("windrose", "windrose"),
         ("horizon", "horizon"),
+        ("flow", "flow"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
@@ -378,6 +380,28 @@ def test_the_horizon_card_draws_engine_points_as_plain_text_with_no_touch() -> N
     assert text.count("ShapePath {") == 3 and text.count('fillColor: "transparent"') == 3
     assert "radius: root.markerSize / 2" in text
     for name in ("arcHorizon", "arcDay", "arcNight", "sunX", "sunY", "hasMarker", "noteText"):
+        assert f"card.{name}" in text
+
+
+def test_the_power_flow_card_draws_engine_nodes_as_plain_text_with_no_touch_and_no_motion() -> None:
+    text = _text("cards/PowerFlow.qml")
+    assert "Handler" not in text and "MouseArea" not in text and "Timer" not in text
+    assert "PathSvg" not in text
+    # No animation of any kind: no animation, behavior, transition or animator type, no dots.
+    assert not re.search(r"Animation|Animator|Behavior|Transition|ParticleSystem|Emitter", text)
+    for name in (
+        "flowBody", "flowTitle", "flowEdge", "flowNode", "flowCircle", "flowGlyph", "flowName",
+        "flowValue", "noteText", "staleMark",
+    ):
+        assert f'objectName: "{name}"' in text
+    assert "property bool stale" in text and "visible: root.stale" in text
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+    assert text.count("Text {") == text.count("maximumLineCount: 1")
+    # Straight stroked edges with no fill; each node is a Rectangle circle.
+    assert text.count("PathPolyline {") == 1 and text.count("path: modelData") == 1
+    assert text.count('fillColor: "transparent"') == 1
+    assert "radius: node.diameter / 2" in text
+    for name in ("flowNodes", "flowEdges", "hasData", "noteText"):
         assert f"card.{name}" in text
 
 

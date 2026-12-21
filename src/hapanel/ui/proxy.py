@@ -16,6 +16,7 @@ from PySide6.QtCore import Property, QObject, QPointF, QRectF, Signal
 
 from hapanel.engine.markdown import MdBlock
 from hapanel.engine.present.charts import Bar, Polyline
+from hapanel.engine.present.flow import FlowNode
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.rose import RoseLabel, RoseRing, RoseSegment
 from hapanel.engine.present.views import (
@@ -102,6 +103,8 @@ FIELDS: dict[str, tuple[str, str]] = {
     "has_marker": ("hasMarker", "hasMarkerChanged"),
     "marker_x": ("sunX", "sunXChanged"),
     "marker_y": ("sunY", "sunYChanged"),
+    "nodes": ("flowNodes", "flowNodesChanged"),
+    "edges": ("flowEdges", "flowEdgesChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -175,6 +178,8 @@ _DEFAULTS: dict[str, Any] = {
     "has_marker": False,
     "marker_x": 0.0,
     "marker_y": 0.0,
+    "nodes": (),
+    "edges": (),
 }
 
 
@@ -295,6 +300,16 @@ def _points(line: Polyline) -> list[QPointF]:
     return [QPointF(pts[i], pts[i + 1]) for i in range(0, len(pts) - 1, 2)]
 
 
+def _flow_node_map(node: FlowNode) -> dict[str, Any]:
+    """One power flow node (its rectangle in card pixels, texts, colours and glyph)."""
+    return {
+        "key": node.key, "name": node.name, "value": node.value_text, "extra": node.extra_text,
+        "available": node.available, "x": node.x, "y": node.y, "width": node.width,
+        "height": node.height, "nameColor": node.name_color, "valueColor": node.value_color,
+        "iconColor": node.icon_color, "glyph": node.icon_glyph,
+    }
+
+
 def _tick_map(tick: GraphTick) -> dict[str, Any]:
     """One graph label or tick as the plain map QML reads."""
     return {"pos": tick.pos, "text": tick.text}
@@ -339,6 +354,10 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         )
     if field in ("day", "night"):
         return lambda self: [_points(line) for line in self._values[field]]
+    if field == "nodes":
+        return lambda self: [_flow_node_map(node) for node in self._values["nodes"]]
+    if field == "edges":
+        return lambda self: [_points(line) for line in self._values["edges"]]
     if field == "child_paths":
         return lambda self: list(self._values["child_paths"])
     if field == "sub_buttons":
@@ -423,6 +442,8 @@ class CardProxy(QObject):
     hasMarkerChanged = Signal()  # noqa: N815
     sunXChanged = Signal()  # noqa: N815
     sunYChanged = Signal()  # noqa: N815
+    flowNodesChanged = Signal()  # noqa: N815
+    flowEdgesChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -533,6 +554,8 @@ class CardProxy(QObject):
     hasMarker = Property(bool, _getter("has_marker"), notify=hasMarkerChanged)  # noqa: N815
     sunX = Property(float, _getter("marker_x"), notify=sunXChanged)  # noqa: N815
     sunY = Property(float, _getter("marker_y"), notify=sunYChanged)  # noqa: N815
+    flowNodes = Property(list, _getter("nodes"), notify=flowNodesChanged)  # noqa: N815
+    flowEdges = Property(list, _getter("edges"), notify=flowEdgesChanged)  # noqa: N815
 
     def _get_still_generation(self) -> int:
         return self._still_generation

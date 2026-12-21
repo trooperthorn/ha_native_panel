@@ -1335,7 +1335,9 @@ class Presenter:
         if self._view_type(node) == HORIZON_TYPE:
             return horizon_view(node, rect, visible, self._store, self._tokens, self._time_zone)
         if self._view_type(node) == FLOW_TYPE:
-            return flow_view(node, rect, visible, self._store, self._registries, self._tokens)
+            return flow_view(
+                node, rect, visible, self._store, self._registries, self._tokens, self._codepoints
+            )
         if self._view_type(node) == CALENDAR_TYPE:
             return calendar_view(
                 node, rect, visible, self._tokens, self._calendar, self._time_zone
