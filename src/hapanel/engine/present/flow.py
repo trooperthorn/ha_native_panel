@@ -46,7 +46,8 @@ NODE_WIDTH: Final = 112.0  # px (UNVERIFIED)
 NODE_HEIGHT: Final = 48.0  # px (UNVERIFIED)
 INDIVIDUAL_GAP: Final = 8.0  # px between two individual nodes (UNVERIFIED)
 MIN_INDIVIDUAL_WIDTH: Final = 24.0  # px (UNVERIFIED)
-WORD_UNAVAILABLE: Final = "Unavailable"  # fixed words; HA's text never reaches a node
+FIT_MARGIN: Final = 0.05  # px kept free so rounded neighbours never touch
+WORD_UNAVAILABLE: Final = "Unavailable"  # fixed words, like the next one
 WORD_UNKNOWN: Final = "Unknown"
 
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
@@ -61,8 +62,8 @@ _DEFAULT_NAMES: Final = {"grid": "Grid", "solar": "Solar", "battery": "Battery",
 class FlowNode:
     key: str  # grid, solar, battery, home or individual0 and up
     name: str
-    value_text: str  # the entity's state text; for a map, the `consumption` text
-    extra_text: str  # the `production` text of a map entity, else ""
+    value_text: str  # the entity's state text; for a map, the `consumption` text, "" without one
+    extra_text: str  # the `production` text of a map entity, "" without one or for one entity
     available: bool  # false draws the disabled look (D40)
     x: float = 0.0  # the node's rectangle in card pixels, set by `flow_geometry`
     y: float = 0.0
@@ -119,12 +120,44 @@ def _read(entity_id: str, store: EntityStore, registries: Registries) -> _Readin
 
 def _name(config: Mapping[str, Any], default: str) -> str:
     raw = config.get("name")
-    if isinstance(raw, str) and raw.strip():
-        return clean_text(raw.strip(), MAX_NAME)
-    return default
+    cleaned = clean_text(raw.strip(), MAX_NAME).strip() if isinstance(raw, str) else ""
+    return cleaned or default
 
 
 Term = tuple[float, _Reading]  # the sign a reading has in the home balance, and the reading
+_BROKEN: Final = _Reading(WORD_UNKNOWN, False, None, "", "")  # a configured source we cannot read
+
+
+def _entity_node(
+    key: str, name: str, raw: object, store: EntityStore, registries: Registries, flip: float
+) -> tuple[FlowNode, list[Term]] | None:
+    """The node of one entity (a string or a `{consumption, production}` map) and its balance
+    terms, `flip` being -1 for a device that is subtracted. None when nothing can be read: a map
+    needs at least one entity id and every side given must be one."""
+    if isinstance(raw, Mapping):
+        reads: dict[str, _Reading] = {}
+        terms: list[Term] = []
+        for side, sign in (("consumption", flip), ("production", -flip)):
+            value = raw.get(side)
+            if value is None:
+                continue
+            ident = _entity_id(value)
+            if ident is None:
+                return None
+            reads[side] = _read(ident, store, registries)
+            terms.append((sign, reads[side]))
+        if not reads:
+            return None
+        texts = {side: reading.text for side, reading in reads.items()}
+        return FlowNode(
+            key, name, texts.get("consumption", ""), texts.get("production", ""),
+            all(reading.available for reading in reads.values()),
+        ), terms
+    ident = _entity_id(raw)
+    if ident is None:
+        return None
+    reading = _read(ident, store, registries)
+    return FlowNode(key, name, reading.text, "", reading.available), [(flip, reading)]
 
 
 def _node(
@@ -134,30 +167,17 @@ def _node(
     registries: Registries,
     terms: list[Term],
 ) -> FlowNode | None:
-    """The node of a grid, solar or battery entry; its share of the home balance joins `terms`."""
+    """The node of a grid, solar or battery entry; its share of the home balance joins `terms`.
+    A source that is configured but cannot be read poisons the balance: home is then Unknown."""
     raw = config.get("entity")
-    name = _name(config, _DEFAULT_NAMES[key])
-    if isinstance(raw, Mapping):
-        if key == "solar":
-            return None
-        into = _entity_id(raw.get("consumption"))
-        out = _entity_id(raw.get("production"))
-        if into is None and out is None:
-            return None
-        readings = [(sign, _read(ident, store, registries))
-                    for sign, ident in ((1.0, into), (-1.0, out)) if ident is not None]
-        terms.extend(readings)
-        texts = [reading.text for _, reading in readings]
-        return FlowNode(
-            key, name, texts[0], texts[1] if len(texts) > 1 else "",
-            any(reading.available for _, reading in readings),
-        )
-    ident = _entity_id(raw)
-    if ident is None:
+    if raw is None:
+        return None  # not configured
+    made = _entity_node(key, _name(config, _DEFAULT_NAMES[key]), raw, store, registries, 1.0)
+    if made is None:
+        terms.append((1.0, _BROKEN))
         return None
-    reading = _read(ident, store, registries)
-    terms.append((1.0, reading))
-    return FlowNode(key, name, reading.text, "", reading.available)
+    terms.extend(made[1])
+    return made[0]
 
 
 def _sum(terms: list[Term]) -> _Reading | None:
@@ -182,7 +202,12 @@ def read_flow(fields: Mapping[str, Any], store: EntityStore, registries: Registr
     terms: list[Term] = []
     for key in ("grid", "solar", "battery"):
         config = entities.get(key)
-        node = _node(key, config, store, registries, terms) if isinstance(config, Mapping) else None
+        if config is None:
+            continue
+        if not isinstance(config, Mapping):
+            terms.append((1.0, _BROKEN))  # configured but not an option map
+            continue
+        node = _node(key, config, store, registries, terms)
         if node is not None:
             nodes[key] = node
     individuals: list[FlowNode] = []
@@ -192,24 +217,30 @@ def read_flow(fields: Mapping[str, Any], store: EntityStore, registries: Registr
     over = len(listed) > MAX_SCANNED_INDIVIDUALS
     count = 0
     for item in listed[:MAX_SCANNED_INDIVIDUALS]:
-        ident = _entity_id(item.get("entity")) if isinstance(item, Mapping) else None
-        if ident is None:
+        raw = item.get("entity") if isinstance(item, Mapping) else None
+        first = raw.get("consumption") if isinstance(raw, Mapping) else raw
+        ident = _entity_id(first)
+        if ident is None and isinstance(raw, Mapping):
+            ident = _entity_id(raw.get("production"))
+        fallback = entity_name(None, store.get(ident), ident) if ident else ""
+        made = _entity_node(
+            f"individual{min(count, MAX_FLOW_INDIVIDUALS)}",
+            _name(item, fallback) if isinstance(item, Mapping) else "",
+            raw, store, registries, -1.0,
+        ) if isinstance(item, Mapping) else None
+        if made is None:
+            subtracted.append((1.0, _BROKEN))  # a listed device we cannot read
             continue
-        seen = _read(ident, store, registries)
-        subtracted.append((-1.0, seen))
+        subtracted.extend(made[1])
         if count < MAX_FLOW_INDIVIDUALS:
-            state = store.get(ident)
-            fallback = entity_name(None, state, ident)
-            individuals.append(FlowNode(
-                f"individual{count}", _name(item, fallback), seen.text, "", seen.available
-            ))
+            individuals.append(made[0])
         count += 1
     cut = over or count > MAX_FLOW_INDIVIDUALS
     home_raw = entities.get("home")
     home: Mapping[str, Any] = home_raw if isinstance(home_raw, Mapping) else {}
     own = _entity_id(home.get("entity"))
     name = _name(home, _DEFAULT_NAMES["home"])
-    if not nodes and not individuals and own is None:
+    if not nodes and not individuals and own is None and not terms:
         return FlowData((), False)  # nothing usable was configured: no card to draw
     if home.get("override_state") is True and own is not None:
         balance: _Reading | None = _read(own, store, registries)
@@ -234,7 +265,9 @@ def flow_geometry(
 ) -> tuple[tuple[FlowNode, ...], tuple[Polyline, ...]]:
     """The nodes placed in `box` and a straight edge from each other node to the home node."""
     bx, by, bw, bh = sane_box(box)
-    width, height = min(NODE_WIDTH, bw), min(NODE_HEIGHT, bh)
+    # three columns and three rows must fit, so a small box shrinks the nodes (never overlaps)
+    width = max(0.0, min(NODE_WIDTH, bw / 3 - FIT_MARGIN))
+    height = max(0.0, min(NODE_HEIGHT, bh / 3 - FIT_MARGIN))
     left, right = bx, bx + bw - width
     middle_x = bx + (bw - width) / 2
     rows = (by, by + (bh - height) / 2, by + bh - height)
@@ -246,7 +279,8 @@ def flow_geometry(
     }
     count = sum(1 for node in nodes if node.key.startswith("individual"))
     slot = bw / count if count else 0.0
-    narrow = min(width, max(MIN_INDIVIDUAL_WIDTH, slot - INDIVIDUAL_GAP))
+    # always inside its own slot, so two neighbours never overlap
+    narrow = min(width, max(slot - INDIVIDUAL_GAP, min(MIN_INDIVIDUAL_WIDTH, slot * 0.9)))
     placed: list[FlowNode] = []
     index = 0
     for node in nodes:
@@ -254,7 +288,7 @@ def flow_geometry(
             x, y = fixed[node.key]
             w = width
         else:
-            w = min(narrow, bw)
+            w = narrow
             x, y = bx + slot * index + (slot - w) / 2, rows[2]
             index += 1
         placed.append(replace(

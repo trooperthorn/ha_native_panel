@@ -1108,7 +1108,7 @@ async def test_flow_node_values_follow_pushed_events_without_a_new_command(
         assert nodes["grid"].value_text == "Unavailable" and not nodes["grid"].available
         assert nodes["home"].value_text == "Unknown"  # never a partial sum
         new = [c["type"] for c in live.fake.commands[sent:]]
-        assert not any(t.startswith("history/") or t.startswith("recorder/") for t in new)
+        assert new == []  # a pushed event sends no command at all
         assert not live.fake.of_type("history/history_during_period")
         assert live.frames.frames[-1].layer.content is Content.FULL
 

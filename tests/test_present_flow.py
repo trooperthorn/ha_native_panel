@@ -101,9 +101,9 @@ def test_a_map_with_one_side_and_a_map_with_none() -> None:
     store = _store(o=("100", "W"))
     one = read_flow({"entities": {"grid": {"entity": {"production": "sensor.o"}}}}, store,
                     Registries())
-    assert (one.nodes[0].value_text, one.nodes[0].extra_text) == ("100 W", "")
+    assert (one.nodes[0].value_text, one.nodes[0].extra_text) == ("", "100 W")  # not an import
     none = read_flow({"entities": {"grid": {"entity": {"consumption": 5}}}}, store, Registries())
-    assert none.nodes == ()  # nothing usable: no nodes at all
+    assert [(n.key, n.value_text) for n in none.nodes] == [("home", "Unknown")]  # never a sum
 
 
 def test_configured_names_and_friendly_names_are_cleaned() -> None:
@@ -116,7 +116,7 @@ def test_configured_names_and_friendly_names_are_cleaned() -> None:
         store, Registries(),
     )
     names = {n.key: n.name for n in data.nodes}
-    assert names["grid"] == "Mains" or names["grid"].startswith("Mains")
+    assert names["grid"] == "Mains"
     assert "\x00" not in names["grid"] and "\n" not in names["grid"]
     assert (names["individual0"], names["individual1"]) == ("Friendly a", "Oven")
 
@@ -309,6 +309,68 @@ def test_malformed_entities_never_raise(entities: object) -> None:
     assert all(isinstance(n.value_text, str) and len(n.value_text) <= 64 for n in data.nodes)
 
 
+def _home_of(entities: dict[str, Any], **states: tuple[str, str | None]) -> tuple[str, str]:
+    data = read_flow({"entities": entities}, _store(**states), Registries())
+    home = next(n for n in data.nodes if n.key == "home")
+    return home.value_text, ",".join(n.key for n in data.nodes)
+
+
+def test_an_unreadable_source_makes_home_unknown_not_a_partial_sum() -> None:
+    grid = {"entity": "sensor.g"}
+    states = {"g": ("300", "W"), "s": ("5", "W")}
+    assert _home_of({"grid": grid}, **states)[0] == "300 W"
+    bad_solars: list[object] = [
+        {"entity": {"consumption": 5}}, {"entity": 5}, "text", {"entity": {"production": 7}},
+    ]
+    for solar in bad_solars:
+        assert _home_of({"grid": grid, "solar": solar}, **states)[0] == "Unknown"
+    assert _home_of({"grid": {"entity": {"consumption": "sensor.g", "production": 5}}},
+                 **states)[0] == "Unknown"
+    for bad in ({"entity": 5}, "text", {"entity": {}}, {"entity": {"consumption": 5}}):
+        assert _home_of({"grid": grid, "battery": bad}, **states)[0] == "Unknown"
+    unset: list[Any] = [None, {}, {"name": "x"}]
+    for config in unset:  # not configured: no source to lose
+        assert _home_of({"grid": grid, "solar": config}, **states)[0] == "300 W"
+
+
+def test_a_map_for_solar_and_for_an_individual_is_read() -> None:
+    states = {"g": ("300", "W"), "p": ("100", "W"), "d": ("40", "W")}
+    text, keys = _home_of(
+        {"grid": {"entity": "sensor.g"}, "solar": {"entity": {"consumption": "sensor.p"}}}, **states
+    )
+    assert (text, keys) == ("400 W", "grid,solar,home")
+    both = {"home": {"subtract_individual": True},
+            "individual": [{"entity": {"consumption": "sensor.d"}}]}
+    text, keys = _home_of({"grid": {"entity": "sensor.g"}, **both}, **states)
+    assert (text, keys) == ("260 W", "grid,home,individual0")
+    broken = {"home": {"subtract_individual": True}, "individual": [{"entity": {"consumption": 5}}]}
+    assert _home_of({"grid": {"entity": "sensor.g"}, **broken}, **states)[0] == "Unknown"
+    broken["individual"] = [5]
+    assert _home_of({"grid": {"entity": "sensor.g"}, **broken}, **states)[0] == "Unknown"
+
+
+def test_a_half_available_map_is_drawn_disabled() -> None:
+    store = _store(i=("100", "W"), o=("unavailable", "W"))
+    data = read_flow(
+        {"entities": {"grid": {"entity": {"consumption": "sensor.o", "production": "sensor.i"}}}},
+        store, Registries(),
+    )
+    grid = data.nodes[0]
+    assert (grid.value_text, grid.extra_text, grid.available) == ("Unavailable", "100 W", False)
+
+
+@pytest.mark.parametrize("size", [(335.0, 268.0), (150.0, 100.0), (20.0, 20.0), (468.0, 120.0),
+                                  (336.0, 268.0), (468.0, 166.0)])
+def test_nodes_never_overlap_nor_leave_the_box(size: tuple[float, float]) -> None:
+    box = ChartBox(8.0, 8.0, *size)
+    placed, _ = flow_geometry(_full(MAX_FLOW_INDIVIDUALS), box)
+    for i, a in enumerate(placed):
+        assert box.x <= a.x and a.x + a.width <= box.x + box.width + 0.01
+        assert box.y <= a.y and a.y + a.height <= box.y + box.height + 0.01
+        for b in placed[i + 1:]:
+            assert not _overlap(a, b), (a.key, b.key)
+
+
 # --- geometry ----------------------------------------------------------------------------------
 
 BOX = ChartBox(16.0, 16.0, 368.0, 268.0)
@@ -412,7 +474,8 @@ def test_the_view_stays_inside_the_card_for_any_rect() -> None:
         view = flow_view(_node(fields), rect, True, store, Registries(), TOKENS)
         px, py, pw, ph = view.plot.x, view.plot.y, view.plot.width, view.plot.height
         for n in view.nodes:
-            assert px <= n.x <= px + pw and py <= n.y <= py + ph
+            assert px <= n.x and n.x + n.width <= px + pw + 0.01
+            assert py <= n.y and n.y + n.height <= py + ph + 0.01
 
 
 def test_the_view_does_not_depend_on_anything_but_the_store() -> None:
