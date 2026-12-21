@@ -49,7 +49,9 @@ def test_provenance_signing_and_apt_check_come_before_the_push() -> None:
     sign = _index("--clearsign")
     check = _index("file:/repo trixie main")
     push = _index("git push")
-    assert verify < sign < check < push
+    # A push by the workflow token starts no Pages build, so one is requested after it.
+    rebuild = _index("pages/builds")
+    assert verify < sign < check < push < rebuild
 
 
 def test_least_privilege() -> None:
@@ -59,6 +61,7 @@ def test_least_privilege() -> None:
         "contents": "write",
         "actions": "read",
         "attestations": "read",
+        "pages": "write",
     }
     # The signing key is the only secret, and only the signing step sees it.
     holders = [s for s in _steps() if "secrets." in str(s.get("env", ""))]
