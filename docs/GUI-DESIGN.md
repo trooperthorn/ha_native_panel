@@ -491,7 +491,7 @@ The unit's sandbox lines and the session design are UNVERIFIED until M0.9 and pi
 - Both run the same engine against the same state directory and would both write `model.json` and `auth-latch.json`, and both would hold a WebSocket to production. `hapanel.service` therefore declares `Conflicts=hapanel-shadow.service`, so systemd never runs both.
 - The panel's engine logs the same counts and health lines as the shadow, so the panel replaces the shadow on the bench once M3.12 is installed. The shadow unit stays in the package for headless diagnosis (for example `--digest` spot checks) and keeps its current behaviour.
 - `hapanel-set-token` restarts whichever of the two units is enabled (E25); if both are enabled it refuses with a fixed message naming both, because that configuration is a mistake.
-- The dpkg trigger in `debian/hapanel.triggers` gains the Qt library paths, so a Qt upgrade restarts `hapanel.service` in the same way (PLAN.md 12.5); the exact paths are fixed in M3.12.
+- The dpkg trigger in `debian/hapanel.triggers` gains the Qt library paths, so a Qt upgrade restarts `hapanel.service` in the same way (PLAN.md 12.5). The exact paths are `libQt6Core.so.6`, `libQt6Gui.so.6`, `libQt6Network.so.6`, `libQt6Qml.so.6`, `libQt6Quick.so.6` and the `qt6` directory under `/usr/lib/aarch64-linux-gnu` and `/usr/lib/x86_64-linux-gnu`. The `triggered` branch of `debian/hapanel.postinst` try-restarts `hapanel-shadow.service` and `hapanel.service` (a running shadow is restarted too, which is harmless because it does not load Qt; a stopped unit is never started) and never `hapanel-session.service`.
 
 ## 10. Questions for Sean (answered)
 

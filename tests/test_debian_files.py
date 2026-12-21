@@ -236,12 +236,39 @@ TRIGGER_PATHS = (
     "/usr/lib/aarch64-linux-gnu/libcrypto.so.3",
     "/usr/lib/x86_64-linux-gnu/libssl.so.3",
     "/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
+    *(
+        f"/usr/lib/{arch}/{name}"
+        for arch in ("aarch64-linux-gnu", "x86_64-linux-gnu")
+        for name in (
+            "libQt6Core.so.6",
+            "libQt6Gui.so.6",
+            "libQt6Network.so.6",
+            "libQt6Qml.so.6",
+            "libQt6Quick.so.6",
+            "qt6",
+        )
+    ),
 )
 
 
 def test_triggers_file_lists_paths_noawait() -> None:
     lines = _text("hapanel.triggers").splitlines()
     assert lines == [f"interest-noawait {path}" for path in TRIGGER_PATHS]
+
+
+def test_qt_trigger_paths_cover_both_multiarch_directories() -> None:
+    paths = [ln.split(" ", 1)[1] for ln in _text("hapanel.triggers").splitlines()]
+    for arch in ("aarch64-linux-gnu", "x86_64-linux-gnu"):
+        for name in (
+            "libQt6Core.so.6",
+            "libQt6Gui.so.6",
+            "libQt6Network.so.6",
+            "libQt6Qml.so.6",
+            "libQt6Quick.so.6",
+            "qt6",
+        ):
+            assert f"/usr/lib/{arch}/{name}" in paths
+    assert len(paths) == len(set(paths))
 
 
 def test_postinst_triggered_branch_only() -> None:
@@ -253,7 +280,11 @@ def test_postinst_triggered_branch_only() -> None:
     branch = text.split("triggered)", 1)[1].split(";;", 1)[0]
     assert "[ -d /run/systemd/system ]" in branch
     assert "deb-systemd-invoke try-restart hapanel-shadow.service || true" in branch
-    assert branch.index("/run/systemd/system") < branch.index("try-restart")
+    assert "deb-systemd-invoke try-restart hapanel.service || true" in branch
+    assert "hapanel-session" not in text
+    guard = branch.index("/run/systemd/system")
+    assert guard < branch.index("try-restart hapanel-shadow.service")
+    assert guard < branch.index("try-restart hapanel.service")
 
 
 def _maintainer_scripts() -> list[Path]:
