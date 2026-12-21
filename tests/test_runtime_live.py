@@ -28,7 +28,7 @@ from hapanel.engine.ha.history import energy_day_window
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import CONSOLE_STATE_ENTITY, UiFrame
-from hapanel.engine.present.views import ROW_EVENT, CalendarView, EnergyView
+from hapanel.engine.present.views import ROW_EVENT, CalendarView, EnergyView, WindroseView
 from hapanel.engine.runtime import PanelRuntime, PanelRuntimeError, ScrollWindow
 from hapanel.engine.switches import Switches
 
@@ -863,6 +863,118 @@ async def test_no_energy_is_fetched_while_the_token_is_latched(
         assert fake.connections == 0
         assert fake.of_type("energy/get_prefs") == []
         assert fake.of_type("recorder/statistics_during_period") == []
+
+
+# -- wind history (M3.10 wind-runtime) --------------------------------------------------------
+
+WIND_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{
+            "type": "custom:windrose-card", "title": "Wind",
+            "wind_direction_entity": {"entity": "sensor.wind_dir"},
+            "windspeed_entities": [{"entity": "sensor.wind_spd"}],
+        }]}],
+    }]
+}
+
+
+def _wind_result(data: dict[str, Any]) -> dict[str, Any]:
+    """HA-shaped compressed rows: a northerly then easterly wind, every 10 minutes."""
+    first = STAT_NOW.timestamp() - 3600
+    rows = [(first + 600 * i, "0" if i < 3 else "90", "4.0") for i in range(6)]
+    return {
+        "sensor.wind_dir": [{"s": d, "lu": t} for t, d, _ in rows],
+        "sensor.wind_spd": [{"s": s, "lu": t} for t, _, s in rows],
+    }
+
+
+async def _push_wind_snapshot(live: Live) -> None:
+    await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+    sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+    await live.fake.push(sub_id, {"a": {
+        CONSOLE_STATE_ENTITY: rec("normal"),
+        "sensor.wind_dir": rec("90", unit_of_measurement="deg"),
+        "sensor.wind_spd": rec("4.0", unit_of_measurement="m/s"),
+    }})
+
+
+def _rose_data(frames: Frames) -> list[bool]:
+    """`has_data` of every windrose view in the tree frames and of every windrose card delta."""
+    out = [v.has_data for f in frames.frames for v in f.views if isinstance(v, WindroseView)]
+    out += [
+        bool(changes["has_data"])
+        for f in frames.frames for c in f.cards if "has_data" in (changes := dict(c.changes))
+    ]
+    return out
+
+
+async def test_a_history_result_reaches_the_frame_as_windrose_deltas(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: WIND_DASHBOARD
+    fake.results["history/history_during_period"] = _wind_result
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await _push_wind_snapshot(live)
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        await live.until(lambda: True in _rose_data(live.frames))
+        asked = live.fake.of_type("history/history_during_period")
+        assert sorted(a["entity_ids"][0] for a in asked) == ["sensor.wind_dir", "sensor.wind_spd"]
+        assert all(a["minimal_response"] and a["no_attributes"] for a in asked)
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+async def test_a_refetch_with_the_same_history_result_sends_no_frame(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: WIND_DASHBOARD
+    fake.results["history/history_during_period"] = _wind_result
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await _push_wind_snapshot(live)
+        await live.until(lambda: True in _rose_data(live.frames))
+        count = len(live.fake.of_type("history/history_during_period"))
+        steps = 0
+        async with asyncio.timeout(TIMEOUT):
+            while len(live.fake.of_type("history/history_during_period")) < 2 * count:
+                await live.time.advance(30.0)
+                await asyncio.sleep(0)
+                steps += 1
+        assert steps >= 1
+        before = len(live.frames.frames)
+        data_before = len(_rose_data(live.frames))
+        await live.time.advance(1.0)
+        # The same answer changed nothing: no new frame carries windrose data or a card delta.
+        assert len(_rose_data(live.frames)) == data_before
+        assert not any(f.cards for f in live.frames.frames[before:])
+
+
+async def test_no_history_is_fetched_while_the_token_is_latched(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: WIND_DASHBOARD
+    (tmp_path / "state").mkdir()
+    AuthLatch(tmp_path / "state" / "auth-latch.json").latch(TOKEN, datetime.now(UTC))
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+        await live.time.advance(7200.0)
+        assert fake.connections == 0
+        assert fake.of_type("history/history_during_period") == []
+
+
+async def test_a_rebuilt_presenter_is_given_the_stored_history_snapshot(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: WIND_DASHBOARD
+    fake.results["history/history_during_period"] = _wind_result
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await _push_wind_snapshot(live)
+        runtime = live.runtime
+        await live.until(lambda: runtime._history is not None)  # noqa: SLF001
+        stored = runtime._history  # noqa: SLF001
+        presenter = runtime._new_presenter(Registries())  # noqa: SLF001
+        assert presenter._history is stored  # noqa: SLF001
 
 
 # -- calendar (M3.9 calendar-wire) ------------------------------------------------------------

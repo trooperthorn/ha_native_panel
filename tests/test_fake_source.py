@@ -194,6 +194,78 @@ def test_energy_file_that_leaves_the_scenario_is_refused(
         read_scenario(scenario_copy)
 
 
+def test_the_shipped_history_holds_the_wind_rows_a_gap_and_calm_periods() -> None:
+    data = read_scenario(SCENARIO).history
+    assert data is not None
+    assert set(data) == {"sensor.fx_wind_direction", "sensor.fx_wind_speed"}
+    direction = data["sensor.fx_wind_direction"]
+    speed = data["sensor.fx_wind_speed"]
+    assert len(direction) == len(speed) == 49
+    assert [row["lu"] for row in direction] == [row["lu"] for row in speed]
+    assert sum(row["s"] == "unavailable" for row in direction) == 3
+    assert sum(row["s"] == "0.2" for row in speed) == 5  # calm periods (Beaufort 0)
+    raw = (SCENARIO / "history.json").read_bytes()
+    assert raw.isascii()
+    assert b"\r" not in raw
+    assert b"NaN" not in raw
+
+
+def test_history_file_is_optional_and_read(scenario_copy: Path) -> None:
+    (scenario_copy / "history.json").unlink()
+    assert read_scenario(scenario_copy).history is None
+    (scenario_copy / "history.json").write_text(
+        '{"sensor.a": [{"s": "5", "lu": 1000}], "sensor.b": []}', encoding="ascii"
+    )
+    assert read_scenario(scenario_copy).history == {
+        "sensor.a": ({"s": "5", "lu": 1000},), "sensor.b": (),
+    }
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("{not json", r"not valid JSON"),
+        ("[]", r"not an object of lists of objects"),
+        ('{"sensor.a": {}}', r"not an object of lists of objects"),
+        ('{"sensor.a": [1]}', r"not an object of lists of objects"),
+        ('{"": []}', r"not an object of lists of objects"),
+        (json.dumps({"s" * (fake.MAX_ID_LENGTH + 1): []}), r"not an object of lists of objects"),
+        (json.dumps({f"sensor.s{i}": [] for i in range(fake.MAX_HISTORY_IDS + 1)}),
+         r"too many entity ids"),
+        (json.dumps({"sensor.a": [{}] * (fake.MAX_HISTORY_POINTS + 1)}), r"too many entries"),
+    ],
+)
+def test_bad_history_file_is_refused_with_a_fixed_message(
+    scenario_copy: Path, text: str, message: str
+) -> None:
+    (scenario_copy / "history.json").write_text(text, encoding="ascii")
+    with pytest.raises(ScenarioError, match=rf"^history\.json: {message}") as error:
+        read_scenario(scenario_copy)
+    assert "sensor.a" not in str(error.value)
+
+
+def test_a_too_large_history_file_is_refused_unread(scenario_copy: Path) -> None:
+    (scenario_copy / "history.json").write_text(
+        '{"sensor.a": []}' + " " * fake.HISTORY_MAX_BYTES, encoding="ascii"
+    )
+    with pytest.raises(ScenarioError, match=r"^history\.json: too large$"):
+        read_scenario(scenario_copy)
+
+
+def test_history_file_that_leaves_the_scenario_is_refused(
+    scenario_copy: Path, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="ascii")
+    (scenario_copy / "history.json").unlink()
+    try:
+        (scenario_copy / "history.json").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    with pytest.raises(ScenarioError, match="leaves the scenario"):
+        read_scenario(scenario_copy)
+
+
 def test_a_directory_where_statistics_belong_is_ignored(scenario_copy: Path) -> None:
     (scenario_copy / "statistics.json").unlink()
     (scenario_copy / "statistics.json").mkdir()

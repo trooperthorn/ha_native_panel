@@ -319,6 +319,10 @@ scenario/
   statistics.json       optional: statistic id -> list of {start, mean, max}
   energy.json           optional: {prefs: energy/get_prefs result, statistics: id -> list of {start, change}};
                         read by FakeEnergy, starts shifted by whole hours to the current hour (max 1 MiB, default, open to change)
+  history.json          optional: {entity id: [{"s": state, "lu": epoch seconds}]} (the compressed rows of
+                        history/history_during_period) for the windrose card's two sensors; read by FakeHistory, times
+                        shifted so the newest row falls at the injected now; absent means the windrose data is
+                        unknown (max 1 MiB, 16 ids, default, open to change)
   calendar.json         optional: {"anchor": "YYYY-MM-DD", "calendars": {calendar entity id: [events in the
                         calendar/event/subscribe shape]}}; read by FakeCalendar, every date shifted by whole local
                         days so the anchor is the first day of the current week window; absent means every

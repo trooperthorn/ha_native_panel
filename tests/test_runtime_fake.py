@@ -19,7 +19,14 @@ from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
 from hapanel.engine.fake import ScenarioError, read_scenario
 from hapanel.engine.ha.calendar import CalendarSnapshot, FakeCalendar
-from hapanel.engine.ha.history import FakeEnergy, FakeStatistics, energy_delay
+from hapanel.engine.ha.history import (
+    HISTORY_SECONDS,
+    FakeEnergy,
+    FakeHistory,
+    FakeStatistics,
+    HistoryRequest,
+    energy_delay,
+)
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.stills import FakeStills, StillsPoller
 from hapanel.engine.ha.subscriptions import subscription_ids
@@ -37,6 +44,7 @@ from hapanel.engine.present.views import (
     GraphView,
     MarkdownView,
     TileView,
+    WindroseView,
 )
 from hapanel.engine.runtime import (
     FAKE_DIR_PREFIX,
@@ -114,6 +122,7 @@ def _scenario(
     statistics: bool = False,
     energy: bool = False,
     calendar: bool = False,
+    history: bool = False,
 ) -> Path:
     """A copy of the synthetic scenario with `script`. Without `statistics` the copy has no
     statistics.json, so the frames never depend on the wall clock (graph data draws only while
@@ -125,6 +134,8 @@ def _scenario(
         (target / "statistics.json").unlink()
     if not energy:
         (target / "energy.json").unlink()
+    if not history:
+        (target / "history.json").unlink()
     if not calendar:
         yaml_file = target / "dashboard" / "overview.yaml"
         text = yaml_file.read_text(encoding="utf-8")
@@ -1572,6 +1583,105 @@ def test_an_oversized_energy_json_is_refused(tmp_path: Path) -> None:
     (scenario / "energy.json").write_text(" " * 1_048_577, encoding="utf-8")
     with pytest.raises(ScenarioError, match="energy.json: too large"):
         read_scenario(scenario)
+
+
+# --- wind history (M3.10 wind-runtime) -------------------------------------------------------
+
+
+def _rose_data(frames: list[UiFrame]) -> list[bool]:
+    """`has_data` of every windrose view in the tree frames and of every windrose card delta."""
+    out = [v.has_data for f in frames for v in f.views if isinstance(v, WindroseView)]
+    out += [
+        bool(changes["has_data"])
+        for f in frames for c in f.cards if "has_data" in (changes := dict(c.changes))
+    ]
+    return out
+
+
+def _rose_notes(frames: list[UiFrame]) -> list[str]:
+    return [v.note for f in frames for v in f.views if isinstance(v, WindroseView)]
+
+
+@pytest.mark.parametrize(
+    "now",
+    [datetime(2026, 12, 20, 13, 5, tzinfo=UTC), datetime(2031, 3, 9, 17, 40, tzinfo=UTC)],
+)
+def test_the_synthetic_scenario_draws_a_windrose_with_data_whatever_the_date(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], now: datetime
+) -> None:
+    scenario = _scenario(tmp_path, [], history=True)
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink, now=lambda: now)
+    runtime.start()
+    assert sink.wait_frame(lambda f: any(isinstance(v, WindroseView) for v in f.views))
+    assert sink.wait_frame(
+        lambda f: any(isinstance(v, WindroseView) and v.has_data for v in f.views)
+        or any(dict(c.changes).get("has_data") for c in f.cards)
+    )
+    runtime.stop()
+    assert runtime._fake_history is not None  # noqa: SLF001
+    assert "No wind history" not in _rose_notes(sink.frames)
+
+
+def _history_snapshots(now: datetime) -> tuple[list[Any], FakeHistory]:
+    snapshots: list[Any] = []
+
+    class Sink:
+        def on_history(self, snapshot: Any) -> None:
+            snapshots.append(snapshot)
+
+    scenario = read_scenario(SCENARIO)
+    assert scenario.history is not None
+    fake_history = FakeHistory(scenario.history, Sink(), lambda: now, asyncio.sleep)
+    fake_history.set_requests((
+        HistoryRequest("sensor.fx_wind_direction", 24), HistoryRequest("sensor.fx_wind_speed", 24),
+    ))
+    return snapshots, fake_history
+
+
+def test_the_history_fixture_is_shifted_so_the_newest_row_is_now() -> None:
+    now = datetime(2031, 3, 9, 17, 40, tzinfo=UTC)
+    snapshots, fake_history = _history_snapshots(now)
+    fake_history.fetch()
+    (snapshot,) = snapshots
+    series = snapshot.get("sensor.fx_wind_direction", 24)
+    assert series is not None and len(series.points) == 49
+    assert series.points[-1].t == now.timestamp()
+    assert series.points[0].t == now.timestamp() - 48 * 1800
+    assert [p.state is None for p in series.points].count(True) == 3  # the unavailable gap
+
+
+async def test_a_second_fake_history_fetch_with_the_same_data_tells_the_sink_nothing() -> None:
+    now = datetime(2031, 3, 9, 17, 40, tzinfo=UTC)
+    snapshots, fake_history = _history_snapshots(now)
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        if len(waits) == 2:
+            raise asyncio.CancelledError
+
+    fake_history._sleep = sleep  # noqa: SLF001
+    with pytest.raises(asyncio.CancelledError):
+        await fake_history.run()
+    assert fake_history.fetches == 2
+    assert waits == [HISTORY_SECONDS] * 2
+    assert len(snapshots) == 1  # the second 900 s fetch changed nothing, so no frame follows
+
+
+def test_a_scenario_without_history_json_leaves_the_windrose_unknown(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    scenario = _scenario(tmp_path, [])
+    assert not (scenario / "history.json").exists()
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: any(isinstance(v, WindroseView) for v in f.views))
+    runtime.stop()
+    assert runtime._fake_history is None  # noqa: SLF001
+    assert _rose_data(sink.frames) == [False]
+    assert set(_rose_notes(sink.frames)) == {""}  # unknown, not "No wind history"
 
 
 # --- calendar (M3.9 calendar-wire) -----------------------------------------------------------
