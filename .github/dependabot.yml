@@ -22,3 +22,4 @@ updates:
       - dependency-name: attrs
       - dependency-name: idna
       - dependency-name: PyYAML
+      - dependency-name: argon2-cffi

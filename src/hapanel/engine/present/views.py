@@ -68,7 +68,8 @@ other entity stays a placeholder, a stated gap): the cleaned `name`, the `state_
 card, never an entity id), `generation` (0 until a still arrived), `has_still` and `age_text`
 (`still_age_text`, empty while the still is under 30 s old). `allowlisted` says whether the entity
 is on the camera allowlist; the card never asks for a still otherwise. It is inert (a tap does
-nothing before the live view of M5) and holds no image bytes: they travel apart from the frame.
+nothing; live video is shown only in pop-ups) and holds no image bytes: they travel apart from the
+frame.
 
 The `dimmed` flag and the card-mod `text` colour of `CardStyle` are not view fields. The tile's
 name and state colours are (D40): off and unavailable draw both in disabled-text-color, other
