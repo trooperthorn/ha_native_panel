@@ -347,6 +347,30 @@ async def test_a_failed_image_is_retried_at_300_seconds_and_not_before() -> None
         await rig.tick()
     assert len(rig.fetches) == 3
     assert len(rig.images()) == 1
+    # The success cleared the failure: the next one is the 900 s refresh, not a 300 s retry.
+    for _ in range(int(IMAGE_REFRESH_SECONDS) - 1):
+        await rig.tick()
+    assert len(rig.fetches) == 3
+    await rig.tick()
+    assert len(rig.fetches) == 4
+
+
+async def test_an_image_fetch_that_raises_counts_as_failed() -> None:
+    rig = Rig()
+    rig.wanted = [(0, IMG)]
+
+    def boom() -> None:
+        raise RuntimeError("x")
+
+    rig.on_fetch = boom
+    with pytest.raises(RuntimeError):
+        await rig.tick()
+    rig.on_fetch = None
+    for _ in range(int(IMAGE_RETRY_SECONDS) - 1):
+        await rig.tick()
+    assert len(rig.fetches) == 1
+    await rig.tick()
+    assert len(rig.fetches) == 2
 
 
 async def test_an_image_scrolled_out_and_back_is_fetched_again_after_ten_seconds() -> None:

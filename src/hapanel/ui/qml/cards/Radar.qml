@@ -5,8 +5,8 @@ import QtQuick
 // a row of forecast slots (time, condition glyph, temperature, low, chance of precipitation)
 // and a fixed note line. The card has no radar and no entity of its own: the engine builds every
 // text, the strip comes only with a metro view, and a card without a strip shows the frame, the
-// title and the message alone. Every Text is Text.PlainText, one line and elided: Home
-// Assistant text never meets a markup parser. The card is inert (no touch handler) and
+// title and the message alone. Every Text is Text.PlainText and one line, and all but the icon
+// glyph are elided: Home Assistant text never meets a markup parser. The card is inert (no touch handler) and
 // loads no picture. `card` is a CardProxy; `forecastSlots` is a list of plain maps. Every pixel
 // value here is UNVERIFIED against a browser dump (M3.13).
 Rectangle {

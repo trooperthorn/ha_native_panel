@@ -207,6 +207,9 @@ def test_each_note() -> None:
     assert len({RADAR_NOTE_NO_ENTITY, RADAR_NOTE_UNSUPPORTED, RADAR_NOTE_UNAVAILABLE,
                 RADAR_NOTE_WAITING}) == 4
     assert _radar(_snap(())).note == RADAR_NOTE_UNAVAILABLE  # known empty
+    # An unavailable entity is not about to answer, so the card does not say it is waiting.
+    gone = _radar(None, EntityState(HOME, "unavailable", {}))
+    assert gone.note == RADAR_NOTE_UNAVAILABLE
 
 
 def test_entries_cut_by_a_bound_never_make_a_note() -> None:

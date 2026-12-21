@@ -49,7 +49,8 @@ translated condition, the `temperature` attribute with its `temperature_unit` (r
 when `round_temperature` is true, as the frontend's `maximumFractionDigits`) and the `humidity`
 attribute with "%". A missing attribute is an empty text. The card asks for no forecast
 subscription; a config that does not set `show_forecast: false` is drawn current-only and logged
-once (the forecast is M3.11). Press feedback follows the actions rule of the bubble button.
+once (current-only by design: the forecast strip belongs to the radar card, D17). Press feedback
+follows the actions rule of the bubble button.
 
 `MarkdownView` (M3.6 part 1) is the markdown card: the cleaned `title`, `blocks` (the
 `engine.markdown` tokenizer's `MdBlock`s, plain word runs only), `template_stale` and `error_text`
@@ -216,7 +217,7 @@ RADAR_LABELS: Final = {  # the kind of forecast the strip shows
 }
 RADAR_NOTE_NO_ENTITY: Final = "No weather entity"  # no live weather-forecast card names one
 RADAR_NOTE_UNSUPPORTED: Final = "Forecast not supported"  # the entity has no forecast feature
-RADAR_NOTE_UNAVAILABLE: Final = "Forecast not available"  # refused, malformed or all past
+RADAR_NOTE_UNAVAILABLE: Final = "Forecast not available"  # refused, malformed, past or gone
 RADAR_NOTE_WAITING: Final = "Waiting for forecast"  # nothing reported yet
 RADAR_DEFAULT_COUNT: Final = 12  # slots when `hourly_count` is not usable (the fork's default)
 RADAR_MAX_COUNT: Final = 48  # slots at most, whatever `hourly_count` says
@@ -807,9 +808,9 @@ def radar_view(
     (`forecast_type`); the label says which. Entries whose period has ended before `now` are
     dropped (none are when `now` is None), the rest are shown in order, at most `_radar_count`.
     Hourly times are in Home Assistant's zone, daily ones are day names. A bound never makes a
-    `note`: only a missing entity, no forecast feature, a refused or fully past forecast, or no
-    answer yet do. A missing or unavailable entity takes the unavailable colours. The card is
-    inert and every text is built here or cleaned."""
+    `note`: only a missing entity, no forecast feature, a refused or fully past forecast, an
+    unavailable entity with nothing held, or no answer yet do. A missing or unavailable entity takes
+    the unavailable colours. The card is inert and every text is built here or cleaned."""
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     has_strip = radar_has_strip(node)
@@ -845,7 +846,7 @@ def radar_view(
             snapshot is not None and entity_id in snapshot.unsupported
         ) or (state is not None and not unavailable and kind is None and features is not None):
             note = RADAR_NOTE_UNSUPPORTED
-        elif snapshot is not None and entity_id in snapshot.errors:
+        elif unavailable or (snapshot is not None and entity_id in snapshot.errors):
             note = RADAR_NOTE_UNAVAILABLE
         else:
             note = RADAR_NOTE_WAITING
@@ -911,7 +912,7 @@ def container_view(
 
 _LOG_LINES: Final = {
     "view": "views: view badge that is not an entity badge is not drawn; skipped",
-    "weather_forecast": "views: weather-forecast forecast not drawn yet; current conditions only",
+    "weather_forecast": "views: weather-forecast draws current conditions only, not its forecast",
     "gauge_range": "views: gauge min is not below max; the needle stays at the start",
     "clock_zone": "views: clock time_zone is not a known zone; using the next zone",
     "picture_glance_cut": "views: picture-glance entities cut to the bound; the rest not drawn",
@@ -1550,15 +1551,21 @@ def picture_glance_view(
     """The view of a picture-glance card: its title and the entity icons with state, inert.
 
     The image itself is the still of `slot`; without one the image area stays empty. A missing
-    entity reads as Unavailable in the disabled colours (D40)."""
+    entity reads as Unavailable in the disabled colours (D40). As in Home Assistant, a state text
+    is shown only when `show_state` is true on the card or on the entity; else the icon alone
+    shows the state by its colour."""
     fields_ = node.fields
     elements = glance_elements(fields_)
     if len(elements) > MAX_PICTURE_GLANCE_ITEMS:
         _log_once("picture_glance_cut")
-    show_state = fields_.get("show_state") is not False
+    show_state = fields_.get("show_state") is True
     items = tuple(
-        entity_item(element, store, registries, tokens, translations, codepoints,
-                    show_state=show_state)
+        entity_item(
+            element, store, registries, tokens, translations, codepoints,
+            show_state=show_state or (
+                isinstance(element, Mapping) and element.get("show_state") is True
+            ),
+        )
         for element in elements[:MAX_PICTURE_GLANCE_ITEMS]
     )
     title = fields_.get("title")

@@ -25,13 +25,16 @@ Rectangle {
     readonly property color stripColor: "#99000000"
     readonly property bool hasImage: card ? card.stillGeneration > 0 : false
     readonly property var entries: card ? card.items : []
-    // The entity row may use the right two thirds of the strip (the title keeps the left third):
-    // each state text gets an equal share of what the glyphs and gaps leave, and elides past it.
+    // The entity row may use the right two thirds of the strip (the title keeps the left third).
+    // With many entities the gaps shrink first, then each state text gets an equal share of what
+    // the glyphs and gaps leave, and elides past it. A row that still does not fit is clipped.
+    readonly property real rowMaxWidth: Math.max(0, width * 2 / 3 - 2 * sidePadding)
+    readonly property real rowFreeWidth: Math.max(0,
+        rowMaxWidth - entries.length * (itemGlyphSize + itemInnerSpacing))
+    readonly property real itemGap: entries.length > 1
+        ? Math.min(itemSpacing, rowFreeWidth / (entries.length - 1)) : 0
     readonly property real stateMaxWidth: entries.length > 0
-        ? Math.max(0, (width * 2 / 3 - 2 * sidePadding
-            - entries.length * (itemGlyphSize + itemInnerSpacing)
-            - (entries.length - 1) * itemSpacing) / entries.length)
-        : 0
+        ? Math.max(0, (rowFreeWidth - (entries.length - 1) * itemGap) / entries.length) : 0
     readonly property real itemInnerSpacing: 4
 
     objectName: card ? "card:" + card.path : "card"
@@ -85,7 +88,9 @@ Rectangle {
         anchors.bottom: parent.bottom
         height: root.stripHeight
         color: root.stripColor
-        visible: titleText.visible || root.entries.length > 0
+        // From the data, not from titleText.visible: that reads false while the card is hidden, and
+        // the strip would then never come back.
+        visible: (root.card ? root.card.title !== "" : false) || root.entries.length > 0
 
         Text {
             id: titleText
@@ -104,42 +109,53 @@ Rectangle {
             textFormat: Text.PlainText
         }
 
-        Row {
-            objectName: "entityRow"
+        Item {
+            objectName: "entityArea"
             anchors.right: parent.right
             anchors.rightMargin: root.sidePadding
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: root.itemSpacing
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: Math.min(entityRow.width, root.rowMaxWidth)
+            clip: true
 
-            Repeater {
-                model: root.entries
+            Row {
+                id: entityRow
 
-                Row {
-                    objectName: "entityItem" + index
-                    spacing: root.itemInnerSpacing
+                objectName: "entityRow"
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: root.itemGap
 
-                    Text {
-                        objectName: "entityGlyph"
-                        visible: text !== ""
-                        text: modelData.iconGlyph
-                        color: modelData.iconColor
-                        font.family: "Material Design Icons"
-                        font.pixelSize: root.itemGlyphSize
-                        verticalAlignment: Text.AlignVCenter
-                        textFormat: Text.PlainText
-                    }
+                Repeater {
+                    model: root.entries
 
-                    Text {
-                        objectName: "entityState"
-                        visible: text !== ""
-                        text: modelData.stateText
-                        width: Math.min(implicitWidth, root.stateMaxWidth)
-                        color: modelData.stateColor
-                        font.pixelSize: 12
-                        verticalAlignment: Text.AlignVCenter
-                        elide: Text.ElideRight
-                        maximumLineCount: 1
-                        textFormat: Text.PlainText
+                    Row {
+                        objectName: "entityItem" + index
+                        spacing: root.itemInnerSpacing
+
+                        Text {
+                            objectName: "entityGlyph"
+                            visible: text !== ""
+                            text: modelData.iconGlyph
+                            color: modelData.iconColor
+                            font.family: "Material Design Icons"
+                            font.pixelSize: root.itemGlyphSize
+                            verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
+                        }
+
+                        Text {
+                            objectName: "entityState"
+                            visible: text !== ""
+                            text: modelData.stateText
+                            width: Math.min(implicitWidth, root.stateMaxWidth)
+                            color: modelData.stateColor
+                            font.pixelSize: 12
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            maximumLineCount: 1
+                            textFormat: Text.PlainText
+                        }
                     }
                 }
             }

@@ -74,7 +74,8 @@ class Rig:
 
 def test_title_items_and_type() -> None:
     store = _store(light__porch="on", switch__fan="off")
-    rig = Rig([_glance("light.porch", {"entity": "switch.fan", "name": "Fan"}, title=" Porch ")],
+    rig = Rig([_glance("light.porch", {"entity": "switch.fan", "name": "Fan"}, title=" Porch ",
+                       show_state=True)],
               store, codepoints={"image-off-outline": 0xF11D1})
     (view,) = rig.views()
     assert view.type == PICTURE_GLANCE_TYPE == "picture_glance"
@@ -88,7 +89,7 @@ def test_title_items_and_type() -> None:
 
 def test_off_and_unavailable_use_the_disabled_colours_never_red() -> None:
     store = _store(switch__fan="off", switch__gone="unavailable")
-    rig = Rig([_glance("switch.fan", "switch.gone", "switch.missing")], store)
+    rig = Rig([_glance("switch.fan", "switch.gone", "switch.missing", show_state=True)], store)
     (view,) = rig.views()
     off, gone, missing = view.items
     assert (off.icon_color, off.state_color) == (TOKENS.state_icon, TOKENS.disabled_text)
@@ -97,6 +98,23 @@ def test_off_and_unavailable_use_the_disabled_colours_never_red() -> None:
         assert item.state_color == TOKENS.disabled_text
         assert item.icon_color == TOKENS.state_icon
     assert "#f44336" not in repr(view).lower()
+
+
+@pytest.mark.parametrize(
+    ("card", "entity", "shown"),
+    [(None, None, False), (False, None, False), (True, None, True),
+     (None, True, True), (None, 1, False), (True, False, True)],
+)
+def test_a_state_text_needs_show_state_true_on_the_card_or_the_entity(
+    card: Any, entity: Any, shown: bool
+) -> None:
+    element: dict[str, Any] = {"entity": "light.porch"}
+    if entity is not None:
+        element["show_state"] = entity
+    fields = {} if card is None else {"show_state": card}
+    (view,) = Rig([_glance(element, **fields)], _store(light__porch="on")).views()
+    assert view.items[0].state_text == ("On" if shown else "")
+    assert view.items[0].icon
 
 
 def test_the_item_count_is_capped_and_logged_once(caplog: pytest.LogCaptureFixture) -> None:

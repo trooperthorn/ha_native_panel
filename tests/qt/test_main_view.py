@@ -693,9 +693,7 @@ def test_a_picture_card_shows_the_camera_icon_until_a_still_is_decoded(card: Any
     assert bool(pic.find("stateText").property("visible")) is False
 
 
-def test_a_picture_glance_has_no_image_until_a_still_is_decoded_and_a_refusal_keeps_it_empty(
-    card: Any,
-) -> None:
+def test_a_picture_glance_has_no_image_until_a_still_is_decoded(card: Any) -> None:
     pic = card("PictureGlance.qml", _picture_glance_view())
     assert pic.messages == []
     assert (pic.item.property("x"), pic.item.property("y")) == (10.0, 20.0)
@@ -752,6 +750,41 @@ def test_a_picture_glance_draws_three_entities_with_glyph_state_and_colours(card
     assert title.property("text") == "Yard <b>x</b>"
     assert _qml_true(title, "textFormat === Text.PlainText")
     assert not any("Handler" in i.metaObject().className() for i in pic.items())
+    assert pic.messages == []
+
+
+def test_a_title_only_picture_glance_shows_its_strip_after_being_hidden(card: Any) -> None:
+    view = dataclasses.replace(_picture_glance_view(count=0), visible=False)
+    pic = card("PictureGlance.qml", view)
+    with _Shown(pic):
+        strip = pic.find("infoStrip")
+        assert bool(strip.property("visible")) is False  # its card is hidden
+        assert pic.proxy.apply([("visible", True)]) == ["visible"]
+        pic.app.processEvents()
+        assert bool(strip.property("visible")) is True
+        assert bool(pic.find("titleText").property("visible")) is True
+        assert pic.proxy.apply([("title", "")]) == ["title"]
+        pic.app.processEvents()
+        assert bool(strip.property("visible")) is False
+    assert pic.messages == []
+
+
+def test_many_picture_glance_entities_stay_in_the_right_two_thirds(card: Any) -> None:
+    from PySide6.QtCore import QPointF
+
+    pic = card("PictureGlance.qml", _picture_glance_view(count=8))
+    _drain()
+    with _Shown(pic):
+        width = float(pic.item.property("width"))
+        area = pic.find("entityArea")
+        left = float(area.mapToItem(pic.item, QPointF(0.0, 0.0)).x())
+        assert left >= width / 3 - 0.01
+        assert left + float(area.property("width")) <= width
+        glyphs = pic.find_all("entityGlyph")
+        assert len(glyphs) == 8
+        xs = [float(g.mapToItem(pic.item, QPointF(0.0, 0.0)).x()) for g in glyphs]
+        assert xs == sorted(xs) and min(xs) >= width / 3 - 0.01
+        assert max(xs) + 20.0 <= width  # the last glyph is inside the card too
     assert pic.messages == []
 
 

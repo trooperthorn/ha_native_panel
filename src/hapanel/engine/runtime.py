@@ -118,14 +118,15 @@ Stills (M3.7). With `HAPANEL_MEDIA=stills` (or `on` in fake mode) the loop runs 
 visible part of the scroll area with `ScrollWindow(top, height)` (physical pixels, divided by
 `[display] scale` on the loop thread; a non-finite or negative value is dropped); until it does,
 no card is wanted. The poller's gate is open only while the layer is FULL, the connection is
-CONNECTED with a fresh snapshot and (live) the fetcher is active, so a 401, which the fetcher
-reports through `ConnectionSupervisor.latch_and_stop`, ends all polling and shows the
+CONNECTED with a fresh snapshot and (live) the fetcher is active, so a 401 on
+a camera still (never one on an uploaded image, which is requested without the token), which the
+fetcher reports through `ConnectionSupervisor.latch_and_stop`, ends all polling and shows the
 TOKEN_REJECTED screen. A fetched still goes to `Presenter.set_still` and into the next frame as a
 `StillDelta`; a tree frame (first FULL, resync, new model) first resends the latest good still of
 each wanted slot. Live stills come from `StillsFetcher`; fake stills from `stills/<entity>.jpg`
-under the scenario root (`FakeStills`), only for allowlisted cameras and only when stills are
-allowed. The fetcher is told about each connection (`authenticated` on CONNECTED, `disconnected`
-on any other state) and its session is closed on stop.
+(allowlisted cameras only) and `images/<id>.jpg` under the scenario root (`FakeStills`), only when
+stills are allowed. The fetcher is told about each connection (`authenticated` on CONNECTED,
+`disconnected` on any other state) and its session is closed on stop.
 """
 
 import asyncio

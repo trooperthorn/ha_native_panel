@@ -1,9 +1,10 @@
 """Camera stills: validation before any decode, the fetcher and the poller (C36, PLAN.md 8.2, E17).
 
 The validation functions are pure. `StillsFetcher` is the only part that touches the network: it
-requests `GET /api/camera_proxy/<entity>` on the Home Assistant host, runs `check_headers` and
-`validate_body` and hands back bytes that passed; it never decodes. `FakeStills` gives the same
-bytes from `stills/<entity>.jpg` under a scenario root, through the same two checks.
+requests `GET /api/camera_proxy/<entity>`, or an uploaded image's `/api/image/serve/` path without
+the token, on the Home Assistant host, runs `check_headers` and `validate_body` and hands back
+bytes that passed; it never decodes. `FakeStills` gives the same bytes from `stills/<entity>.jpg`
+or `images/<id>.jpg` under a scenario root, through the same two checks.
 
 `StillsPoller` decides what to fetch and when (M3.7, GUI-DESIGN.md 3.4). It is driven by an
 injected clock and sleep, one tick per second, and takes its inputs as callables: the wanted
@@ -17,7 +18,8 @@ key is never reused.
 
 A wanted source is a camera entity or an uploaded image path (`image_path`). Cameras follow the
 rule above unchanged. An image is fetched only on a tick where no camera is due, so a camera that
-is due on every tick (many cameras, one request per tick) delays an image. A held image is
+is due on every tick (many cameras, one request per tick) delays an image, and a slow image can
+hold back a camera that falls due meanwhile by up to `STILL_TIMEOUT_SECONDS`. A held image is
 fetched again after `IMAGE_REFRESH_SECONDS`, so one whose decode the GUI dropped comes back. A
 failed one is retried after `IMAGE_RETRY_SECONDS`. One that is no longer held (scrolled out, or
 the gate closed) may be fetched again after `STILL_REFRESH_SECONDS`. A slot that has no image
@@ -56,7 +58,7 @@ STILL_TICK_SECONDS = 1.0
 # is retried after the retry age.
 IMAGE_REFRESH_SECONDS = 900.0
 IMAGE_RETRY_SECONDS = 300.0
-MAX_POLLED_SLOTS = 16  # a defensive bound; the presenter offers at most MAX_STILL_SLOTS
+MAX_POLLED_SLOTS = 16  # a defensive bound; the presenter offers at most 8 cameras and 4 images
 
 _SOF_MARKERS = frozenset(
     {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
@@ -238,11 +240,12 @@ def make_still_session() -> aiohttp.ClientSession:
 class StillsFetcher:
     """Fetches one still at a time from Home Assistant and returns only bytes that passed C36.
 
-    Enabled only between `authenticated()` and `disconnected()`. A 401 calls `on_auth_failure`
-    once and disables the fetcher for the rest of the process. A 403 stops stills until the next
-    `authenticated()` (default, open to change). Every other failure returns None and is logged
-    with a fixed word at most once per kind. The token is never logged, never in an error and
-    never in `repr`.
+    Enabled only between `authenticated()` and `disconnected()`. A 401 on a camera still calls
+    `on_auth_failure` once and disables the fetcher for the rest of the process. A 403 on one stops
+    stills until the next `authenticated()` (default, open to change). On an uploaded image,
+    requested without the token, both only leave the area empty. Every other failure returns None
+    and is logged with a fixed word at most once per kind. The token is never logged, never in an
+    error and never in `repr`.
     """
 
     def __init__(
@@ -619,12 +622,11 @@ class StillsPoller:
         self._on_still(slot, self._generation, data, max(0.0, now - fetched_at))
 
     async def _fetch_one(self, entity: str) -> None:
-        data = await self._fetch(entity)
         if image_path(entity) is not None:
-            if data is None:
-                self._image_failed.add(entity)
-            else:
-                self._image_failed.discard(entity)
+            self._image_failed.add(entity)  # until it succeeds, also when the fetch raises
+        data = await self._fetch(entity)
+        if data is not None:
+            self._image_failed.discard(entity)
         if data is None or not self._gate():
             return
         now = self._clock()

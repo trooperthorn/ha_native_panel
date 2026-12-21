@@ -49,6 +49,10 @@ def undrawn(update: PresenterUpdate, model: Dashboard, branches: frozenset[str])
             found.append(f"{path}: {card_type}")
         elif placeholder_class and not radar_ok:
             found.append(f"{path}: {card_type}")
+    # The badges row is one node in the tree and leaves a placeholder badge out, so look at each.
+    for badge in model.views[0].badges:
+        if badge.card_class is CardClass.PLACEHOLDER:
+            found.append(f"{badge.path}: {badge.type}")
     return found
 
 
@@ -90,10 +94,16 @@ def test_the_synthetic_scenario_includes_hidden_conditional_and_auto_entities_ch
     scenario = read_scenario(SCENARIO)
     update, model = present(scenario.dashboard, scenario.registries, scenario.states)
     assert update.tree is not None
-    types = {n.path: n.type for n in model.live_nodes()}
-    assert "conditional" in types.values()
-    assert "custom:auto-entities" in types.values()
-    assert any(path.endswith(".card") for path in update.tree.paths)
+    tree = set(update.tree.paths)
+    hidden = {view.path for view in update.views if not view.visible}
+    nodes = [n for top in model.live_nodes() for n in iter_nodes(top)]
+    for wrapper in ("conditional", "custom:auto-entities"):
+        paths = {n.path for n in nodes if n.type == wrapper}
+        assert paths, wrapper
+        children = {p for p in tree if any(p.startswith(f"{w}.card") for w in paths)}
+        assert children, wrapper
+        if wrapper == "conditional":
+            assert children & hidden  # a hidden child is still checked
 
 
 def test_an_unsupported_card_type_fails_naming_its_path_and_type() -> None:
@@ -135,11 +145,24 @@ def test_a_view_type_missing_from_the_registry_text_fails() -> None:
     ]
 
 
-@pytest.mark.parametrize("dropped", ["tile", "picture_glance"])
-def test_removing_any_registry_branch_is_caught(dropped: str) -> None:
-    update, model = present(
-        _cards({"type": "tile", "entity": "light.a"}), Registries(), {}
-    )
-    branches = _branches() - {dropped}
-    expected = ["views[0].sections[0].cards[0]: tile"] if dropped == "tile" else []
-    assert undrawn(update, model, branches) == expected
+@pytest.mark.parametrize(
+    ("dropped", "card"),
+    [("tile", {"type": "tile", "entity": "light.a"}),
+     ("picture_glance", {"type": "picture-glance", "entities": ["light.a"]})],
+)
+def test_removing_a_registry_branch_is_caught(dropped: str, card: dict[str, Any]) -> None:
+    update, model = present(_cards(card), Registries(), {})
+    assert undrawn(update, model, _branches()) == []
+    assert undrawn(update, model, _branches() - {dropped}) == [
+        f"views[0].sections[0].cards[0]: {card['type']}"
+    ]
+
+
+def test_an_unsupported_badge_fails_naming_its_path() -> None:
+    raw = _cards({"type": "tile", "entity": "light.a"})
+    raw["views"][0]["badges"] = [
+        {"type": "entity", "entity": "light.a"}, {"type": "custom:mystery-badge"},
+    ]
+    update, model = present(raw, Registries(), {})
+    found = undrawn(update, model, _branches())
+    assert len(found) == 1 and found[0].startswith("views[0].badges[1]: ")

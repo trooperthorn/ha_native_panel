@@ -483,7 +483,7 @@ def _forecast(root: Path) -> Mapping[str, Any] | None:
         valid = (
             isinstance(anchor, str)
             and 0 < len(anchor) <= MAX_TIME_LENGTH
-            and bool(datetime.fromisoformat(anchor))
+            and 1970 <= datetime.fromisoformat(anchor).year <= 9000  # room for any zone shift
         )
     except ValueError:
         valid = False

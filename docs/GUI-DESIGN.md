@@ -181,7 +181,7 @@ The engine's registry (`hapanel.engine.importer.cards.REGISTRY`) already holds t
 | custom:auto-entities | native for the Overview's filters | Its generated child, drawn at `<wrapper>.card` and always in the tree; hidden while empty (`show_empty: false`) | `CandidateSet.matched` refreshed at re-import, membership from state (a change to any candidate builds the child again) |
 | markdown | native | Allowlist renderer (PLAN.md 5.8, C16), plain-text runs | `TemplateSession` results |
 | picture-entity (camera) | native | Validated still, age marker; tap inert (live view is M5) | stills (section 3.4) |
-| picture-glance | native | Uploaded image only if it passes the stills validation, else an empty image area; three entity icons with state | stills fetcher on `/api/image/serve/` (Q10), store |
+| picture-glance | native | Uploaded image only if it passes the stills validation, else an empty image area; three entity icons coloured by state, with the state text only when `show_state` is true, as Home Assistant does | stills fetcher on `/api/image/serve/` (Q10), store |
 | statistics-graph | native | Line chart with time axis in Shapes (`PathPolyline`, C56) | `recorder/statistics_during_period` |
 | energy-usage-graph | native | Stacked hourly bars for today | `energy/get_prefs`, then statistics |
 | custom:bubble-card, button | native | Room button: icon, name, state, sub-button icons with their visibility; tap and hold inert | store, visibility |

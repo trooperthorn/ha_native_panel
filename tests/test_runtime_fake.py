@@ -2124,6 +2124,8 @@ _FORECAST_CASES = {
     "no anchor": '{"forecasts": {}}',
     "bad anchor": '{"anchor": "yesterday", "forecasts": {}}',
     "anchor not text": '{"anchor": 5, "forecasts": {}}',
+    "anchor at the first day": '{"anchor": "0001-01-01T00:00:00+14:00", "forecasts": {}}',
+    "anchor at the last day": '{"anchor": "9999-12-31T23:59:59-12:00", "forecasts": {}}',
     "forecasts is a list": '{"anchor": "2026-12-20T12:00:00+00:00", "forecasts": []}',
     "entity holds a list": (
         '{"anchor": "2026-12-20T12:00:00+00:00", "forecasts": {"weather.s": []}}'
