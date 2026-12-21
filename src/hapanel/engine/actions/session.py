@@ -27,8 +27,8 @@ import logging
 import math
 import re
 from collections import deque
-from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from hapanel.engine.actions.gate import (
@@ -45,9 +45,10 @@ from hapanel.engine.actions.gate import (
 from hapanel.engine.actions.pin import PinGuard, PinResult
 from hapanel.engine.format import clean_text, state_text
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.store import Change, EntityStore
+from hapanel.engine.ha.store import Change, EntityState, EntityStore
 from hapanel.engine.importer.actions import ActionSpec
 from hapanel.engine.importer.model import CardNode, Dashboard
+from hapanel.engine.present.controls import VERBS, ControlView, build_controls
 from hapanel.engine.present.items import entity_name
 from hapanel.engine.switches import Switches
 from hapanel.engine.translations import Translations
@@ -81,13 +82,6 @@ CODE_SHAPE = re.compile(r"[0-9]{4,8}")
 CODES_PER_WINDOW = 5
 CODE_WINDOW_SECONDS = 60.0
 
-_VERBS = {
-    "turn_on": "Turn on", "turn_off": "Turn off", "toggle": "Toggle", "press": "Press",
-    "open_cover": "Open", "close_cover": "Close", "stop_cover": "Stop",
-    "open_valve": "Open", "close_valve": "Close", "lock": "Lock", "unlock": "Unlock",
-    "open": "Open", "alarm_arm_home": "Arm home", "alarm_arm_away": "Arm away",
-    "alarm_arm_night": "Arm night",
-}
 _NOTICES = {
     Reason.READONLY: "This panel is read-only",
     Reason.ACTIONS_OFF: "Actions are switched off on this panel",
@@ -100,6 +94,7 @@ _NOTICES = {
 NOT_ALLOWED = "Not allowed on this panel"
 NOT_CONNECTED = "Not connected"
 UNAVAILABLE = "Unavailable"
+KEYPAD_OFF = "This needs an alarm code, and the keypad is off"
 NOT_BUILT = "Pop-ups and other views are not available yet"
 
 # Attributes that say nothing to a person, or that must not be shown.
@@ -117,6 +112,8 @@ class Dialog:
     title: str
     state: str = ""
     details: tuple[tuple[str, str], ...] = ()
+    controls: tuple[ControlView, ...] = ()  # of the card at `path`
+    path: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +123,17 @@ class CardAction:
     path: str
     gesture: str
     seconds: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class CardControl:
+    """GUI to engine: control `index` of the card at `path` was used. `label` must still be that
+    control's, so a list that changed under the finger runs nothing. `value` is a slider's."""
+
+    path: str
+    index: int
+    label: str
+    value: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +177,13 @@ def find_action(node: CardNode, gesture: str) -> ActionSpec | None:
     return None if spec is None or spec.kind == "none" else spec
 
 
+def _wants_code(service: str, state: EntityState) -> bool:
+    """Whether Home Assistant refuses this alarm or lock call without a code."""
+    if state.attributes.get("code_format") is None:
+        return False
+    return "alarm_arm_" not in service or state.attributes.get("code_arm_required") is not False
+
+
 class ActionSession:
     """Loop-thread only. `show` receives the dialog to draw, or None to close it."""
 
@@ -208,6 +223,8 @@ class ActionSession:
         self._gate: Gate | None = None
         self._dialog: Dialog | None = None
         self._entity = ""  # the entity an info dialog shows
+        self._path = ""  # and the card it was opened from
+        self._for_code = False  # the open pin dialog asks for an alarm or lock code
         self._pending: CallRequest | None = None
         self._last_id = 0
         self._opened = 0.0
@@ -240,13 +257,39 @@ class ActionSession:
         if spec is None:
             return
         if spec.kind == "more_info" and spec.entity_id is not None:
-            self._open_info(spec.entity_id)
+            self._open_info(spec.entity_id, action.path)
         elif spec.kind in ("toggle", "perform_action"):
-            self._call(spec, action)
+            self._call(spec, action.path, action.seconds)
         elif spec.kind == "navigate":
             self._notice(NOT_BUILT)
         else:
             self._notice(NOT_ALLOWED)
+
+    def on_control(self, used: CardControl) -> None:
+        dialog = self._dialog
+        if not self._ready() or (dialog is not None and dialog.kind not in (NOTICE, INFO)):
+            return
+        node = self._node(used.path)
+        entity = None if node is None else node.fields.get("entity")
+        state = self._store.get(entity) if isinstance(entity, str) else None
+        controls = () if node is None else build_controls(node, state)
+        if not 0 <= used.index < len(controls) or state is None:
+            return
+        control = controls[used.index]
+        if control.view.label != used.label or not math.isfinite(used.value):
+            return
+        if dialog is not None and dialog.kind == INFO:
+            self._restart_expiry(dialog.id, DIALOG_SECONDS)
+        spec = control.spec
+        data: dict[str, Any] = {}
+        if control.option:
+            data = {str(spec.variable): control.option}
+        elif spec.variable is not None and spec.variable_kind != "code":
+            data = {spec.variable: used.value}
+        self._call(
+            spec, used.path, 0.0, data,
+            needs_code=spec.variable_kind == "code" and _wants_code(spec.services[0], state),
+        )
 
     def on_answer(self, answer: DialogAnswer) -> None:
         dialog, pending = self._dialog, self._pending
@@ -254,11 +297,16 @@ class ActionSession:
             return  # an answer to a dialog that is gone
         if answer.accepted and self._clock() - self._opened < ARM_SECONDS:
             return
+        for_code = self._for_code
         self.close()
         if not answer.accepted or pending is None or not self._ready():
             return
         if dialog.kind == CONFIRM:
             self._start(self._submit(pending, frozenset({ACK_CONFIRM})))
+        elif dialog.kind == PIN and for_code:
+            if CODE_SHAPE.fullmatch(answer.code) and self._code_allowed():
+                data = {**(pending.service_data or {}), "code": answer.code}
+                self._start(self._submit(replace(pending, service_data=data), frozenset()))
         elif dialog.kind == PIN:
             self._start(self._check_pin(pending, answer.code))
 
@@ -266,14 +314,19 @@ class ActionSession:
         """Send the code to the alarm; Home Assistant and the ELK decide, this panel does not."""
         if not self._keypad or not self._locked() or not CODE_SHAPE.fullmatch(message.code):
             return
+        if self._code_allowed():
+            self._start(self._send_code(message.code))
+
+    def _code_allowed(self) -> bool:
+        """Count one code against the limit; a notice when it is used up."""
         now = self._clock()
         while self._codes and now - self._codes[0] >= CODE_WINDOW_SECONDS:
             self._codes.popleft()
         if len(self._codes) >= CODES_PER_WINDOW:
             self._notice("Too many tries, wait a minute")
-            return
+            return False
         self._codes.append(now)
-        self._start(self._send_code(message.code))
+        return True
 
     async def _send_code(self, code: str) -> None:
         call = CallRequest(
@@ -298,12 +351,13 @@ class ActionSession:
             dialog is not None and dialog.kind == INFO
             and any(change.entity_id == self._entity for change in changes)
         ):
-            self._put(self._info(self._entity, dialog.id))
+            self._put(self._info(self._entity, dialog.id, self._path))
 
     def close(self, *, keep_notice: bool = False) -> None:
         if keep_notice and self._dialog is not None and self._dialog.kind == NOTICE:
             return
         self._pending = None
+        self._for_code = False
         if self._expiry is not None:
             self._expiry.cancel()
             self._expiry = None
@@ -319,7 +373,10 @@ class ActionSession:
 
     # -- calls ---------------------------------------------------------------------------
 
-    def _call(self, spec: ActionSpec, action: CardAction) -> None:
+    def _call(
+        self, spec: ActionSpec, path: str, seconds: float,
+        extra: Mapping[str, Any] | None = None, *, needs_code: bool = False,
+    ) -> None:
         service = spec.services[0] if spec.services else ""
         targets = sorted(spec.target_entity_ids)
         if spec.kind == "toggle":
@@ -337,10 +394,14 @@ class ActionSession:
                 service = spec.services[1]
         domain, _, name = service.partition(".")
         data = {k: v for k, v in (spec.data or {}).items() if k != "entity_id"}
+        data.update(extra or {})
         call = CallRequest(
             domain, name, {"entity_id": targets} if targets else None, data,
-            card=action.path, contact_seconds=action.seconds,
+            card=path, contact_seconds=seconds,
         )
+        if needs_code:
+            self._ask_code(call)
+            return
         if spec.confirmation:
             self._ask(call)
         else:
@@ -365,6 +426,16 @@ class ActionSession:
         else:
             self._notice(_NOTICES.get(result.reason, NOT_ALLOWED))
         return False
+
+    def _ask_code(self, call: CallRequest) -> None:
+        """Ask for the code Home Assistant wants with this call. Codes cross the LAN in clear
+        text, so the keypad setting that guards the locked screen's keypad guards this too."""
+        if not self._keypad:
+            self._notice(KEYPAD_OFF)
+            return
+        self.close()
+        self._open(Dialog(self._next_id(), PIN, self._title(call), "Alarm code"))
+        self._pending, self._for_code = call, True
 
     def _ask_pin(self, call: CallRequest, state: str = "") -> None:
         """The PIN dialog; a right PIN also confirms the call its title names."""
@@ -391,7 +462,7 @@ class ActionSession:
 
     def _title(self, call: CallRequest) -> str:
         targets = (call.target or {}).get("entity_id", [])
-        verb = _VERBS.get(str(call.service), "Run")
+        verb = VERBS.get(str(call.service), "Run")
         names = ", ".join(self._name(entity_id) for entity_id in targets[:3])
         if len(targets) > 3:
             names += f" and {len(targets) - 3} more"
@@ -421,18 +492,22 @@ class ActionSession:
         )
 
     def _notice(self, text: str) -> None:
-        """A notice never replaces a question or an information dialog."""
-        if self._dialog is not None and self._dialog.kind != NOTICE:
+        """A notice never replaces a question; it does replace an information dialog."""
+        if self._dialog is not None and self._dialog.kind not in (NOTICE, INFO):
             return
         self._open(Dialog(self._next_id(), NOTICE, text))
 
-    def _open_info(self, entity_id: str) -> None:
+    def _open_info(self, entity_id: str, path: str) -> None:
         self.close()
-        self._entity = entity_id
-        self._open(self._info(entity_id, self._next_id()))
+        self._entity, self._path = entity_id, path
+        self._open(self._info(entity_id, self._next_id(), path))
 
-    def _info(self, entity_id: str, dialog_id: int) -> Dialog:
+    def _info(self, entity_id: str, dialog_id: int, path: str) -> Dialog:
         state = self._store.get(entity_id)
+        node = self._node(path)
+        controls = () if node is None or node.fields.get("entity") != entity_id else tuple(
+            control.view for control in build_controls(node, state)
+        )
         if state is None:
             return Dialog(dialog_id, INFO, self._name(entity_id), UNAVAILABLE)
         details: list[tuple[str, str]] = []
@@ -455,15 +530,20 @@ class ActionSession:
         shown = state_text(
             state, self._registries.entities.get(entity_id), self._translations
         )
-        return Dialog(dialog_id, INFO, self._name(entity_id), shown, tuple(details))
+        return Dialog(
+            dialog_id, INFO, self._name(entity_id), shown, tuple(details), controls, path
+        )
 
     def _open(self, dialog: Dialog) -> None:
-        if self._expiry is not None:
-            self._expiry.cancel()
         self._opened = self._clock()
         self._put(dialog)
         seconds = NOTICE_SECONDS if dialog.kind == NOTICE else DIALOG_SECONDS
-        self._expiry = self._start(self._expire(dialog.id, seconds))
+        self._restart_expiry(dialog.id, seconds)
+
+    def _restart_expiry(self, dialog_id: int, seconds: float) -> None:
+        if self._expiry is not None:
+            self._expiry.cancel()
+        self._expiry = self._start(self._expire(dialog_id, seconds))
 
     async def _expire(self, dialog_id: int, seconds: float) -> None:
         await self._sleep(seconds)

@@ -2,7 +2,7 @@
 
 A `CardView` is everything QML needs to draw one card: its rectangle, whether it is shown and
 inert, its colours and the plain text of its fields. `TileView` carries a tile (icon name, name,
-state text, feature count); `PlaceholderView` carries every other card in M3.2, with a type name
+state text, controls); `PlaceholderView` carries every other card in M3.2, with a type name
 taken from the registry key set (else the literal "unsupported type") and the model's fixed
 reason, cleaned and capped, so no free Home Assistant text reaches the GUI through either. The
 `type` of a view (and of the tree) is the component key the GUI loads: "tile", "placeholder",
@@ -161,6 +161,7 @@ from hapanel.engine.present.charts import (
     time_ticks,
     y_range,
 )
+from hapanel.engine.present.controls import ControlView, build_controls
 from hapanel.engine.present.flow import FlowNode, flow_geometry, read_flow
 from hapanel.engine.present.items import (
     MAX_ITEMS,
@@ -351,7 +352,7 @@ class TileView(CardView):
     icon_glyph: str  # its one-character glyph, or "" when the table has no such name
     name: str
     state_text: str
-    feature_count: int  # drawn inert
+    controls: tuple[ControlView, ...] = ()  # its features, drawn by the tile
 
 
 @dataclass(frozen=True, slots=True)
@@ -696,7 +697,6 @@ def tile_view(
         registries.entities.get(entity_id),
         entity_id,
     )
-    features = node.fields.get("features")
     return TileView(
         path=node.path,
         type=TILE_TYPE,
@@ -708,7 +708,7 @@ def tile_view(
         icon_glyph=glyph_for(icon, codepoints or {}),
         name=entity_name(node.fields.get("name"), store_state, entity_id),
         state_text=text,
-        feature_count=len(features) if isinstance(features, list | tuple) else 0,
+        controls=tuple(control.view for control in build_controls(node, store_state)),
     )
 
 

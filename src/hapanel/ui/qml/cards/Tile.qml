@@ -1,6 +1,6 @@
 import QtQuick
 
-// A tile: icon area, name and state text on the card-mod background, features drawn inert.
+// A tile: icon area, name and state text on the card-mod background, features as controls.
 // `card` is a CardProxy. All text is plain text. A press is reported as a
 // gesture name for the main view to send; with interactive false the touch area does not exist.
 Rectangle {
@@ -12,6 +12,7 @@ Rectangle {
     signal pressBegan()
     signal gesture(string name, real seconds)
     signal pressEnded()
+    signal control(int index, string label, real value)
     // True while the connection is down and the values shown are the last ones received.
     property bool stale: false
 
@@ -86,25 +87,6 @@ Rectangle {
         }
     }
 
-    Row {
-        objectName: "features"
-        anchors.left: parent.left
-        anchors.leftMargin: 8
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 6
-        spacing: 4
-
-        Repeater {
-            model: root.card ? root.card.featureCount : 0
-
-            Rectangle {
-                width: 24
-                height: 6
-                color: "#666666"
-            }
-        }
-    }
-
     Rectangle {
         objectName: "staleMark"
         anchors.top: parent.top
@@ -117,9 +99,28 @@ Rectangle {
         visible: root.stale
     }
 
+    // The tile's features. An inline feature sits beside the name, else each row is below it.
+    ControlStrip {
+        id: strip
+
+        readonly property bool inline: root.height < 100
+
+        x: inline ? root.width / 2 : 12
+        y: inline ? 7 : root.height - height - 12
+        width: root.width - x - 12
+        height: implicitHeight
+        maxRows: inline ? 1 : Math.floor((root.height - 56) / (rowHeight + rowGap))
+        visible: rows > 0
+        controls: root.card ? root.card.controls : []
+        onPicked: (index, label, value) => root.control(index, label, value)
+    }
+
     Loader {
         objectName: "feedbackLoader"
+        // Beside or above the controls: a tap on a control is not a tap on the tile.
         anchors.fill: parent
+        anchors.rightMargin: strip.visible && strip.inline ? root.width - strip.x : 0
+        anchors.bottomMargin: strip.visible && !strip.inline ? strip.height + 12 : 0
         active: root.card ? root.card.interactive : false
         sourceComponent: Component {
             PressArea {

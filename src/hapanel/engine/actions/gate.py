@@ -288,6 +288,9 @@ _BOUNDS: dict[tuple[str, str], dict[str, _Field]] = {
         "percentage": _Field(0.0, 100.0, "percentage_step", integer=True)
     },
     ("cover", "set_cover_position"): {"position": _Field(0.0, 100.0, integer=True)},
+    ("cover", "set_cover_tilt_position"): {
+        "tilt_position": _Field(0.0, 100.0, integer=True)
+    },
     ("humidifier", "set_humidity"): {
         "humidity": _Field("min_humidity", "max_humidity", integer=True)
     },
@@ -311,6 +314,37 @@ def _bound(which: float | str, state: EntityState | None) -> float | None:
     if state is None:
         return None
     return _finite(state.attributes.get(which))
+
+
+def _field_of(service: str, variable: str) -> _Field | None:
+    domain, _, name = service.partition(".")
+    return _BOUNDS.get((domain, name), {}).get(variable)
+
+
+def field_range(
+    service: str, variable: str, state: EntityState
+) -> tuple[float, float, float] | None:
+    """The low, high and step (0 when it has none) this gate clamps the variable to on this
+    entity; None when it would refuse every value."""
+    spec = _field_of(service, variable)
+    if spec is None or spec.options is not None:
+        return None
+    low, high = _bound(spec.low, state), _bound(spec.high, state)
+    if low is None or high is None or low >= high:
+        return None
+    step = None if spec.step is None else _finite(state.attributes.get(spec.step))
+    if step is None or step <= 0:
+        return None if spec.step_required else (low, high, 0.0)
+    return low, high, step
+
+
+def field_options(service: str, variable: str, state: EntityState) -> tuple[str, ...]:
+    """The strings this gate accepts for an option variable on this entity."""
+    spec = _field_of(service, variable)
+    allowed = None if spec is None or spec.options is None else state.attributes.get(spec.options)
+    if not isinstance(allowed, (list, tuple)):
+        return ()
+    return tuple(option for option in allowed if isinstance(option, str))
 
 
 def _clamp_field(field_spec: _Field, value: Any, state: EntityState | None) -> Any:
