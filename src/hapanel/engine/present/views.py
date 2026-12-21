@@ -91,6 +91,8 @@ model's actions for the card are not all `none` or `refused` and the entity is n
 """
 
 import logging
+import math
+import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, fields
 from datetime import datetime
@@ -98,6 +100,7 @@ from typing import Any, Final
 
 from hapanel.engine.clocktext import date_text, load_zone, local_time, resolve_zone, time_text
 from hapanel.engine.format import MAX_TEXT, clean_text, measure_text, state_text
+from hapanel.engine.ha.history import card_entities, stat_params
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.ha.templates import TemplateResult, has_template
@@ -106,6 +109,14 @@ from hapanel.engine.importer.cards import REGISTRY, CardClass
 from hapanel.engine.importer.model import CardNode
 from hapanel.engine.layout import glance_columns, glance_elements
 from hapanel.engine.markdown import MdBlock, tokenize
+from hapanel.engine.present.charts import (
+    ChartBox,
+    StatPoint,
+    sane_box,
+    series_polylines,
+    time_ticks,
+    y_range,
+)
 from hapanel.engine.present.items import (
     MAX_ITEMS,
     MAX_NAME,
@@ -116,7 +127,7 @@ from hapanel.engine.present.items import (
     visible_items,
 )
 from hapanel.engine.present.rows import build_rows
-from hapanel.engine.theme import ThemeTokens, card_style
+from hapanel.engine.theme import ThemeTokens, card_style, parse_colour
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext, evaluate
 
@@ -132,6 +143,8 @@ CLOCK_TYPE: Final = "clock"
 WEATHER_TYPE: Final = "weather"
 MARKDOWN_TYPE: Final = "markdown"
 PICTURE_TYPE: Final = "picture"
+GAUGE_TYPE: Final = "gauge"
+GRAPH_TYPE: Final = "graph"
 TEMPLATE_ERROR: Final = "Template error"  # fixed words; the server's text never reaches a view
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
@@ -145,6 +158,21 @@ MAX_REASON: Final = 120
 STILL_AGE_SHOWN: Final = 30.0  # seconds; a younger still carries no age marker (GUI-DESIGN 2.5)
 MAX_STILL_AGE: Final = 1.0e7  # seconds; a larger age is clamped, so the text stays short
 MAX_SUB_BUTTONS: Final = 16  # UNVERIFIED: the fork sets no limit; this bounds one card's work
+MAX_SEGMENTS: Final = 16  # UNVERIFIED: the frontend sets no limit; this bounds one card's work
+MAX_SEGMENT_LABEL: Final = 24  # UNVERIFIED: a longer label is cut
+MAX_GRAPH_SERIES: Final = 12  # series per statistics-graph card; the palette has this many colours
+# Statistics-graph geometry in card pixels. Every number is UNVERIFIED until the M3.13 dump.
+GRAPH_PAD: Final = 16.0  # padding left, right, top and bottom of the plot area
+GRAPH_TITLE_HEIGHT: Final = 32.0  # the title line, when the card has a title
+GRAPH_Y_LABEL_WIDTH: Final = 44.0  # room left of the axis box for the y labels
+GRAPH_X_LABEL_HEIGHT: Final = 20.0  # room below the axis box for the time ticks
+GRAPH_LEGEND_HEIGHT: Final = 24.0  # one legend row below the time ticks
+GRAPH_Y_LABELS: Final = 3  # y axis labels: bottom, middle, top
+# The frontend's chart colours --color-1 to --color-12 (hass_frontend 20260930.5, in order).
+GRAPH_PALETTE: Final = (
+    "#4269d0", "#f4bd4a", "#ff725c", "#6cc5b0", "#a463f2", "#ff8ab7",
+    "#9c6b4e", "#97bbf5", "#01ab63", "#094bad", "#c99000", "#d84f3e",
+)  # fmt: skip
 _BASE_FIELDS: Final = frozenset({"path", "type"})
 _logged: set[str] = set()
 
@@ -302,6 +330,49 @@ class PictureView(CardView):
 
 
 @dataclass(frozen=True, slots=True)
+class GaugeLevel:
+    start: float  # 0..1 along the arc
+    end: float  # 0..1, at least start
+    color: str  # `#rrggbb` or `#aarrggbb`, from the allowlist
+    label: str  # plain text, capped; "" for none
+
+
+@dataclass(frozen=True, slots=True)
+class GaugeView(CardView):
+    name: str
+    value_text: str  # the number with its unit, or the fixed state word when not available
+    fraction: float  # 0..1, the clamped position of the value on the arc
+    needle: bool  # draw a needle with level bands instead of a filled arc
+    value_color: str  # the arc (or needle) colour
+    levels: tuple[GaugeLevel, ...]  # the bands of a needle gauge; () without a needle
+    available: bool  # a real numeric value; false draws the disabled look (D40)
+
+
+@dataclass(frozen=True, slots=True)
+class GraphSeries:
+    name: str  # entity name rule (configured name, friendly name, id), capped, plain text
+    color: str  # `#rrggbb` from `GRAPH_PALETTE`
+    polylines: tuple[tuple[float, ...], ...]  # flat x, y pairs in card pixels, inside the plot
+
+
+@dataclass(frozen=True, slots=True)
+class GraphTick:
+    pos: float  # x (time tick) or y (value label) in card pixels
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class GraphView(CardView):
+    title: str
+    plot: Rect  # the axis box in card pixels; every polyline point lies inside it
+    series: tuple[GraphSeries, ...]
+    y_labels: tuple[GraphTick, ...]
+    x_ticks: tuple[GraphTick, ...]
+    show_legend: bool
+    has_data: bool  # at least one polyline
+
+
+@dataclass(frozen=True, slots=True)
 class CardDelta:
     path: str
     changes: tuple[tuple[str, Any], ...]  # changed field names with their new values
@@ -441,6 +512,7 @@ def container_view(
 _LOG_LINES: Final = {
     "view": "views: view badge that is not an entity badge is not drawn; skipped",
     "weather_forecast": "views: weather-forecast forecast not drawn yet; current conditions only",
+    "gauge_range": "views: gauge min is not below max; the needle stays at the start",
     "clock_zone": "views: clock time_zone is not a known zone; using the next zone",
 }
 
@@ -1046,4 +1118,285 @@ def picture_view(
         show_state=config.get("show_state") is not False,
         allowlisted=allowlisted,
         icon_glyph=glyph_for(icon, codepoints or {}),
+    )
+
+
+_GAUGE_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+_SEVERITY_KEYS: Final = ("green", "yellow", "red")
+
+
+def _finite(value: object) -> float | None:
+    """`value` as a finite float; None for a bool, a non-number or NaN and infinities."""
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if len(text) > MAX_TEXT or not _GAUGE_NUMBER.fullmatch(text):
+            return None
+        value = text
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _fraction(value: float, low: float, high: float) -> float:
+    """Where `value` lies between `low` and `high`, within 0..1; 0 for an empty range."""
+    if not low < high or value <= low:
+        return 0.0
+    if value >= high:
+        return 1.0
+    span = high - low
+    if math.isfinite(span):
+        result = (value - low) / span
+    else:  # the span overflowed: halve every term
+        result = (value / 2 - low / 2) / (high / 2 - low / 2)
+    return min(1.0, max(0.0, result)) if math.isfinite(result) else 0.0
+
+
+def _gauge_segments(raw: object, tokens: ThemeTokens) -> list[tuple[float, str, str]]:
+    """(from, colour, label) of the valid segments, at most MAX_SEGMENTS, sorted by `from`."""
+    variables = {
+        "success-color": tokens.success_color, "warning-color": tokens.warning_color,
+        "info-color": tokens.info_color, "error-color": tokens.error,
+        "primary-color": tokens.primary_color,
+    }
+    out: list[tuple[float, str, str]] = []
+    for segment in _bounded(raw)[:MAX_SEGMENTS]:
+        if not isinstance(segment, Mapping):
+            continue
+        start = _finite(segment.get("from"))
+        if start is None:
+            continue
+        label = segment.get("label")
+        out.append((
+            start,
+            parse_colour(segment.get("color"), tokens.info_color, variables),
+            clean_text(label.strip(), MAX_SEGMENT_LABEL) if isinstance(label, str) else "",
+        ))
+    out.sort(key=lambda item: item[0])
+    return out
+
+
+def _gauge_severity(raw: object, tokens: ThemeTokens) -> list[tuple[float, str]]:
+    """(from, colour) of the severity map, sorted; [] unless every set key is a finite number."""
+    if not isinstance(raw, Mapping):
+        return []
+    colours = {
+        "green": tokens.success_color, "yellow": tokens.warning_color, "red": tokens.error,
+    }
+    out: list[tuple[float, str]] = []
+    for key in _SEVERITY_KEYS:
+        if key in raw:
+            number = _finite(raw[key])
+            if number is None:
+                return []
+            out.append((number, colours[key]))
+    out.sort(key=lambda item: item[0])
+    return out
+
+
+def _gauge_levels(
+    starts: list[tuple[float, str, str]], low: float, high: float, tokens: ThemeTokens
+) -> tuple[GaugeLevel, ...]:
+    """Bands from sorted (from, colour, label); the part below the first `from` is `info`."""
+    levels: list[GaugeLevel] = []
+    fractions = [_fraction(value, low, high) for value, _c, _l in starts]
+    if starts and fractions[0] > 0:
+        levels.append(GaugeLevel(0.0, fractions[0], tokens.info_color, ""))
+    for index, (_value, colour, label) in enumerate(starts):
+        end = fractions[index + 1] if index + 1 < len(starts) else 1.0
+        levels.append(GaugeLevel(fractions[index], end, colour, label))
+    if not levels:
+        levels.append(GaugeLevel(0.0, 1.0, tokens.info_color, ""))
+    return tuple(levels)
+
+
+def _gauge_value_colour(
+    value: float,
+    segments: list[tuple[float, str, str]],
+    severity: list[tuple[float, str]],
+    tokens: ThemeTokens,
+) -> str:
+    """The frontend's order without a needle: segments, then severity, then normal (info)."""
+    if segments:
+        chosen = tokens.info_color
+        for start, colour, _label in segments:
+            if value >= start:
+                chosen = colour
+        return chosen
+    if severity:
+        if value < severity[0][0]:
+            return tokens.info_color
+        chosen = severity[0][1]
+        for start, colour in severity:
+            if value >= start:
+                chosen = colour
+        return chosen
+    return tokens.info_color
+
+
+def gauge_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store_state: EntityState | None,
+    registries: Registries,
+    tokens: ThemeTokens,
+) -> GaugeView:
+    """The view of a gauge card.
+
+    The value is the state, or the `attribute` when set; `min` and `max` default to 0 and 100 and
+    a pair with min >= max gives fraction 0 (logged once). An entity that is missing, unavailable,
+    unknown, off or not numeric is not `available`: the fixed state word, the disabled text colour
+    and the state icon colour for the arc and needle, never red (D40). Severity red applies only to
+    a real number."""
+    config = node.fields
+    entity = config.get("entity")
+    entity_id = entity if isinstance(entity, str) else ""
+    name = entity_name(config.get("name"), store_state, entity_id)
+    raw = store_state.state if store_state is not None else "unavailable"
+    number: float | None = None
+    shown: object = None  # the value as the entity gave it, so "60" does not become "60.0"
+    unit = config.get("unit")
+    if raw not in ("unavailable", "unknown", "off") and store_state is not None:
+        attribute = config.get("attribute")
+        if isinstance(attribute, str) and attribute:
+            shown = store_state.attributes.get(attribute)
+        else:
+            shown = raw
+            if not isinstance(unit, str):
+                unit = store_state.attributes.get("unit_of_measurement")
+        number = _finite(shown)
+    needle = config.get("needle") is True
+    if number is None:
+        word = {"off": "Off", "unknown": "Unknown"}.get(raw, "Unavailable")
+        if raw not in ("unavailable", "unknown", "off") and store_state is not None:
+            word = "Unknown"
+        style = card_style("off" if raw == "off" else UNAVAILABLE, tokens)
+        return GaugeView(
+            path=node.path, type=GAUGE_TYPE, rect=rect, visible=visible, interactive=False,
+            style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
+            name=name, value_text=word, fraction=0.0, needle=needle,
+            value_color=tokens.state_icon, levels=(), available=False,
+        )  # fmt: skip
+    low = _finite(config.get("min"))
+    high = _finite(config.get("max"))
+    low = 0.0 if low is None else low
+    high = 100.0 if high is None else high
+    if not low < high:
+        _log_once("gauge_range")
+    entry = registries.entities.get(entity_id)
+    precision = entry.display_precision if entry is not None else None
+    segments = _gauge_segments(config.get("segments"), tokens)
+    severity = _gauge_severity(config.get("severity"), tokens)
+    if needle:
+        starts = segments or [(value, colour, "") for value, colour in severity]
+        levels = _gauge_levels(starts, low, high, tokens)
+        colour = tokens.info_color
+    else:
+        levels = ()
+        colour = _gauge_value_colour(number, segments, severity, tokens)
+    style = card_style(store_state, tokens)
+    return GaugeView(
+        path=node.path, type=GAUGE_TYPE, rect=rect, visible=visible,
+        interactive=False,  # inert, like every M3 card but the tile and the bubble button
+        style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
+        name=name,
+        value_text=measure_text(shown, unit, precision) or "Unknown",
+        fraction=_fraction(number, low, high), needle=needle, value_color=colour,
+        levels=levels, available=True,
+    )  # fmt: skip
+
+
+def _axis_text(value: float) -> str:
+    return format(value, ".4g")
+
+
+def _graph_box(width: float, height: float, has_title: bool, legend: bool) -> ChartBox:
+    top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if has_title else 0.0)
+    bottom = GRAPH_PAD + GRAPH_X_LABEL_HEIGHT + (GRAPH_LEGEND_HEIGHT if legend else 0.0)
+    return ChartBox(
+        GRAPH_PAD + GRAPH_Y_LABEL_WIDTH,
+        top,
+        max(0.0, width - 2 * GRAPH_PAD - GRAPH_Y_LABEL_WIDTH),
+        max(0.0, height - top - bottom),
+    )
+
+
+def graph_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    tokens: ThemeTokens,
+    snapshot: Mapping[tuple[str, str], tuple[StatPoint, ...]],
+    fetched_at: float | None,
+    time_zone: str | None,
+) -> GraphView:
+    """The view of a statistics-graph card from the fetched series (C56, E20).
+
+    The time range ends at `fetched_at` (epoch seconds, the fetch time, not the live clock, so an
+    idle panel sends no deltas) and starts `days_to_show` days earlier. Series follow the card's
+    entities in order, one per (entity, stat type) the snapshot holds, at most `MAX_GRAPH_SERIES`;
+    a name is the configured name, else the friendly name, else the id, with the stat type added
+    when the card has more than one. Colours come from `GRAPH_PALETTE`. Coordinates come from
+    `present.charts`, so they are finite and inside `plot`. Without a fetch time or any usable
+    point `has_data` is false and there are no polylines, labels or ticks."""
+    config = node.fields
+    _period, types, days = stat_params(config)
+    title_raw = config.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    legend = config.get("hide_legend") is not True
+    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title), legend)))
+    plot = Rect(box.x, box.y, box.width, box.height)
+    picked: list[tuple[str, tuple[StatPoint, ...]]] = []
+    for sid, configured in card_entities(config):
+        for stat_type in types:
+            points = snapshot.get((sid, stat_type))
+            if not points:
+                continue
+            name = entity_name(configured, store.get(sid), sid)
+            if len(types) > 1:
+                name = clean_text(f"{name} {stat_type}", MAX_NAME)
+            picked.append((name, points))
+    picked = picked[:MAX_GRAPH_SERIES]
+    end = fetched_at if fetched_at is not None and math.isfinite(fetched_at) else None
+    series: list[GraphSeries] = []
+    y_labels: tuple[GraphTick, ...] = ()
+    x_ticks: tuple[GraphTick, ...] = ()
+    if end is not None and picked:
+        t_range = (end - days * 86400.0, end)
+        span = y_range(
+            [p.value for _name, points in picked for p in points],
+            _finite(config.get("min_y_axis")),
+            _finite(config.get("max_y_axis")),
+            config.get("fit_y_data") is True,
+        )
+        for index, (name, points) in enumerate(picked):
+            lines = series_polylines(points, t_range, span, box)
+            series.append(GraphSeries(
+                name, GRAPH_PALETTE[index % len(GRAPH_PALETTE)],
+                tuple(line.points for line in lines),
+            ))
+        if any(item.polylines for item in series):
+            steps = GRAPH_Y_LABELS - 1
+            y_labels = tuple(
+                GraphTick(
+                    round(box.y + box.height * (1 - i / steps), 2),
+                    _axis_text(span[0] + (span[1] - span[0]) * i / steps),
+                )
+                for i in range(GRAPH_Y_LABELS)
+            )
+            x_ticks = tuple(GraphTick(x, text) for x, text in time_ticks(
+                t_range, box, time_zone or "UTC"))
+    has_data = any(item.polylines for item in series)
+    return GraphView(
+        path=node.path, type=GRAPH_TYPE, rect=rect, visible=visible, interactive=False,
+        style=ViewStyle(
+            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+        ),
+        title=title, plot=plot, series=tuple(series) if has_data else (),
+        y_labels=y_labels, x_ticks=x_ticks, show_legend=legend, has_data=has_data,
     )

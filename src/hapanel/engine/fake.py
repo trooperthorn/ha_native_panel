@@ -8,6 +8,11 @@ or `..` that leaves it is refused):
 - `registries.json`: the shape `hapanel import --registries` takes;
 - `states.json`: a `get_states` result, parsed by `states_from_get_states`;
 - `themes/optimized.yaml` (optional) and `templates.json` (optional);
+- `statistics.json` (optional): `{statistic id: [{"start": epoch ms, "mean": n, "min": n, "max": n},
+  ...]}`, the entries `recorder/statistics_during_period` returns. At most `STATISTICS_MAX_BYTES`
+  bytes, `MAX_STAT_IDS` ids and `MAX_POINTS_PER_SERIES` entries per id, each entry an object; a
+  file that breaks that is refused with a fixed message. Values are checked later, by
+  `parse_statistics`, which drops every non-finite or non-number one. Absent means no statistics.
 - `translations.json` (optional): `{"entity_component": {...}, "entity": {...}}`, the `resources`
   maps of the two `frontend/get_translations` categories (each key optional, each value an object);
   absent means no translations. Entries the table does not keep are dropped, as live ones are.
@@ -34,6 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from hapanel.engine.ha.history import MAX_ID_LENGTH, MAX_POINTS_PER_SERIES, MAX_STAT_IDS
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import (
     Change,
@@ -57,6 +63,8 @@ THEME_DIR = "themes"
 THEME_FILE = "optimized.yaml"
 TEMPLATES_JSON = "templates.json"
 TRANSLATIONS_JSON = "translations.json"
+STATISTICS_JSON = "statistics.json"
+STATISTICS_MAX_BYTES = 1_048_576  # default, open to change
 SCRIPT_JSONL = "script.jsonl"
 _REGISTRY_KEYS = ("entities", "devices", "areas", "floors", "labels")
 
@@ -153,6 +161,9 @@ class Scenario:
     theme: Any = field(default=None, repr=False)
     templates: Mapping[str, str] | None = field(default=None, repr=False)
     translations: Translations = field(default_factory=Translations, repr=False)
+    statistics: Mapping[str, tuple[Mapping[str, Any], ...]] | None = field(
+        default=None, repr=False
+    )
 
     def template_result(self, node: CardNode) -> TemplateResult | None:
         """The fixed text of a markdown card from `templates.json`; None when absent.
@@ -270,6 +281,32 @@ def _translations(root: Path) -> Translations:
     )
 
 
+def _statistics(root: Path) -> Mapping[str, tuple[Mapping[str, Any], ...]] | None:
+    path = _resolve(root, STATISTICS_JSON)
+    if not path.is_file():
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        raise ScenarioError(f"{STATISTICS_JSON}: cannot be read") from None
+    if size > STATISTICS_MAX_BYTES:
+        raise ScenarioError(f"{STATISTICS_JSON}: too large")
+    data = _read_json(root, STATISTICS_JSON, required=False)
+    shape = ScenarioError(f"{STATISTICS_JSON}: not an object of lists of objects")
+    if not isinstance(data, Mapping) or len(data) > MAX_STAT_IDS:
+        raise shape
+    out: dict[str, tuple[Mapping[str, Any], ...]] = {}
+    for key, entries in data.items():
+        if not isinstance(key, str) or not key or len(key) > MAX_ID_LENGTH:
+            raise shape
+        if not isinstance(entries, list) or len(entries) > MAX_POINTS_PER_SERIES:
+            raise shape
+        if not all(isinstance(entry, Mapping) for entry in entries):
+            raise shape
+        out[key] = tuple(entries)
+    return out
+
+
 def _load_yaml(tree: Path, relative: str | Path) -> Any:
     try:
         return load_dashboard(tree, relative)
@@ -304,6 +341,7 @@ def read_scenario(root: str | Path) -> Scenario:
         theme=theme,
         templates=_templates(base),
         translations=_translations(base),
+        statistics=_statistics(base),
     )
 
 

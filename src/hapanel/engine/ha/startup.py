@@ -70,6 +70,7 @@ from typing import Any, Protocol
 
 from hapanel.engine.config import Config
 from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection
+from hapanel.engine.ha.history import StatRequest, collect_statistics
 from hapanel.engine.ha.logtext import escape_log_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import EntitySession
@@ -138,6 +139,14 @@ class TranslationSink(Protocol):
     def on_translations(self, translations: Translations) -> None: ...
 
 
+class StatisticsSource(Protocol):
+    """The statistics fetcher as the sequence sees it (M3.8; the M2 shadow passes none)."""
+
+    def set_requests(self, requests: tuple[StatRequest, ...]) -> None: ...
+
+    async def on_connected(self, conn: HAConnection) -> None: ...
+
+
 class ModelSink(Protocol):
     """Receives each model whose hash differs from the last one published."""
 
@@ -189,7 +198,9 @@ class StartupSequence:
         theme_sink: ThemeSink | None = None,
         translation_sink: TranslationSink | None = None,
         section_visibility: bool = False,
+        statistics: StatisticsSource | None = None,
     ) -> None:
+        self._statistics = statistics
         self._config = config
         self._entities = entities
         self._templates = templates
@@ -510,6 +521,11 @@ class StartupSequence:
             asyncio.ensure_future(self._templates.on_connected(conn)),
             asyncio.ensure_future(self._watch(conn, changed)),
         ]
+        if self._statistics is not None:
+            self._statistics.set_requests(
+                collect_statistics(model) if model is not None else ()
+            )
+            tasks.append(asyncio.ensure_future(self._statistics.on_connected(conn)))
         self.startup_complete.set()
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
@@ -618,3 +634,5 @@ class StartupSequence:
         if keys != self._spec_keys:
             self._spec_keys = keys
             await self._templates.set_specs(specs)
+        if self._statistics is not None:
+            self._statistics.set_requests(collect_statistics(model))

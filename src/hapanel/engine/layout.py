@@ -588,6 +588,8 @@ BADGES_HEIGHT = 56.0
 # min-height ha-line-height-normal 1.6), state-badge 40 x 40, card-header padding space-5 above
 # and space-6 below (20 and 24 px) with a 24 px font at line height 1.2. The state line height and
 # the font scale are NOT checked. Every number is UNVERIFIED until the M3.13 browser dump.
+GAUGE_HEIGHT = 112.0  # UNVERIFIED against a browser dump: a gauge card's fixed height
+GRAPH_HEIGHT = 240.0  # UNVERIFIED against a browser dump: a statistics-graph card's fixed height
 GLANCE_MAX_ENTITIES = 200  # equals present.items.MAX_ITEMS (a test keeps them equal)
 GLANCE_MAX_COLUMNS = 5  # the default column count never exceeds this
 GLANCE_TITLE_HEIGHT = 72.8  # card header: 20 above, 28.8 line (24 px x 1.2), 24 below (UNVERIFIED)
@@ -710,13 +712,14 @@ def content_height(
 ) -> float:
     """The height of an auto-row card at `width`.
 
-    Structural cards have fixed heights and ignore `measured`: a tile, a placeholder (a card of
-    class PLACEHOLDER), a heading, a bubble room button (`_bubble_height`) and a glance. A
-    glance's height comes from its title, its column count, its entity count and its three show
-    flags (`GLANCE_*`, UNVERIFIED). Every other type takes the height the GUI measured for it
-    (its `implicitHeight`) when one was reported, else
-    `FALLBACK_HEIGHT`. A drawn entities card does not use this: the presenter takes `rows_height`
-    of its rows and ignores a measurement. A measured value that is not a finite number of at
+    Structural cards have fixed heights and ignore `measured`: a gauge (`GAUGE_HEIGHT`), a
+    statistics-graph (`GRAPH_HEIGHT`), a tile, a
+    placeholder (a card of class PLACEHOLDER), a heading, a bubble room button (`_bubble_height`)
+    and a glance. A glance's height comes from its title, its column count, its entity count and
+    its three show flags (`GLANCE_*`, UNVERIFIED). Every other type takes the height the GUI
+    measured for it (its `implicitHeight`) when one was reported, else `FALLBACK_HEIGHT`. A drawn
+    entities card does not use this: the presenter takes `rows_height` of its rows and ignores a
+    measurement. A measured value that is not a finite number of at
     least 0 is ignored. A camera `picture-entity` is `width * PICTURE_ASPECT` tall (ignores
     `measured`).
     `width` is part of the contract (the GUI measures for a width) and does not change a fixed
@@ -754,6 +757,10 @@ def content_height(
         return _r(_glance_height(node.fields))
     if is_camera_picture(node):
         return _r(width * PICTURE_ASPECT)
+    if node.type == "gauge":
+        return GAUGE_HEIGHT
+    if node.type == "statistics-graph":
+        return GRAPH_HEIGHT
     if measured is not None and math.isfinite(measured) and measured >= 0:
         return float(measured)
     return FALLBACK_HEIGHT

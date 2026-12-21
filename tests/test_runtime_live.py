@@ -12,7 +12,7 @@ import json
 import logging
 import threading
 from collections.abc import AsyncIterator, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -233,24 +233,31 @@ def switches(url: str | None, **over: Any) -> Switches:
 def build(
     fake: FakeHA, tmp_path: Path, creds: Path, time_: FakeTime, notifier: Notifier,
     frames: Frames, *, limit: int | None = LIMIT, stills: bool = False,
+    now: Callable[[], datetime] | None = None,
 ) -> PanelRuntime:
     config = Config(limited_after_seconds=limit, camera_allowlist=(CAMERA,) if stills else ())
     media = {"media_off": False, "media_stills": True} if stills else {}
+    extra: dict[str, Any] = {} if now is None else {"now": now}
     return PanelRuntime(
         config, switches(fake.url, **media), tmp_path / "state", frames,
         time_.clock, sleep=time_.sleep,
         env={"CREDENTIALS_DIRECTORY": str(creds), "WATCHDOG_USEC": WATCHDOG_USEC},
-        notifier=notifier,
+        notifier=notifier, **extra,
     )
 
 
 @contextlib.asynccontextmanager
 async def running(
-    fake: FakeHA, tmp_path: Path, creds: Path, *, limit: int | None = LIMIT, stills: bool = False
+    fake: FakeHA, tmp_path: Path, creds: Path, *, limit: int | None = LIMIT, stills: bool = False,
+    now_at: datetime | None = None,
 ) -> AsyncIterator[Live]:
-    """A started runtime; stopped and joined with a timeout on the way out."""
+    """A started runtime; stopped and joined with a timeout on the way out. With `now_at` the
+    runtime's wall clock starts there and moves with the injected clock."""
     time_, notifier, frames = FakeTime(), Notifier(), Frames(fake)
-    runtime = build(fake, tmp_path, creds, time_, notifier, frames, limit=limit, stills=stills)
+    now = None if now_at is None else (lambda: now_at + timedelta(seconds=time_.now - 1000.0))
+    runtime = build(
+        fake, tmp_path, creds, time_, notifier, frames, limit=limit, stills=stills, now=now
+    )
     await asyncio.to_thread(runtime.start)
     time_.loop = runtime._loop  # noqa: SLF001  (the tests drive the runtime's own loop)
     try:
@@ -687,3 +694,80 @@ async def test_a_still_is_never_requested_while_stills_are_off(
         await live.time.advance(30.0)
         assert fake.still_requests == []
         assert live.runtime._fetcher is None  # noqa: SLF001
+
+# -- statistics (M3.8 stats-wire) -------------------------------------------------------------
+
+STAT_ID = "sensor.power"
+STAT_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{
+            "type": "statistics-graph", "entities": [STAT_ID], "stat_types": "mean",
+            "days_to_show": 2,
+        }]}],
+    }]
+}
+STAT_NOW = datetime(2026, 12, 20, 13, 19, 30, tzinfo=UTC)  # 30 s before the next HH:20
+
+
+def _stat_result(values: list[float]) -> dict[str, Any]:
+    """A statistics_during_period result: hourly entries ending an hour before STAT_NOW."""
+    end = int((STAT_NOW - timedelta(hours=1)).timestamp() * 1000)
+    rows = [
+        {"start": end - 3_600_000 * (len(values) - 1 - i), "mean": v} for i, v in enumerate(values)
+    ]
+    return {STAT_ID: rows, "sensor.not_in_the_model": [{"start": end, "mean": 9.0}]}
+
+
+def _series_deltas(frames: Frames) -> list[Any]:
+    out = []
+    for frame in frames.frames:
+        for card in frame.cards:
+            series = dict(card.changes).get("series")
+            if series and any(s.polylines for s in series):
+                out.append(series)
+    return out
+
+
+async def test_a_statistics_result_reaches_the_frame_as_graph_deltas(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    answers = [{}, _stat_result([1.0, 3.0, 2.0, 5.0])]  # empty at the hand-off, data at 13:20
+    fake.results["lovelace/config"] = lambda _d: STAT_DASHBOARD
+    fake.results["recorder/statistics_during_period"] = lambda _d: (
+        answers.pop(0) if len(answers) > 1 else answers[0]
+    )
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        await live.fake.wait_command(
+            lambda: bool(live.fake.of_type("recorder/statistics_during_period"))
+        )
+        assert _series_deltas(live.frames) == []  # nothing yet: the first answer was empty
+        await live.advance_until(
+            lambda: len(live.fake.of_type("recorder/statistics_during_period")) >= 2
+        )
+        await live.until(lambda: bool(_series_deltas(live.frames)))
+        (series, *_rest) = _series_deltas(live.frames)
+        assert len(series) == 1 and len(series[0].polylines) == 1
+        asked = live.fake.of_type("recorder/statistics_during_period")
+        assert all(c["statistic_ids"] == [STAT_ID] for c in asked)
+        assert all(c["types"] == ["mean"] and c["period"] == "hour" for c in asked)
+        assert all("end_time" not in c and "units" not in c for c in asked)
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+async def test_nothing_is_fetched_while_the_token_is_latched(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: STAT_DASHBOARD
+    (tmp_path / "state").mkdir()
+    AuthLatch(tmp_path / "state" / "auth-latch.json").latch(TOKEN, datetime.now(UTC))
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+        await live.time.advance(7200.0)
+        assert fake.connections == 0
+        assert fake.of_type("recorder/statistics_during_period") == []
+

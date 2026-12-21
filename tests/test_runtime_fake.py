@@ -11,18 +11,21 @@ import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
+from hapanel.engine.ha.history import FakeStatistics
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.stills import FakeStills, StillsPoller
 from hapanel.engine.ha.subscriptions import subscription_ids
 from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import StillDelta, UiFrame
-from hapanel.engine.present.views import PICTURE_TYPE, MarkdownView, TileView
+from hapanel.engine.present.presenter import Presenter
+from hapanel.engine.present.views import PICTURE_TYPE, GraphView, MarkdownView, TileView
 from hapanel.engine.runtime import (
     FAKE_DIR_PREFIX,
     MeasuredHeight,
@@ -92,9 +95,16 @@ class Recorder:
             return out
 
 
-def _scenario(tmp_path: Path, script: list[dict[str, object]]) -> Path:
+def _scenario(
+    tmp_path: Path, script: list[dict[str, object]], *, statistics: bool = False
+) -> Path:
+    """A copy of the synthetic scenario with `script`. Without `statistics` the copy has no
+    statistics.json, so the frames never depend on the wall clock (graph data draws only while
+    the clock is within `days_to_show` of the fixture's times)."""
     target = tmp_path / "scenario"
     shutil.copytree(SCENARIO, target)
+    if not statistics:
+        (target / "statistics.json").unlink()
     lines = [json.dumps(entry) for entry in script]
     (target / "script.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return target
@@ -152,7 +162,9 @@ def _runtime(
     state_dir: Path | None = None,
     sink: Recorder | None = None,
     config: Config | None = None,
+    now: Callable[[], datetime] | None = None,
 ) -> PanelRuntime:
+    extra = {} if now is None else {"now": now}
     runtime = PanelRuntime(
         config or Config(),
         _switches(scenario),
@@ -160,6 +172,7 @@ def _runtime(
         sink or Recorder(),
         clock,
         sleep=clock.sleep,
+        **extra,  # type: ignore[arg-type]
     )
     made.append(runtime)
     return runtime
@@ -248,6 +261,73 @@ def test_the_first_full_frame_carries_the_tree_and_a_change_carries_one_delta(
     }
     assert delta_frames[0].tree is None
     assert sink.frames.index(delta_frames[0]) > sink.frames.index(full)
+
+
+STATS_START = datetime(2026, 12, 20, 13, 19, 0, tzinfo=UTC)  # 60 s before the next HH:20
+
+
+def _graph_paths(frame: UiFrame) -> set[str]:
+    """Paths of graph cards this frame gives polylines to, in a tree frame or as a delta."""
+    paths = {v.path for v in frame.views if isinstance(v, GraphView) and v.has_data}
+    for card in frame.cards:
+        series = dict(card.changes).get("series")
+        if series and any(s.polylines for s in series):
+            paths.add(card.path)
+    return paths
+
+
+def test_the_graph_views_carry_polylines_and_a_scheduled_tick_with_the_same_data_sends_nothing(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetched = threading.Condition()
+    fetches: list[int] = []
+    sets: list[int] = []
+    real_fetch = FakeStatistics.fetch
+    real_set = Presenter.set_statistics
+
+    def counting_fetch(self: FakeStatistics) -> None:
+        real_fetch(self)
+        with fetched:
+            fetches.append(1)
+            fetched.notify_all()
+
+    def counting_set(self: Presenter, *args: Any, **kwargs: Any) -> bool:
+        sets.append(1)
+        return real_set(self, *args, **kwargs)
+
+    monkeypatch.setattr(FakeStatistics, "fetch", counting_fetch)
+    monkeypatch.setattr(Presenter, "set_statistics", counting_set)
+    scenario = _scenario(tmp_path, [], statistics=True)
+    sink = Recorder()
+    runtime = _runtime(
+        made, clock, scenario, tmp_path / "state", sink,
+        now=lambda: STATS_START + timedelta(seconds=clock.now - 1000.0),
+    )
+    runtime.start()
+    with fetched:  # the second fetch is the tick at 13:20, 60 virtual seconds later
+        assert fetched.wait_for(lambda: len(fetches) >= 2, WAIT)
+    runtime.stop()
+    assert len(sets) == 1  # the same data again never reached the presenter
+    # Both graph cards of the scenario (the two temperatures and the delta) got polylines, in
+    # frames that came after the tree frame, and only in one frame each.
+    tree = next(i for i, f in enumerate(sink.frames) if f.tree is not None)
+    given = [(i, p) for i, f in enumerate(sink.frames) for p in sorted(_graph_paths(f))]
+    assert len({p for _i, p in given}) == 2
+    assert len(given) == 2 and all(i >= tree for i, _p in given)
+
+
+def test_a_scenario_without_statistics_has_no_statistics_helper(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    scenario = _scenario(tmp_path, [])
+    assert not (scenario / "statistics.json").exists()
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_for(Content.FULL)
+    runtime.stop()
+    assert runtime._fake_statistics is None  # noqa: SLF001
+    assert not any(_graph_paths(f) for f in sink.frames)
 
 
 def test_a_scripted_event_hides_a_card_and_closes_the_gap(

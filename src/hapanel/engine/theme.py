@@ -162,6 +162,10 @@ _COLOURS: Final[Mapping[str, tuple[str, str]]] = {
     "ha-dialog-surface-background": ("dialog_surface", "#1a1a1a"),
     "mdc-dialog-scrim-color": ("dialog_scrim", "#e6000000"),
     "error-color": ("error", "#f44336"),
+    # Frontend 20260930.5 defaults (hass_frontend, --success-color, --warning-color, --info-color).
+    "success-color": ("success_color", "#43a047"),
+    "warning-color": ("warning_color", "#ffa600"),
+    "info-color": ("info_color", "#039be5"),
 }
 # Recognised and not used: aliases of a mapped variable, geometry the panel fixes, and the
 # card-mod rule itself (replaced by `card_style`). None of these is reported as unknown.
@@ -203,6 +207,9 @@ class ThemeTokens:
     dialog_surface: str = "#1a1a1a"
     dialog_scrim: str = "#e6000000"
     error: str = "#f44336"
+    success_color: str = "#43a047"
+    warning_color: str = "#ffa600"
+    info_color: str = "#039be5"
     gap: float = GAP
     corner_radius: float = CORNER_RADIUS
     unknown_keys: tuple[str, ...] = ()

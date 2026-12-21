@@ -1,0 +1,423 @@
+"""Statistics requests and a bounded `recorder/statistics_during_period` parser (E18, M3.8).
+
+Pure part, no network and no Qt. `collect_statistics(model)` reads the native statistics-graph
+nodes of a dashboard and groups the statistic ids they name into frozen `StatRequest`s;
+`statistics_command(request, now)` builds the one read-only WebSocket command (no `end_time`, no
+`units`); `parse_statistics(result, request)` turns a result into `StatPoint` series, keeping only
+the requested ids and types, dropping every non-finite or non-number value and bounding the
+entries kept per series. Ids and values are never logged: a refusal logs a fixed word once.
+"""
+
+import asyncio
+import logging
+import math
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
+
+from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection, HAConnectionError
+from hapanel.engine.importer.cards import CardClass
+from hapanel.engine.importer.model import Dashboard
+from hapanel.engine.present.charts import StatPoint
+
+log = logging.getLogger(__name__)
+
+STATISTICS_COMMAND = "recorder/statistics_during_period"
+
+PERIODS = ("5minute", "hour", "day", "week", "month")
+STAT_TYPES = ("mean", "min", "max", "state", "sum", "change")
+DEFAULT_PERIOD = "hour"  # auto, year and anything else become this (default, open to change)
+DEFAULT_TYPES = STAT_TYPES  # the frontend default: all six types (hass_frontend 20260930.5)
+DEFAULT_DAYS = 30  # the frontend default (hass_frontend 20260930.5)
+MAX_STAT_IDS = 64  # distinct statistic ids per dashboard (default, open to change)
+MAX_IDS_PER_REQUEST = 32  # (default, open to change)
+MAX_REQUESTS = 8  # (default, open to change)
+MAX_POINTS_PER_SERIES = 2048  # points kept per series, the newest kept (default, open to change)
+MAX_ID_LENGTH = 255
+FETCH_MINUTE = 20  # hourly fetch at HH:20:00 on the injected wall clock
+FAST_SECONDS = 300.0  # while any request uses the 5minute period (default, open to change)
+STATISTICS_TIMEOUT_SECONDS = 60.0  # per request; a slow recorder query (default, open to change)
+MAX_LOGGED_CODES = 16
+_CODE = re.compile(r"[a-z0-9_]{1,64}")
+# week and month count as one point per day (a deliberate overcount; default, open to change)
+_POINTS_PER_DAY = {"5minute": 288, "hour": 24, "day": 1, "week": 1, "month": 1}
+_ID_RE = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
+_LOGGED: set[str] = set()
+
+
+@dataclass(frozen=True)
+class StatRequest:
+    statistic_ids: tuple[str, ...]
+    period: str
+    types: tuple[str, ...]
+    days: int
+
+
+def _log_once(kind: str) -> None:
+    if kind not in _LOGGED:
+        _LOGGED.add(kind)
+        log.warning("history: %s", kind)
+
+
+def _is_entity_id(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) <= MAX_ID_LENGTH
+        and _ID_RE.fullmatch(value) is not None
+    )
+
+
+def _period(value: object) -> str:
+    return value if isinstance(value, str) and value in PERIODS else DEFAULT_PERIOD
+
+
+def _types(value: object) -> tuple[str, ...]:
+    if isinstance(value, str):
+        raw: tuple[object, ...] = (value,)
+    elif isinstance(value, (list, tuple)):
+        raw = tuple(value)
+    else:
+        return DEFAULT_TYPES
+    wanted = {t for t in raw if isinstance(t, str) and t in STAT_TYPES}
+    out = tuple(t for t in STAT_TYPES if t in wanted)
+    return out or DEFAULT_TYPES
+
+
+def _days(value: object, period: str) -> int:
+    limit = max(1, MAX_POINTS_PER_SERIES // _POINTS_PER_DAY[period])
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        days = DEFAULT_DAYS
+    else:
+        days = math.ceil(value)
+    return max(1, min(days, limit))
+
+
+def card_entities(node_fields: Mapping[str, Any]) -> list[tuple[str, object]]:
+    """(statistic id, configured name) of a statistics-graph card's `entities`, in order. Only
+    entity-id form ids are taken; the name is the raw `name` of a map entry, else None."""
+    raw = node_fields.get("entities")
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[tuple[str, object]] = []
+    if len(raw) > MAX_STAT_IDS * 2:
+        _log_once("statistic ids per card limit reached")
+    for item in raw[:MAX_STAT_IDS * 2]:
+        candidate = item.get("entity") if isinstance(item, Mapping) else item
+        if isinstance(candidate, str) and _is_entity_id(candidate):
+            out.append((candidate, item.get("name") if isinstance(item, Mapping) else None))
+        elif isinstance(candidate, str):
+            _log_once("external or malformed statistic id skipped")
+    return out
+
+
+def _entity_ids(node_fields: Mapping[str, Any]) -> list[str]:
+    return [sid for sid, _name in card_entities(node_fields)]
+
+
+def stat_params(node_fields: Mapping[str, Any]) -> tuple[str, tuple[str, ...], int]:
+    """The (period, types, days) a statistics-graph card asks for, as `collect_statistics`
+    groups them."""
+    period = _period(node_fields.get("period"))
+    return period, _types(node_fields.get("stat_types")), _days(
+        node_fields.get("days_to_show"), period)
+
+
+def collect_statistics(model: Dashboard) -> tuple[StatRequest, ...]:
+    """The requests the dashboard needs: native statistics-graph nodes only, grouped by
+    (period, types, days). Only entity-id form ids are taken (external `domain:name` statistic
+    ids are skipped, default, open to change). Distinct ids, ids per request and requests are
+    bounded."""
+    groups: dict[tuple[str, tuple[str, ...], int], list[str]] = {}
+    seen: set[str] = set()
+    for node in model.live_nodes():
+        if node.type != "statistics-graph" or node.card_class is not CardClass.NATIVE:
+            continue
+        period = _period(node.fields.get("period"))
+        key = (period, _types(node.fields.get("stat_types")), _days(
+            node.fields.get("days_to_show"), period))
+        for eid in _entity_ids(node.fields):
+            if eid not in seen:
+                if len(seen) >= MAX_STAT_IDS:
+                    _log_once("statistic id limit reached")
+                    continue
+                seen.add(eid)
+            ids = groups.setdefault(key, [])
+            if eid not in ids:
+                ids.append(eid)
+    requests: list[StatRequest] = []
+    for (period, types, days), ids in groups.items():
+        for start in range(0, len(ids), MAX_IDS_PER_REQUEST):
+            requests.append(StatRequest(
+                tuple(ids[start:start + MAX_IDS_PER_REQUEST]), period, types, days))
+    if len(requests) > MAX_REQUESTS:
+        _log_once("statistics request limit reached")
+    return tuple(requests[:MAX_REQUESTS])
+
+
+def statistics_command(request: StatRequest, now: datetime) -> dict[str, Any]:
+    """The read-only command for `request`: no `end_time`, no `units`. `now` must be aware."""
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    start = now.astimezone(UTC) - timedelta(hours=24 * request.days + 1)
+    return {
+        "type": STATISTICS_COMMAND,
+        "start_time": start.isoformat(),
+        "statistic_ids": list(request.statistic_ids),
+        "period": request.period,
+        "types": list(request.types),
+    }
+
+
+def _number(value: object) -> float | None:
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        out = float(value)
+    except OverflowError:
+        return None
+    return out if math.isfinite(out) else None
+
+
+def parse_statistics(
+    result: object, request: StatRequest
+) -> Mapping[tuple[str, str], tuple[StatPoint, ...]]:
+    """Series for the requested ids and types. `start` is epoch milliseconds; a non-map result
+    gives an empty mapping and a fixed word in the log, once. Values are never logged."""
+    if not isinstance(result, Mapping):
+        _log_once("statistics result is not a map")
+        return {}
+    out: dict[tuple[str, str], tuple[StatPoint, ...]] = {}
+    for sid in request.statistic_ids:
+        entries = result.get(sid)
+        if not isinstance(entries, (list, tuple)):
+            continue
+        series: dict[str, list[StatPoint]] = {t: [] for t in request.types}
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            start = _number(entry.get("start"))
+            if start is None:
+                continue
+            for stat_type, points in series.items():
+                value = _number(entry.get(stat_type))
+                if value is not None:
+                    points.append(StatPoint(start / 1000.0, value))
+        for stat_type, points in series.items():
+            if points:
+                newest = sorted(points, key=lambda p: p.t)[-MAX_POINTS_PER_SERIES:]
+                out[(sid, stat_type)] = tuple(newest)
+    return out
+
+
+Snapshot = Mapping[tuple[str, str], tuple[StatPoint, ...]]
+
+
+class StatisticsSink(Protocol):
+    """Receives the merged series whenever they change."""
+
+    def on_statistics(self, snapshot: Snapshot) -> None: ...
+
+
+def next_fetch_delay(now: datetime) -> float:
+    """Seconds from `now` (aware) to the next HH:20:00, strictly later than `now`."""
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    target = now.replace(minute=FETCH_MINUTE, second=0, microsecond=0)
+    if target <= now:
+        target += timedelta(hours=1)
+    return (target - now).total_seconds()
+
+
+def fetch_interval(requests: tuple[StatRequest, ...], now: datetime) -> float:
+    """Seconds to the next fetch: FAST_SECONDS while a request uses the 5minute period, else the
+    time to the next HH:20:00 of `now`."""
+    if any(r.period == "5minute" for r in requests):
+        return FAST_SECONDS
+    return next_fetch_delay(now)
+
+
+def _plain_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
+class FakeStatistics:
+    """Answers the same requests from a scenario's `statistics.json` (fake mode, no network).
+
+    `data` maps a statistic id to HA-shaped entries (`start` in epoch milliseconds, then the
+    types). `run()` answers every request once through `parse_statistics`, then again on the
+    fetcher's schedule (`fetch_interval` on the injected wall clock, waited on the injected
+    sleep). The sink is told only when the merged series changed, as the fetcher does. Only ids
+    named by the requests are read.
+    """
+
+    def __init__(
+        self,
+        data: Mapping[str, Any],
+        sink: StatisticsSink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._data = data
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._requests: tuple[StatRequest, ...] = ()
+        self._published: Snapshot = {}
+        self.fetches = 0
+
+    def set_requests(self, requests: tuple[StatRequest, ...]) -> None:
+        self._requests = tuple(requests)
+
+    def _shifted(self) -> Mapping[str, Any]:
+        """The fixture with every `start` moved so its newest entry is the current hour: a
+        scenario's graphs keep drawing whatever the date (its times are only a shape)."""
+        starts = [
+            entry["start"]
+            for entries in self._data.values() if isinstance(entries, list)
+            for entry in entries
+            if isinstance(entry, Mapping) and _plain_number(entry.get("start"))
+        ]
+        if not starts:
+            return self._data
+        hour = self._now().replace(minute=0, second=0, microsecond=0)
+        shift = hour.timestamp() * 1000.0 - max(starts)
+        return {
+            sid: [
+                {**entry, "start": entry["start"] + shift}
+                if isinstance(entry, Mapping) and _plain_number(entry.get("start")) else entry
+                for entry in entries
+            ] if isinstance(entries, list) else entries
+            for sid, entries in self._data.items()
+        }
+
+    def fetch(self) -> None:
+        self.fetches += 1
+        data = self._shifted()
+        merged: dict[tuple[str, str], tuple[StatPoint, ...]] = {}
+        for request in self._requests:
+            merged.update(parse_statistics(data, request))
+        if merged != self._published:
+            self._published = merged
+            self._sink.on_statistics(merged)
+
+    async def run(self) -> None:
+        while True:
+            self.fetch()
+            await self._sleep(fetch_interval(self._requests, self._now()))
+
+
+class StatisticsFetcher:
+    """Polls `recorder/statistics_during_period` over the live connection (E18, M3.8).
+
+    One fetch right after the hand-off on every connection, then at HH:20:00 (every 300 s while
+    a request uses the 5minute period), and again when `set_requests` changes the set. Requests
+    go one at a time, so it never adds more than one outstanding command. A CommandError keeps
+    that request's last series and logs its code once per code; a malformed result is logged
+    with a fixed word once. Neither ends the session; only the socket closing does. Statistic
+    ids come only from `set_requests` (the model); values are never logged.
+    """
+
+    def __init__(
+        self,
+        sink: StatisticsSink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeout_factory: Callable[
+            [float], AbstractAsyncContextManager[object]
+        ] = asyncio.timeout,
+    ) -> None:
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._timeout_factory = timeout_factory
+        self._requests: tuple[StatRequest, ...] = ()
+        self._results: dict[StatRequest, Snapshot] = {}
+        self._published: Snapshot = {}
+        self._codes: set[str] = set()
+        self._wake = asyncio.Event()
+        self._connected = False
+
+    def set_requests(self, requests: tuple[StatRequest, ...]) -> None:
+        requests = tuple(requests)
+        if requests == self._requests:
+            return
+        self._requests = requests
+        keep = set(requests)
+        self._results = {r: v for r, v in self._results.items() if r in keep}
+        if self._connected:
+            self._wake.set()
+
+    def _interval(self) -> float:
+        return fetch_interval(self._requests, self._now())
+
+    async def on_connected(self, conn: HAConnection) -> None:
+        """Supervisor-side task: fetch, wait for the next time, until the socket closes."""
+        self._connected = True
+        try:
+            while True:
+                self._wake.clear()
+                try:
+                    await self._fetch_all(conn)
+                except ConnectionClosed:
+                    return
+                self._publish()
+                if not await self._wait(conn, self._interval()):
+                    return
+        finally:
+            self._connected = False
+
+    async def _wait(self, conn: HAConnection, delay: float) -> bool:
+        """True when the delay passed or the set changed; False when the socket closed."""
+        tasks = [
+            asyncio.ensure_future(self._sleep(delay)),
+            asyncio.ensure_future(self._wake.wait()),
+            asyncio.ensure_future(conn.wait_closed()),
+        ]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            return not tasks[2].done()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _fetch_all(self, conn: HAConnection) -> None:
+        for request in tuple(self._requests):
+            command = statistics_command(request, self._now())
+            kind = command.pop("type")
+            try:
+                # A request HA never answers must not stop every later refresh.
+                async with self._timeout_factory(STATISTICS_TIMEOUT_SECONDS):
+                    result = await conn.send_command(kind, **command)
+            except TimeoutError:
+                _log_once("statistics request timed out")
+                continue
+            except CommandError as exc:
+                self._log_code(exc.code)
+                continue
+            except ConnectionClosed:
+                raise
+            except HAConnectionError:
+                _log_once("statistics request failed")
+                continue
+            if not isinstance(result, Mapping):
+                _log_once("statistics result malformed")
+                continue
+            self._results[request] = parse_statistics(result, request)
+
+    def _log_code(self, code: str) -> None:
+        text = code if _CODE.fullmatch(code) else "unknown"
+        if text not in self._codes and len(self._codes) < MAX_LOGGED_CODES:
+            self._codes.add(text)
+            log.warning("history: statistics request refused: %s", text)
+
+    def _publish(self) -> None:
+        merged: dict[tuple[str, str], tuple[StatPoint, ...]] = {}
+        for request in self._requests:
+            merged.update(self._results.get(request, {}))
+        if merged != self._published:
+            self._published = merged
+            self._sink.on_statistics(merged)

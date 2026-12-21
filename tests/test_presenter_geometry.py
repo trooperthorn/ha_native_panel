@@ -14,6 +14,7 @@ from hapanel.engine.importer.pipeline import import_dashboard
 from hapanel.engine.layout import (
     BADGES_HEIGHT,
     CONTAINER_TYPES,
+    GRAPH_HEIGHT,
     Placement,
     content_height,
     place_cards,
@@ -1036,3 +1037,20 @@ def test_an_auto_rows_camera_picture_is_sixteen_by_nine_and_a_numeric_row_count_
             {"type": "picture-entity", "entity": "image.photo"}]}]}]}, Registries(), {}
     )
     assert content_height(other.views[0].sections[0].cards[0], 320.0, None) == 56.0
+
+
+def test_an_auto_rows_graph_is_a_fixed_height_and_follows_the_viewport() -> None:
+    def raw(**options: Any) -> dict[str, Any]:
+        card = {"type": "statistics-graph", "entities": ["sensor.a"], "grid_options": options}
+        return {"views": [{"type": "sections", "max_columns": 1, "sections": [
+            {"type": "grid", "cards": [card]}]}]}
+
+    model, digest = _import(raw(rows="auto", columns="full"), Registries(), {})
+    node = model.views[0].sections[0].cards[0]
+    assert content_height(node, 320.0, 999.0) == GRAPH_HEIGHT  # the measured height is ignored
+    rig = Rig(model, digest, 1000.0, Registries())
+    wide = rig.rects()[node.path]
+    assert wide.height == GRAPH_HEIGHT
+    rig.presenter.set_viewport(500.0)
+    assert node.path in rig.moved()
+    assert rig.presenter.snapshot() is not None
