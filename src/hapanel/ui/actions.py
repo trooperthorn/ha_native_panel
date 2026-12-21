@@ -1,0 +1,75 @@
+"""ActionPort: the touch gestures on their way to the engine, and its dialog on the way back (M4).
+
+A QObject on the main thread and the `actionPort` context property. `cardGesture` hands the engine
+a card path, a gesture word and a length; the GUI never names a service, an entity or data. The
+engine's `on_dialog` runs on the engine thread and only emits a signal; the queued slot stores the
+dialog that `ActionDialog.qml` draws. `answer` names the dialog on screen, so an answer that
+crosses a newer dialog is dropped by the engine. The owner keeps the port alive: QML does not.
+"""
+
+import math
+from collections.abc import Callable
+from typing import Any
+
+from PySide6.QtCore import Property, QObject, Qt, Signal, Slot
+
+from hapanel.engine.actions.session import GESTURES, NOTICE, CardAction, Dialog, DialogAnswer
+from hapanel.ui.viewport import MAX_PATH_CHARS
+
+
+class ActionPort(QObject):
+    changed = Signal()
+    dialogReady = Signal(object)  # noqa: N815
+
+    def __init__(self, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._send: Callable[[CardAction | DialogAnswer], object] | None = None
+        self._dialog: Dialog | None = None
+        self.dialogReady.connect(self._store, Qt.ConnectionType.QueuedConnection)
+
+    def set_send(self, send: Callable[[CardAction | DialogAnswer], object]) -> None:
+        self._send = send
+
+    def on_dialog(self, dialog: Dialog | None) -> None:
+        """Called on the engine thread; it only emits."""
+        self.dialogReady.emit(dialog)
+
+    @Slot(object)
+    def _store(self, dialog: object) -> None:
+        self._dialog = dialog if isinstance(dialog, Dialog) else None
+        self.changed.emit()
+
+    @Slot(str, str, float)
+    def cardGesture(self, path: str, gesture: str, seconds: float) -> None:  # noqa: N802
+        if self._send is None or gesture not in GESTURES or len(path) > MAX_PATH_CHARS:
+            return
+        if math.isfinite(seconds) and seconds >= 0:
+            self._send(CardAction(path, gesture, float(seconds)))
+
+    @Slot(bool)
+    def answer(self, accepted: bool) -> None:
+        if self._send is not None and self._dialog is not None:
+            self._send(DialogAnswer(self._dialog.id, accepted))
+
+    def _get_kind(self) -> str:
+        return "" if self._dialog is None else self._dialog.kind
+
+    def _get_modal(self) -> bool:
+        return self._dialog is not None and self._dialog.kind != NOTICE
+
+    def _get_title(self) -> str:
+        return "" if self._dialog is None else self._dialog.title
+
+    def _get_state_text(self) -> str:
+        return "" if self._dialog is None else self._dialog.state
+
+    def _get_details(self) -> list[dict[str, Any]]:
+        if self._dialog is None:
+            return []
+        return [{"name": name, "value": value} for name, value in self._dialog.details]
+
+    kind = Property(str, _get_kind, notify=changed)
+    modal = Property(bool, _get_modal, notify=changed)
+    title = Property(str, _get_title, notify=changed)
+    stateText = Property(str, _get_state_text, notify=changed)  # noqa: N815
+    details = Property("QVariantList", _get_details, notify=changed)

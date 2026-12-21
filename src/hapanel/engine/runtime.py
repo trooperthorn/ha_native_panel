@@ -45,8 +45,9 @@ The layer inputs follow layer.py: the first frame is LIMITED (boot, no data, no 
 LOCKED from the persisted state; the scenario snapshot is the first fresh data. The fake path
 never writes layer.json and has no offline timer.
 
-Live path (M3.3). The constructor checks the switches (`check_live_switches`: read-only on,
-actions, bridge and media off, HAPANEL_FAKE unset), resolves the address (D32), reads the token
+Live path (M3.3). The constructor checks the switches (`check_live_switches`: bridge
+off, media off or stills, HAPANEL_FAKE unset; calls also need read-only off,
+actions on), resolves the address (D32), reads the token
 through `read_token(env)` (the `env` argument is the only environment the runtime sees; the token
 and the address are never logged) and needs a state directory (the `panel` command resolves it as
 the shadow does). The loop builds `EntitySession`, `TemplateSession`, `StartupSequence` and
@@ -144,10 +145,16 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 import aiohttp
 
+from hapanel.engine.actions.session import (
+    ActionSession,
+    CardAction,
+    Dialog,
+    DialogAnswer,
+)
 from hapanel.engine.config import (
     Config,
     TokenError,
@@ -163,6 +170,7 @@ from hapanel.engine.ha.calendar import (
     FakeCalendar,
     collect_calendars,
 )
+from hapanel.engine.ha.conn import HAConnection
 from hapanel.engine.ha.forecast import (
     FakeForecast,
     ForecastSession,
@@ -300,7 +308,7 @@ class ScrollWindow:
     height: float
 
 
-UiMessage = UiInput | Viewport | MeasuredHeight | ScrollWindow
+UiMessage = UiInput | Viewport | MeasuredHeight | ScrollWindow | CardAction | DialogAnswer
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,6 +334,7 @@ class PanelRuntime:
         codepoints: Mapping[str, int] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         stats: GuiStats | None = None,
+        on_dialog: Callable[[Dialog | None], None] | None = None,
     ) -> None:
         live: _Live | None = None
         if switches.fake is None:
@@ -372,6 +381,12 @@ class PanelRuntime:
         self._thread_id: int | None = None
         # Loop-thread state.
         self._store = EntityStore()
+        self._conn_now: HAConnection | None = None  # the live socket, for service calls only
+        self._actions = ActionSession(
+            store=self._store, config=config, switches=switches, sender=self._send_action,
+            clock=clock, sleep=sleep, show=on_dialog if on_dialog is not None else _ignore,
+            node=self._node_at, console_state=self._console_state, ready=self._actions_ready,
+        )
         self._throttle = FrameThrottle(sink, clock)
         self._viewport_width = logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale)
         self._tokens = ThemeTokens()
@@ -693,6 +708,7 @@ class PanelRuntime:
                 task.cancel()
             await asyncio.gather(runner, *poll_tasks, self._stop_clock(), return_exceptions=True)
             await batcher.aclose()
+            await self._actions.aclose()
             await self._cancel_pump()
 
     def _reporter(self, stats: GuiStats) -> HealthReporter:
@@ -736,7 +752,7 @@ class PanelRuntime:
         supervisor = ConnectionSupervisor(
             live.url, live.token, AuthLatch(live.state_dir / LATCH_FILE),
             aiohttp.ClientSession, lambda: datetime.now(UTC), sequence.on_state,
-            on_connected=sequence.on_connected, on_closed=self._counters.on_closed,
+            on_connected=self._live_connected, on_closed=self._counters.on_closed,
             sleep=self._sleep, monotonic=self._clock,
         )
         tick = LoopTick()
@@ -782,7 +798,37 @@ class PanelRuntime:
                 except Exception as error:  # the WebSocket session below must still close
                     log.error("closing the stills fetcher raised %s", type(error).__name__)
             await entities.close()
+            await self._actions.aclose()
             await self._cancel_pump()
+
+    async def _live_connected(self, conn: HAConnection) -> None:
+        """The supervisor's on_connected: keep the socket for service calls while it is up."""
+        sequence = self._sequence
+        if sequence is None:
+            return
+        self._conn_now = conn
+        try:
+            await sequence.on_connected(conn)
+        finally:
+            self._conn_now = None
+
+    async def _send_action(self, message: dict[str, Any]) -> Any:
+        conn = self._conn_now
+        if conn is None:
+            raise PanelRuntimeError("no connection")
+        fields = {key: value for key, value in message.items() if key != "type"}
+        return await conn.send_command(message["type"], **fields)
+
+    def _node_at(self, path: str) -> CardNode | None:
+        return None if self._presenter is None else self._presenter.node(path)
+
+    def _console_state(self) -> str:
+        entity = self._store.get(CONSOLE_STATE_ENTITY)
+        return "" if entity is None else entity.state
+
+    def _actions_ready(self) -> bool:
+        """Taps count only on a main view that shows current data."""
+        return self._layer_content is Content.FULL and not self._stale()
 
     async def _cancel_pump(self) -> None:
         pump, self._pump = self._pump, None
@@ -836,7 +882,11 @@ class PanelRuntime:
 
     def _on_input(self, message: UiMessage) -> None:
         self._inputs.append(InputRecord(message, threading.get_ident()))
-        if isinstance(message, Viewport):
+        if isinstance(message, CardAction):
+            self._actions.on_action(message)
+        elif isinstance(message, DialogAnswer):
+            self._actions.on_answer(message)
+        elif isinstance(message, Viewport):
             try:
                 width = logical_width(message.width, self._config.display_scale)
             except (ValueError, TypeError):
@@ -1178,6 +1228,7 @@ class PanelRuntime:
                 log.error(
                     "the presenter raised %s; the next full frame resyncs", type(error).__name__
                 )
+        self._actions.on_changes(changes)
         self._refresh_forecast(changes)
         self._evaluate()
 
@@ -1187,6 +1238,10 @@ class PanelRuntime:
         try:
             self._presenter.set_time_zone(self._ha_time_zone())
             self._presenter.on_model(self._model, self._model_hash)
+            if self._presenter_registries is not None:
+                self._actions.set_model(
+                    self._model, self._presenter_registries, self._translations
+                )
             self._sync_stills()
             if (
                 self._clock_task is not None
@@ -1260,6 +1315,8 @@ class PanelRuntime:
         if result.journal is not None:
             log.warning("journal %s", result.journal)
         self._layer_content = result.content
+        if not self._actions_ready():
+            self._actions.close()  # an open question must not outlive the screen it was asked on
         if self._poller is not None and not self._stills_open():
             self._poller.forget()  # C30: the held bytes go at once, not at the next tick
         if result.content is Content.FULL and not self._gui_has_tree:
@@ -1312,6 +1369,10 @@ class PanelRuntime:
                     log.error("the UI sink raised %s", type(error).__name__)
         finally:
             self._pump = None
+
+
+def _ignore(_dialog: Dialog | None) -> None:
+    """No GUI asked for dialogs."""
 
 
 class _Changes:

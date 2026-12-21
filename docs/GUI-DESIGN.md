@@ -4,7 +4,7 @@ This document designs milestone M3 (PLAN.md 14.2): the main-view UI on the bench
 
 Citations: "PLAN.md 4.5" is the conceptual plan in `~/workspace/ha-native-kiosk/PLAN.md`; "ui-toolkit.md 5.1", "frontend-and-cards.md B2", "dashboard-inventory.md 1.2" and "kiosk-parity.md 2" are the research reports beside it; "ARCHITECTURE.md" is `docs/ARCHITECTURE.md` in this repository; "spike" is `~/workspace/ha-native-kiosk/m0/spike/`. External sources were read on 2026-12-14 unless marked otherwise.
 
-What M3 must not include (PLAN.md 14.2, M4 and M5 rows): service calls of any kind, the action gate wired to a control, the PIN, the alarm keypad, blanking and the idle timer, pop-ups (hash and pushed), live video and Listen, and the Browser Mod bridge. Controls that will act in M4 are drawn inert in M3: they show press feedback and do nothing else.
+What M3 must not include (PLAN.md 14.2, M4 and M5 rows): service calls of any kind, the action gate wired to a control, the PIN, the alarm keypad, blanking and the idle timer, pop-ups (hash and pushed), live video and Listen, and the Browser Mod bridge. Controls that will act in M4 are drawn inert in M3: they show press feedback and do nothing else. (M4.1 since wired taps and holds to the action session; see ARCHITECTURE.md.)
 
 ## Summary of the recommendation
 

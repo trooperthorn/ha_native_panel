@@ -19,9 +19,9 @@ def test_the_screens_pass_the_static_lint() -> None:
 def test_main_has_one_loader_per_screen_kind_with_a_literal_component() -> None:
     text = (QML_ROOT / "Main.qml").read_text(encoding="ascii")
     names = re.findall(r'objectName: "(\w+Loader)"', text)
-    assert names == ["mainLoader", "limitedLoader", "lockedLoader", "nodataLoader"]
-    assert text.count("Loader {") == 4
-    assert text.count("sourceComponent: Component {") == 4
+    assert names == ["mainLoader", "dialogLoader", "limitedLoader", "lockedLoader", "nodataLoader"]
+    assert text.count("Loader {") == 5
+    assert text.count("sourceComponent: Component {") == 5
     for screen in ("main", "limited", "locked", "nodata"):
         assert f'active: layerModel.screen === "{screen}"' in text
 

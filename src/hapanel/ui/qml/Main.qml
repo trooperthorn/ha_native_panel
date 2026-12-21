@@ -20,8 +20,23 @@ Window {
             MainView {
                 cards: viewRoot
                 reporter: viewportReporter
+                actions: actionPort
+                // A question or an information panel takes every touch.
+                enabled: !actionPort.modal
                 reconnectText: layerModel.reconnectText
                 dataStale: layerModel.stale
+            }
+        }
+    }
+
+    // Only over the main view: the engine drops its dialog when that view goes, and so does this.
+    Loader {
+        objectName: "dialogLoader"
+        anchors.fill: parent
+        active: layerModel.screen === "main" && actionPort.kind !== ""
+        sourceComponent: Component {
+            ActionDialog {
+                port: actionPort
             }
         }
     }

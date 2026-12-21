@@ -128,15 +128,15 @@ def check_fake_switches(switches: Switches) -> None:
 
 
 def check_live_switches(switches: Switches) -> None:
-    """Refuse the live panel unless every isolation switch is safe (M3 is read-only).
+    """Refuse the live panel a switch it cannot honour.
 
-    Unset counts as safe (D30), as in `hapanel shadow`; HAPANEL_FAKE must be unset.
+    HAPANEL_READONLY=0 and HAPANEL_ACTIONS=on are allowed (M4): both must be set before the gate
+    sends anything, and unset still means safe (D30). `hapanel shadow` stays read-only and has its
+    own check. The bridge and HAPANEL_MEDIA=on wait for M5; HAPANEL_FAKE must be unset.
     """
     wrong = [
         message
         for message, safe in (
-            ("HAPANEL_READONLY must be 1 or unset", switches.readonly),
-            ("HAPANEL_ACTIONS must be off or unset", switches.actions_off),
             ("HAPANEL_BRIDGE must be off or unset", switches.bridge_off),
             (
                 "HAPANEL_MEDIA must be off, stills or unset",

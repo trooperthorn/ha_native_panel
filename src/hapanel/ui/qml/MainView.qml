@@ -17,6 +17,10 @@ Item {
 
     property QtObject cards: null
     property QtObject reporter: null
+    // The ActionPort: takes a card path, a gesture name and its length, never a service.
+    property QtObject actions: null
+    // The card under the first finger; a second finger on another card is not listened to.
+    property string pressPath: ""
     property string reconnectText: ""
     property bool dataStale: false
     property var entries: []
@@ -34,6 +38,7 @@ Item {
             entry.item.destroy()
         })
         entries = []
+        pressPath = ""
         contentBottom = 0
     }
 
@@ -82,6 +87,23 @@ Item {
             // What it measured while it was being created went out before the connection.
             root.reportHeight(path, item.width, item.wanted)
         }
+        if (item.gesture) {
+            item.pressBegan.connect(function() {
+                if (root.pressPath === "") {
+                    root.pressPath = path
+                }
+            })
+            item.gesture.connect(function(name, seconds) {
+                if (root.pressPath === path && root.actions) {
+                    root.actions.cardGesture(path, name, seconds)
+                }
+            })
+            item.pressEnded.connect(function() {
+                if (root.pressPath === path) {
+                    root.pressPath = ""
+                }
+            })
+        }
         item.yChanged.connect(updateBottom)
         item.heightChanged.connect(updateBottom)
         item.visibleChanged.connect(updateBottom)
@@ -123,6 +145,9 @@ Item {
         var kept = []
         entries.forEach(function(entry) {
             if (removed.indexOf(entry.path) >= 0) {
+                if (root.pressPath === entry.path) {
+                    root.pressPath = ""
+                }
                 entry.item.destroy()
             } else {
                 kept = kept.concat([entry])

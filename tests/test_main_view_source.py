@@ -102,23 +102,22 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
     assert "createQmlObject" not in view
 
 
-def test_the_tile_feedback_is_an_overlay_only_and_absent_when_not_interactive() -> None:
-    text = _text("cards/Tile.qml")
+@pytest.mark.parametrize("card", ["Tile", "BubbleButton", "Weather"])
+def test_a_card_only_names_its_gesture_and_has_no_touch_when_not_interactive(card: str) -> None:
+    text = _text(f"cards/{card}.qml")
     assert "active: root.card ? root.card.interactive : false" in text
-    assert text.count("TapHandler {") == 1
-    assert re.search(r"onTapped:\s*\{\}", text)
-    assert re.search(r"onLongPressed:\s*\{\}", text)
-    assert "Placeholder" not in text
+    assert text.count("PressArea {") == 1
+    assert "onGesture: (name, seconds) => root.gesture(name, seconds)" in text
+    assert "Handler" not in text and "MouseArea" not in text and "Placeholder" not in text
     assert "TapHandler" not in _text("cards/Placeholder.qml")
 
 
-def test_the_bubble_button_feedback_is_an_overlay_only_and_absent_when_not_interactive() -> None:
-    text = _text("cards/BubbleButton.qml")
-    assert "active: root.card ? root.card.interactive : false" in text
+def test_the_press_area_has_one_handler_and_only_emits_signals() -> None:
+    text = re.sub(r"//[^\n]*", "", _text("cards/PressArea.qml"))
     assert text.count("TapHandler {") == 1
-    assert re.search(r"onTapped:\s*\{\}", text)
-    assert re.search(r"onLongPressed:\s*\{\}", text)
-    assert "MouseArea" not in text and "Handler {" not in text.replace("TapHandler {", "")
+    assert re.findall(r"\b(\w+\.\w+)\(", text) == [
+        "Date.now", "root.finish", "Date.now", "root.began", "Qt.callLater",
+    ]
 
 
 def test_no_card_file_calls_a_bridge_method() -> None:
@@ -126,9 +125,11 @@ def test_no_card_file_calls_a_bridge_method() -> None:
     trailing space; a regex literal test such as `/ $/.test` is not matched by this pattern): no
     reporter, bridge, runtime or model method (the one report to the engine, the viewport and
     measured height, is MainView's)."""
-    for path in sorted(CARDS.glob("*.qml")):
+    for path in sorted(p for p in CARDS.glob("*.qml") if p.name != "PressArea.qml"):
         text = re.sub(r"//[^\n]*", "", path.read_text(encoding="ascii"))
         for owner, method in re.findall(r"\b(\w+)\.(\w+)\(", text):
+            if owner == "root" and method in {"pressBegan", "gesture", "pressEnded"}:
+                continue  # its own signals, which the main view listens to
             assert owner == "Math" or method in {"some", "every", "indexOf", "slice"}, (
                 path.name, owner, method
             )
@@ -309,10 +310,9 @@ def test_the_main_view_creates_nested_cards_in_their_container_and_swaps_a_subtr
     assert text.count("createObject(") == 1
 
 
-def test_the_weather_card_has_feedback_only_and_one_line_plain_text() -> None:
+def test_the_weather_card_is_one_line_plain_text() -> None:
     text = _text("cards/Weather.qml")
     assert "MouseArea" not in text and "Timer" not in text and "wrapMode" not in text
-    assert text.count("onTapped: {}") == 1 and text.count("onLongPressed: {}") == 1
     for block in _text_blocks(text):
         glyph = 'font.family: "Material Design Icons"' in block
         assert glyph or ("maximumLineCount: 1" in block and "elide: Text.ElideRight" in block)

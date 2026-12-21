@@ -299,7 +299,7 @@ def test_a_picture_with_auto_rows_is_sixteen_by_nine() -> None:
 # --- the scenario ------------------------------------------------------------------------------
 
 
-SCENARIO_HASH = "27667786025319d02e53070052cef9b7893dd4820b810c57182ffa97308699e6"
+SCENARIO_HASH = "4229d3b314fc7210496ad266e80bdeb80cd863d53c31e248273075af26ce9f80"
 
 
 def test_the_scenarios_model_hash_is_unchanged_and_its_picture_is_drawn() -> None:

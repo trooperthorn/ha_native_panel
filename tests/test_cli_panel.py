@@ -72,8 +72,6 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize(
     ("var", "value", "text"),
     [
-        ("HAPANEL_READONLY", "0", "HAPANEL_READONLY must be 1 or unset"),
-        ("HAPANEL_ACTIONS", "on", "HAPANEL_ACTIONS must be off or unset"),
         ("HAPANEL_BRIDGE", "on", "HAPANEL_BRIDGE must be off or unset"),
         ("HAPANEL_MEDIA", "on", "HAPANEL_MEDIA must be off, stills or unset"),
     ],

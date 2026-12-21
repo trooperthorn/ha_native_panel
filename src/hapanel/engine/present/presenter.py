@@ -524,6 +524,10 @@ class Presenter:
     def tokens(self) -> ThemeTokens:
         return self._tokens
 
+    def node(self, path: str) -> CardNode | None:
+        """The live card at `path`, for its actions; None when it is not in the tree."""
+        return self._nodes.get(path)
+
     @property
     def translations(self) -> Translations:
         return self._translations

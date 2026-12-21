@@ -1,0 +1,294 @@
+"""Taps to gated calls, and the one dialog (engine/actions/session.py)."""
+
+import asyncio
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from hapanel.engine.actions.session import (
+    CONFIRM,
+    INFO,
+    NOTICE,
+    ActionSession,
+    CardAction,
+    Dialog,
+    DialogAnswer,
+)
+from hapanel.engine.config import Config
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.store import Change, ChangeKind, EntityState, EntityStore
+from hapanel.engine.importer.model import CardNode, PolicyInputs, build_model, iter_nodes
+from hapanel.engine.switches import Switches
+from hapanel.engine.translations import Translations
+
+CARDS: list[dict[str, Any]] = [
+    {"type": "tile", "entity": "light.lamp", "tap_action": {"action": "toggle"}},
+    {"type": "tile", "entity": "cover.garage", "tap_action": {"action": "toggle"},
+     "hold_action": {"action": "more-info"}},
+    {"type": "tile", "entity": "sensor.temp"},
+    {"type": "tile", "entity": "light.lamp", "tap_action": {
+        "action": "perform-action", "perform_action": "light.turn_on",
+        "target": {"entity_id": "light.lamp"}, "data": {"brightness_pct": 40},
+        "confirmation": {"text": "Sure?"}}},
+    {"type": "custom:bubble-card", "card_type": "button", "entity": "light.lamp",
+     "tap_action": {"action": "navigate", "navigation_path": "/lovelace/0"}},
+]
+
+
+def state(entity_id: str, value: str, **attributes: Any) -> EntityState:
+    return EntityState(entity_id, value, attributes)
+
+
+class Rig:
+    def __init__(self, *, readonly: bool = False, actions_off: bool = False,
+                 config: Config | None = None) -> None:
+        config = config or Config()
+        self.store = EntityStore()
+        self.states = {
+            "light.lamp": state("light.lamp", "on", friendly_name="Lamp"),
+            "cover.garage": state(
+                "cover.garage", "open", friendly_name="Garage", device_class="garage"),
+            "sensor.temp": state(
+                "sensor.temp", "21", friendly_name="Temp", unit_of_measurement="C",
+                access_token="hidden", entity_picture="/x", battery_level=90, charging=True),
+        }
+        self.load()
+        raw = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": CARDS}]}]}
+        self.model = build_model(raw, Registries(), self.states, PolicyInputs(config))
+        self.nodes: dict[str, CardNode] = {
+            n.path: n for s in self.model.views[0].sections for c in s.cards for n in iter_nodes(c)
+        }
+        self.now = 100.0
+        self.sent: list[dict[str, Any]] = []
+        self.shown: list[Dialog | None] = []
+        self.is_ready = True
+        self.fail = False
+        self.session = ActionSession(
+            store=self.store, config=config,
+            switches=Switches(readonly, actions_off, True, True, None, None),
+            sender=self._send, clock=lambda: self.now, sleep=self._sleep,
+            show=self.shown.append, node=self.nodes.get, console_state=lambda: "normal",
+            ready=lambda: self.is_ready,
+        )
+        self.sleeps: list[tuple[float, asyncio.Event]] = []
+        self.session.set_model(self.model, Registries(), Translations())
+
+    async def _send(self, message: dict[str, Any]) -> None:
+        self.sent.append(message)
+        if self.fail:
+            raise RuntimeError("no")
+
+    async def _sleep(self, seconds: float) -> None:
+        event = asyncio.Event()
+        self.sleeps.append((seconds, event))
+        await event.wait()
+
+    def load(self) -> None:
+        self.store.replace({
+            i: {"s": s.state, "a": dict(s.attributes), "lc": 1.0, "c": "x"}
+            for i, s in self.states.items()
+        })
+
+    def set(self, entity_id: str, value: str) -> None:
+        old = self.states[entity_id]
+        self.states[entity_id] = EntityState(entity_id, value, old.attributes)
+        self.load()
+
+    async def act(self, index: int, gesture: str = "tap", seconds: float = 0.1) -> None:
+        path = f"views[0].sections[0].cards[{index}]"
+        self.session.on_action(CardAction(path, gesture, seconds))
+        await self.drain()
+
+    async def answer(self, accepted: bool, *, after: float = 1.0) -> None:
+        dialog = self.dialog
+        assert dialog is not None
+        self.now += after
+        self.session.on_answer(DialogAnswer(dialog.id, accepted))
+        await self.drain()
+
+    @staticmethod
+    async def drain() -> None:
+        for _ in range(10):
+            await asyncio.sleep(0)
+
+    @property
+    def dialog(self) -> Dialog | None:
+        return self.shown[-1] if self.shown else None
+
+    def calls(self) -> list[str]:
+        return [f"{m['domain']}.{m['service']}" for m in self.sent]
+
+
+@pytest.mark.parametrize(
+    ("value", "service"), [("on", "light.turn_off"), ("off", "light.turn_on")]
+)
+async def test_a_toggle_sends_the_service_for_the_current_state(value: str, service: str) -> None:
+    rig = Rig()
+    rig.set("light.lamp", value)
+    await rig.act(0)
+    assert rig.calls() == [service]
+    assert rig.sent[0]["target"] == {"entity_id": ["light.lamp"]}
+    assert rig.shown == []
+
+
+@pytest.mark.parametrize("value", ["unavailable", "unknown"])
+async def test_a_toggle_without_a_usable_state_sends_nothing(value: str) -> None:
+    rig = Rig()
+    rig.set("light.lamp", value)
+    await rig.act(0)
+    assert rig.sent == [] and rig.dialog is not None and rig.dialog.title == "Unavailable"
+
+
+async def test_the_default_switches_send_nothing_and_say_so() -> None:
+    rig = Rig(readonly=True, actions_off=True)
+    await rig.act(0)
+    assert rig.sent == []
+    assert rig.dialog is not None and rig.dialog.title == "This panel is read-only"
+    rig = Rig(actions_off=True)
+    await rig.act(0)
+    assert rig.sent == []
+    assert rig.dialog is not None
+    assert rig.dialog.title == "Actions are switched off on this panel"
+
+
+async def test_a_confirmation_sends_the_service_it_asked_about() -> None:
+    rig = Rig(config=Config(confirm_entities=("light.lamp",)))
+    await rig.act(0)
+    assert rig.sent == []
+    assert rig.dialog is not None
+    assert (rig.dialog.kind, rig.dialog.title) == (CONFIRM, "Turn off Lamp?")
+    rig.set("light.lamp", "off")  # the state moved while the question was open
+    await rig.answer(True)
+    assert rig.calls() == ["light.turn_off"]
+    assert rig.dialog is None
+
+
+async def test_a_yaml_confirmation_asks_and_a_refusal_sends_nothing() -> None:
+    rig = Rig()
+    await rig.act(3)
+    assert rig.dialog is not None and rig.dialog.title == "Turn on Lamp?"
+    await rig.answer(False)
+    assert rig.sent == [] and rig.dialog is None
+    await rig.act(3)
+    await rig.answer(True)
+    assert rig.sent[0]["service_data"] == {"brightness_pct": 40}
+
+
+async def test_a_double_tap_cannot_confirm_and_an_old_answer_is_dropped() -> None:
+    rig = Rig()
+    await rig.act(3)
+    dialog = rig.dialog
+    assert dialog is not None
+    await rig.answer(True, after=0.2)
+    assert rig.sent == [] and rig.dialog == dialog
+    await rig.answer(False)
+    await rig.act(3)
+    rig.now += 1
+    rig.session.on_answer(DialogAnswer(dialog.id, True))
+    await rig.drain()
+    assert rig.sent == []
+
+
+async def test_a_question_dies_with_the_view_the_model_and_the_time() -> None:
+    rig = Rig()
+    await rig.act(3)
+    rig.session.close()
+    assert rig.dialog is None
+    await rig.act(3)
+    rig.session.set_model(rig.model, Registries(), Translations())
+    assert rig.dialog is None
+    await rig.act(3)
+    assert rig.dialog is not None
+    assert rig.sleeps[-1][0] == 30.0
+    rig.sleeps[-1][1].set()
+    await rig.drain()
+    assert rig.dialog is None and rig.sent == []
+
+
+async def test_nothing_runs_when_not_ready_or_while_a_dialog_is_open() -> None:
+    rig = Rig()
+    rig.is_ready = False
+    await rig.act(0)
+    assert rig.sent == [] and rig.shown == []
+    rig.is_ready = True
+    await rig.act(3)
+    await rig.act(0)
+    assert rig.sent == []
+    rig.is_ready = False
+    await rig.answer(True)
+    assert rig.sent == []
+
+
+async def test_a_guarded_entity_needs_a_pin_that_no_one_can_give_yet() -> None:
+    rig = Rig()
+    await rig.act(1)
+    assert rig.sent == []
+    assert rig.dialog is not None and rig.dialog.title == "This needs a panel PIN"
+
+
+async def test_a_stuck_contact_is_refused() -> None:
+    rig = Rig()
+    await rig.act(0, seconds=31.0)
+    assert rig.sent == []
+
+
+async def test_a_failed_send_is_a_notice() -> None:
+    rig = Rig()
+    rig.fail = True
+    await rig.act(0)
+    assert rig.dialog is not None and rig.dialog.kind == NOTICE
+    assert rig.dialog.title == "Home Assistant did not confirm this"
+
+
+async def test_more_info_shows_plain_attributes_and_follows_the_state() -> None:
+    rig = Rig()
+    await rig.act(2)
+    dialog = rig.dialog
+    assert dialog is not None and dialog.kind == INFO and dialog.title == "Temp"
+    assert dict(dialog.details) == {"Battery level": "90", "Charging": "Yes"}
+    rig.set("sensor.temp", "25")
+    rig.session.on_changes([Change("sensor.temp", ChangeKind.CHANGED)])
+    assert rig.dialog is not None and "25" in rig.dialog.state and rig.dialog.id == dialog.id
+
+
+async def test_a_bubble_button_splits_icon_and_card() -> None:
+    rig = Rig()
+    await rig.act(4)  # the card: the fork's default toggle
+    assert rig.calls() == ["light.turn_off"]
+    await rig.act(4, "icon_tap")  # the icon: the top-level tap_action, a navigate
+    assert rig.dialog is not None and rig.dialog.kind == NOTICE
+    assert len(rig.sent) == 1
+    await rig.act(4, "hold")
+    assert rig.dialog.kind == INFO if rig.dialog else False
+
+
+async def test_an_icon_gesture_without_its_own_action_runs_the_cards() -> None:
+    rig = Rig()
+    await rig.act(2, "icon_hold")
+    assert rig.shown == []
+    await rig.act(2, "icon_tap")
+    assert rig.dialog is not None and rig.dialog.kind == INFO
+
+
+@pytest.mark.parametrize("bad", ["double_tap", "", "tap_action"])
+async def test_an_unknown_gesture_or_path_does_nothing(bad: str) -> None:
+    rig = Rig()
+    await rig.act(0, bad)
+    await rig.act(99)
+    assert rig.sent == [] and rig.shown == []
+
+
+async def test_closing_cancels_a_call_in_flight() -> None:
+    rig = Rig()
+    started: list[Callable[[], None]] = []
+
+    async def hang(_message: dict[str, Any]) -> None:
+        started.append(lambda: None)
+        await asyncio.Event().wait()
+
+    rig.session._gate._sender = hang  # type: ignore[union-attr]  # noqa: SLF001
+    await rig.act(0)
+    assert started
+    async with asyncio.timeout(5):
+        await rig.session.aclose()

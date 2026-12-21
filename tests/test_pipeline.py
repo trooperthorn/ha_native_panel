@@ -383,8 +383,8 @@ def test_nonfinite_and_huge_rows_import(rows: float, placeholder: bool) -> None:
 # card gained solar, battery, home and two individuals (M3.10); the importer did not change.
 RECORDED = {
     "synthetic": (
-        "27667786025319d02e53070052cef9b7893dd4820b810c57182ffa97308699e6",
-        "af14a9195200b89fc290bb91f10f95e1cebf635453a60944e4b2f2d26f688397",
+        "4229d3b314fc7210496ad266e80bdeb80cd863d53c31e248273075af26ce9f80",
+        "198318aff14538016ca49264dee6a9143c3ac1cfdddd4f565870852f4a47d4d9",
     ),
     "model_fixture": (
         "fd06098f99692fe396eb1fb48b5b15ee99f9363793f98e1a1a7e288bddc7af70",
