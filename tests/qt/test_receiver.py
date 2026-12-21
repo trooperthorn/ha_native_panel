@@ -122,7 +122,35 @@ class Bench:
                 sender.webrtc.emit("add-ice-candidate", own.line, own.candidate)
             passed = len(found)
 
-        _until(lambda: VideoState(stream, True) in self.reports, "picture", step)
+        try:
+            _until(lambda: VideoState(stream, True) in self.reports, "picture", step)
+        except AssertionError:
+            raise AssertionError(self.describe(sender)) from None
+
+    def describe(self, sender: Sender) -> str:
+        lines = []
+        for name, pipe, webrtc in (
+            ("panel", self.receiver._pipe, self.receiver._webrtc),  # noqa: SLF001
+            ("sender", sender.pipe, sender.webrtc),
+        ):
+            for key in ("connection-state", "ice-connection-state", "signaling-state"):
+                lines.append(f"{name} {key} {webrtc.get_property(key).value_nick}")
+            it = pipe.iterate_elements()
+            while (step := it.next())[0] == self.gst[0].IteratorResult.OK:
+                element = step[1]
+                lines.append(f"{name} {element.get_name()} {element.get_state(0)[1].value_nick}")
+                for pad in element.pads:
+                    caps = pad.get_current_caps()
+                    lines.append(f"  {pad.get_name()} linked={pad.is_linked()} caps="
+                                 f"{None if caps is None else caps.to_string()[:160]}")
+            bus = pipe.get_bus()
+            while (message := bus.pop()) is not None:
+                if message.type in (
+                    self.gst[0].MessageType.ERROR, self.gst[0].MessageType.WARNING
+                ):
+                    lines.append(f"{name} {message.get_structure().to_string()[:300]}")
+        lines += [repr(r)[:200] for r in self.reports if not isinstance(r, VideoOffer)]
+        return "\n".join([*lines, *sender.notes])
 
     def close(self) -> None:
         self.receiver.close()
