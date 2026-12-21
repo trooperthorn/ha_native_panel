@@ -176,7 +176,11 @@ def test_a_bad_gesture_is_not_sent(screen: Screen) -> None:
 
 def _keys(screen: Screen, *labels: str) -> None:
     for label in labels:
-        key = screen.window.find("key" + label)
+        # A Repeater delegate has a visual parent only, so findChild does not reach it.
+        stack = [screen.window.find("keypad")]
+        while stack[-1].objectName() != "key" + label:
+            stack.extend(stack.pop().childItems())
+        key = stack[-1]
         screen.click(key, key.width() / 2, key.height() / 2)
 
 
