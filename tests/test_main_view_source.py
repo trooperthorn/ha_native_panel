@@ -63,12 +63,14 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "Markdown",
         "Container",
         "PictureEntity",
+        "PictureGlance",
         "Gauge",
         "StatisticsGraph",
         "EnergyUsageGraph",
         "CalendarList",
         "Windrose",
         "Horizon",
+        "Radar",
         "PowerFlow",
         "Placeholder",
     ]
@@ -84,12 +86,14 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("markdown", "markdown"),
         ("container", "container"),
         ("picture", "picture"),
+        ("picture_glance", "picture_glance"),
         ("gauge", "gauge"),
         ("graph", "graph"),
         ("energy", "energy"),
         ("calendar", "calendar"),
         ("windrose", "windrose"),
         ("horizon", "horizon"),
+        ("radar", "radar"),
         ("flow", "flow"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
@@ -331,6 +335,24 @@ def test_the_calendar_card_is_plain_one_line_text_with_no_touch() -> None:
         assert f'objectName: "{name}"' in text
     assert text.count("Text {") == text.count("textFormat: Text.PlainText")
     assert text.count("Text {") == text.count("maximumLineCount: 1")
+
+
+def test_the_radar_card_is_plain_one_line_text_with_no_touch_and_no_picture() -> None:
+    text = _text("cards/Radar.qml")
+    assert "Handler" not in text and "MouseArea" not in text and "Timer" not in text
+    assert "PathSvg" not in text and "Image" not in text
+    for name in (
+        "radarBody", "radarTitle", "radarMessage", "stripLabel", "forecastStrip", "forecastSlot",
+        "slotTime", "slotGlyph", "slotTemperature", "slotLow", "slotPrecipitation", "noteText",
+        "staleMark",
+    ):
+        assert f'objectName: "{name}"' in text
+    assert "property bool stale" in text and "visible: root.stale" in text
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+    assert text.count("Text {") == text.count("maximumLineCount: 1")
+    for name in ("radarMessage", "stripLabel", "forecastSlots", "noteText", "title"):
+        assert f"card.{name}" in text
+    assert "UNVERIFIED" in text
 
 
 def test_the_windrose_card_draws_engine_arcs_as_plain_text_with_no_touch() -> None:

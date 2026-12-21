@@ -1,9 +1,10 @@
 """Camera stills: validation before any decode, the fetcher and the poller (C36, PLAN.md 8.2, E17).
 
 The validation functions are pure. `StillsFetcher` is the only part that touches the network: it
-requests `GET /api/camera_proxy/<entity>` on the Home Assistant host, runs `check_headers` and
-`validate_body` and hands back bytes that passed; it never decodes. `FakeStills` gives the same
-bytes from `stills/<entity>.jpg` under a scenario root, through the same two checks.
+requests `GET /api/camera_proxy/<entity>`, or an uploaded image's `/api/image/serve/` path without
+the token, on the Home Assistant host, runs `check_headers` and `validate_body` and hands back
+bytes that passed; it never decodes. `FakeStills` gives the same bytes from `stills/<entity>.jpg`
+or `images/<id>.jpg` under a scenario root, through the same two checks.
 
 `StillsPoller` decides what to fetch and when (M3.7, GUI-DESIGN.md 3.4). It is driven by an
 injected clock and sleep, one tick per second, and takes its inputs as callables: the wanted
@@ -13,7 +14,17 @@ at most one camera otherwise (one request in flight), each camera at most every
 another slot of the same camera. A slot that leaves the wanted set is forgotten at once, and all
 held bytes go when the gate closes (C30); the attempt times stay, so the rate bound survives a
 card scrolling out and back. Generations come from one counter that never repeats, so an image
-key is never reused. No Qt.
+key is never reused.
+
+A wanted source is a camera entity or an uploaded image path (`image_path`). Cameras follow the
+rule above unchanged. An image is fetched only on a tick where no camera is due, so a camera that
+is due on every tick (many cameras, one request per tick) delays an image, and a slow image can
+hold back a camera that falls due meanwhile by up to `STILL_TIMEOUT_SECONDS`. A held image is
+fetched again after `IMAGE_REFRESH_SECONDS`, so one whose decode the GUI dropped comes back. A
+failed one is retried after `IMAGE_RETRY_SECONDS`. One that is no longer held (scrolled out, or
+the gate closed) may be fetched again after `STILL_REFRESH_SECONDS`. A slot that has no image
+takes the held bytes of another slot with the same path at any age, because an uploaded image
+does not change. No Qt.
 """
 
 import asyncio
@@ -43,7 +54,11 @@ MAX_JPEG_MARKERS = 256
 STILL_REFRESH_SECONDS = 10.0
 STILL_REUSE_SECONDS = 2.0
 STILL_TICK_SECONDS = 1.0
-MAX_POLLED_SLOTS = 16  # a defensive bound; the presenter offers at most MAX_STILL_SLOTS
+# Default, open to change: a held uploaded image is fetched again this often, a failed one
+# is retried after the retry age.
+IMAGE_REFRESH_SECONDS = 900.0
+IMAGE_RETRY_SECONDS = 300.0
+MAX_POLLED_SLOTS = 16  # a defensive bound; the presenter offers at most 8 cameras and 4 images
 
 _SOF_MARKERS = frozenset(
     {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
@@ -183,6 +198,35 @@ def still_url(ws_url: str, entity_id: str, allowlist: Iterable[str]) -> str:
     return f"{_SCHEMES[parts.scheme]}://{parts.netloc}{_CAMERA_PATH}{entity_id}"
 
 
+# Uploaded images (picture-glance, M3.11): only this exact shape, on the configured host.
+_IMAGE_PATH = re.compile(r"/api/image/serve/[0-9a-f]{32}/(?:original|256x256|512x512)")
+_IMAGE_PREFIX = "/api/image/serve/"
+
+
+def image_path(value: object) -> str | None:
+    """The path itself when `value` is a strict /api/image/serve/<id>/<size> path, else None.
+
+    `value` is that string, or a map whose `media_content_id` is that string. Nothing else passes:
+    no URL, query, fragment, percent escape, dot segment, /local/ or media-source id, and no
+    trailing newline (full match). The result is safe to append to the Home Assistant origin.
+    """
+    if isinstance(value, Mapping):
+        value = value.get("media_content_id")
+    if isinstance(value, str) and _IMAGE_PATH.fullmatch(value) is not None:
+        return value
+    return None
+
+
+def image_url(ws_url: str, path: str) -> str:
+    """The URL of an already checked image path on the host of the Home Assistant WebSocket URL."""
+    if image_path(path) is None:
+        raise StillUrlRefused("image path not allowed")
+    if ha_url_problem(ws_url) is not None:
+        raise StillUrlRefused("bad Home Assistant url")
+    parts = urlsplit(ws_url)
+    return f"{_SCHEMES[parts.scheme]}://{parts.netloc}{path}"
+
+
 def make_still_session() -> aiohttp.ClientSession:
     """The fetcher's own session: no decompression, no cookies, no proxy or netrc, one socket."""
     return aiohttp.ClientSession(
@@ -196,11 +240,12 @@ def make_still_session() -> aiohttp.ClientSession:
 class StillsFetcher:
     """Fetches one still at a time from Home Assistant and returns only bytes that passed C36.
 
-    Enabled only between `authenticated()` and `disconnected()`. A 401 calls `on_auth_failure`
-    once and disables the fetcher for the rest of the process. A 403 stops stills until the next
-    `authenticated()` (default, open to change). Every other failure returns None and is logged
-    with a fixed word at most once per kind. The token is never logged, never in an error and
-    never in `repr`.
+    Enabled only between `authenticated()` and `disconnected()`. A 401 on a camera still calls
+    `on_auth_failure` once and disables the fetcher for the rest of the process. A 403 on one stops
+    stills until the next `authenticated()` (default, open to change). On an uploaded image,
+    requested without the token, both only leave the area empty. Every other failure returns None
+    and is logged with a fixed word at most once per kind. The token is never logged, never in an
+    error and never in `repr`.
     """
 
     def __init__(
@@ -265,19 +310,47 @@ class StillsFetcher:
                 return None
             return await self._fetch_locked(entity_id)
 
+    async def fetch_source(self, source: str) -> bytes | None:
+        """An image path goes to `fetch_image`, anything else to `fetch` (a camera entity)."""
+        if image_path(source) is not None:
+            return await self.fetch_image(source)
+        return await self.fetch(source)
+
+    async def fetch_image(self, path: str) -> bytes | None:
+        """The validated JPEG bytes of an uploaded image, or None. Sends no token (M3.11).
+
+        Home Assistant serves /api/image/serve/ without authentication, so a 401 or 403 here is
+        an empty area, never a token verdict: it neither calls `on_auth_failure` nor stops
+        stills. Everything else is as for a camera still. Needs `active`.
+        """
+        if not self.active:
+            return None
+        async with self._lock:
+            if not self.active:
+                return None
+            try:
+                url = image_url(self._url, path)
+            except StillUrlRefused:
+                self._note("not_allowed")
+                return None
+            return await self._get(url, authorized=False)
+
     async def _fetch_locked(self, entity_id: str) -> bytes | None:
         try:
             url = still_url(self._url, entity_id, self._allowlist)
         except StillUrlRefused:
             self._note("not_allowed")
             return None
+        return await self._get(url, authorized=True)
+
+    async def _get(self, url: str, *, authorized: bool) -> bytes | None:
         status = 0
         body = b""
         try:
             async with self._timeout_factory(self._timeout):
                 if self._session is None:
                     self._session = self._session_factory()
-                headers = {"Authorization": f"Bearer {self._token}"}
+                headers = {"Authorization": f"Bearer {self._token}"} if authorized else {}
                 async with self._session.get(url, headers=headers, allow_redirects=False) as resp:
                     status = resp.status
                     if status in (_HTTP_UNAUTHORIZED, _HTTP_FORBIDDEN):
@@ -293,6 +366,9 @@ class StillsFetcher:
             return None
         except (aiohttp.ClientError, OSError):
             self._note("request_failed")
+            return None
+        if status in (_HTTP_UNAUTHORIZED, _HTTP_FORBIDDEN) and not authorized:
+            self._note("image_refused")
             return None
         if status == _HTTP_UNAUTHORIZED:
             await self._latch()
@@ -338,6 +414,7 @@ class StillsFetcher:
 # Fake stills (the HAPANEL_FAKE scenario source)
 
 FAKE_STILLS_DIR = "stills"
+FAKE_IMAGES_DIR = "images"
 _FAKE_JPEG_HEADERS = {"Content-Type": "image/jpeg"}
 
 
@@ -360,11 +437,28 @@ class FakeStills:
         if not still_entity_allowed(entity_id, self._allowlist):
             self._note("not_allowed")
             return None
+        return self._checked(FAKE_STILLS_DIR, f"{entity_id}.jpg")
+
+    async def fetch_image(self, path: str) -> bytes | None:
+        """`images/<id>.jpg` under the root for a strict image path, through the same checks."""
+        if image_path(path) is None:
+            self._note("not_allowed")
+            return None
+        image_id = path[len(_IMAGE_PREFIX) :].split("/", 1)[0]
+        return self._checked(FAKE_IMAGES_DIR, f"{image_id}.jpg")
+
+    async def fetch_source(self, source: str) -> bytes | None:
+        """An image path goes to `fetch_image`, anything else to `fetch` (a camera entity)."""
+        if image_path(source) is not None:
+            return await self.fetch_image(source)
+        return await self.fetch(source)
+
+    def _checked(self, subdir: str, name: str) -> bytes | None:
         refusal = check_headers(200, _FAKE_JPEG_HEADERS)
         if refusal is not None:  # cannot happen; the same call as a live still makes
             self._note(refusal.value)
             return None
-        body = self._read(entity_id)
+        body = self._read(subdir, name)
         if body is None:
             return None
         refusal = validate_body(body)
@@ -373,9 +467,9 @@ class FakeStills:
             return None
         return body
 
-    def _read(self, entity_id: str) -> bytes | None:
+    def _read(self, subdir: str, name: str) -> bytes | None:
         try:
-            path = (self._root / FAKE_STILLS_DIR / f"{entity_id}.jpg").resolve()
+            path = (self._root / subdir / name).resolve()
             if not path.is_relative_to(self._root):
                 self._note("path_escape")
                 return None
@@ -436,6 +530,7 @@ class StillsPoller:
         self._sleep = sleep
         self._held: dict[int, _Held] = {}
         self._attempts: dict[str, float] = {}
+        self._image_failed: set[str] = set()
         self._generation = 0
         self._logged = False
 
@@ -489,15 +584,35 @@ class StillsPoller:
             if slot not in self._held:
                 self._reuse(slot, entity, now)
         for _slot, entity in wanted:
+            if image_path(entity) is not None:
+                continue
             last = self._attempts.get(entity)
             if last is None or now - last >= STILL_REFRESH_SECONDS:
                 self._attempts[entity] = now
                 await self._fetch_one(entity)
                 return  # one request per tick
+        held_sources = {held.entity for held in self._held.values()}
+        for _slot, source in wanted:  # no camera is due: an image may use this tick
+            if image_path(source) is not None and self._image_due(source, now, held_sources):
+                self._attempts[source] = now
+                await self._fetch_one(source)
+                return
+
+    def _image_due(self, path: str, now: float, held_sources: set[str]) -> bool:
+        last = self._attempts.get(path)
+        if last is None:
+            return True
+        if path in self._image_failed:
+            return now - last >= IMAGE_RETRY_SECONDS
+        if path in held_sources:
+            return now - last >= IMAGE_REFRESH_SECONDS
+        return now - last >= STILL_REFRESH_SECONDS
 
     def _reuse(self, slot: int, entity: str, now: float) -> None:
         for other in self._held.values():
-            if other.entity == entity and now - other.fetched_at < STILL_REUSE_SECONDS:
+            if other.entity == entity and (
+                image_path(entity) is not None or now - other.fetched_at < STILL_REUSE_SECONDS
+            ):
                 self._store(slot, entity, other.data, other.fetched_at, now)
                 return
 
@@ -507,7 +622,11 @@ class StillsPoller:
         self._on_still(slot, self._generation, data, max(0.0, now - fetched_at))
 
     async def _fetch_one(self, entity: str) -> None:
+        if image_path(entity) is not None:
+            self._image_failed.add(entity)  # until it succeeds, also when the fetch raises
         data = await self._fetch(entity)
+        if data is not None:
+            self._image_failed.discard(entity)
         if data is None or not self._gate():
             return
         now = self._clock()

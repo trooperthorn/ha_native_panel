@@ -6,7 +6,13 @@ import pytest
 
 from hapanel.engine.layer import Content
 from hapanel.engine.present.frame import ConnView, LayerView, StillDelta, UiFrame
-from hapanel.engine.present.views import CardTree, PictureView, Rect, ViewStyle
+from hapanel.engine.present.views import (
+    CardTree,
+    PictureGlanceView,
+    PictureView,
+    Rect,
+    ViewStyle,
+)
 
 
 @pytest.fixture
@@ -243,3 +249,42 @@ def test_a_frame_decodes_its_stills_and_a_tree_or_a_layer_change_resets(app: Any
     assert decoder._provider.count() == 1
     decoder.on_frame(_frame(Content.LIMITED))
     assert decoder._provider.count() == 0
+
+
+def _glance_frame(stills: tuple[StillDelta, ...] = (), tree: bool = False) -> UiFrame:
+    layer = LayerView(Content.FULL, False, False, "normal", False, None, "connected", None)
+    view = PictureGlanceView(
+        path="g0", type="picture_glance", rect=Rect(0.0, 0.0, 100.0, 60.0), visible=True,
+        interactive=False, style=ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
+        title="Yard", items=(), slot=5, generation=0, has_still=False, icon_glyph="",
+    )  # fmt: skip
+    return UiFrame(
+        1, 0.0, layer, ConnView("connected", False, None), "h1" if tree else None,
+        CardTree((view.path,), ("picture_glance",), ("s",)) if tree else None, (), stills,
+        (view,) if tree else (),
+    )  # fmt: skip
+
+
+def test_a_picture_glance_gets_a_decoded_generation_and_a_refused_decode_never_reaches_it(
+    app: Any,
+) -> None:
+    from hapanel.ui.view_root import ViewRoot
+
+    decoder = _decoder(Clock())
+    view_root = ViewRoot()
+    decoder.ready.connect(view_root.set_still_ready)
+    view_root.apply(_glance_frame(tree=True))
+    proxy = view_root.proxy("g0")
+    assert (proxy.property("cardType"), proxy.property("stillSlot")) == ("picture_glance", 5)
+    assert proxy.property("stillGeneration") == 0
+    # Bytes the decoder refuses: no ready signal, so the generation stays 0 (the area stays empty).
+    decoder.on_frame(_glance_frame(stills=(StillDelta(5, 1, _png(app), 0.0),)))
+    _deliver(app, decoder)
+    assert proxy.property("stillGeneration") == 0
+    decoder.on_frame(_glance_frame(stills=(StillDelta(5, 2, _jpeg(app), 0.0),)))
+    _deliver(app, decoder)
+    assert proxy.property("stillGeneration") == 2
+    # A later refusal keeps the good image and generation.
+    decoder.on_frame(_glance_frame(stills=(StillDelta(5, 3, _png(app), 0.0),)))
+    _deliver(app, decoder)
+    assert proxy.property("stillGeneration") == 2

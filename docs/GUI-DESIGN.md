@@ -181,7 +181,7 @@ The engine's registry (`hapanel.engine.importer.cards.REGISTRY`) already holds t
 | custom:auto-entities | native for the Overview's filters | Its generated child, drawn at `<wrapper>.card` and always in the tree; hidden while empty (`show_empty: false`) | `CandidateSet.matched` refreshed at re-import, membership from state (a change to any candidate builds the child again) |
 | markdown | native | Allowlist renderer (PLAN.md 5.8, C16), plain-text runs | `TemplateSession` results |
 | picture-entity (camera) | native | Validated still, age marker; tap inert (live view is M5) | stills (section 3.4) |
-| picture-glance | native | Uploaded image only if it passes the stills validation, else an empty image area; three entity icons with state | stills fetcher on `/api/image/serve/` (Q10), store |
+| picture-glance | native | Uploaded image only if it passes the stills validation, else an empty image area; three entity icons coloured by state, with the state text only when `show_state` is true, as Home Assistant does | stills fetcher on `/api/image/serve/` (Q10), store |
 | statistics-graph | native | Line chart with time axis in Shapes (`PathPolyline`, C56) | `recorder/statistics_during_period` |
 | energy-usage-graph | native | Stacked hourly bars for today | `energy/get_prefs`, then statistics |
 | custom:bubble-card, button | native | Room button: icon, name, state, sub-button icons with their visibility; tap and hold inert | store, visibility |
@@ -327,6 +327,11 @@ scenario/
                         calendar/event/subscribe shape]}}; read by FakeCalendar, every date shifted by whole local
                         days so the anchor is the first day of the current week window; absent means every
                         calendar of the model is known empty (max 256 KiB, default, open to change)
+  forecast.json         optional: {"anchor": ISO datetime, "forecasts": {weather entity id: {type: [entries in the
+                        weather/subscribe_forecast shape]}}}, type hourly, twice_daily or daily; read by FakeForecast,
+                        times shifted so the anchor falls on the injected now's hour (hourly) or local day; absent
+                        means the forecast is not known and the radar card shows its fixed note (max 256 KiB,
+                        default, open to change)
   script.jsonl          optional timeline: {"at": 2.0, "event": <subscribe_entities event>}
                         or {"at": 5.0, "conn": "RECONNECTING"}, {"at": 9.0, "conn": "CONNECTED"},
                         {"at": 12.0, "conn": "LATCHED"}; "loop": true repeats it
@@ -432,6 +437,7 @@ Each slice is small, shippable and tested, holds at most about four items, and k
 | M3.10 Degraded natives | (1) history fetcher; (2) windrose; (3) horizon with E11 `sun.sun`; (4) static power flow | Bins, arc and node values from fixtures | M3.9 |
 | | **Status: M3.10 is built** (history fetcher, windrose view and `Windrose.qml`, horizon view with the E11 `sun.sun` subscription and `Horizon.qml`, static power flow view and `PowerFlow.qml`). Tests pass locally; the Qt tests run only in the CI qt job. All pixel sizes remain UNVERIFIED (M3.13). |
 | M3.11 Forecast and pictures | (1) E19 forecast session; (2) weatherwise placeholder with the hourly strip; (3) picture-glance (Q10); (4) coverage check that no main-view node is a placeholder except the radar | The PLAN.md 14.2 M3 exit rule as a test over the synthetic scenario | M3.10 |
+| | **Status: M3.11 is built** (E19 `ForecastSession` and the E11 weather entity of a live radar card, `RadarView` and `Radar.qml` with the hourly strip, `PictureGlanceView` and `PictureGlance.qml` with the `/api/image/serve/` image through the stills fetcher, and the coverage check `tests/test_main_view_coverage.py`). Tests pass locally; the Qt tests run only in the CI qt job. All pixel sizes remain UNVERIFIED (M3.13). A native `weather-forecast` card stays current-only by design (the strip is on the radar card only, D17). The coverage check covers the synthetic scenario, not the real dashboard, and leaves pop-ups out because they are not main-view nodes. A media-source or `/local/` picture-glance image path stays a stated gap: the image area is empty. |
 | M3.12 Packaging | (1) `debian/control` Depends for Qt and QML; (2) `qtquickcontrols2.conf` and QML install; (3) `hapanel.service` and the D5-dependent session unit; (4) E25 set-token and `Conflicts=` with the shadow | `tests/test_debian_files.py`, QML import-to-Depends test, CI `deb` job installs and runs `hapanel panel` against a fake scenario with `offscreen` | M3.11 and D5 |
 | M3.13 Bench acceptance | (1) E23 counters; (2) `tools/geometry-dump/` (the browser script Sean runs and a comparator); (3) `docs/BENCH.md` M3 section; (4) the measurement table of 6.4 filled in by Sean | Comparator unit tests; runbook test | M3.12 |
 

@@ -259,6 +259,7 @@
     "attributes": {
       "temperature": 21,
       "temperature_unit": "C",
+      "supported_features": 2,
       "friendly_name": "Fixture home"
     },
     "last_changed": "2026-12-01T10:00:00+00:00",

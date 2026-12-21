@@ -16,9 +16,11 @@ import logging
 from dataclasses import dataclass
 
 from hapanel.engine.config import Config
+from hapanel.engine.ha.forecast import forecast_entity
 from hapanel.engine.ha.session import SubscriptionError, validate_entity_ids
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import CardNode, Dashboard
+from hapanel.engine.layout import is_radar_card, radar_has_strip
 
 log = logging.getLogger(__name__)
 
@@ -35,13 +37,18 @@ HORIZON_TYPE = "custom:horizon-card"
 SUN_ENTITY = "sun.sun"
 
 
-def implicit_entity_ids(node: CardNode) -> tuple[str, ...]:
+def implicit_entity_ids(node: CardNode, forecast: str | None = None) -> tuple[str, ...]:
     """Entities a live card reads that its config does not name (E11).
 
-    A non-placeholder horizon card reads `sun.sun`. The id is never in `entity_refs`, so the
-    model and its hash do not change. The weatherwise entity is not added here (M3.11)."""
+    A non-placeholder horizon card reads `sun.sun`. A radar card (weatherwise placeholder) with
+    an hourly strip reads `forecast`, the entity of the first live weather-forecast card. That
+    depends on the model and not the node, so the caller computes it once with
+    `forecast_entity(model)`. The card's own `entity` key is ignored. Neither id is in
+    `entity_refs`, so the model and its hash do not change."""
     if node.type == HORIZON_TYPE and node.card_class in (CardClass.NATIVE, CardClass.DEGRADED):
         return (SUN_ENTITY,)
+    if forecast is not None and is_radar_card(node) and radar_has_strip(node):
+        return (forecast,)
     return ()
 
 
@@ -81,6 +88,7 @@ def subscription_ids(
     for index, raw in enumerate(config.camera_allowlist):
         add(raw, f"cameras.allowlist[{index}]")
     if model is not None:
+        forecast = forecast_entity(model) if implicit_entities else None
         for node in model.live_nodes():
             for index, raw in enumerate(node.entity_refs):
                 add(raw, f"{node.path}.entity_refs[{index}]")
@@ -88,7 +96,7 @@ def subscription_ids(
                 for index, raw in enumerate(candidates.matched):
                     add(raw, f"{node.path}.candidate_sets[{set_index}].matched[{index}]")
             if implicit_entities:
-                for index, raw in enumerate(implicit_entity_ids(node)):
+                for index, raw in enumerate(implicit_entity_ids(node, forecast)):
                     add(raw, f"{node.path}.implicit[{index}]")
         if section_visibility:
             for view in model.views:

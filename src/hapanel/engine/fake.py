@@ -32,6 +32,14 @@ or `..` that leaves it is refused):
   `MAX_CALENDARS` calendars and `MAX_EVENTS_PER_CALENDAR` events each; a file that breaks that is
   refused with a message that names the key, never a value. Absent means every calendar of the
   model is known empty.
+- `forecast.json` (optional): `{"anchor": ISO datetime, "forecasts": {weather entity id: {type:
+  [entry, ...]}}}`, each type one of `hourly`, `twice_daily` and `daily` and each entry in the
+  `weather/subscribe_forecast` shape. `FakeForecast` picks the type from the entity's
+  `supported_features` and moves every entry time so the anchor falls on the hour (hourly) or the
+  local day (the others) of the injected now. At most `FORECAST_MAX_BYTES` bytes,
+  `MAX_FORECAST_ENTITIES` entities and `MAX_FORECAST_ENTRIES` entries per type; a file that breaks
+  that is refused with a message that names the key, never a value. Absent means the forecast is
+  not known and the radar card shows its fixed note.
 - `translations.json` (optional): `{"entity_component": {...}, "entity": {...}}`, the `resources`
   maps of the two `frontend/get_translations` categories (each key optional, each value an object);
   absent means no translations. Entries the table does not keep are dropped, as live ones are.
@@ -55,11 +63,17 @@ import logging
 import math
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 from hapanel.engine.ha.calendar import MAX_CALENDARS, MAX_EVENTS_PER_CALENDAR
+from hapanel.engine.ha.forecast import (
+    FORECAST_TYPES,
+    MAX_FORECAST_ENTITIES,
+    MAX_FORECAST_ENTRIES,
+    MAX_TIME_LENGTH,
+)
 from hapanel.engine.ha.history import (
     MAX_ENERGY_IDS,
     MAX_HISTORY_POINTS,
@@ -100,6 +114,8 @@ HISTORY_MAX_BYTES = 1_048_576  # default, open to change
 MAX_HISTORY_IDS = MAX_HISTORY_REQUESTS * 2  # default, open to change
 CALENDAR_JSON = "calendar.json"
 CALENDAR_MAX_BYTES = 262_144  # 256 KiB; default, open to change
+FORECAST_JSON = "forecast.json"
+FORECAST_MAX_BYTES = 262_144  # 256 KiB; default, open to change
 SCRIPT_JSONL = "script.jsonl"
 _REGISTRY_KEYS = ("entities", "devices", "areas", "floors", "labels")
 
@@ -204,6 +220,7 @@ class Scenario:
     history: Mapping[str, tuple[Mapping[str, Any], ...]] | None = field(
         default=None, repr=False
     )
+    forecast: Mapping[str, Any] | None = field(default=None, repr=False)  # anchor, forecasts
 
     def template_result(self, node: CardNode) -> TemplateResult | None:
         """The fixed text of a markdown card from `templates.json`; None when absent.
@@ -446,6 +463,57 @@ def _calendar(root: Path) -> Mapping[str, Any] | None:
     return {"anchor": anchor, "calendars": kept}
 
 
+def _forecast(root: Path) -> Mapping[str, Any] | None:
+    path = _resolve(root, FORECAST_JSON)
+    if not path.is_file():
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        raise ScenarioError(f"{FORECAST_JSON}: cannot be read") from None
+    if size > FORECAST_MAX_BYTES:
+        raise ScenarioError(f"{FORECAST_JSON}: too large")
+    data = _read_json(root, FORECAST_JSON, required=False)
+    if not isinstance(data, Mapping) or set(data) != {"anchor", "forecasts"}:
+        raise ScenarioError(
+            f"{FORECAST_JSON}: not an object with exactly the keys anchor and forecasts"
+        )
+    anchor = data["anchor"]
+    try:
+        valid = (
+            isinstance(anchor, str)
+            and 0 < len(anchor) <= MAX_TIME_LENGTH
+            and 1970 <= datetime.fromisoformat(anchor).year <= 9000  # room for any zone shift
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ScenarioError(f"{FORECAST_JSON}: anchor is not an ISO date and time")
+    forecasts = data["forecasts"]
+    shape = ScenarioError(
+        f"{FORECAST_JSON}: forecasts is not an object of objects of lists of objects"
+    )
+    if not isinstance(forecasts, Mapping) or len(forecasts) > MAX_FORECAST_ENTITIES:
+        raise shape
+    kept: dict[str, dict[str, tuple[Mapping[str, Any], ...]]] = {}
+    for key, types in forecasts.items():
+        if not isinstance(key, str) or not key or len(key) > MAX_ID_LENGTH:
+            raise shape
+        if not isinstance(types, Mapping):
+            raise shape
+        if not set(types) <= set(FORECAST_TYPES):
+            raise ScenarioError(f"{FORECAST_JSON}: forecasts holds an unknown type name")
+        out: dict[str, tuple[Mapping[str, Any], ...]] = {}
+        for kind, entries in types.items():
+            if not isinstance(entries, list) or len(entries) > MAX_FORECAST_ENTRIES:
+                raise shape
+            if not all(isinstance(entry, Mapping) for entry in entries):
+                raise shape
+            out[kind] = tuple(entries)
+        kept[key] = out
+    return {"anchor": anchor, "forecasts": kept}
+
+
 def _load_yaml(tree: Path, relative: str | Path) -> Any:
     try:
         return load_dashboard(tree, relative)
@@ -484,6 +552,7 @@ def read_scenario(root: str | Path) -> Scenario:
         energy=_energy(base),
         calendar=_calendar(base),
         history=_history(base),
+        forecast=_forecast(base),
     )
 
 

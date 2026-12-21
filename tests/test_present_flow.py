@@ -592,14 +592,15 @@ def test_a_rebuilt_presenter_shows_the_stored_values() -> None:
 # --- the synthetic scenario ----------------------------------------------------------------------
 
 
-def test_the_scenarios_only_placeholders_left_are_the_two_m3_11_cards() -> None:
-    from hapanel.engine.present.views import PlaceholderView
+def test_the_scenario_has_no_placeholder_left_and_one_radar_and_one_picture_glance() -> None:
+    from hapanel.engine.present.views import PictureGlanceView, PlaceholderView, RadarView
     from test_presenter import Rig
 
     snap = Rig().presenter.snapshot()
     assert snap is not None
-    left = sorted(v.type_name for v in snap.views if isinstance(v, PlaceholderView))
-    assert left == ["custom:weatherwise-card", "picture-glance"]  # both are M3.11
+    assert not [v for v in snap.views if isinstance(v, PlaceholderView)]
+    assert sum(isinstance(v, RadarView) for v in snap.views) == 1
+    assert sum(isinstance(v, PictureGlanceView) for v in snap.views) == 1
 
 
 def test_the_scenarios_flow_card_has_values_and_nodes_that_do_not_overlap() -> None:

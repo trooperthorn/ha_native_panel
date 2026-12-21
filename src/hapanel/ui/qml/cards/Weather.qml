@@ -2,9 +2,10 @@ import QtQuick
 
 // A weather-forecast card, current conditions only: the condition icon, the translated condition,
 // the temperature with its unit, the humidity attribute and the entity name. The forecast is not
-// drawn (M3.11). All text is plain text. Press feedback is an overlay only: with interactive false
-// the handler does not exist, and its onTapped and onLongPressed do nothing in M3. Pixel sizes the
-// design does not give are UNVERIFIED.
+// drawn, by design: the hourly strip belongs to the weatherwise radar card (D17). All text is
+// plain text. Press feedback is an overlay only: with interactive false the handler does not
+// exist, and its onTapped and onLongPressed do nothing in M3. Pixel sizes the design does not give
+// are UNVERIFIED.
 Rectangle {
     id: root
 

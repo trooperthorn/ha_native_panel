@@ -1,0 +1,264 @@
+"""The picture-glance card: view, image slot rule, wanted window and caps (M3.11)."""
+
+from typing import Any
+
+import pytest
+
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.store import EntityState, EntityStore
+from hapanel.engine.present.presenter import (
+    MAX_IMAGE_SLOTS,
+    MAX_STILL_SLOTS,
+    Presenter,
+    PresenterUpdate,
+)
+from hapanel.engine.present.views import (
+    MAX_PICTURE_GLANCE_ITEMS,
+    NO_SLOT,
+    PICTURE_GLANCE_TYPE,
+    PictureGlanceView,
+    picture_glance_image,
+)
+from hapanel.engine.theme import ThemeTokens
+from test_presenter import _import
+
+TOKENS = ThemeTokens()
+IMAGE = "/api/image/serve/" + "ab" * 16 + "/512x512"
+
+
+def _image(n: int) -> str:
+    return f"/api/image/serve/{n:032x}/original"
+
+
+def _glance(*entities: Any, **fields: Any) -> dict[str, Any]:
+    return {"type": "picture-glance", "entities": list(entities), **fields}
+
+
+def _store(**states: str) -> EntityStore:
+    store = EntityStore()
+    for entity, state in states.items():
+        domain, _, name = entity.partition("__")
+        store._set(EntityState(f"{domain}.{name}", state, {"friendly_name": name.title()}))
+    return store
+
+
+class Rig:
+    def __init__(
+        self,
+        cards: list[dict[str, Any]],
+        store: EntityStore | None = None,
+        allow: tuple[str, ...] = (),
+        codepoints: dict[str, int] | None = None,
+    ) -> None:
+        raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+            {"type": "grid", "cards": cards}]}]}
+        self.model, self.digest = _import(raw, Registries(), {})
+        self.store = store if store is not None else EntityStore()
+        self.updates: list[PresenterUpdate] = []
+        self.presenter = Presenter(
+            self.store, Registries(), TOKENS, 1000.0, self.updates.append,
+            camera_allowlist=allow, codepoints=codepoints,
+        )
+        self.presenter.on_model(self.model, self.digest)
+        self.full = self.updates.pop()
+
+    def views(self) -> list[PictureGlanceView]:
+        return [v for v in self.full.views if isinstance(v, PictureGlanceView)]
+
+    def node(self, index: int = 0) -> Any:
+        return self.model.views[0].sections[0].cards[index]
+
+
+# --- the view ----------------------------------------------------------------------------------
+
+
+def test_title_items_and_type() -> None:
+    store = _store(light__porch="on", switch__fan="off")
+    rig = Rig([_glance("light.porch", {"entity": "switch.fan", "name": "Fan"}, title=" Porch ",
+                       show_state=True)],
+              store, codepoints={"image-off-outline": 0xF11D1})
+    (view,) = rig.views()
+    assert view.type == PICTURE_GLANCE_TYPE == "picture_glance"
+    assert view.title == "Porch"
+    assert [(i.name, i.state_text) for i in view.items] == [("Porch", "On"), ("Fan", "Off")]
+    assert view.interactive is False
+    assert (view.slot, view.generation, view.has_still) == (NO_SLOT, 0, False)
+    assert view.icon_glyph == chr(0xF11D1)
+    assert rig.full.tree.types == ("picture_glance",)
+
+
+def test_off_and_unavailable_use_the_disabled_colours_never_red() -> None:
+    store = _store(switch__fan="off", switch__gone="unavailable")
+    rig = Rig([_glance("switch.fan", "switch.gone", "switch.missing", show_state=True)], store)
+    (view,) = rig.views()
+    off, gone, missing = view.items
+    assert (off.icon_color, off.state_color) == (TOKENS.state_icon, TOKENS.disabled_text)
+    assert missing.state_text == "Unavailable"
+    for item in (gone, missing):
+        assert item.state_color == TOKENS.disabled_text
+        assert item.icon_color == TOKENS.state_icon
+    assert "#f44336" not in repr(view).lower()
+
+
+@pytest.mark.parametrize(
+    ("card", "entity", "shown"),
+    [(None, None, False), (False, None, False), (True, None, True),
+     (None, True, True), (None, 1, False), (True, False, True)],
+)
+def test_a_state_text_needs_show_state_true_on_the_card_or_the_entity(
+    card: Any, entity: Any, shown: bool
+) -> None:
+    element: dict[str, Any] = {"entity": "light.porch"}
+    if entity is not None:
+        element["show_state"] = entity
+    fields = {} if card is None else {"show_state": card}
+    (view,) = Rig([_glance(element, **fields)], _store(light__porch="on")).views()
+    assert view.items[0].state_text == ("On" if shown else "")
+    assert view.items[0].icon
+
+
+def test_the_item_count_is_capped_and_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+    from hapanel.engine.present import views as views_module
+
+    views_module._logged.discard("picture_glance_cut")  # noqa: SLF001
+    entities = [f"light.l{i}" for i in range(MAX_PICTURE_GLANCE_ITEMS + 5)]
+    with caplog.at_level("WARNING"):
+        rig = Rig([_glance(*entities)])
+        rig.presenter.relayout()
+    (view,) = rig.views()
+    assert len(view.items) == MAX_PICTURE_GLANCE_ITEMS
+    cut = [r for r in caplog.records if "picture-glance entities cut" in r.getMessage()]
+    assert len(cut) == 1
+    assert "light.l" not in cut[0].getMessage()
+
+
+def test_hostile_names_stay_literal() -> None:
+    hostile = "<b>x</b>{{ 1 }}\u0007"
+    store = EntityStore()
+    store._set(EntityState("light.a", "on", {"friendly_name": hostile}))
+    rig = Rig([_glance("light.a", title="<i>t</i>")], store)
+    (view,) = rig.views()
+    assert view.title == "<i>t</i>"
+    assert view.items[0].name.startswith("<b>x</b>{{ 1 }}")
+    assert "\u0007" not in view.items[0].name
+
+
+# --- the image rule ----------------------------------------------------------------------------
+
+
+def _node(**fields: Any) -> Any:
+    return Rig([_glance("light.a", **fields)]).node()
+
+
+def test_a_valid_path_is_the_image() -> None:
+    assert picture_glance_image(_node(image=IMAGE)) == IMAGE
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "/local/car.jpg",
+        "media-source://media_source/local/car.jpg",
+        "https://example.com" + IMAGE,
+        IMAGE + "?x=1",
+        IMAGE + "\n",
+        "/api/image/serve/../../x/original",
+        "/api/image/serve/" + "AB" * 16 + "/512x512",
+        "/api/image/serve/" + "ab" * 16 + "/1024x1024",
+        "/api/camera_proxy/camera.porch",
+    ],
+)
+def test_each_refused_image_form_gives_no_slot(image: str) -> None:
+    rig = Rig([_glance("light.a", image=image)])
+    (view,) = rig.views()
+    assert view.slot == NO_SLOT
+    assert rig.presenter.wanted_stills(0.0, 100000.0) == ()
+    assert rig.presenter.set_still(0, 1, 0.0) is False
+
+
+def test_no_image_gives_no_slot() -> None:
+    rig = Rig([_glance("light.a")])
+    assert rig.views()[0].slot == NO_SLOT
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"camera_image": "camera.porch"}, {"image_entity": "image.car"},
+     {"state_image": {"on": "/local/a.jpg"}}],
+)
+def test_camera_image_image_entity_and_state_image_take_precedence(extra: dict[str, Any]) -> None:
+    rig = Rig([_glance("light.a", image=IMAGE, **extra)])
+    assert picture_glance_image(rig.node()) is None
+    assert rig.views()[0].slot == NO_SLOT
+    assert rig.presenter.wanted_stills(0.0, 100000.0) == ()
+
+
+def test_the_image_path_may_come_as_a_media_content_id_map() -> None:
+    rig = Rig([_glance("light.a", image={"media_content_id": IMAGE})])
+    assert picture_glance_image(rig.node()) == IMAGE
+
+
+# --- still arrival -----------------------------------------------------------------------------
+
+
+def test_a_still_arrival_emits_only_has_still_and_generation() -> None:
+    rig = Rig([_glance("light.a", image=IMAGE)])
+    path = rig.full.tree.paths[0]
+    assert rig.views()[0].slot == 0
+    assert rig.presenter.set_still(0, 3, 1.0)
+    (update,) = rig.updates
+    assert update.tree is None and not update.views
+    (delta,) = update.deltas
+    assert delta.path == path
+    assert dict(delta.changes) == {"generation": 3, "has_still": True}
+
+
+def test_a_pure_age_update_sends_no_delta() -> None:
+    rig = Rig([_glance("light.a", image=IMAGE)])
+    assert rig.presenter.set_still(0, 3, 1.0)
+    rig.updates.clear()
+    assert rig.presenter.set_still(0, 3, 4000.0) is False
+    assert rig.updates == []
+
+
+def test_a_rebuilt_view_keeps_the_generation() -> None:
+    rig = Rig([_glance("light.a", image=IMAGE)])
+    rig.presenter.set_still(0, 5, 0.0)
+    update = rig.presenter.snapshot()
+    assert update is not None
+    (view,) = [v for v in update.views if isinstance(v, PictureGlanceView)]
+    assert (view.generation, view.has_still) == (5, True)
+
+
+# --- wanted ------------------------------------------------------------------------------------
+
+
+def test_the_image_is_wanted_while_shown_and_independent_of_the_camera_allowlist() -> None:
+    rig = Rig([_glance("light.a", image=IMAGE)], allow=())
+    assert rig.presenter.wanted_stills(0.0, 100000.0) == ((0, IMAGE),)
+    assert rig.presenter.wanted_stills(50000.0, 100.0) == ()  # outside the window
+    assert rig.presenter.wanted_stills(0.0, 0.0) == ()
+
+
+def test_a_disabled_card_is_not_wanted() -> None:
+    rig = Rig([_glance("light.a", image=IMAGE, disabled=True)])
+    assert rig.presenter.wanted_stills(0.0, 100000.0) == ()
+
+
+def test_images_follow_the_cameras_and_are_capped() -> None:
+    cameras = [f"camera.c{i}" for i in range(MAX_STILL_SLOTS)]
+    cards: list[dict[str, Any]] = [_glance("light.a", image=_image(i)) for i in range(6)]
+    cards += [{"type": "picture-entity", "entity": c} for c in cameras]
+    rig = Rig(cards, allow=tuple(cameras))
+    wanted = rig.presenter.wanted_stills(0.0, 1000000.0)
+    assert MAX_IMAGE_SLOTS == 4
+    assert [src for _slot, src in wanted[:MAX_STILL_SLOTS]] == cameras  # all eight cameras
+    assert [src for _slot, src in wanted[MAX_STILL_SLOTS:]] == [_image(i) for i in range(4)]
+    assert len(wanted) == MAX_STILL_SLOTS + MAX_IMAGE_SLOTS
+    assert [slot for slot, _ in wanted[MAX_STILL_SLOTS:]] == [0, 1, 2, 3]
+
+
+def test_an_auto_row_picture_glance_is_sixteen_by_nine() -> None:
+    rig = Rig([_glance("light.a")])
+    rect = rig.views()[0].rect
+    assert rect.height == pytest.approx(rect.width * 9 / 16, abs=0.01)

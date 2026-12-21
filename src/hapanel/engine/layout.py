@@ -594,6 +594,7 @@ ENERGY_HEIGHT = 300.0  # UNVERIFIED against a browser dump: an energy-usage-grap
 ROSE_HEIGHT = 300.0  # UNVERIFIED against a browser dump: a windrose card's fixed height
 FLOW_HEIGHT = 300.0  # UNVERIFIED against a browser dump: a power flow card's fixed height
 HORIZON_HEIGHT = 200.0  # UNVERIFIED against a browser dump: a horizon card's fixed height
+RADAR_HEIGHT = 220.0  # UNVERIFIED against a browser dump: a radar card with its forecast strip
 GLANCE_MAX_ENTITIES = 200  # equals present.items.MAX_ITEMS (a test keeps them equal)
 GLANCE_MAX_COLUMNS = 5  # the default column count never exceeds this
 GLANCE_TITLE_HEIGHT = 72.8  # card header: 20 above, 28.8 line (24 px x 1.2), 24 below (UNVERIFIED)
@@ -705,6 +706,32 @@ def is_camera_picture(node: CardNode) -> bool:
     )
 
 
+def is_picture_glance(node: CardNode) -> bool:
+    """A drawn `picture-glance` card (one that is not a placeholder)."""
+    return node.type == "picture-glance" and node.card_class is not CardClass.PLACEHOLDER
+
+
+RADAR_TYPE = "custom:weatherwise-card"
+RADAR_GAP = "radar not available on this display"  # the registry gap text of the radar card
+
+
+def is_radar_card(node: CardNode) -> bool:
+    """A weatherwise card the registry made a placeholder for the radar gap alone. An invalid
+    config has another reason and stays a generic placeholder."""
+    return (
+        node.type == RADAR_TYPE
+        and node.card_class is CardClass.PLACEHOLDER
+        and node.reason == RADAR_GAP
+    )
+
+
+def radar_has_strip(node: CardNode) -> bool:
+    """Whether the radar card shows the hourly strip: the metro view (or no `view`) and
+    `show_hourly` not false."""
+    view = node.fields.get("view")
+    return (view is None or view == "metro") and node.fields.get("show_hourly") is not False
+
+
 def content_height(
     node: CardNode,
     width: float,
@@ -719,14 +746,15 @@ def content_height(
     Structural cards have fixed heights and ignore `measured`: a gauge (`GAUGE_HEIGHT`), a
     statistics-graph (`GRAPH_HEIGHT`), an energy-usage-graph (`ENERGY_HEIGHT`), a windrose
     (`ROSE_HEIGHT`), a horizon (`HORIZON_HEIGHT`), a power flow (`FLOW_HEIGHT`), a tile, a
-    placeholder (a card of class PLACEHOLDER), a heading, a bubble room button (`_bubble_height`)
+    placeholder (a card of class PLACEHOLDER; a radar card with a strip is `RADAR_HEIGHT`, one
+    without it `ROW_HEIGHT`), a heading, a bubble room button (`_bubble_height`)
     and a glance. A glance's height comes from its title, its column count, its entity count and
     its three show flags (`GLANCE_*`, UNVERIFIED). Every other type takes the height the GUI
     measured for it (its `implicitHeight`) when one was reported, else `FALLBACK_HEIGHT`. A drawn
     entities card does not use this: the presenter takes `rows_height` of its rows and ignores a
     measurement. A measured value that is not a finite number of at
-    least 0 is ignored. A camera `picture-entity` is `width * PICTURE_ASPECT` tall (ignores
-    `measured`).
+    least 0 is ignored. A camera `picture-entity` and a drawn `picture-glance` are
+    `width * PICTURE_ASPECT` tall (they ignore `measured`; UNVERIFIED for the picture-glance).
     `width` is part of the contract (the GUI measures for a width) and does not change a fixed
     height.
 
@@ -737,6 +765,8 @@ def content_height(
     disabled child never does. An empty container is 0 tall. `leaf_height(child, width)`, when
     given, is the height of every child that is not itself a drawn container (the presenter knows
     the row heights of an entities card); containers inside still follow this rule."""
+    if is_radar_card(node) and radar_has_strip(node):
+        return RADAR_HEIGHT
     if node.type == "tile" or node.card_class is CardClass.PLACEHOLDER:
         return ROW_HEIGHT
     if node.type in CONTAINER_TYPES:
@@ -760,7 +790,7 @@ def content_height(
         return _bubble_height(node)
     if node.type == "glance":
         return _r(_glance_height(node.fields))
-    if is_camera_picture(node):
+    if is_camera_picture(node) or is_picture_glance(node):
         return _r(width * PICTURE_ASPECT)
     if node.type == "gauge":
         return GAUGE_HEIGHT

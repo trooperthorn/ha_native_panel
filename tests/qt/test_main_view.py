@@ -27,6 +27,7 @@ from hapanel.engine.present.views import (
     EnergyView,
     EntitiesView,
     FlowView,
+    ForecastSlot,
     GaugeLevel,
     GaugeView,
     GlanceView,
@@ -36,8 +37,10 @@ from hapanel.engine.present.views import (
     HeadingView,
     HorizonView,
     MarkdownView,
+    PictureGlanceView,
     PictureView,
     PlaceholderView,
+    RadarView,
     Rect,
     SubButtonView,
     TileView,
@@ -79,12 +82,14 @@ INSIDE_BY_TYPE = {
     "markdown": "markdownBody",
     "container": "containerBody",
     "picture": "pictureBody",
+    "picture_glance": "pictureGlanceBody",
     "gauge": "gaugeBody",
     "graph": "graphBody",
     "energy": "energyBody",
     "calendar": "calendarBody",
     "windrose": "roseBody",
     "horizon": "horizonBody",
+    "radar": "radarBody",
     "flow": "flowBody",
     "placeholder": "typeText",
 }
@@ -124,6 +129,24 @@ def _picture_view(
         slot=3, generation=generation, has_still=generation > 0, age_text=age_text,
         name="Porch <b>cam</b>", state_text="Idle", show_name=show_name,
         show_state=show_state, allowlisted=True, icon_glyph=chr(0xF0567),
+    )  # fmt: skip
+
+
+def _picture_glance_view(generation: int = 0, count: int = 3, title: str = "Yard <b>x</b>") -> (
+    PictureGlanceView
+):
+    items = tuple(
+        ItemView(
+            "entity", f"E{i}", f"S{i} <i>x</i>", "mdi:x", chr(0xF050F + i),
+            "#44739e", "#f0f0f0", f"#b0b0b{i}", True,
+        )
+        for i in range(count)
+    )  # fmt: skip
+    return PictureGlanceView(
+        path="pg0", type="picture_glance", rect=Rect(10.0, 20.0, 320.0, 180.0), visible=True,
+        interactive=False, style=ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
+        title=title, items=items, slot=4, generation=generation, has_still=generation > 0,
+        icon_glyph=chr(0xF0567),
     )  # fmt: skip
 
 
@@ -670,6 +693,117 @@ def test_a_picture_card_shows_the_camera_icon_until_a_still_is_decoded(card: Any
     assert bool(pic.find("stateText").property("visible")) is False
 
 
+def test_a_picture_glance_has_no_image_until_a_still_is_decoded(card: Any) -> None:
+    pic = card("PictureGlance.qml", _picture_glance_view())
+    assert pic.messages == []
+    assert (pic.item.property("x"), pic.item.property("y")) == (10.0, 20.0)
+    assert pic.find("pictureGlanceBody") is not None
+    assert pic.find("stillImage") is None  # the provider is not asked before a decode
+    assert bool(pic.find("emptyGlyph").property("visible")) is True
+    # The decoder holds image 4/2: the card's engine answers image://stills from a provider.
+    from PySide6.QtGui import QColor, QImage
+
+    from hapanel.ui.stills import StillsProvider
+
+    provider = StillsProvider()
+    still = QImage(8, 6, QImage.Format.Format_RGB32)
+    still.fill(QColor("#336699"))
+    provider.put(4, 2, still)
+    pic.engine.addImageProvider("stills", provider)
+    assert pic.proxy.set_still_generation(2)
+    pic.app.processEvents()
+    images = pic.find_all("stillImage")
+    assert len(images) == 1
+    assert images[0].property("source").toString() == "image://stills/4/2"
+    assert bool(images[0].property("cache")) is False
+    assert _qml_true(images[0], "fillMode === Image.PreserveAspectCrop")
+    assert _qml_true(images[0], "status === Image.Ready")
+    assert bool(pic.find("emptyGlyph").property("visible")) is False
+    assert not pic.proxy.set_still_generation(1)
+    assert pic.messages == []
+    text = (QML_DIR / "cards" / "PictureGlance.qml").read_text(encoding="utf-8")
+    assert "Handler" not in text and "MouseArea" not in text
+
+
+def test_a_picture_glance_draws_three_entities_with_glyph_state_and_colours(card: Any) -> None:
+    from PySide6.QtCore import QPointF
+
+    view = _picture_glance_view()
+    pic = card("PictureGlance.qml", view)
+    _drain()
+    with _Shown(pic):
+        glyphs = pic.find_all("entityGlyph")
+        states = pic.find_all("entityState")
+        assert len(glyphs) == len(states) == 3
+        assert [bool(g.property("visible")) for g in glyphs] == [True, True, True]
+        # Left to right in the view's order.
+        xs = [float(g.mapToItem(pic.item, QPointF(0.0, 0.0)).x()) for g in glyphs]
+        assert len(set(xs)) == 3 and xs == sorted(xs)  # laid out, strictly left to right
+    for glyph, state, item in zip(glyphs, states, view.items, strict=True):
+        assert glyph.property("text") == item.icon_glyph
+        assert glyph.property("color").name() == item.icon_color
+        assert state.property("text") == item.state_text
+        assert state.property("color").name() == item.state_color
+        assert _qml_true(glyph, "textFormat === Text.PlainText")
+        assert _qml_true(state, "textFormat === Text.PlainText")
+    title = pic.find("titleText")
+    assert title.property("text") == "Yard <b>x</b>"
+    assert _qml_true(title, "textFormat === Text.PlainText")
+    assert not any("Handler" in i.metaObject().className() for i in pic.items())
+    assert pic.messages == []
+
+
+def test_a_title_only_picture_glance_shows_its_strip_after_being_hidden(card: Any) -> None:
+    view = dataclasses.replace(_picture_glance_view(count=0), visible=False)
+    pic = card("PictureGlance.qml", view)
+    with _Shown(pic):
+        strip = pic.find("infoStrip")
+        assert bool(strip.property("visible")) is False  # its card is hidden
+        assert pic.proxy.apply([("visible", True)]) == ["visible"]
+        pic.app.processEvents()
+        assert bool(strip.property("visible")) is True
+        assert bool(pic.find("titleText").property("visible")) is True
+        assert pic.proxy.apply([("title", "")]) == ["title"]
+        pic.app.processEvents()
+        assert bool(strip.property("visible")) is False
+    assert pic.messages == []
+
+
+def test_many_picture_glance_entities_stay_in_the_right_two_thirds(card: Any) -> None:
+    from PySide6.QtCore import QPointF
+
+    pic = card("PictureGlance.qml", _picture_glance_view(count=8))
+    _drain()
+    with _Shown(pic):
+        width = float(pic.item.property("width"))
+        area = pic.find("entityArea")
+        left = float(area.mapToItem(pic.item, QPointF(0.0, 0.0)).x())
+        assert left >= width / 3 - 0.01
+        assert left + float(area.property("width")) <= width
+        glyphs = pic.find_all("entityGlyph")
+        assert len(glyphs) == 8
+        xs = [float(g.mapToItem(pic.item, QPointF(0.0, 0.0)).x()) for g in glyphs]
+        assert xs == sorted(xs) and min(xs) >= width / 3 - 0.01
+        assert max(xs) + 20.0 <= width  # the last glyph is inside the card too
+    assert pic.messages == []
+
+
+def test_a_picture_glance_items_delta_fires_only_items_changed(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    pic = card("PictureGlance.qml", _picture_glance_view())
+    spy = QSignalSpy(pic.proxy.itemsChanged)
+    other = QSignalSpy(pic.proxy.titleChanged)
+    new = _picture_glance_view(count=2).items
+    assert pic.proxy.apply([("items", new)]) == ["items"]
+    pic.app.processEvents()
+    assert (spy.count(), other.count()) == (1, 0)
+    assert len(pic.find_all("entityState")) == 2
+    assert pic.proxy.apply([("items", new)]) == []
+    assert spy.count() == 1
+    assert pic.messages == []
+
+
 def test_the_reporter_gates_the_scroll_window_to_a_pixel_and_drops_bad_values() -> None:
     from hapanel.ui.viewport import ViewportReporter
 
@@ -850,12 +984,15 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
             tiles += engine_types[path] == "tile"
             bottom = max(bottom, rect.y + rect.height)
         assert tiles >= 1
-        assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
+        assert tiles < len(engine_rects)  # the synthetic scenario also has other card types
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
-            "markdown", "container", "placeholder", "picture", "gauge", "graph", "energy",
-            "calendar", "windrose", "horizon", "flow",
+            "markdown", "container", "picture", "gauge", "graph", "energy",
+            "calendar", "windrose", "horizon", "flow", "radar", "picture_glance",
         } <= seen_types
+        # The M3 exit rule: the scenario draws no generic placeholder (Placeholder.qml keeps its
+        # own load test above); tests/test_main_view_coverage.py names the offending path.
+        assert "placeholder" not in seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
         # landed on the tile, and the release must send nothing.
@@ -1691,12 +1828,14 @@ def _dummy_view(key: str) -> CardView:
         "markdown": _markdown_view,
         "bubble": _bubble_view,
         "picture": _picture_view,
+        "picture_glance": _picture_glance_view,
         "gauge": _gauge_view,
         "graph": _graph_view,
         "energy": _energy_view,
         "calendar": _calendar_view,
         "windrose": _windrose_view,
         "horizon": _horizon_view,
+        "radar": _radar_view,
         "flow": _flow_view,
         "placeholder": _placeholder_view,
     }[key]()
@@ -2627,6 +2766,21 @@ def test_a_windrose_segments_delta_fires_only_rose_segments_and_leaves_the_other
     assert first.messages == [] and other.messages == []
 
 
+def _radar_view(strip: bool = True, title: str = "Radar <b>x</b>") -> RadarView:
+    slots = (
+        ForecastSlot("5:00 PM", chr(0xF0599), "21 C", "", "30%"),
+        ForecastSlot("6:00 PM", chr(0xF0590), "<b>19</b> C", "12 C", ""),
+        ForecastSlot("7:00 PM", "", "18 C", "", ""),
+    ) if strip else ()
+    return RadarView(
+        path="rd0", type="radar", rect=Rect(0.0, 0.0, 300.0, 220.0), visible=True,
+        interactive=False, style=ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        title=title, message="Radar not available on this display",
+        strip_label="Hourly forecast" if strip else "", slots=slots,
+        note="" if strip else "",
+    )  # fmt: skip
+
+
 # --- Horizon (M3.10, horizon-ui) ------------------------------------------------------------------
 
 
@@ -2887,3 +3041,89 @@ def test_a_flow_value_delta_fires_only_flow_nodes_and_leaves_the_other_card(card
     assert len(other.find_all("flowValue")) == 3
     assert first.proxy.apply([("nodes", one)]) == []
     assert first.messages == [] and other.messages == []
+
+
+# --- Radar (M3.11, radar-ui) -----------------------------------------------------------------
+
+
+def test_a_radar_card_loads_with_no_warning_and_shows_its_texts_when_shown(card: Any) -> None:
+    view = _radar_view()
+    radar = card("Radar.qml", view)
+    _drain()
+    assert radar.messages == []
+    with _Shown(radar):
+        assert radar.find("radarTitle").property("text") == "Radar <b>x</b>"
+        assert radar.find("radarMessage").property("text") == view.message
+        assert radar.find("stripLabel").property("text") == "Hourly forecast"
+        slots = radar.find_all("forecastSlot")
+        assert len(slots) == len(view.slots)
+        for name, want in (
+            ("slotTime", [s.time_text for s in view.slots]),
+            ("slotGlyph", [s.icon_glyph for s in view.slots]),
+            ("slotTemperature", [s.temperature_text for s in view.slots]),
+            ("slotLow", [s.low_text for s in view.slots]),
+            ("slotPrecipitation", [s.precipitation_text for s in view.slots]),
+        ):
+            assert [i.property("text") for i in radar.find_all(name)] == want
+        xs = [i.mapToItem(radar.item, i.boundingRect().topLeft()).x() for i in slots]
+        assert xs == sorted(xs) and len(set(xs)) == len(xs)
+        assert not any("Handler" in i.metaObject().className() for i in radar.items())
+
+
+def test_a_radar_card_without_a_strip_has_no_strip_and_no_note(card: Any) -> None:
+    radar = card("Radar.qml", _radar_view(strip=False))
+    _drain()
+    assert radar.messages == []
+    assert radar.find_all("forecastSlot") == []
+    assert bool(radar.find("forecastStrip").property("visible")) is False
+    assert bool(radar.find("stripLabel").property("visible")) is False
+    assert bool(radar.find("noteText").property("visible")) is False
+    assert bool(radar.find("radarMessage").property("visible")) is True
+
+
+def test_a_radar_note_is_shown_and_markup_stays_literal(card: Any) -> None:
+    radar = card("Radar.qml", _radar_view(strip=False))
+    _drain()
+    assert radar.proxy.apply([("note", "Forecast not <b>available</b>")]) == ["noteText"]
+    note = radar.find("noteText")
+    assert note.property("text") == "Forecast not <b>available</b>"
+    assert bool(note.property("visible")) is True
+    for name in ("radarTitle", "radarMessage", "stripLabel", "noteText"):
+        assert _qml_true(radar.find(name), "textFormat === Text.PlainText"), name
+    hostile = card("Radar.qml", _radar_view())
+    _drain()
+    with _Shown(hostile):
+        assert [i.property("text") for i in hostile.find_all("slotTemperature")][1] == "<b>19</b> C"
+        for item in hostile.find_all("slotTemperature"):
+            assert _qml_true(item, "textFormat === Text.PlainText")
+
+
+def test_a_radar_slots_delta_fires_only_forecast_slots_changed(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.ui.proxy import FIELDS
+
+    first = card("Radar.qml", _radar_view())
+    other = card("Radar.qml", _radar_view())
+    spies = {names[0]: QSignalSpy(getattr(first.proxy, names[1])) for names in FIELDS.values()}
+    one = (ForecastSlot("8:00 PM", "", "17 C", "", ""),)
+    assert first.proxy.apply([("slots", one)]) == ["forecastSlots"]
+    assert {name: spy.count() for name, spy in spies.items() if spy.count()} == {
+        "forecastSlots": 1
+    }
+    _drain()
+    assert len(first.find_all("forecastSlot")) == 1
+    assert len(other.find_all("forecastSlot")) == 3
+    assert first.proxy.apply([("slots", one)]) == []
+    assert first.messages == [] and other.messages == []
+
+
+def test_a_radar_card_shows_the_stale_mark_only_while_stale(card: Any) -> None:
+    radar = card("Radar.qml", _radar_view())
+    _drain()
+    assert bool(radar.find("staleMark").property("visible")) is False
+    radar.item.setProperty("stale", True)
+    assert bool(radar.find("staleMark").property("visible")) is True
+    radar.item.setProperty("stale", False)
+    assert bool(radar.find("staleMark").property("visible")) is False
+    assert radar.find_all("pressOverlay") == []

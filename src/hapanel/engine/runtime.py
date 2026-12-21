@@ -35,8 +35,9 @@ Clock (M3.5 part 4). The runtime takes `now: Callable[[], datetime]` (default
 `datetime.now(UTC)`, the only place a default wall clock exists). One helper task, in the fake and
 the live path, sleeps (through the injected `sleep`) until the next wall minute boundary of `now`
 (each second while a clock card shows seconds, `Presenter.clock_period`) and calls
-`Presenter.tick_clock`; the deltas of the clock cards whose text changed go through the same
-throttle as any change, so an idle panel draws at most one frame a minute. The time zone is the
+`Presenter.tick_clock`; the deltas of the clock and radar cards whose content changed go through
+the same throttle as any change, so an idle panel draws at most one frame a minute.
+The time zone is the
 card's own, else the sequence's `time_zone` (Home Assistant's `get_config`, read at each tick),
 else the host's (D43).
 
@@ -98,19 +99,34 @@ without the file the card's data stays unknown. The snapshot arrives on the loop
 (`_on_history`), goes to `Presenter.set_history`, and a frame is offered only when it changed a
 card. The latest snapshot is kept and given to a rebuilt presenter.
 
+Forecast (M3.11). Live, `ForecastSession` (ha/forecast.py) is built with the runtime's `now` and
+`sleep` and a features lookup into the entity store, and handed to the `StartupSequence`; it
+subscribes `weather/subscribe_forecast` for the entity of the first live weather-forecast card
+only when a live radar card with a strip exists, and only once the store knows that entity's
+`supported_features`. `_on_changes` calls its `refresh()` when a change touches the collected
+entity, so the first snapshot after connecting starts the subscribe. Nothing is sent while the
+token is latched (no connection). The snapshot arrives on the loop thread (`_on_forecast`), goes
+to `Presenter.set_forecast`, and a frame is offered only when it changed a card; a presenter
+that raises is logged by type name once and resynced. The latest snapshot is kept and given to a
+rebuilt presenter. Fake mode starts no forecast session; a scenario with `forecast.json` and a
+live radar card with a strip runs `FakeForecast` (ha/forecast.py) instead, which takes the type
+from the scenario state's `supported_features` and shifts the entries to the injected now, so
+nothing depends on the date; without the file the forecast stays unknown (the fixed note).
+
 Stills (M3.7). With `HAPANEL_MEDIA=stills` (or `on` in fake mode) the loop runs one more helper,
 `StillsPoller` (ha/stills.py), one tick per second on the injected sleep. The GUI reports the
 visible part of the scroll area with `ScrollWindow(top, height)` (physical pixels, divided by
 `[display] scale` on the loop thread; a non-finite or negative value is dropped); until it does,
 no card is wanted. The poller's gate is open only while the layer is FULL, the connection is
-CONNECTED with a fresh snapshot and (live) the fetcher is active, so a 401, which the fetcher
-reports through `ConnectionSupervisor.latch_and_stop`, ends all polling and shows the
+CONNECTED with a fresh snapshot and (live) the fetcher is active, so a 401 on
+a camera still (never one on an uploaded image, which is requested without the token), which the
+fetcher reports through `ConnectionSupervisor.latch_and_stop`, ends all polling and shows the
 TOKEN_REJECTED screen. A fetched still goes to `Presenter.set_still` and into the next frame as a
 `StillDelta`; a tree frame (first FULL, resync, new model) first resends the latest good still of
 each wanted slot. Live stills come from `StillsFetcher`; fake stills from `stills/<entity>.jpg`
-under the scenario root (`FakeStills`), only for allowlisted cameras and only when stills are
-allowed. The fetcher is told about each connection (`authenticated` on CONNECTED, `disconnected`
-on any other state) and its session is closed on stop.
+(allowlisted cameras only) and `images/<id>.jpg` under the scenario root (`FakeStills`), only when
+stills are allowed. The fetcher is told about each connection (`authenticated` on CONNECTED,
+`disconnected` on any other state) and its session is closed on stop.
 """
 
 import asyncio
@@ -146,6 +162,12 @@ from hapanel.engine.ha.calendar import (
     CalendarSnapshot,
     FakeCalendar,
     collect_calendars,
+)
+from hapanel.engine.ha.forecast import (
+    FakeForecast,
+    ForecastSession,
+    ForecastSnapshot,
+    collect_forecasts,
 )
 from hapanel.engine.ha.history import (
     EnergyFetcher,
@@ -357,6 +379,8 @@ class PanelRuntime:
         self._energy: EnergySnapshot | None = None  # latest energy snapshot
         self._calendar: CalendarSnapshot | None = None  # latest calendar snapshot
         self._history: HistorySnapshot | None = None  # latest history snapshot
+        self._forecast: ForecastSnapshot | None = None  # latest forecast snapshot
+        self._forecast_session: ForecastSession | None = None  # live only
         if self._scenario is not None:
             self._tokens = load_fake_tokens(self._scenario.root)
             self._translations = self._scenario.translations
@@ -384,6 +408,7 @@ class PanelRuntime:
         self._fake_energy: FakeEnergy | None = None
         self._fake_calendar: FakeCalendar | None = None
         self._fake_history: FakeHistory | None = None
+        self._fake_forecast: FakeForecast | None = None
         self._fetcher: StillsFetcher | None = None
         self._pending_stills: dict[int, StillDelta] = {}
         self._logged_kinds: set[str] = set()
@@ -415,6 +440,8 @@ class PanelRuntime:
             presenter.set_calendar(self._calendar)
         if self._history is not None:
             presenter.set_history(self._history)
+        if self._forecast is not None:
+            presenter.set_forecast(self._forecast)
         return presenter
 
     def _template_lookup(self) -> Callable[[CardNode], TemplateResult | None] | None:
@@ -626,9 +653,19 @@ class PanelRuntime:
             self._fake_history = fake_history
             poll_tasks.append(asyncio.ensure_future(fake_history.run()))
             poll_tasks[-1].add_done_callback(_log_helper_end)
+        forecast_ids = collect_forecasts(self._model) if self._model is not None else ()
+        if scenario.forecast is not None and forecast_ids:
+            fake_forecast = FakeForecast(
+                scenario.forecast, _ForecastSink(self), self._now, self._sleep,
+                time_zone=self._ha_time_zone, features=self._scenario_features,
+            )
+            fake_forecast.set_entities(forecast_ids)
+            self._fake_forecast = fake_forecast
+            poll_tasks.append(asyncio.ensure_future(fake_forecast.run()))
+            poll_tasks[-1].add_done_callback(_log_helper_end)
         if self._stills_allowed:
             poller = self._new_poller(
-                FakeStills(scenario.root, self._config.camera_allowlist).fetch
+                FakeStills(scenario.root, self._config.camera_allowlist).fetch_source
             )
             poll_tasks.append(asyncio.ensure_future(poller.run()))
             poll_tasks[-1].add_done_callback(_log_helper_end)
@@ -654,6 +691,10 @@ class PanelRuntime:
             self._store, _Changes(self), clock=self._clock, sleep=self._sleep
         )
         hooks = _LiveHooks(self)
+        forecast_session = ForecastSession(
+            _ForecastSink(self), self._now, self._sleep, features=self._weather_features
+        )
+        self._forecast_session = forecast_session
         sequence = StartupSequence(
             self._config, entities, TemplateSession(self._on_template_update), hooks,
             model_path=live.state_dir / MODEL_FILE, state_logger=self._on_live_state,
@@ -667,6 +708,7 @@ class PanelRuntime:
                 _CalendarSink(self), self._now, self._sleep, time_zone=self._ha_time_zone
             ),
             history=HistoryFetcher(_HistorySink(self), self._now, self._sleep),
+            forecasts=forecast_session,
         )
         self._entities, self._sequence = entities, sequence
         sequence.load_last_good()
@@ -689,7 +731,7 @@ class PanelRuntime:
                 live.url, live.token, self._config.camera_allowlist, supervisor.latch_and_stop
             )
             self._fetcher = fetcher
-            tasks.append(asyncio.ensure_future(self._new_poller(fetcher.fetch).run()))
+            tasks.append(asyncio.ensure_future(self._new_poller(fetcher.fetch_source).run()))
         self._start_clock()
         period = watchdog_interval(live.env, os.getpid())
         if period is not None:
@@ -981,6 +1023,51 @@ class PanelRuntime:
         if emitted or not self._gui_has_tree:
             self._evaluate()
 
+    def _on_forecast(self, snapshot: ForecastSnapshot) -> None:
+        """A fresh forecast snapshot (loop thread): keep it, give it to the presenter and offer a
+        frame when it changed a card."""
+        self._forecast = snapshot
+        presenter = self._presenter
+        if presenter is None:
+            return
+        try:
+            emitted = presenter.set_forecast(snapshot)
+        except Exception as error:
+            self._gui_has_tree = False
+            self._log_once(
+                "forecast_presenter", logging.ERROR,
+                "the presenter raised %s; the next full frame resyncs", type(error).__name__,
+            )
+            emitted = True
+        if emitted or not self._gui_has_tree:
+            self._evaluate()
+
+    def _weather_features(self, entity_id: str) -> int | None:
+        """The store's supported_features of a weather entity; None while it is unknown, missing
+        or not an int."""
+        state = self._store.get(entity_id)
+        if state is None:
+            return None
+        value = state.attributes.get("supported_features")
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def _scenario_features(self, entity_id: str) -> int | None:
+        """The scenario's supported_features of a weather entity (fake mode); None when the state
+        is missing or the value is not an int."""
+        scenario = self._scenario
+        state = scenario.states.get(entity_id) if scenario is not None else None
+        value = state.attributes.get("supported_features") if state is not None else None
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def _refresh_forecast(self, changes: list[Change]) -> None:
+        """Wake the forecast session when a change touches a weather entity it collects."""
+        session = self._forecast_session
+        if session is None or self._model is None:
+            return
+        wanted = collect_forecasts(self._model)
+        if any(change.entity_id in wanted for change in changes):
+            session.refresh()
+
     def _on_heartbeat(self) -> None:
         self._heartbeat = self._clock()
         self._gui_beat.beat(self._heartbeat)
@@ -1064,6 +1151,7 @@ class PanelRuntime:
                 log.error(
                     "the presenter raised %s; the next full frame resyncs", type(error).__name__
                 )
+        self._refresh_forecast(changes)
         self._evaluate()
 
     def _present_model(self) -> None:
@@ -1237,6 +1325,16 @@ class _CalendarSink:
 
     def on_calendar(self, snapshot: CalendarSnapshot) -> None:
         self._runtime._on_calendar(snapshot)  # noqa: SLF001
+
+
+class _ForecastSink:
+    """The forecast session's sink: forwards the snapshot to the runtime on the loop thread."""
+
+    def __init__(self, runtime: PanelRuntime) -> None:
+        self._runtime = runtime
+
+    def on_forecast(self, snapshot: ForecastSnapshot) -> None:
+        self._runtime._on_forecast(snapshot)  # noqa: SLF001
 
 
 class _HistorySink:

@@ -1,7 +1,7 @@
 import QtQuick
 
 // The fixed registry of card components: tile, the bubble room button, heading, glance, entities,
-// the view badges row, the clock, the weather card, the markdown card, the camera picture card, the gauge, the statistics graph, the energy-usage graph, the calendar week list, the windrose, the horizon, the static power flow and the container (stack, grid, vertical-stack-in-card) have their own
+// the view badges row, the clock, the weather card, the markdown card, the camera picture card, the picture-glance card, the gauge, the statistics graph, the energy-usage graph, the calendar week list, the windrose, the horizon, the radar card (the weatherwise placeholder with the forecast strip), the static power flow and the container (stack, grid, vertical-stack-in-card) have their own
 // components, every other type is a Placeholder.
 // `component(type)` takes the view's component key and never yields a URL; an unknown key gets
 // the Placeholder. MainView creates each card with Component.createObject.
@@ -39,6 +39,9 @@ QtObject {
     readonly property Component picture: Component {
         PictureEntity {}
     }
+    readonly property Component picture_glance: Component {
+        PictureGlance {}
+    }
     readonly property Component gauge: Component {
         Gauge {}
     }
@@ -56,6 +59,9 @@ QtObject {
     }
     readonly property Component horizon: Component {
         Horizon {}
+    }
+    readonly property Component radar: Component {
+        Radar {}
     }
     readonly property Component flow: Component {
         PowerFlow {}
@@ -98,6 +104,9 @@ QtObject {
         if (type === "picture") {
             return picture
         }
+        if (type === "picture_glance") {
+            return picture_glance
+        }
         if (type === "gauge") {
             return gauge
         }
@@ -115,6 +124,9 @@ QtObject {
         }
         if (type === "horizon") {
             return horizon
+        }
+        if (type === "radar") {
+            return radar
         }
         if (type === "flow") {
             return flow

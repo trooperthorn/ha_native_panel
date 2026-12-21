@@ -60,6 +60,7 @@ class FakeHA:
         app = web.Application()
         app.router.add_get("/api/websocket", self._handler)
         app.router.add_get("/api/camera_proxy/{entity}", self._still)
+        app.router.add_get("/api/image/serve/{image_id}/{name}", self._still)  # same knobs
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         await web.TCPSite(self._runner, "127.0.0.1", 0).start()

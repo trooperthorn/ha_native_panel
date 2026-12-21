@@ -35,6 +35,7 @@ from hapanel.engine.present.views import (
     EnergyView,
     FlowView,
     HorizonView,
+    RadarView,
     WindroseView,
 )
 from hapanel.engine.runtime import PanelRuntime, PanelRuntimeError, ScrollWindow
@@ -52,6 +53,15 @@ PICTURE_DASHBOARD = {
     "views": [{
         "path": "home", "type": "sections",
         "sections": [{"cards": [{"type": "picture-entity", "entity": CAMERA}]}],
+    }]
+}
+IMAGE_PATH = "/api/image/serve/" + "ab" * 16 + "/512x512"
+IMAGE_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [
+            {"type": "picture-glance", "entities": ["light.kitchen"], "image": IMAGE_PATH}
+        ]}],
     }]
 }
 CONFIG_RESULT = {"state": "RUNNING", "time_zone": "America/Chicago", "version": "2026.12.0"}
@@ -1035,11 +1045,18 @@ def _horizon_deltas(frames: Frames) -> list[dict[str, Any]]:
 
 
 @pytest.fixture
-def chicago_zone(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """The fake's zone built in memory, as the host may have no tz database (Windows)."""
-    monkeypatch.setattr(clocktext, "_open_zone", lambda key: chicago())
+def chicago_zone(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
+    """The fake's zone built in memory, as the host may have no tz database (Windows). The
+    yielded list holds every zone key asked for."""
+    keys: list[str] = []
+
+    def open_zone(key: str) -> Any:
+        keys.append(key)
+        return chicago()
+
+    monkeypatch.setattr(clocktext, "_open_zone", open_zone)
     clocktext._zone.cache_clear()  # noqa: SLF001
-    yield
+    yield keys
     clocktext._zone.cache_clear()  # noqa: SLF001
 
 
@@ -1213,17 +1230,204 @@ async def test_only_the_models_calendar_ids_are_subscribed(
         assert asked[0]["end"] == window[1].isoformat()
 
 
-@pytest.mark.parametrize("kind", ["energy", "calendar"])
+# -- forecast (M3.11 forecast-wire) -----------------------------------------------------------
+
+HOME = "weather.home"
+OTHER = "weather.other"
+FORECAST_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [
+            {"type": "weather-forecast", "entity": HOME},
+            {"type": "weather-forecast", "entity": OTHER},
+            {"type": "custom:weatherwise-card", "title": "Radar"},
+        ]}],
+    }]
+}
+HOURLY, TWICE_DAILY = 2, 4
+FORECAST_START = datetime(2026, 12, 20, 14, 0, tzinfo=UTC)  # 8:00 AM in Chicago
+
+
+def _hourly_event(kind: str = "hourly") -> dict[str, Any]:
+    return {"type": kind, "forecast": [
+        {"datetime": (FORECAST_START + timedelta(hours=i)).isoformat(), "condition": "sunny",
+         "temperature": 20.0 + i}
+        for i in range(3)
+    ]}
+
+
+def _weather_records(*, home: int | None = HOURLY) -> dict[str, Any]:
+    records = {CONSOLE_STATE_ENTITY: rec("normal"), OTHER: rec("rainy", supported_features=HOURLY)}
+    if home is not None:
+        records[HOME] = rec("sunny", supported_features=home)
+    return records
+
+
+async def _push_weather(live: Live, *, home: int | None = HOURLY) -> None:
+    await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+    sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+    await live.fake.push(sub_id, {"a": _weather_records(home=home)})
+
+
+def _forecast_asks(fake: FakeHA) -> list[dict[str, Any]]:
+    return fake.of_type("weather/subscribe_forecast")
+
+
+def _radar_times(frames: Frames) -> list[str]:
+    """The time texts of every radar strip any frame carried, as a tree view or as a delta."""
+    slots: list[Any] = []
+    for frame in frames.frames:
+        for view in frame.views:
+            if isinstance(view, RadarView):
+                slots += view.slots
+        for card in frame.cards:
+            slots += dict(card.changes).get("slots", ())
+    return [slot.time_text for slot in slots]
+
+
+async def test_a_pushed_forecast_reaches_the_frame_as_radar_slot_deltas(
+    fake: FakeHA, tmp_path: Path, creds: Path, chicago_zone: list[str]
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: FORECAST_DASHBOARD
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await _push_weather(live)
+        await live.fake.wait_command(lambda: bool(_forecast_asks(live.fake)))
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        assert _radar_times(live.frames) == []
+        sub_id = _forecast_asks(live.fake)[0]["id"]
+        await live.fake.push(sub_id, _hourly_event())
+        # Strip times are in the zone get_config reported (Chicago), not UTC.
+        await live.until(lambda: bool(_radar_times(live.frames)))
+        assert _radar_times(live.frames)[-3:] == ["8:00 AM", "9:00 AM", "10:00 AM"]
+        assert chicago_zone[-1] == CONFIG_RESULT["time_zone"]  # the key from get_config
+        deltas = [dict(c.changes) for f in live.frames.frames for c in f.cards]
+        assert any("slots" in d for d in deltas)
+        assert live.frames.frames[-1].layer.content is Content.FULL
+
+
+async def test_only_the_first_weather_cards_entity_is_asked_after_its_features_are_known(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: FORECAST_DASHBOARD
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await _push_weather(live, home=None)  # the first card's entity is not known yet
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        await live.time.advance(5.0)
+        assert _forecast_asks(live.fake) == []  # the other entity is not the strip's
+        sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+        await live.fake.push(sub_id, {"a": {HOME: rec("sunny", supported_features=HOURLY)}})
+        await live.fake.wait_command(lambda: bool(_forecast_asks(live.fake)))
+        await live.time.advance(5.0)
+        asked = _forecast_asks(live.fake)
+        assert [(c["entity_id"], c["forecast_type"]) for c in asked] == [(HOME, "hourly")]
+
+
+async def test_a_feature_change_switches_the_forecast_type(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: FORECAST_DASHBOARD
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await _push_weather(live)
+        await live.fake.wait_command(lambda: len(_forecast_asks(live.fake)) >= 1)
+        first = _forecast_asks(live.fake)[0]["id"]
+        sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+        await live.fake.push(sub_id, {"c": {HOME: {"+": {
+            "lu": 2.0, "a": {"supported_features": TWICE_DAILY},
+        }}}})
+        await live.until(lambda: len(_forecast_asks(live.fake)) >= 2)  # the batch needs time
+        asked = _forecast_asks(live.fake)
+        assert [c["forecast_type"] for c in asked] == ["hourly", "twice_daily"]
+        assert [c["subscription"] for c in live.fake.of_type("unsubscribe_events")] == [first]
+
+
+async def test_nothing_is_asked_for_a_forecast_while_the_token_is_latched(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: FORECAST_DASHBOARD
+    (tmp_path / "state").mkdir()
+    AuthLatch(tmp_path / "state" / "auth-latch.json").latch(TOKEN, datetime.now(UTC))
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        )
+        await live.time.advance(7200.0)
+        assert fake.connections == 0
+        assert _forecast_asks(fake) == []
+
+
+async def test_a_refused_forecast_subscribe_is_tried_again_on_the_injected_clock(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: FORECAST_DASHBOARD
+    refused: list[int] = []
+
+    def refuse_first(data: dict[str, Any]) -> tuple[str, str] | None:
+        if data["type"] == "weather/subscribe_forecast" and not refused:
+            refused.append(data["id"])
+            return ("not_found", "still loading")
+        return None
+
+    fake.reject = refuse_first
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await _push_weather(live)
+        await live.fake.wait_command(lambda: len(_forecast_asks(live.fake)) >= 1)
+        await live.time.advance(60.0)
+        assert len(_forecast_asks(live.fake)) == 1  # not before the delay
+        await live.time.advance(300.0)
+        await live.fake.wait_command(lambda: len(_forecast_asks(live.fake)) >= 2)
+        assert len(_forecast_asks(live.fake)) == 2
+
+
+async def test_a_presenter_that_raises_on_a_forecast_is_logged_once_and_resynced(
+    fake: FakeHA, tmp_path: Path, creds: Path, caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: FORECAST_DASHBOARD
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await _push_weather(live)
+        await live.fake.wait_command(lambda: bool(_forecast_asks(live.fake)))
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        presenter = live.runtime._presenter  # noqa: SLF001
+        assert presenter is not None
+
+        def boom(_snapshot: object) -> bool:
+            raise RuntimeError("secret detail")
+
+        monkeypatch.setattr(presenter, "set_forecast", boom)
+        def trees() -> int:
+            return sum(1 for f in live.frames.frames if f.tree is not None)
+
+        before = trees()
+        sub_id = _forecast_asks(live.fake)[0]["id"]
+        with caplog.at_level(logging.ERROR):
+            await live.fake.push(sub_id, _hourly_event())
+            await live.until(lambda: trees() > before)  # the raise made a full frame
+            warmer = _hourly_event()
+            warmer["forecast"][0]["temperature"] = 30.0
+            await live.fake.push(sub_id, warmer)
+            await live.until(lambda: trees() > before + 1)  # a second raise, a second resync
+        assert caplog.text.count("the presenter raised RuntimeError") == 1
+        assert "secret detail" not in caplog.text
+
+
+@pytest.mark.parametrize("kind", ["energy", "calendar", "forecast"])
 async def test_a_rebuilt_presenter_is_given_the_stored_snapshot(
     fake: FakeHA, tmp_path: Path, creds: Path, kind: str
 ) -> None:
-    fake.results["lovelace/config"] = lambda _d: (
-        ENERGY_DASHBOARD if kind == "energy" else CALENDAR_DASHBOARD
-    )
+    dashboards = {
+        "energy": ENERGY_DASHBOARD, "calendar": CALENDAR_DASHBOARD,
+        "forecast": FORECAST_DASHBOARD,
+    }
+    fake.results["lovelace/config"] = lambda _d: dashboards[kind]
     fake.results["energy/get_prefs"] = lambda _d: ENERGY_PREFS
     fake.results["recorder/statistics_during_period"] = lambda _d: _energy_result()
     async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
-        await live.push_snapshot()
+        if kind == "forecast":
+            await _push_weather(live)
+            await live.fake.wait_command(lambda: bool(_forecast_asks(live.fake)))
+            await live.fake.push(_forecast_asks(live.fake)[0]["id"], _hourly_event())
+        else:
+            await live.push_snapshot()
         runtime = live.runtime
         await live.until(lambda: getattr(runtime, f"_{kind}") is not None)
         stored = getattr(runtime, f"_{kind}")
@@ -1245,3 +1449,51 @@ async def test_the_energy_day_is_home_assistants_local_day(
         start, end = energy_day_window(STAT_NOW, CONFIG_RESULT["time_zone"])
         assert datetime.fromisoformat(asked["start_time"]) == start
         assert datetime.fromisoformat(asked["end_time"]) == end
+
+
+# -- picture-glance images (M3.11 picture-glance-view) --------------------------------------
+
+
+@contextlib.asynccontextmanager
+async def image_panel(fake: FakeHA, tmp_path: Path, creds: Path) -> AsyncIterator[Live]:
+    """A live panel with stills allowed, showing one picture-glance card with an uploaded image."""
+    fake.results["lovelace/config"] = lambda _d: IMAGE_DASHBOARD
+    fake.still_body = STILL
+    async with running(fake, tmp_path, creds, stills=True) as live:
+        await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+        sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+        await live.fake.push(sub_id, {"a": {
+            CONSOLE_STATE_ENTITY: rec("normal"), "light.kitchen": rec("on"),
+        }})
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        assert live.runtime.ui_input(ScrollWindow(0.0, 100000.0))
+        yield live
+
+
+async def test_a_picture_glance_image_is_requested_once_without_a_token(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    async with image_panel(fake, tmp_path, creds) as live:
+        await live.advance_until(lambda: live.frames.has(lambda f: bool(f.stills)))
+        frame = next(f for f in live.frames.frames if f.stills)
+        assert frame.layer.content is Content.FULL
+        assert frame.stills[0].data == STILL and frame.stills[0].generation == 1
+        assert fake.still_requests == [{"path": IMAGE_PATH, "query": "", "has_auth": False}]
+        await live.time.advance(30.0)  # a held image is not fetched again for 900 s
+        assert len(fake.still_requests) == 1
+        fetcher = live.runtime._fetcher  # noqa: SLF001
+    assert fetcher is not None and fetcher._session is None  # noqa: SLF001  (closed on stop)
+
+
+async def test_a_401_on_a_picture_glance_image_leaves_the_layer_full_and_the_token_unlatched(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.still_status = 401
+    async with image_panel(fake, tmp_path, creds) as live:
+        await live.advance_until(lambda: bool(fake.still_requests))
+        await live.time.advance(3.0)
+        assert not live.frames.has(lambda f: bool(f.stills))
+        assert not live.frames.has(lambda f: f.layer.content is Content.TOKEN_REJECTED)
+        assert live.frames.frames[-1].layer.content is Content.FULL
+        assert not AuthLatch(live.state_dir / "auth-latch.json").is_latched_for(TOKEN)
+        assert all(not r["has_auth"] for r in fake.still_requests)
