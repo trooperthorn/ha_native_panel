@@ -19,6 +19,10 @@ from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
 from hapanel.engine.fake import ScenarioError, read_scenario
 from hapanel.engine.ha.calendar import CalendarSnapshot, FakeCalendar
+from hapanel.engine.ha.forecast import (
+    FakeForecast,
+    ForecastSnapshot,
+)
 from hapanel.engine.ha.history import (
     HISTORY_SECONDS,
     FakeEnergy,
@@ -36,6 +40,8 @@ from hapanel.engine.present.frame import StillDelta, UiFrame
 from hapanel.engine.present.presenter import Presenter
 from hapanel.engine.present.views import (
     PICTURE_TYPE,
+    RADAR_NOTE_UNSUPPORTED,
+    RADAR_NOTE_WAITING,
     ROW_DAY,
     ROW_EVENT,
     CalendarRow,
@@ -45,6 +51,7 @@ from hapanel.engine.present.views import (
     GraphView,
     HorizonView,
     MarkdownView,
+    RadarView,
     TileView,
     WindroseView,
 )
@@ -125,11 +132,13 @@ def _scenario(
     energy: bool = False,
     calendar: bool = False,
     history: bool = False,
+    forecast: bool = False,
 ) -> Path:
     """A copy of the synthetic scenario with `script`. Without `statistics` the copy has no
     statistics.json, so the frames never depend on the wall clock (graph data draws only while
     the clock is within `days_to_show` of the fixture's times). Without `calendar` the calendar
-    card lists no calendar entity, so no calendar helper runs and no calendar frame is drawn."""
+    card lists no calendar entity, so no calendar helper runs and no calendar frame is drawn.
+    Without `forecast` the copy has no forecast.json, so the radar card sends no forecast frame."""
     target = tmp_path / "scenario"
     shutil.copytree(SCENARIO, target)
     if not statistics:
@@ -138,6 +147,8 @@ def _scenario(
         (target / "energy.json").unlink()
     if not history:
         (target / "history.json").unlink()
+    if not forecast:
+        (target / "forecast.json").unlink()
     if not calendar:
         yaml_file = target / "dashboard" / "overview.yaml"
         text = yaml_file.read_text(encoding="utf-8")
@@ -1924,3 +1935,236 @@ def test_the_fake_calendar_answers_only_the_models_calendars_and_republishes_at_
     assert first[0].start == "2026-12-20" and second[0].start == "2026-12-27"
     assert first[1].start == "2026-12-21T09:00:00+00:00"
     assert second[1].start == "2026-12-28T09:00:00+00:00"
+
+
+# --- forecast (M3.11 forecast-fake) -----------------------------------------------------------
+
+WEATHER = "weather.fx_home"
+
+
+def _radar_view(runtime: PanelRuntime) -> RadarView:
+    """The radar card as last sent (read after `stop()`, so no loop thread is writing)."""
+    presenter = runtime._presenter  # noqa: SLF001
+    assert presenter is not None
+    (view,) = [v for v in presenter._sent.values() if isinstance(v, RadarView)]  # noqa: SLF001
+    return view
+
+
+def _radar_run(
+    tmp_path: Path,
+    clock: ManualClock,
+    made: list[PanelRuntime],
+    now: datetime,
+    *,
+    forecast: bool = True,
+    features: int | None = None,
+    until_slots: bool = True,
+) -> RadarView:
+    scenario = _scenario(tmp_path, [], forecast=forecast)
+    if features is not None:
+        states = scenario / "states.json"
+        text = states.read_text(encoding="utf-8")
+        assert text.count('"supported_features": 2') == 1
+        states.write_text(
+            text.replace('"supported_features": 2', f'"supported_features": {features}'),
+            encoding="utf-8",
+        )
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink, now=lambda: now)
+    runtime.start()
+    if until_slots:
+        assert sink.wait_frame(
+            lambda f: any(isinstance(v, RadarView) and v.slots for v in f.views)
+            or any(dict(c.changes).get("slots") for c in f.cards)
+        )
+    else:
+        assert sink.wait_frame(lambda f: any(isinstance(v, RadarView) for v in f.views))
+    runtime.stop()
+    return _radar_view(runtime)
+
+
+def test_the_synthetic_strip_draws_the_same_slots_for_a_december_and_a_february_now(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    december = _radar_run(
+        tmp_path / "dec", clock, made, datetime(2026, 12, 20, 13, 5, tzinfo=UTC)
+    )
+    february = _radar_run(
+        tmp_path / "feb", clock, made, datetime(2031, 2, 9, 13, 40, tzinfo=UTC)
+    )
+    assert december.slots and december.slots == february.slots
+    assert december.strip_label == february.strip_label == "Hourly forecast"
+    assert december.note == february.note == ""
+    assert december.slots[0].time_text == "1:00 PM"
+
+
+def test_a_scenario_without_forecast_json_shows_the_fixed_note(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    now = datetime(2026, 12, 20, 13, 5, tzinfo=UTC)
+    view = _radar_run(tmp_path, clock, made, now, forecast=False, until_slots=False)
+    assert not (tmp_path / "scenario" / "forecast.json").exists()
+    assert made[-1]._fake_forecast is None  # noqa: SLF001
+    assert view.slots == () and view.note == RADAR_NOTE_WAITING
+
+
+@pytest.mark.parametrize(
+    ("features", "label"),
+    [(2, "Hourly forecast"), (6, "Hourly forecast"), (4, "Twice daily forecast"),
+     (1, "Daily forecast")],
+)
+def test_the_scenario_state_chooses_the_forecast_kind_and_its_label(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], features: int, label: str
+) -> None:
+    now = datetime(2026, 12, 20, 13, 5, tzinfo=UTC)
+    view = _radar_run(tmp_path, clock, made, now, features=features)
+    assert view.strip_label == label and view.slots and view.note == ""
+    if features == 1:
+        assert view.slots[0].time_text == "Sun"  # 2026-12-20 is a Sunday: the anchor's day
+    if features == 4:
+        assert view.slots[0].time_text == "Sun"
+
+
+def test_a_state_without_a_forecast_feature_shows_the_unsupported_note(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    now = datetime(2026, 12, 20, 13, 5, tzinfo=UTC)
+    view = _radar_run(tmp_path, clock, made, now, features=0, until_slots=False)
+    assert view.slots == () and view.note == RADAR_NOTE_UNSUPPORTED
+
+
+def _fake_forecast(
+    now: datetime, ids: tuple[str, ...] = (WEATHER,), features: int | None = 2,
+    data: dict[str, Any] | None = None,
+) -> tuple[list[ForecastSnapshot], FakeForecast]:
+    snapshots: list[ForecastSnapshot] = []
+
+    class Sink:
+        def on_forecast(self, snapshot: ForecastSnapshot) -> None:
+            snapshots.append(snapshot)
+
+    scenario = read_scenario(SCENARIO)
+    assert scenario.forecast is not None
+    fake = FakeForecast(
+        data or scenario.forecast, Sink(), lambda: now, asyncio.sleep,
+        features=lambda _entity: features,
+    )
+    fake.set_entities(ids)
+    return snapshots, fake
+
+
+def test_fake_forecast_answers_only_the_collected_entities() -> None:
+    now = datetime(2026, 12, 20, 13, 5, tzinfo=UTC)
+    scenario = read_scenario(SCENARIO)
+    assert scenario.forecast is not None
+    data = {
+        "anchor": scenario.forecast["anchor"],
+        "forecasts": {**scenario.forecast["forecasts"], "weather.other": {"hourly": []}},
+    }
+    snapshots, fake = _fake_forecast(now, data=data)
+    fake.fetch()
+    (snapshot,) = snapshots
+    assert [f.entity_id for f in snapshot.forecasts] == [WEATHER]
+    assert snapshot.errors == () and snapshot.unsupported == ()
+    snapshots2, none = _fake_forecast(now, ids=())
+    none.fetch()
+    assert snapshots2 == []
+
+
+def test_fake_forecast_marks_a_missing_entity_or_type_and_a_missing_feature() -> None:
+    now = datetime(2026, 12, 20, 13, 5, tzinfo=UTC)
+    snapshots, fake = _fake_forecast(now, ids=(WEATHER, "weather.nothing"))
+    fake.fetch()
+    assert snapshots[-1].errors == ("weather.nothing",)
+    only_daily = {
+        "anchor": "2026-12-20T12:00:00+00:00",
+        "forecasts": {WEATHER: {"daily": [{"datetime": "2026-12-20T00:00:00+00:00"}]}},
+    }
+    snapshots, fake = _fake_forecast(now, data=only_daily)  # hourly chosen, only daily held
+    fake.fetch()
+    assert snapshots[-1].errors == (WEATHER,) and snapshots[-1].forecasts == ()
+    snapshots, fake = _fake_forecast(now, features=0)
+    fake.fetch()
+    assert snapshots[-1].unsupported == (WEATHER,)
+    snapshots, fake = _fake_forecast(now, features=None)  # unknown: nothing is answered
+    fake.fetch()
+    assert snapshots[-1] == ForecastSnapshot()
+
+
+def test_a_new_hour_drops_the_first_slot_and_the_same_hour_sends_nothing() -> None:
+    first = datetime(2026, 12, 20, 13, 5, tzinfo=UTC)
+    now = [first]
+    snapshots, fake = _fake_forecast(first)
+    fake._now = lambda: now[0]  # noqa: SLF001
+    fake.fetch()
+    now[0] = first + timedelta(minutes=30)
+    fake.fetch()
+    assert len(snapshots) == 1  # the same hour: the same entries
+    now[0] = first + timedelta(hours=1)
+    fake.fetch()
+    before, after = (s.forecasts[0].entries for s in snapshots)
+    assert before[0].datetime.startswith("2026-12-20T13:00:00")
+    assert after[0].datetime == before[1].datetime  # the first slot is gone
+    assert len(after) == len(before)
+
+
+def test_fake_forecast_shifts_daily_entries_by_whole_local_days() -> None:
+    now = datetime(2031, 2, 9, 23, 30, tzinfo=UTC)
+    snapshots, fake = _fake_forecast(now, features=1)
+    fake.fetch()
+    entries = snapshots[-1].forecasts[0].entries
+    assert snapshots[-1].forecasts[0].forecast_type == "daily"
+    assert entries[0].datetime.startswith("2031-02-09T12:00:00")
+    assert entries[1].datetime.startswith("2031-02-10T12:00:00")
+
+
+_FORECAST_CASES = {
+    "not an object": "[]",
+    "extra key": '{"anchor": "2026-12-20T12:00:00+00:00", "forecasts": {}, "x": 1}',
+    "no anchor": '{"forecasts": {}}',
+    "bad anchor": '{"anchor": "yesterday", "forecasts": {}}',
+    "anchor not text": '{"anchor": 5, "forecasts": {}}',
+    "forecasts is a list": '{"anchor": "2026-12-20T12:00:00+00:00", "forecasts": []}',
+    "entity holds a list": (
+        '{"anchor": "2026-12-20T12:00:00+00:00", "forecasts": {"weather.s": []}}'
+    ),
+    "unknown type": (
+        '{"anchor": "2026-12-20T12:00:00+00:00", "forecasts": {"weather.s": {"weekly": []}}}'
+    ),
+    "type holds an object": (
+        '{"anchor": "2026-12-20T12:00:00+00:00", "forecasts": {"weather.s": {"hourly": {}}}}'
+    ),
+    "entry not an object": (
+        '{"anchor": "2026-12-20T12:00:00+00:00", "forecasts": {"weather.s": {"hourly": [1]}}}'
+    ),
+    "too many entities": json.dumps({
+        "anchor": "2026-12-20T12:00:00+00:00",
+        "forecasts": {f"weather.s{i}": {} for i in range(5)},
+    }),
+    "too many entries": json.dumps({
+        "anchor": "2026-12-20T12:00:00+00:00",
+        "forecasts": {"weather.s": {"hourly": [{"datetime": "x"}] * 73}},
+    }),
+    "empty entity id": '{"anchor": "2026-12-20T12:00:00+00:00", "forecasts": {"": {}}}',
+    "not json": "{",
+}
+
+
+@pytest.mark.parametrize("name", sorted(_FORECAST_CASES))
+def test_a_malformed_forecast_json_is_refused_naming_the_file_and_no_id(
+    tmp_path: Path, name: str
+) -> None:
+    scenario = _scenario(tmp_path, [], forecast=True)
+    (scenario / "forecast.json").write_text(_FORECAST_CASES[name], encoding="ascii")
+    with pytest.raises(ScenarioError) as raised:
+        read_scenario(scenario)
+    message = str(raised.value)
+    assert message.startswith("forecast.json:")
+    assert "weather." not in message and "weekly" not in message and "yesterday" not in message
+
+
+def test_an_oversized_forecast_json_is_refused(tmp_path: Path) -> None:
+    scenario = _scenario(tmp_path, [], forecast=True)
+    (scenario / "forecast.json").write_text(" " * 262_145, encoding="ascii")
+    with pytest.raises(ScenarioError, match="forecast.json: too large"):
+        read_scenario(scenario)

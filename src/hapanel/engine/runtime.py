@@ -108,7 +108,10 @@ entity, so the first snapshot after connecting starts the subscribe. Nothing is 
 token is latched (no connection). The snapshot arrives on the loop thread (`_on_forecast`), goes
 to `Presenter.set_forecast`, and a frame is offered only when it changed a card; a presenter
 that raises is logged by type name once and resynced. The latest snapshot is kept and given to a
-rebuilt presenter. Fake mode starts no forecast session.
+rebuilt presenter. Fake mode starts no forecast session; a scenario with `forecast.json` and a
+live radar card with a strip runs `FakeForecast` (ha/forecast.py) instead, which takes the type
+from the scenario state's `supported_features` and shifts the entries to the injected now, so
+nothing depends on the date; without the file the forecast stays unknown (the fixed note).
 
 Stills (M3.7). With `HAPANEL_MEDIA=stills` (or `on` in fake mode) the loop runs one more helper,
 `StillsPoller` (ha/stills.py), one tick per second on the injected sleep. The GUI reports the
@@ -160,6 +163,7 @@ from hapanel.engine.ha.calendar import (
     collect_calendars,
 )
 from hapanel.engine.ha.forecast import (
+    FakeForecast,
     ForecastSession,
     ForecastSnapshot,
     collect_forecasts,
@@ -403,6 +407,7 @@ class PanelRuntime:
         self._fake_energy: FakeEnergy | None = None
         self._fake_calendar: FakeCalendar | None = None
         self._fake_history: FakeHistory | None = None
+        self._fake_forecast: FakeForecast | None = None
         self._fetcher: StillsFetcher | None = None
         self._pending_stills: dict[int, StillDelta] = {}
         self._logged_kinds: set[str] = set()
@@ -646,6 +651,16 @@ class PanelRuntime:
             fake_history.set_requests(history_requests)
             self._fake_history = fake_history
             poll_tasks.append(asyncio.ensure_future(fake_history.run()))
+            poll_tasks[-1].add_done_callback(_log_helper_end)
+        forecast_ids = collect_forecasts(self._model) if self._model is not None else ()
+        if scenario.forecast is not None and forecast_ids:
+            fake_forecast = FakeForecast(
+                scenario.forecast, _ForecastSink(self), self._now, self._sleep,
+                time_zone=self._ha_time_zone, features=self._scenario_features,
+            )
+            fake_forecast.set_entities(forecast_ids)
+            self._fake_forecast = fake_forecast
+            poll_tasks.append(asyncio.ensure_future(fake_forecast.run()))
             poll_tasks[-1].add_done_callback(_log_helper_end)
         if self._stills_allowed:
             poller = self._new_poller(
@@ -1033,6 +1048,14 @@ class PanelRuntime:
         if state is None:
             return None
         value = state.attributes.get("supported_features")
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    def _scenario_features(self, entity_id: str) -> int | None:
+        """The scenario's supported_features of a weather entity (fake mode); None when the state
+        is missing or the value is not an int."""
+        scenario = self._scenario
+        state = scenario.states.get(entity_id) if scenario is not None else None
+        value = state.attributes.get("supported_features") if state is not None else None
         return value if isinstance(value, int) and not isinstance(value, bool) else None
 
     def _refresh_forecast(self, changes: list[Change]) -> None:

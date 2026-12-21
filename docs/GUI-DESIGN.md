@@ -327,6 +327,11 @@ scenario/
                         calendar/event/subscribe shape]}}; read by FakeCalendar, every date shifted by whole local
                         days so the anchor is the first day of the current week window; absent means every
                         calendar of the model is known empty (max 256 KiB, default, open to change)
+  forecast.json         optional: {"anchor": ISO datetime, "forecasts": {weather entity id: {type: [entries in the
+                        weather/subscribe_forecast shape]}}}, type hourly, twice_daily or daily; read by FakeForecast,
+                        times shifted so the anchor falls on the injected now's hour (hourly) or local day; absent
+                        means the forecast is not known and the radar card shows its fixed note (max 256 KiB,
+                        default, open to change)
   script.jsonl          optional timeline: {"at": 2.0, "event": <subscribe_entities event>}
                         or {"at": 5.0, "conn": "RECONNECTING"}, {"at": 9.0, "conn": "CONNECTED"},
                         {"at": 12.0, "conn": "LATCHED"}; "loop": true repeats it

@@ -13,9 +13,10 @@ import re
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any, Protocol
 
+from hapanel.engine.clocktext import load_zone
 from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection, HAConnectionError
 from hapanel.engine.ha.history import _wait_any
 from hapanel.engine.importer.cards import CardClass
@@ -435,3 +436,133 @@ class ForecastSession:
         if text not in self._codes and len(self._codes) < MAX_LOGGED_CODES:
             self._codes.add(text)
             log.warning("forecast: request refused: %s", text)
+
+
+FORECAST_TYPES = ("hourly", "twice_daily", "daily")  # the type names a scenario may hold
+FAKE_FORECAST_WAKE_SECONDS = 3600.0  # the fake answers again at least hourly (default)
+
+
+def _moved(value: object, kind: str, shift: timedelta, days: int, zone: tzinfo) -> object:
+    """An entry's `datetime` moved for the fake: hourly by `shift` (absolute time), the others by
+    `days` whole local days (the local wall time stays). A naive value is read in `zone`; a value
+    that is not a string or does not parse is returned unchanged and `parse_forecast` drops it."""
+    if not isinstance(value, str):
+        return value
+    try:
+        moment = datetime.fromisoformat(value.strip())
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=zone)
+        if kind == "hourly":
+            return (moment.astimezone(UTC) + shift).astimezone(zone).isoformat()
+        local = moment.astimezone(zone).replace(tzinfo=None) + timedelta(days=days)
+        return local.replace(tzinfo=zone).isoformat()
+    except (ValueError, OverflowError):
+        return value
+
+
+class FakeForecast:
+    """Answers the forecast of the radar card's weather entity from a scenario's `forecast.json`
+    (fake mode, no network).
+
+    `data` is `{"anchor": ISO datetime, "forecasts": {entity id: {type: [entries in the
+    `weather/subscribe_forecast` shape]}}}`. Only the entities given to `set_entities` are
+    answered. The type comes from `features(entity)` through `forecast_type`, as the live session
+    chooses it: an entity whose features are unknown is not answered, one with no forecast bit is
+    `unsupported`, one the file lacks or whose chosen type the file lacks is an `error` (not
+    known). Every entry time is moved so the anchor falls on the hour of the injected now (hourly,
+    by whole hours) or on its local day (daily and twice daily, by whole local days), so a scenario
+    never depends on the date. Entries go through `parse_forecast`, as live ones do. `run()`
+    answers once and again at the next local hour (at most hourly) on the injected sleep. The sink
+    is told only when the snapshot changed.
+    """
+
+    def __init__(
+        self,
+        data: Mapping[str, Any],
+        sink: ForecastSink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        time_zone: Callable[[], str | None] = lambda: None,
+        features: Callable[[str], int | None] = lambda _entity: None,
+    ) -> None:
+        self._data = data
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._time_zone = time_zone
+        self._features = features
+        self._ids: tuple[str, ...] = ()
+        self._published: ForecastSnapshot | None = None
+        self.fetches = 0
+
+    def set_entities(self, ids: tuple[str, ...]) -> None:
+        self._ids = tuple(dict.fromkeys(ids))[:MAX_FORECAST_ENTITIES]
+
+    def _anchor(self, zone: tzinfo) -> datetime | None:
+        anchor = self._data.get("anchor")
+        if not isinstance(anchor, str):
+            return None
+        try:
+            moment = datetime.fromisoformat(anchor.strip())
+        except ValueError:
+            return None
+        return moment.replace(tzinfo=zone) if moment.tzinfo is None else moment.astimezone(zone)
+
+    def fetch(self) -> None:
+        self.fetches += 1
+        if not self._ids:
+            return
+        zone = load_zone(self._time_zone()) or UTC
+        now = self._now().astimezone(zone)
+        anchor = self._anchor(zone)
+        shift = timedelta(0)
+        days = 0
+        if anchor is not None:
+            hour = now.replace(minute=0, second=0, microsecond=0).astimezone(UTC)
+            shift = hour - anchor.replace(minute=0, second=0, microsecond=0).astimezone(UTC)
+            days = (now.date() - anchor.date()).days
+        forecasts_raw = self._data.get("forecasts")
+        forecasts: list[EntityForecast] = []
+        errors: list[str] = []
+        unsupported: list[str] = []
+        for entity in self._ids:
+            features = self._features(entity)
+            if features is None:  # unknown, as live: send nothing
+                continue
+            kind = forecast_type(features)
+            if kind is None:
+                unsupported.append(entity)
+                continue
+            held = forecasts_raw.get(entity) if isinstance(forecasts_raw, Mapping) else None
+            raw = held.get(kind) if isinstance(held, Mapping) else None
+            if anchor is None or not isinstance(raw, list | tuple):
+                errors.append(entity)
+                continue
+            moved = [
+                {**item, "datetime": _moved(item.get("datetime"), kind, shift, days, zone)}
+                if isinstance(item, Mapping) else item
+                for item in raw
+            ]
+            entries = parse_forecast({"type": kind, "forecast": moved}, kind)
+            if entries is None:
+                errors.append(entity)
+            else:
+                forecasts.append(EntityForecast(entity, kind, entries))
+        snapshot = ForecastSnapshot(tuple(forecasts), tuple(errors), tuple(unsupported))
+        if snapshot != self._published:
+            self._published = snapshot
+            try:
+                self._sink.on_forecast(snapshot)
+            except Exception as exc:
+                log.error("forecast sink raised %s", type(exc).__name__)
+
+    def _delay(self) -> float:
+        zone = load_zone(self._time_zone()) or UTC
+        now = self._now().astimezone(zone)
+        into = now.minute * 60 + now.second + now.microsecond / 1e6
+        return min(max(3600.0 - into, 1.0), FAKE_FORECAST_WAKE_SECONDS)
+
+    async def run(self) -> None:
+        while True:
+            self.fetch()
+            await self._sleep(self._delay())
