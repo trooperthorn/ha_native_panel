@@ -111,7 +111,11 @@ from hapanel.engine.ha.calendar import (
 from hapanel.engine.ha.history import (
     MAX_KWH,
     EnergySnapshot,
+    HistorySeries,
+    HistorySnapshot,
     card_entities,
+    history_hours,
+    rose_entities,
     split_hour,
     stat_params,
 )
@@ -143,6 +147,19 @@ from hapanel.engine.present.items import (
     state_content_text,
     visible_items,
 )
+from hapanel.engine.present.rose import (
+    BEAUFORT_CLASSES,
+    MAX_ROSE_SAMPLES,
+    RoseBins,
+    RoseLabel,
+    RoseRing,
+    RoseSegment,
+    beaufort_color,
+    bin_wind,
+    empty_bins,
+    known_unit,
+    rose_geometry,
+)
 from hapanel.engine.present.rows import build_rows
 from hapanel.engine.theme import ThemeTokens, card_style, parse_colour
 from hapanel.engine.translations import Translations
@@ -164,6 +181,10 @@ GAUGE_TYPE: Final = "gauge"
 GRAPH_TYPE: Final = "graph"
 ENERGY_TYPE: Final = "energy"
 CALENDAR_TYPE: Final = "calendar"
+WINDROSE_TYPE: Final = "windrose"
+WINDROSE_NOTE_EMPTY: Final = "No wind history"  # fixed words; HA's text never reaches a view
+WINDROSE_NOTE_CUT: Final = "Some wind history is missing"  # truncated or capped history
+WINDROSE_NOTE_UNSUPPORTED: Final = "Wind data not supported"  # unusable unit or attribute entity
 MAX_CALENDAR_ROWS: Final = 60  # rows (day headings and events) per card (default, open to change)
 CALENDAR_ERROR: Final = "Calendar not available"  # fixed words; HA's text never reaches a view
 CALENDAR_CUT: Final = "Some events may be missing"  # a bound or a bad date dropped events
@@ -452,6 +473,29 @@ class CalendarView(CardView):
     error: str
     has_data: bool  # at least one row
     empty_text: str  # `CALENDAR_EMPTY` when the snapshot is in, nothing failed and no row, else ""
+
+
+@dataclass(frozen=True, slots=True)
+class WindroseLegendEntry:
+    name: str  # a fixed word and the class number, `Bft 4`
+    color: str  # `#rrggbb`
+
+
+@dataclass(frozen=True, slots=True)
+class WindroseView(CardView):
+    title: str
+    cx: float  # centre of the rose in card pixels
+    cy: float
+    radius: float  # outer edge
+    hole: float  # radius of the calm centre
+    rings: tuple[RoseRing, ...]
+    segments: tuple[RoseSegment, ...]  # thick arcs, at most 192
+    labels: tuple[RoseLabel, ...]  # N E S W
+    calm_text: str  # `Calm 12.5%` when the rose has data, else ""
+    legend: tuple[WindroseLegendEntry, ...]  # the Beaufort classes with a petal, ascending
+    has_data: bool  # at least one arc
+    # "" while the history is unknown, else one of the WINDROSE_NOTE_* words or ""
+    note: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -1704,4 +1748,121 @@ def calendar_view(
         ),
         title=title, rows=tuple(rows), error=error, has_data=bool(rows),
         empty_text=CALENDAR_EMPTY if known_empty and not rows and not error else "",
+    )
+
+
+# One cached binning per windrose card path: (snapshot, unit, compensation, direction id, speed id,
+# hours, capped, bins). The snapshot is compared by identity, so 40000 points are never compared
+# or binned again on a wind sensor change.
+RoseCache = dict[str, tuple[Any, ...]]
+
+
+def _history_series(snapshot: HistorySnapshot, entity_id: str, hours: int) -> HistorySeries | None:
+    """The series of `entity_id` for `hours`, else the one fetched for the longest period (two
+    cards sharing a sensor are fetched once, with the longer period), else None (unknown)."""
+    exact = snapshot.get(entity_id, hours)
+    if exact is not None:
+        return exact
+    longest = max(
+        (key for key in snapshot.series if key[0] == entity_id), key=lambda key: key[1],
+        default=None,
+    )
+    return snapshot.series[longest] if longest is not None else None
+
+
+def _rose_inputs(
+    node: CardNode, store: EntityStore, snapshot: HistorySnapshot | None
+) -> tuple[HistorySeries, HistorySeries, str | None, float, str, str, int] | str:
+    """The inputs of a binning, or the note that explains why there are none."""
+    direction_id, speed_id = rose_entities(node.fields)
+    if direction_id is None or speed_id is None:
+        return WINDROSE_NOTE_UNSUPPORTED
+    hours, _cut = history_hours(node.fields)
+    if snapshot is None:
+        return ""
+    direction = _history_series(snapshot, direction_id, hours)
+    speed = _history_series(snapshot, speed_id, hours)
+    if direction is None or speed is None:
+        return ""
+    state = store.get(speed_id)
+    unit = state.attributes.get("unit_of_measurement") if state is not None else None
+    if not known_unit(unit):
+        return WINDROSE_NOTE_UNSUPPORTED
+    wind = node.fields.get("wind_direction_entity")
+    raw = wind.get("direction_compensation") if isinstance(wind, Mapping) else None
+    comp = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else 0.0
+    if not math.isfinite(comp):
+        comp = 0.0
+    return direction, speed, str(unit), comp, direction_id, speed_id, hours
+
+
+def windrose_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    tokens: ThemeTokens,
+    snapshot: HistorySnapshot | None,
+    cache: RoseCache | None = None,
+) -> WindroseView:
+    """The view of a windrose card from the fetched history (M3.10, C56).
+
+    Direction and speed series of the card's entities are binned by `present.rose.bin_wind` with
+    the speed unit of the speed sensor's `unit_of_measurement` (an unknown unit is never guessed:
+    the note says so) and the geometry comes from `rose_geometry` inside the card box, so it is
+    finite and clamped. `cache` (the presenter's, one entry per card path) keeps the bins of the
+    last snapshot, so a wind sensor change that alters neither the snapshot nor the unit bins
+    nothing. Notes are fixed words: "" while either series is unknown, `No wind history` when the
+    history is known and holds no usable sample, `Some wind history is missing` when a fetch was
+    truncated or more than `MAX_ROSE_SAMPLES` points were cut, `Wind data not supported` for an
+    unusable unit or an `attribute` entity."""
+    title_raw = node.fields.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if title else 0.0)
+    box = ChartBox(*sane_box(ChartBox(
+        GRAPH_PAD, top, max(0.0, rect.width - 2 * GRAPH_PAD),
+        max(0.0, rect.height - top - GRAPH_PAD - GRAPH_LEGEND_HEIGHT),
+    )))
+    bins: RoseBins | None = None
+    note = ""
+    inputs = _rose_inputs(node, store, snapshot)
+    if isinstance(inputs, str):
+        note = inputs
+    else:
+        direction, speed, unit, comp, direction_id, speed_id, hours = inputs
+        key = (snapshot, unit, comp, direction_id, speed_id, hours)
+        hit = cache.get(node.path) if cache is not None else None
+        if hit is not None and hit[0] is key[0] and hit[1:6] == key[1:]:
+            bins = hit[6]
+        else:
+            bins = bin_wind(
+                [(p.t, p.state) for p in direction.points],
+                [(p.t, p.state) for p in speed.points],
+                unit,
+                comp,
+            )
+            if cache is not None:
+                cache[node.path] = (*key, bins)
+        if direction.truncated or speed.truncated or max(
+            len(direction.points), len(speed.points)
+        ) > MAX_ROSE_SAMPLES:
+            note = WINDROSE_NOTE_CUT
+        elif bins is None or bins.total == 0:
+            note = WINDROSE_NOTE_EMPTY
+    geometry = rose_geometry(bins if bins is not None else empty_bins(), box)
+    drawn = geometry.radius > 0
+    classes = sorted({
+        k for row in (bins.counts if drawn and bins is not None else ())
+        for k in range(1, BEAUFORT_CLASSES) if row[k] > 0
+    })
+    return WindroseView(
+        path=node.path, type=WINDROSE_TYPE, rect=rect, visible=visible, interactive=False,
+        style=ViewStyle(
+            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+        ),
+        title=title, cx=geometry.cx, cy=geometry.cy, radius=geometry.radius, hole=geometry.hole,
+        rings=geometry.rings, segments=geometry.segments, labels=geometry.labels,
+        calm_text=f"Calm {geometry.calm_percent:g}%" if drawn else "",
+        legend=tuple(WindroseLegendEntry(f"Bft {k}", beaufort_color(k)) for k in classes),
+        has_data=drawn, note=note,
     )
