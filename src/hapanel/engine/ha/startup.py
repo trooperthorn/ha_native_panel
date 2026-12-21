@@ -70,7 +70,7 @@ from typing import Any, Protocol
 
 from hapanel.engine.config import Config
 from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection
-from hapanel.engine.ha.history import StatRequest, collect_statistics
+from hapanel.engine.ha.history import StatRequest, collect_statistics, needs_energy
 from hapanel.engine.ha.logtext import escape_log_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import EntitySession
@@ -147,6 +147,14 @@ class StatisticsSource(Protocol):
     async def on_connected(self, conn: HAConnection) -> None: ...
 
 
+class EnergySource(Protocol):
+    """The energy fetcher as the sequence sees it (M3.9; the M2 shadow passes none)."""
+
+    def set_enabled(self, enabled: bool) -> None: ...
+
+    async def on_connected(self, conn: HAConnection) -> None: ...
+
+
 class ModelSink(Protocol):
     """Receives each model whose hash differs from the last one published."""
 
@@ -199,8 +207,10 @@ class StartupSequence:
         translation_sink: TranslationSink | None = None,
         section_visibility: bool = False,
         statistics: StatisticsSource | None = None,
+        energy: EnergySource | None = None,
     ) -> None:
         self._statistics = statistics
+        self._energy = energy
         self._config = config
         self._entities = entities
         self._templates = templates
@@ -526,6 +536,9 @@ class StartupSequence:
                 collect_statistics(model) if model is not None else ()
             )
             tasks.append(asyncio.ensure_future(self._statistics.on_connected(conn)))
+        if self._energy is not None:
+            self._energy.set_enabled(model is not None and needs_energy(model))
+            tasks.append(asyncio.ensure_future(self._energy.on_connected(conn)))
         self.startup_complete.set()
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
@@ -636,3 +649,5 @@ class StartupSequence:
             await self._templates.set_specs(specs)
         if self._statistics is not None:
             self._statistics.set_requests(collect_statistics(model))
+        if self._energy is not None:
+            self._energy.set_enabled(needs_energy(model))

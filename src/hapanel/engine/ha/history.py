@@ -604,3 +604,157 @@ class StatisticsFetcher:
         if merged != self._published:
             self._published = merged
             self._sink.on_statistics(merged)
+
+
+ENERGY_TIMEOUT_SECONDS = 60.0  # per request (default, open to change)
+ENERGY_PREFS_COMMAND = "energy/get_prefs"
+
+
+@dataclass(frozen=True)
+class EnergySnapshot:
+    """The energy prefs, the hourly `change` series of their ids and the day they cover."""
+
+    prefs: EnergyPrefs
+    series: Snapshot
+    day_start: datetime
+    day_end: datetime
+
+
+class EnergySink(Protocol):
+    """Receives the energy snapshot whenever it changes."""
+
+    def on_energy(self, snapshot: EnergySnapshot) -> None: ...
+
+
+async def _wait_any(
+    conn: HAConnection,
+    sleep: Callable[[float], Awaitable[None]],
+    wake: asyncio.Event,
+    delay: float | None,
+) -> bool:
+    """True when the delay passed or `wake` was set; False when the socket closed. A delay of
+    None waits only for the wake or the close."""
+    tasks = [asyncio.ensure_future(wake.wait()), asyncio.ensure_future(conn.wait_closed())]
+    if delay is not None:
+        tasks.append(asyncio.ensure_future(sleep(delay)))
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        return not tasks[1].done()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class EnergyFetcher:
+    """Reads `energy/get_prefs` and today's hourly energy statistics over the live connection
+    (E18 EnergyPrefs, M3.9).
+
+    While enabled, each connection fetches the prefs and then the `change` statistics of their
+    ids for the local day, again at the next HH:20 or the next local midnight (whichever comes
+    first) and whenever `set_enabled` turns true. One request is outstanding at a time and each
+    runs under its own timeout. A CommandError (`not_found` when energy is not configured)
+    keeps the last snapshot and logs its code once per code; a timeout or a malformed result
+    logs a fixed word once. Neither ends the session; only the socket closing does. The sink is
+    told only when the snapshot changed. Ids and values are never logged.
+    """
+
+    def __init__(
+        self,
+        sink: EnergySink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeout_factory: Callable[
+            [float], AbstractAsyncContextManager[object]
+        ] = asyncio.timeout,
+        time_zone: Callable[[], str | None] = lambda: None,
+    ) -> None:
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._timeout_factory = timeout_factory
+        self._time_zone = time_zone
+        self._enabled = False
+        self._published: EnergySnapshot | None = None
+        self._codes: set[str] = set()
+        self._wake = asyncio.Event()
+        self._connected = False
+
+    def set_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self._enabled:
+            return
+        self._enabled = enabled
+        if self._connected:
+            self._wake.set()
+
+    def _delay(self) -> float:
+        now = self._now()
+        _start, end = energy_day_window(now, self._time_zone())
+        return min(next_fetch_delay(now), (end - now).total_seconds())
+
+    async def on_connected(self, conn: HAConnection) -> None:
+        """Supervisor-side task: fetch, wait for the next time, until the socket closes."""
+        self._connected = True
+        try:
+            while True:
+                self._wake.clear()
+                if self._enabled:
+                    try:
+                        await self._fetch(conn)
+                    except ConnectionClosed:
+                        return
+                delay = self._delay() if self._enabled else None
+                if not await _wait_any(conn, self._sleep, self._wake, delay):
+                    return
+        finally:
+            self._connected = False
+
+    async def _request(
+        self, conn: HAConnection, kind: str, **fields: Any
+    ) -> Mapping[str, Any] | None:
+        """The result map of one command, or None after a logged failure."""
+        try:
+            async with self._timeout_factory(ENERGY_TIMEOUT_SECONDS):
+                result = await conn.send_command(kind, **fields)
+        except TimeoutError:
+            _log_once("energy request timed out")
+            return None
+        except CommandError as exc:
+            self._log_code(exc.code)
+            return None
+        except ConnectionClosed:
+            raise
+        except HAConnectionError:
+            _log_once("energy request failed")
+            return None
+        if not isinstance(result, Mapping):
+            _log_once("energy result malformed")
+            return None
+        return result
+
+    async def _fetch(self, conn: HAConnection) -> None:
+        prefs_result = await self._request(conn, ENERGY_PREFS_COMMAND)
+        if prefs_result is None:
+            return
+        prefs = parse_energy_prefs(prefs_result)
+        window = energy_day_window(self._now(), self._time_zone())
+        command = energy_command(prefs, window)
+        series: Snapshot = {}
+        if command["statistic_ids"]:
+            kind = command.pop("type")
+            result = await self._request(conn, kind, **command)
+            if result is None:
+                return
+            request = StatRequest(tuple(command["statistic_ids"]), "hour", ("change",), 1)
+            series = parse_statistics(result, request)
+        snapshot = EnergySnapshot(prefs, series, window[0], window[1])
+        if snapshot != self._published:
+            self._published = snapshot
+            self._sink.on_energy(snapshot)
+
+    def _log_code(self, code: str) -> None:
+        text = code if _CODE.fullmatch(code) else "unknown"
+        if text not in self._codes and len(self._codes) < MAX_LOGGED_CODES:
+            self._codes.add(text)
+            log.warning("history: energy request refused: %s", text)
