@@ -25,6 +25,14 @@ Rectangle {
     readonly property color stripColor: "#99000000"
     readonly property bool hasImage: card ? card.stillGeneration > 0 : false
     readonly property var entries: card ? card.items : []
+    // The entity row may use the right two thirds of the strip (the title keeps the left third):
+    // each state text gets an equal share of what the glyphs and gaps leave, and elides past it.
+    readonly property real stateMaxWidth: entries.length > 0
+        ? Math.max(0, (width * 2 / 3 - 2 * sidePadding
+            - entries.length * (itemGlyphSize + itemInnerSpacing)
+            - (entries.length - 1) * itemSpacing) / entries.length)
+        : 0
+    readonly property real itemInnerSpacing: 4
 
     objectName: card ? "card:" + card.path : "card"
     x: card ? card.rect.x : 0
@@ -108,7 +116,7 @@ Rectangle {
 
                 Row {
                     objectName: "entityItem" + index
-                    spacing: 4
+                    spacing: root.itemInnerSpacing
 
                     Text {
                         objectName: "entityGlyph"
@@ -125,6 +133,7 @@ Rectangle {
                         objectName: "entityState"
                         visible: text !== ""
                         text: modelData.stateText
+                        width: Math.min(implicitWidth, root.stateMaxWidth)
                         color: modelData.stateColor
                         font.pixelSize: 12
                         verticalAlignment: Text.AlignVCenter

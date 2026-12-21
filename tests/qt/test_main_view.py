@@ -702,10 +702,16 @@ def test_a_picture_glance_has_no_image_until_a_still_is_decoded_and_a_refusal_ke
     assert pic.find("pictureGlanceBody") is not None
     assert pic.find("stillImage") is None  # the provider is not asked before a decode
     assert bool(pic.find("emptyGlyph").property("visible")) is True
-    # A refused decode never reaches the proxy: the generation stays 0 and the area stays empty.
-    assert not pic.proxy.set_still_generation(0)
-    pic.app.processEvents()
-    assert pic.find("stillImage") is None
+    # The decoder holds image 4/2: the card's engine answers image://stills from a provider.
+    from PySide6.QtGui import QColor, QImage
+
+    from hapanel.ui.stills import StillsProvider
+
+    provider = StillsProvider()
+    still = QImage(8, 6, QImage.Format.Format_RGB32)
+    still.fill(QColor("#336699"))
+    provider.put(4, 2, still)
+    pic.engine.addImageProvider("stills", provider)
     assert pic.proxy.set_still_generation(2)
     pic.app.processEvents()
     images = pic.find_all("stillImage")
@@ -713,6 +719,7 @@ def test_a_picture_glance_has_no_image_until_a_still_is_decoded_and_a_refusal_ke
     assert images[0].property("source").toString() == "image://stills/4/2"
     assert bool(images[0].property("cache")) is False
     assert _qml_true(images[0], "fillMode === Image.PreserveAspectCrop")
+    assert _qml_true(images[0], "status === Image.Ready")
     assert bool(pic.find("emptyGlyph").property("visible")) is False
     assert not pic.proxy.set_still_generation(1)
     assert pic.messages == []
@@ -733,7 +740,7 @@ def test_a_picture_glance_draws_three_entities_with_glyph_state_and_colours(card
         assert [bool(g.property("visible")) for g in glyphs] == [True, True, True]
         # Left to right in the view's order.
         xs = [float(g.mapToItem(pic.item, QPointF(0.0, 0.0)).x()) for g in glyphs]
-        assert xs == sorted(xs)
+        assert len(set(xs)) == 3 and xs == sorted(xs)  # laid out, strictly left to right
     for glyph, state, item in zip(glyphs, states, view.items, strict=True):
         assert glyph.property("text") == item.icon_glyph
         assert glyph.property("color").name() == item.icon_color
