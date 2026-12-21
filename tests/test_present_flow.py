@@ -523,12 +523,12 @@ def _model() -> Any:
 
 
 class _Rig:
-    def __init__(self) -> None:
+    def __init__(self, codepoints: dict[str, int] | None = None) -> None:
         self.updates: list[PresenterUpdate] = []
         self.store = _store(g=("300", "W"), s=("1200", "W"), a=("200", "W"))
         self.store._set(EntityState("light.a", "on", {}))
         self.presenter = Presenter(
-            self.store, Registries(), TOKENS, 1000.0, self.updates.append
+            self.store, Registries(), TOKENS, 1000.0, self.updates.append, codepoints=codepoints
         )
         self.presenter.on_model(*_model())
         self.updates.clear()
@@ -553,6 +553,18 @@ def test_a_flow_card_is_drawn_not_a_placeholder() -> None:
     assert snap is not None and snap.tree is not None
     assert snap.tree.types[0] == "flow"
     assert {n.key: n.value_text for n in rig.view().nodes}["home"] == "1300 W"
+
+
+def test_the_presenter_gives_its_codepoint_table_to_the_flow_view() -> None:
+    table = {"transmission-tower": 0xF0001, "solar-power": 0xF0004, "home": 0xF0002,
+             "power-plug": 0xF0003}
+    rig = _Rig(table)
+    glyphs = {n.key: n.icon_glyph for n in rig.view().nodes}
+    assert glyphs == {
+        "grid": chr(0xF0001), "solar": chr(0xF0004), "home": chr(0xF0002),
+        "individual0": chr(0xF0003),
+    }
+    assert {n.icon_glyph for n in _Rig().view().nodes} == {""}
 
 
 def test_a_change_of_one_entity_updates_only_the_flow_card_and_its_changed_fields() -> None:

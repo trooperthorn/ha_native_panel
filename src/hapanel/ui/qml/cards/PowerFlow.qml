@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Shapes
 
 // A static power flow card (degraded): the title, one straight stroked edge from each node to the
-// home node, one circle per node with its glyph, the name and the value texts, a note line and a
+// home node, one circle per node with its glyph, the name, value and second value texts, a note line and a
 // stale mark. `card` is a CardProxy. The engine places every node and edge in card pixels and
 // clamps them inside the card (C56), so nothing is computed from data here. The card is still:
 // nothing moves, there is no flow direction and no dots, and it is inert (no touch handler). An
@@ -20,13 +20,25 @@ Rectangle {
     readonly property real valueFontSize: 13
     readonly property real glyphFontSize: 20
     readonly property real circleBorder: 2
+    readonly property real circleSize: 28
+    readonly property real minTextWidth: 40  // a text column narrower than this is not drawn
     readonly property real textGap: 6
     readonly property real edgeWidth: 1.5
     readonly property real edgeOpacity: 0.5
     readonly property real noteFontSize: 12
     readonly property real staleMargin: 6
     readonly property real staleSize: 8
+    readonly property real compactBelow: circleSize + textGap + minTextWidth
+    readonly property color nodeFill: card ? card.background : "transparent"
     readonly property bool hasNodes: card ? card.hasData : false
+    // True when any node is too narrow for its texts (many individual devices in a narrow card).
+    readonly property bool squeezed: card ? card.flowNodes.some(n => n.width < compactBelow) : false
+    readonly property string shownNote: {
+        var note = card ? card.noteText : "";
+        if (!squeezed)
+            return note;
+        return note !== "" ? note + "; some values do not fit" : "Some values do not fit";
+    }
 
     objectName: card ? "card:" + card.path : "card"
     x: card ? card.rect.x : 0
@@ -83,8 +95,16 @@ Rectangle {
             Item {
                 id: node
 
-                // The circle is as tall as the node and never wider than it.
-                readonly property real diameter: Math.min(modelData.width, modelData.height)
+                // The circle sits at the left of the node. A node too narrow for it and a readable
+                // text column shows the circle alone, centred, and the card says so in its note.
+                readonly property bool compact: modelData.width < root.compactBelow
+                readonly property real diameter: Math.min(root.circleSize, modelData.width, modelData.height)
+                readonly property real textX: node.diameter + root.textGap
+                readonly property real textWidth: Math.max(0, node.width - node.textX)
+                readonly property real lineHeight: node.height / 3
+                // A map entity with only `production` has no value text: its text takes the value line.
+                readonly property string valueText: modelData.value !== "" ? modelData.value : modelData.extra
+                readonly property string extraText: modelData.value !== "" ? modelData.extra : ""
 
                 objectName: "flowNode"
                 x: modelData.x
@@ -92,8 +112,17 @@ Rectangle {
                 width: modelData.width
                 height: modelData.height
 
+                // The node hides the part of an edge that runs under it, so an edge ends at the node.
+                Rectangle {
+                    objectName: "flowNodeFill"
+                    anchors.fill: parent
+                    color: root.nodeFill
+                }
+
                 Rectangle {
                     objectName: "flowCircle"
+                    x: node.compact ? (node.width - node.diameter) / 2 : 0
+                    y: (node.height - node.diameter) / 2
                     width: node.diameter
                     height: node.diameter
                     radius: node.diameter / 2
@@ -117,14 +146,15 @@ Rectangle {
 
                 Text {
                     objectName: "flowName"
-                    x: node.diameter + root.textGap
+                    x: node.textX
                     y: 0
-                    width: Math.max(0, node.width - node.diameter - root.textGap)
-                    height: node.height / 2
+                    width: node.textWidth
+                    height: node.lineHeight
+                    visible: !node.compact
                     text: modelData.name
                     color: modelData.nameColor
                     font.pixelSize: root.nameFontSize
-                    verticalAlignment: Text.AlignBottom
+                    verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     textFormat: Text.PlainText
@@ -132,14 +162,31 @@ Rectangle {
 
                 Text {
                     objectName: "flowValue"
-                    x: node.diameter + root.textGap
-                    y: node.height / 2
-                    width: Math.max(0, node.width - node.diameter - root.textGap)
-                    height: node.height / 2
-                    text: modelData.extra !== "" ? modelData.value + " | " + modelData.extra : modelData.value
+                    x: node.textX
+                    y: node.lineHeight
+                    width: node.textWidth
+                    height: node.lineHeight
+                    visible: !node.compact
+                    text: node.valueText
                     color: modelData.valueColor
                     font.pixelSize: root.valueFontSize
-                    verticalAlignment: Text.AlignTop
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                }
+
+                Text {
+                    objectName: "flowExtra"
+                    x: node.textX
+                    y: 2 * node.lineHeight
+                    width: node.textWidth
+                    height: node.lineHeight
+                    visible: !node.compact
+                    text: node.extraText
+                    color: modelData.valueColor
+                    font.pixelSize: root.nameFontSize
+                    verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     textFormat: Text.PlainText
@@ -156,7 +203,7 @@ Rectangle {
             width: parent.width - 2 * root.padding
             height: root.hasNodes ? root.padding : (root.card ? root.card.plot.height : 0)
             visible: text !== ""
-            text: root.card ? root.card.noteText : ""
+            text: root.shownNote
             color: root.card ? root.card.stateColor : "transparent"
             font.pixelSize: root.noteFontSize
             horizontalAlignment: Text.AlignHCenter

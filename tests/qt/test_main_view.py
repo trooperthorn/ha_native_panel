@@ -2745,8 +2745,9 @@ def test_a_flow_card_loads_with_no_warning_and_draws_the_view_texts(card: Any) -
     assert len(flow.find_all("flowEdge")) == len(view.edges) == 2
     assert [i.property("text") for i in flow.find_all("flowName")] == [n.name for n in view.nodes]
     assert [i.property("text") for i in flow.find_all("flowValue")] == [
-        "300 W", "Unavailable", "1100 W | 5 W"
+        "300 W", "Unavailable", "1100 W"
     ]
+    assert [i.property("text") for i in flow.find_all("flowExtra")] == ["", "", "5 W"]
     assert [i.property("text") for i in flow.find_all("flowGlyph")] == ["\U000F0001"] * 3
     assert flow.find("noteText").property("text") == ""
     assert not any("Handler" in i.metaObject().className() for i in flow.items())
@@ -2763,13 +2764,54 @@ def test_the_flow_node_positions_equal_the_views_when_shown(card: Any) -> None:
             assert abs(origin.y() - node.y) <= QUARTER_PX, node.key
             assert abs(item.width() - node.width) <= QUARTER_PX, node.key
             assert abs(item.height() - node.height) <= QUARTER_PX, node.key
-        drawn = [
-            [(p.x(), p.y()) for p in line] for line in flow.proxy.property("flowEdges")
-        ]
-        assert drawn == [
-            [(line.points[0], line.points[1]), (line.points[2], line.points[3])]
-            for line in view.edges
-        ]
+        edges = flow.find_all("flowEdge")
+        assert len(edges) == len(view.edges)
+        for item, line in zip(edges, view.edges, strict=True):
+            count = _gauge_path_property(item, "data[0].pathElements[0].path.length")
+            assert int(count) == len(line.points) // 2
+            for i in range(len(line.points) // 2):
+                path = f"data[0].pathElements[0].path[{i}]"
+                assert _gauge_path_property(item, path + ".x") == pytest.approx(line.points[2 * i])
+                assert _gauge_path_property(item, path + ".y") == pytest.approx(
+                    line.points[2 * i + 1]
+                )
+
+
+def test_the_flow_texts_have_room_and_are_not_cut_when_shown(card: Any) -> None:
+    flow = card("PowerFlow.qml", _flow_view())
+    _drain()
+    with _Shown(flow):
+        for name in ("flowName", "flowValue"):
+            for item in flow.find_all(name):
+                assert item.property("width") > 0
+                assert bool(item.property("truncated")) is False
+                assert bool(item.property("visible")) is True
+        assert flow.find("noteText").property("text") == ""
+
+
+def test_a_production_only_node_shows_its_text_on_the_value_line(card: Any) -> None:
+    node = _flow_node("grid", "Grid", "", 16.0, 76.0, True, "5 W")
+    flow = card("PowerFlow.qml", _flow_view((node,)))
+    _drain()
+    assert [i.property("text") for i in flow.find_all("flowValue")] == ["5 W"]
+    assert [i.property("text") for i in flow.find_all("flowExtra")] == [""]
+
+
+def test_narrow_flow_nodes_show_circles_only_and_the_card_says_so(card: Any) -> None:
+    def narrow(key: str, x: float) -> FlowNode:
+        n = _flow_node(key, "Lamp", "5 W", x, 120.0)
+        return FlowNode(
+            n.key, n.name, n.value_text, n.extra_text, n.available, n.x, n.y, 30.0, n.height,
+            n.name_color, n.value_color, n.icon_color, n.icon_glyph,
+        )
+
+    pair = (narrow("individual0", 16.0), narrow("individual1", 60.0))
+    flow = card("PowerFlow.qml", _flow_view(pair))
+    _drain()
+    with _Shown(flow):
+        assert [bool(i.property("visible")) for i in flow.find_all("flowValue")] == [False, False]
+        assert len(flow.find_all("flowCircle")) == 2
+        assert flow.find("noteText").property("text") == "Some values do not fit"
 
 
 def test_an_unavailable_flow_node_uses_the_disabled_colours(card: Any) -> None:
@@ -2781,6 +2823,12 @@ def test_an_unavailable_flow_node_uses_the_disabled_colours(card: Any) -> None:
     ]
     assert colours == [("#b0b0b0", "#f0f0f0"), ("#6f6f6f", "#6f6f6f"), ("#b0b0b0", "#f0f0f0")]
     assert "#ff" not in {c[0][:3] for c in colours}  # never red
+    # The unavailable node's circle and glyph use the icon colour, never red either.
+    circle = flow.find_all("flowCircle")[1]
+    glyph = flow.find_all("flowGlyph")[1]
+    assert _gauge_path_property(circle, "border.color.toString()") == "#44739e"
+    assert glyph.property("color").name() == "#44739e"
+    assert flow.find_all("flowExtra")[1].property("color").name() == "#6f6f6f"
 
 
 def test_a_hostile_flow_name_and_title_show_literally(card: Any) -> None:
@@ -2788,7 +2836,7 @@ def test_a_hostile_flow_name_and_title_show_literally(card: Any) -> None:
     _drain()
     assert flow.find("flowTitle").property("text") == "Flow <b>t</b>"
     assert flow.find_all("flowName")[1].property("text") == "Solar <b>x</b>"
-    for name in ("flowTitle", "flowName", "flowValue", "flowGlyph", "noteText"):
+    for name in ("flowTitle", "flowName", "flowValue", "flowExtra", "flowGlyph", "noteText"):
         assert _qml_true(flow.find(name), "textFormat === Text.PlainText"), name
 
 

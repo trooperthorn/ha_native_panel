@@ -391,12 +391,14 @@ def test_the_power_flow_card_draws_engine_nodes_as_plain_text_with_no_touch_and_
     assert not re.search(r"Animation|Animator|Behavior|Transition|ParticleSystem|Emitter", text)
     for name in (
         "flowBody", "flowTitle", "flowEdge", "flowNode", "flowCircle", "flowGlyph", "flowName",
-        "flowValue", "noteText", "staleMark",
+        "flowValue", "flowExtra", "flowNodeFill", "noteText", "staleMark",
     ):
         assert f'objectName: "{name}"' in text
     assert "property bool stale" in text and "visible: root.stale" in text
     assert text.count("Text {") == text.count("textFormat: Text.PlainText")
     assert text.count("Text {") == text.count("maximumLineCount: 1")
+    # No separator joins two values; a production-only node moves its text to the value line.
+    assert '" | "' not in text and "modelData.extra" in text
     # Straight stroked edges with no fill; each node is a Rectangle circle.
     assert text.count("PathPolyline {") == 1 and text.count("path: modelData") == 1
     assert text.count('fillColor: "transparent"') == 1
