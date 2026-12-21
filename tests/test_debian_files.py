@@ -10,7 +10,30 @@ from hapanel import cli
 
 ROOT = Path(__file__).resolve().parent.parent
 DEBIAN = ROOT / "debian"
-ALLOWED_DEPENDS = {"${misc:Depends}", "${python3:Depends}"}
+ALLOWED_DEPENDS = {
+    "${misc:Depends}",
+    "${python3:Depends}",
+    "python3-pyside6.qtcore",
+    "python3-pyside6.qtgui",
+    "python3-pyside6.qtqml",
+    "python3-pyside6.qtquick",
+    "python3-pyside6.qtnetwork",
+    "qml6-module-qtquick",
+    "qml6-module-qtquick-shapes",
+    "qml6-module-qtquick-controls",
+    "qml6-module-qtquick-layouts",
+    "qt6-wayland",
+    "fonts-roboto",
+    "labwc",
+    "wlr-randr",
+}
+
+
+EXAMPLES = (
+    "data/examples/labwc-output.sh.example",
+    "data/examples/logind-hapanel.conf.example",
+    "data/examples/udev-touch.rules.example",
+)
 
 
 def _text(name: str) -> str:
@@ -35,8 +58,17 @@ def test_control_depends_allowlist() -> None:
     depends = {d.strip() for d in _binary_stanza()["Depends"].split(",") if d.strip()}
     assert depends == ALLOWED_DEPENDS
     lowered = _text("control").lower()
-    for banned in ("pyside6", "python3-gi", "gir1.2", "pip"):
+    for banned in ("python3-gi", "gir1.2", "gstreamer", "vectorimage", "markdown-it", "wlopm"):
         assert banned not in lowered
+    assert not re.search(r"\bpip\b", lowered)
+
+
+def test_description_covers_panel_shadow_and_token_tool() -> None:
+    description = _binary_stanza()["Description"]
+    assert "engine" not in description.split("\n")[0].lower()
+    assert "only an engine" not in description.lower()
+    for word in ("panel", "shadow", "hapanel-set-token"):
+        assert word in description.lower()
 
 
 def test_control_basics() -> None:
@@ -62,6 +94,13 @@ def test_rules() -> None:
     assert "systemctl" not in text
     assert "cp data/systemd/hapanel-shadow.service debian/hapanel.hapanel-shadow.service" in text
     assert "cp data/sysusers.d/hapanel.conf debian/hapanel.sysusers" in text
+    assert "cp data/systemd/hapanel-session.service debian/hapanel.hapanel-session.service" in text
+    assert "cp data/systemd/hapanel.service debian/hapanel.hapanel.service" in text
+    for name in ("hapanel", "hapanel-shadow", "hapanel-session"):
+        call = f"\tdh_installsystemd --name={name} --no-enable --no-start --restart-after-upgrade\n"
+        assert call in text
+    assert text.count("dh_installsystemd --name=") == 3
+    assert "debian/hapanel.hapanel-session.service" in text.split("execute_after_dh_clean:\n", 1)[1]
     # dh_installsysusers is not in the compat 13 sequence, so the override must call it.
     override = text.split("override_dh_installsystemd:\n", 1)[1].split("\n\n", 1)[0]
     assert "\tdh_installsysusers" in override
@@ -88,6 +127,16 @@ def test_install_and_copyright() -> None:
         "etc/hapanel",
         "data/systemd/hapanel-shadow.service.d/ha-address.conf.example",
         "etc/hapanel",
+        "data/systemd/hapanel.service.d/panel-ha-address.conf.example",
+        "etc/hapanel",
+        "data/labwc/rc.xml",
+        "etc/hapanel/labwc",
+        "data/labwc/menu.xml",
+        "etc/hapanel/labwc",
+        "data/labwc/autostart",
+        "etc/hapanel/labwc",
+        "data/pam.d/hapanel-session",
+        "etc/pam.d",
     ]
     assert "Apache-2.0" in _text("copyright")
 
@@ -98,6 +147,14 @@ def test_sources_exist() -> None:
         "data/sysusers.d/hapanel.conf",
         "data/config.toml",
         "data/systemd/hapanel-shadow.service.d/ha-address.conf.example",
+        "data/systemd/hapanel-session.service",
+        "data/systemd/hapanel.service",
+        "data/systemd/hapanel.service.d/panel-ha-address.conf.example",
+        "data/labwc/rc.xml",
+        "data/labwc/menu.xml",
+        "data/labwc/autostart",
+        "data/pam.d/hapanel-session",
+        *EXAMPLES,
     ):
         assert (ROOT / rel).is_file()
 
@@ -179,12 +236,39 @@ TRIGGER_PATHS = (
     "/usr/lib/aarch64-linux-gnu/libcrypto.so.3",
     "/usr/lib/x86_64-linux-gnu/libssl.so.3",
     "/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
+    *(
+        f"/usr/lib/{arch}/{name}"
+        for arch in ("aarch64-linux-gnu", "x86_64-linux-gnu")
+        for name in (
+            "libQt6Core.so.6",
+            "libQt6Gui.so.6",
+            "libQt6Network.so.6",
+            "libQt6Qml.so.6",
+            "libQt6Quick.so.6",
+            "qt6",
+        )
+    ),
 )
 
 
 def test_triggers_file_lists_paths_noawait() -> None:
     lines = _text("hapanel.triggers").splitlines()
     assert lines == [f"interest-noawait {path}" for path in TRIGGER_PATHS]
+
+
+def test_qt_trigger_paths_cover_both_multiarch_directories() -> None:
+    paths = [ln.split(" ", 1)[1] for ln in _text("hapanel.triggers").splitlines()]
+    for arch in ("aarch64-linux-gnu", "x86_64-linux-gnu"):
+        for name in (
+            "libQt6Core.so.6",
+            "libQt6Gui.so.6",
+            "libQt6Network.so.6",
+            "libQt6Qml.so.6",
+            "libQt6Quick.so.6",
+            "qt6",
+        ):
+            assert f"/usr/lib/{arch}/{name}" in paths
+    assert len(paths) == len(set(paths))
 
 
 def test_postinst_triggered_branch_only() -> None:
@@ -196,7 +280,11 @@ def test_postinst_triggered_branch_only() -> None:
     branch = text.split("triggered)", 1)[1].split(";;", 1)[0]
     assert "[ -d /run/systemd/system ]" in branch
     assert "deb-systemd-invoke try-restart hapanel-shadow.service || true" in branch
-    assert branch.index("/run/systemd/system") < branch.index("try-restart")
+    assert "deb-systemd-invoke try-restart hapanel.service || true" in branch
+    assert "hapanel-session" not in text
+    guard = branch.index("/run/systemd/system")
+    assert guard < branch.index("try-restart hapanel-shadow.service")
+    assert guard < branch.index("try-restart hapanel.service")
 
 
 def _maintainer_scripts() -> list[Path]:
@@ -260,6 +348,68 @@ def test_gitignore_lists_debian_build_outputs() -> None:
         "debian/*.substvars",
         "debian/debhelper-build-stamp",
         "debian/hapanel.hapanel-shadow.service",
+        "debian/hapanel.hapanel-session.service",
         "debian/hapanel.sysusers",
     ):
         assert entry in lines
+
+
+def test_examples_are_docs_only_and_system_files_are_not_packaged() -> None:
+    assert _text("hapanel.examples").split() == list(EXAMPLES)
+    for rel in EXAMPLES:
+        head = (ROOT / rel).read_text(encoding="ascii").splitlines()[0]
+        assert head.startswith("# EXAMPLE, not active"), rel
+    install = _text("hapanel.install").split()
+    for target in install[1::2]:
+        for banned in ("logind.conf.d", "udev", "getty", "boot", "cmdline", "config.txt"):
+            assert banned not in target, target
+    for source in install[0::2]:
+        assert not source.startswith("data/examples/"), source
+    for name in ("rules", "hapanel.install", "hapanel.examples"):
+        for banned in ("logind.conf.d", "udev/rules.d", "getty@", "cmdline.txt", "config.txt"):
+            assert banned not in _text(name), (name, banned)
+
+
+def test_session_files_are_lf_ascii_and_have_no_em_dash() -> None:
+    for sub in ("labwc", "pam.d", "examples"):
+        files = [p for p in (ROOT / "data" / sub).iterdir() if p.is_file()]
+        assert files
+        for path in files:
+            raw = path.read_bytes()
+            raw.decode("ascii")
+            assert b"\r" not in raw, path
+            assert b"\xe2\x80\x94" not in raw, path
+
+
+def test_set_token_man_page_names_both_units_and_the_refusal() -> None:
+    text = _text("hapanel-set-token.8").replace("\\-", "-")
+    assert "hapanel.service" in text
+    assert "hapanel-shadow.service" in text
+    assert "both" in text
+
+
+def _man_panel_options() -> list[str]:
+    parser = cli._parser()
+    subparsers = next(a for a in parser._actions if a.dest == "command")
+    panel = subparsers.choices["panel"]
+    return sorted(
+        option
+        for option in panel._option_string_actions
+        if option.startswith("--") and option != "--help"
+    )
+
+
+def test_hapanel_man_page_documents_panel_and_its_options() -> None:
+    page = _text("hapanel.1")
+    options = _man_panel_options()
+    assert options == ["--config", "--state-dir"]
+    synopsis = page.split(".SH SYNOPSIS", 1)[1].split(".SH ", 1)[0]
+    assert ".B hapanel panel" in synopsis
+    panel_options = page.split(".SS panel", 1)[1].split(".SS ", 1)[0]
+    for option in options:
+        assert option.replace("-", "\\-") in synopsis
+        assert option.replace("-", "\\-") in panel_options
+    for word in ("HAPANEL_FAKE", "HAPANEL_MEDIA", "hapanel.service", "hapanel\\-session.service"):
+        assert word in page
+    name = page.split(".SH NAME", 1)[1].split(".SH ", 1)[0]
+    assert "engine" not in name

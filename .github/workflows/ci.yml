@@ -144,6 +144,43 @@ jobs:
           set -eu
           apt-get install -y --no-install-recommends "$RUNNER_TEMP"/hapanel_*.deb
           getent passwd hapanel
+      - name: Check the installed files
+        run: |
+          set -eu
+          # The Qt Quick VectorImage module is a trap: the panel must not need it (GUI-DESIGN 9).
+          if dpkg-query -W -f='${Status}' qml6-module-qtquick-vectorimage 2>/dev/null | grep -q 'install ok installed'; then
+            echo "qml6-module-qtquick-vectorimage is installed"
+            exit 1
+          fi
+          # Every QML file, the Controls conf and the vendored icon font in the checkout must be
+          # in the installed package with the same bytes.
+          site=/usr/lib/python3/dist-packages/hapanel
+          cd "$GITHUB_WORKSPACE/src/hapanel"
+          files=$(find ui/qml assets/mdi ui/qtquickcontrols2.conf -type f | sort)
+          test -n "$files"
+          for f in $files; do
+            cmp "$f" "$site/$f" || { echo "differs or missing in the .deb: $f"; exit 1; }
+          done
+          cd "$GITHUB_WORKSPACE"
+          # The aarch64 trigger paths must exist, or the trigger never fires.
+          grep -E '^interest-noawait /usr/lib/aarch64-linux-gnu/' debian/hapanel.triggers | cut -d' ' -f2 > "$RUNNER_TEMP/trigger-paths.txt"
+          test -s "$RUNNER_TEMP/trigger-paths.txt"
+          while read -r path; do
+            test -e "$path" || { echo "trigger path missing: $path"; exit 1; }
+          done < "$RUNNER_TEMP/trigger-paths.txt"
+          # Only the shadow may be enabled; the package must not enable the panel units.
+          for unit in hapanel.service hapanel-session.service; do
+            if [ -e "/etc/systemd/system/multi-user.target.wants/$unit" ]; then
+              echo "$unit is enabled by the package"
+              exit 1
+            fi
+          done
+          # System-wide files ship only as examples under /usr/share/doc.
+          dpkg-deb -c "$RUNNER_TEMP"/hapanel_*.deb > "$RUNNER_TEMP/contents.txt"
+          if grep -E ' \./(boot/|etc/systemd/logind\.conf\.d/|usr/lib/systemd/logind\.conf\.d/|etc/udev/rules\.d/|usr/lib/udev/rules\.d/|etc/systemd/system/getty)' "$RUNNER_TEMP/contents.txt"; then
+            echo "the .deb holds a system-wide file that must stay an example"
+            exit 1
+          fi
       - name: Verify the unit
         run: |
           set +e
@@ -157,6 +194,26 @@ jobs:
             exit 1
           fi
           exit "$status"
+      - name: Verify the panel units
+        run: |
+          set -eu
+          failed=0
+          for unit in hapanel.service hapanel-session.service; do
+            set +e
+            out=$(systemd-analyze verify "/usr/lib/systemd/system/$unit" 2>&1)
+            status=$?
+            set -e
+            printf '%s\n' "$out"
+            # The same rule as the shadow unit: any output line naming hapanel fails.
+            if printf '%s\n' "$out" | grep -q 'hapanel'; then
+              echo "systemd-analyze reported on $unit"
+              failed=1
+            fi
+            if [ "$status" -ne 0 ]; then
+              failed=1
+            fi
+          done
+          exit "$failed"
       - name: Smoke checks
         run: |
           set -u
@@ -172,6 +229,67 @@ jobs:
           fi
           grep -q 'not a token of the expected shape' "$RUNNER_TEMP/settoken.err"
           test ! -e /etc/credstore/hapanel-ha-token
+      - name: Run the panel
+        timeout-minutes: 5
+        run: |
+          set -eu
+          # The installed panel against the fake scenario, offscreen with the software backend, as
+          # the unprivileged hapanel user. Nothing here is shipped: the scenario is the checkout's
+          # test fixture. UNVERIFIED until CI runs this step.
+          work=$(mktemp -d /tmp/panel.XXXXXX)
+          chmod 755 "$work"
+          cp -a "$GITHUB_WORKSPACE/tests/fixtures/scenarios/overview-synthetic" "$work/scenario"
+          chmod -R a+rX "$work/scenario"
+          mkdir "$work/state" "$work/home"
+          chown hapanel:hapanel "$work/state" "$work/home"
+          chmod 700 "$work/state" "$work/home"
+          log="$work/panel.log"
+          : > "$log"
+          # setpriv execs, so $! is the panel itself (a su-style wrapper would leave a watching parent).
+          setpriv --reuid hapanel --regid hapanel --clear-groups env \
+            HOME="$work/home" \
+            HAPANEL_FAKE="$work/scenario" HAPANEL_READONLY=1 HAPANEL_ACTIONS=off \
+            HAPANEL_BRIDGE=off HAPANEL_MEDIA=off \
+            QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_FORCE_STDERR_LOGGING=1 \
+            hapanel panel --state-dir "$work/state" > "$log" 2>&1 &
+          pid=$!
+          reached=0
+          i=0
+          while [ "$i" -lt 120 ]; do
+            if grep -q 'screen main' "$log"; then
+              reached=1
+              break
+            fi
+            kill -0 "$pid" 2>/dev/null || break
+            i=$((i + 1))
+            sleep 0.5
+          done
+          if kill -0 "$pid" 2>/dev/null; then
+            kill -TERM "$pid"
+          fi
+          i=0
+          while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 100 ]; do
+            i=$((i + 1))
+            sleep 0.2
+          done
+          killed=0
+          if kill -0 "$pid" 2>/dev/null; then
+            killed=1
+            kill -KILL "$pid"
+          fi
+          set +e
+          wait "$pid"
+          status=$?
+          set -e
+          echo "---- panel log ----"
+          cat "$log"
+          echo "---- end of log, exit status $status ----"
+          if [ "$reached" -ne 1 ]; then echo "the panel never logged: screen main"; exit 1; fi
+          if [ "$killed" -ne 0 ]; then echo "the panel ignored SIGTERM"; exit 1; fi
+          if [ "$status" -ne 0 ]; then echo "the panel exited $status, expected 0"; exit 1; fi
+          if grep -q '\.qml' "$log"; then echo "QML warning in the log"; exit 1; fi
+          if grep -q 'Traceback' "$log"; then echo "Traceback in the log"; exit 1; fi
+          rm -rf "$work"
       - name: Reinstall the package
         run: apt-get install -y --no-install-recommends --reinstall "$RUNNER_TEMP"/hapanel_*.deb
       - name: Reinstall python3-yaml (trigger path)

@@ -142,3 +142,108 @@ def test_digest_restart_warns_about_soak_evidence() -> None:
     assert ("memory_peak" in paragraph and "restart" in paragraph) or (
         "after the seven-day" in paragraph
     )
+
+
+def _between(start: str, end: str) -> str:
+    text = _text()
+    first = text.index(start)
+    return text[first : text.index(end, first)]
+
+
+def _panel_install_section() -> str:
+    return _between("## 4. Panel units", "\n## 5.")
+
+
+def _panel_rollback_section() -> str:
+    return _between("## 5. Panel rollback", "\n## Reading")
+
+
+def test_panel_sections_marked_sean_only() -> None:
+    text = _text()
+    assert "## 4. Panel units, install (Sean-only, UNVERIFIED until M0.9)" in text
+    assert "## 5. Panel rollback (Sean-only)" in text
+    assert _text().index("## 3. Rollback") < text.index("## 4. Panel units")
+    # The M2 sections keep their numbers.
+    for heading in ("## 1. Install", "## 2. Soak evidence", "## 3. Rollback"):
+        assert text.count(heading) == 1
+
+
+def test_panel_install_steps_in_order() -> None:
+    section = _panel_install_section()
+    needles = [
+        "sudo apt update`, then `apt-get -s install hapanel",
+        "sudo apt install hapanel",
+        "systemctl is-enabled",
+        "panel-ha-address.conf.example",
+        "daemon-reload",
+        "systemctl disable --now hapanel-shadow",
+        "systemctl start hapanel`",
+        "loginctl list-sessions",
+        "screen main",
+        "systemd-analyze security hapanel.service",
+        "systemctl enable hapanel`",
+    ]
+    positions = [section.index(n) for n in needles]
+    assert positions == sorted(positions)
+    assert len(set(positions)) == len(positions)
+    assert "SSH" in section
+    assert "Sean-only" in section
+
+
+def test_panel_rollback_steps_in_order() -> None:
+    section = _panel_rollback_section()
+    needles = [
+        "systemctl disable --now hapanel`",
+        "systemctl stop hapanel-session",
+        "systemctl start getty@tty1",
+        "sudo rm /etc/systemd/system/hapanel.service.d/ha-address.conf",
+        "daemon-reload",
+        "systemctl enable --now hapanel-shadow",
+        "apt install hapanel=",
+    ]
+    positions = [section.index(n) for n in needles]
+    assert positions == sorted(positions)
+    assert len(set(positions)) == len(positions)
+    flat = " ".join(section.split())
+    assert "does not return by itself" in flat
+    assert "SSH access must work before the session is started" in flat
+    assert "Sean-only" in section
+
+
+def test_runbook_never_mentions_boot_files() -> None:
+    lowered = _text().lower()
+    assert "cmdline.txt" not in lowered
+    assert "config.txt" not in lowered
+
+
+def _example_names() -> list[str]:
+    lines = (ROOT / "debian" / "hapanel.examples").read_text(encoding="ascii").split()
+    return [line.rsplit("/", 1)[-1] for line in lines]
+
+
+def test_every_example_has_a_manual_step_and_an_undo() -> None:
+    names = _example_names()
+    assert len(names) == 3
+    section = _panel_install_section()
+    for name in names:
+        match = re.search(r"^- `" + re.escape(name) + r"`.*?(?=^- `|^## |\Z)", section, re.S | re.M)
+        assert match is not None, name
+        flat = " ".join(match.group(0).split())
+        assert "Manual step:" in flat, name
+        assert "Undo:" in flat, name
+
+
+def test_output_example_never_starts_the_session() -> None:
+    section = _panel_install_section()
+    flat = " ".join(section.split())
+    assert "systemctl restart hapanel-session" not in flat.replace("`restart` would", "")
+    assert "systemctl try-restart hapanel-session" in flat
+    rollback = " ".join(_panel_rollback_section().split())
+    assert "do not restart the session" in rollback
+    assert "systemctl restart hapanel-session" not in rollback
+
+
+def test_install_section_warns_about_shadow_restart() -> None:
+    flat = " ".join(_panel_install_section().split())
+    assert "restart a running `hapanel-shadow`" in flat
+    assert "leaves a running `hapanel-shadow` as it is" not in flat

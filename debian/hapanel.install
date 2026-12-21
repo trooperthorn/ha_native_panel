@@ -1,2 +1,7 @@
 data/config.toml etc/hapanel
 data/systemd/hapanel-shadow.service.d/ha-address.conf.example etc/hapanel
+data/systemd/hapanel.service.d/panel-ha-address.conf.example etc/hapanel
+data/labwc/rc.xml etc/hapanel/labwc
+data/labwc/menu.xml etc/hapanel/labwc
+data/labwc/autostart etc/hapanel/labwc
+data/pam.d/hapanel-session etc/pam.d

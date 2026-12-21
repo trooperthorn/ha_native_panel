@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Read-only labwc lockdown for the panel (PLAN.md 12.2, C54), installed as
+  /etc/hapanel/labwc/rc.xml. UNVERIFIED until M0.9 (U43): that every element below
+  behaves as written on labwc 0.20.2.
+
+  - No window decorations (serverDecoration no).
+  - The window rule Maximizes the panel window. It must not toggle full screen: the
+    app asks for full screen itself, and ToggleFullscreen would undo that request.
+  - labwc loads its default keybinds and mousebinds when none is defined, so one
+    harmless keybind (Focus) and one harmless Root mousebind replace the defaults.
+    There is no Execute, Exit, ShowMenu or Close action anywhere.
+-->
+<labwc_config>
+  <core>
+    <gap>0</gap>
+  </core>
+  <keyboard>
+    <keybind key="W-F24">
+      <action name="Focus"/>
+    </keybind>
+  </keyboard>
+  <mouse>
+    <context name="Root">
+      <mousebind button="Left" action="Press">
+        <action name="Focus"/>
+      </mousebind>
+    </context>
+  </mouse>
+  <windowRules>
+    <windowRule identifier="*">
+      <serverDecoration>no</serverDecoration>
+      <action name="Maximize"/>
+    </windowRule>
+  </windowRules>
+</labwc_config>

@@ -101,14 +101,29 @@ def _fake_chown(monkeypatch: pytest.MonkeyPatch) -> list[tuple[int, int]]:
     return calls
 
 
+PANEL = "hapanel.service"
+SHADOW = "hapanel-shadow.service"
+
+
 class Recorder:
-    def __init__(self, codes: Sequence[int] = (0, 0)) -> None:
+    """Fake systemctl: is-enabled answers per unit, reset-failed and restart per code."""
+
+    def __init__(
+        self, enabled: Sequence[str] = (SHADOW,), *, reset: int = 0, restart: int = 0
+    ) -> None:
         self.calls: list[list[str]] = []
-        self._codes = list(codes)
+        self._enabled = set(enabled)
+        self._codes = {"reset-failed": reset, "restart": restart}
 
     def __call__(self, argv: Sequence[str]) -> int:
         self.calls.append(list(argv))
-        return self._codes.pop(0) if self._codes else 0
+        if argv[1] == "is-enabled":
+            return 0 if argv[-1] in self._enabled else 1
+        return self._codes[argv[1]]
+
+
+def _enabled_queries() -> list[list[str]]:
+    return [["systemctl", "is-enabled", "--quiet", unit] for unit in (PANEL, SHADOW)]
 
 
 class Run:
@@ -349,7 +364,7 @@ def test_token_never_in_output_on_success_or_failure(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     token = make_jwt()
-    run.runner = Recorder([0, 0, 1])
+    run.runner = Recorder(restart=1)
     assert run.go(token) == 1
     assert "did not restart" in run.err.getvalue()
     assert token not in run.output
@@ -379,7 +394,7 @@ def test_failure_mid_write_keeps_old_file_and_leaves_no_temp(
     assert run.target.read_text() == "old-token\n"
     assert run.temps() == []
     assert "OSError" in run.err.getvalue()
-    assert run.runner.calls == []
+    assert run.runner.calls == _enabled_queries()
 
 
 def test_failure_at_replace_keeps_old_file_and_leaves_no_temp(
@@ -405,24 +420,79 @@ def test_replaces_existing_token(run: Run) -> None:
     assert run.target.read_text() == token + "\n"
 
 
-def test_latch_cleared_and_service_restarted_when_enabled(run: Run) -> None:
+def test_latch_cleared_and_shadow_restarted_when_only_shadow_enabled(run: Run) -> None:
     AuthLatch(run.latch).latch("old-token", datetime.now(UTC))
     assert run.latch.exists()
     assert run.go(make_jwt()) == 0
     assert not run.latch.exists()
     assert run.runner.calls == [
-        ["systemctl", "is-enabled", "--quiet", "hapanel-shadow.service"],
-        ["systemctl", "reset-failed", "hapanel-shadow.service"],
-        ["systemctl", "restart", "hapanel-shadow.service"],
+        *_enabled_queries(),
+        ["systemctl", "reset-failed", SHADOW],
+        ["systemctl", "restart", SHADOW],
     ]
 
 
-def test_no_restart_when_not_enabled(run: Run) -> None:
-    run.runner = Recorder([1])
+def test_panel_restarted_when_only_panel_enabled(run: Run) -> None:
+    run.runner = Recorder([PANEL])
+    AuthLatch(run.latch).latch("old-token", datetime.now(UTC))
     assert run.go(make_jwt()) == 0
-    assert run.runner.calls == [["systemctl", "is-enabled", "--quiet", "hapanel-shadow.service"]]
-    assert "not restarted" in run.out.getvalue()
-    assert "systemctl enable --now hapanel-shadow.service" in run.out.getvalue()
+    assert not run.latch.exists()
+    assert run.runner.calls == [
+        *_enabled_queries(),
+        ["systemctl", "reset-failed", PANEL],
+        ["systemctl", "restart", PANEL],
+    ]
+    assert "service restarted" in run.out.getvalue()
+
+
+def test_neither_enabled_installs_and_says_how_to_enable(run: Run) -> None:
+    run.runner = Recorder([])
+    token = make_jwt()
+    assert run.go(token) == 0
+    assert run.target.read_text() == token + "\n"
+    assert run.runner.calls == _enabled_queries()
+    assert (
+        "neither unit is enabled, nothing restarted; enable the one you use with: "
+        "systemctl enable --now hapanel.service or systemctl enable --now hapanel-shadow.service"
+    ) in run.out.getvalue()
+
+
+def test_both_enabled_refused_and_nothing_changed(run: Run) -> None:
+    run.runner = Recorder([PANEL, SHADOW])
+    run.target.parent.mkdir()
+    run.target.write_bytes(b"old-token\n")
+    AuthLatch(run.latch).latch("old-token", datetime.now(UTC))
+    latch_before = run.latch.read_bytes()
+    token = make_jwt()
+    assert run.go(token) == 1
+    assert run.target.read_bytes() == b"old-token\n"
+    assert run.latch.read_bytes() == latch_before
+    assert run.temps() == []
+    assert run.runner.calls == _enabled_queries()
+    assert run.err.getvalue() == (
+        "refused: both hapanel.service and hapanel-shadow.service are enabled; "
+        "disable one with: systemctl disable <unit>, then run this command again\n"
+    )
+    assert token not in run.output
+
+
+def test_an_unanswered_systemctl_is_refused_and_nothing_changed(run: Run) -> None:
+    calls: list[list[str]] = []
+
+    def cannot_run(argv: Sequence[str]) -> int:
+        calls.append(list(argv))
+        return settoken.CANNOT_RUN
+
+    run.runner = cannot_run  # type: ignore[assignment]
+    run.target.parent.mkdir()
+    run.target.write_bytes(b"old-token\n")
+    AuthLatch(run.latch).latch("old-token", datetime.now(UTC))
+    latch_before = run.latch.read_bytes()
+    assert run.go(make_jwt()) == 1
+    assert run.target.read_bytes() == b"old-token\n"
+    assert run.latch.read_bytes() == latch_before
+    assert calls == _enabled_queries()
+    assert "systemctl did not answer, nothing written" in run.err.getvalue()
 
 
 def test_no_restart_flag_calls_nothing_but_still_clears_latch(run: Run) -> None:
@@ -432,8 +502,10 @@ def test_no_restart_flag_calls_nothing_but_still_clears_latch(run: Run) -> None:
     assert not run.latch.exists()
     assert run.target.exists()
     assert (
-        "restart skipped (--no-restart); to apply: systemctl reset-failed "
-        "hapanel-shadow.service; systemctl restart hapanel-shadow.service"
+        "restart skipped (--no-restart); to apply, run these for the unit you use: "
+        "systemctl reset-failed hapanel.service; systemctl restart hapanel.service (panel), "
+        "or systemctl reset-failed hapanel-shadow.service; "
+        "systemctl restart hapanel-shadow.service (shadow)"
     ) in run.out.getvalue()
 
 
@@ -449,7 +521,12 @@ def test_dir_fsync_failure_warns_and_still_clears_latch_and_restarts(
     assert run.go(token) == 0
     assert run.target.read_text() == token + "\n"
     assert not run.latch.exists()
-    assert [c[1] for c in run.runner.calls] == ["is-enabled", "reset-failed", "restart"]
+    assert [c[1] for c in run.runner.calls] == [
+        "is-enabled",
+        "is-enabled",
+        "reset-failed",
+        "restart",
+    ]
     assert "warning: token file written but the directory sync failed" in run.err.getvalue()
     assert token not in run.output
     assert token not in caplog.text
@@ -465,7 +542,8 @@ def test_latch_clear_failure_fails_before_systemctl(run: Run, argv: list[str]) -
         "delete /var/lib/hapanel/auth-latch.json"
     ) in run.err.getvalue()
     assert run.target.read_text() == token + "\n"
-    assert run.runner.calls == []
+    assert all(c[1] == "is-enabled" for c in run.runner.calls)
+    assert len(run.runner.calls) == (0 if argv else 2)
     assert token not in run.output
 
 
@@ -477,9 +555,14 @@ def test_unknown_flag_is_usage_error(run: Run) -> None:
 
 def test_failed_restart_exit_code_and_no_token_in_output(run: Run) -> None:
     token = make_jwt()
-    run.runner = Recorder([0, 0, 1])
+    run.runner = Recorder(restart=1)
     assert run.go(token) == 1
-    assert [c[1] for c in run.runner.calls] == ["is-enabled", "reset-failed", "restart"]
+    assert [c[1] for c in run.runner.calls] == [
+        "is-enabled",
+        "is-enabled",
+        "reset-failed",
+        "restart",
+    ]
     assert "did not restart" in run.err.getvalue()
     assert token not in run.output
 
@@ -518,16 +601,26 @@ def test_default_runner_passes_argv_list_and_maps_errors(monkeypatch: pytest.Mon
 
 
 def test_failed_reset_failed_still_restarts(run: Run) -> None:
-    run.runner = Recorder([0, 1, 0])
+    run.runner = Recorder(reset=1)
     assert run.go(make_jwt()) == 0
-    assert [c[1] for c in run.runner.calls] == ["is-enabled", "reset-failed", "restart"]
+    assert [c[1] for c in run.runner.calls] == [
+        "is-enabled",
+        "is-enabled",
+        "reset-failed",
+        "restart",
+    ]
     assert "service restarted" in run.out.getvalue()
 
 
 def test_failed_reset_failed_then_failed_restart_exits_1(run: Run) -> None:
-    run.runner = Recorder([0, 1, 1])
+    run.runner = Recorder(reset=1, restart=1)
     assert run.go(make_jwt()) == 1
-    assert [c[1] for c in run.runner.calls] == ["is-enabled", "reset-failed", "restart"]
+    assert [c[1] for c in run.runner.calls] == [
+        "is-enabled",
+        "is-enabled",
+        "reset-failed",
+        "restart",
+    ]
     assert "did not restart" in run.err.getvalue()
 
 

@@ -1,0 +1,9 @@
+# labwc runs this file with sh when the session starts. It has no shebang and is
+# not executable (labwc reads it itself). It runs only the local output setup
+# (wlr-randr output and rotation), and only if that file exists. The package does
+# not ship /etc/hapanel/labwc-output.sh; see /usr/share/doc/hapanel/examples/
+# labwc-output.sh.example and docs/BENCH.md. Rotation comes from that local file
+# and not yet from config.toml (default, open to change). UNVERIFIED until M0.9.
+if [ -f /etc/hapanel/labwc-output.sh ]; then
+    . /etc/hapanel/labwc-output.sh
+fi

@@ -1,0 +1,93 @@
+# M3.12 panel: runs "hapanel panel" read-only against Home Assistant as a Wayland
+# client of the labwc session. PLAN.md 12.2, 12.4 (GUI subset), 12.6; GUI-DESIGN.md 9.
+#
+# The package installs this unit but never enables or starts it. Only
+# hapanel-shadow.service may be enabled by an upgrade; starting this unit stops the
+# shadow (Conflicts=) and pulls in hapanel-session.service, which stops
+# getty@tty1. The manual steps and the rollback are in docs/BENCH.md.
+#
+# IPAddressDeny=any with no IPAddressAllow is deliberate and fails closed: the HA
+# address is allowed by a drop-in (/etc/systemd/system/hapanel.service.d/), never
+# by this shipped file; see panel-ha-address.conf.example in /etc/hapanel.
+#
+# Departure from PLAN.md 12.4: no BindPaths= of /run/user/<uid>. The uid of the
+# hapanel user is dynamic (sysusers), and a system unit cannot know it (the uid
+# specifier is that of the service manager, root, so it is not used). Instead the
+# session unit keeps its socket in RuntimeDirectory=hapanel-session
+# (/run/hapanel-session) and this unit sets XDG_RUNTIME_DIR to the same path, so
+# ProtectHome=yes can stay. UNVERIFIED until M0.9 and pi-platform.md 12 test H6
+# (U16, U43).
+#
+# labwc cannot notify readiness, so a bounded ExecStartPre loop waits for the
+# socket (50 tries of 0.2 s, 10 s); if it never appears the start fails and
+# Restart=always tries again. (A doubled dollar is a literal dollar for systemd.)
+#
+# Sandbox: the headless subset of the shadow unit with three differences for a GUI
+# client. No PrivateDevices (the GPU must be reachable): DevicePolicy=closed with
+# DeviceAllow=char-drm rw instead, plus SupplementaryGroups=video render. No
+# MemoryDenyWriteExecute: the QML JIT needs writable and executable memory (U15).
+# HAPANEL_MEDIA=stills allows the HTTPS still fetcher only.
+#
+# UNVERIFIED until M0.9 (U15, U16, U43) and a recorded "systemd-analyze security"
+# output: the whole sandbox with a GPU client, that DeviceAllow=char-drm covers
+# the DRM and render nodes, that the input devices are reachable (udev ACL, or
+# the input group, which this unit does not add), SystemCallFilter=@system-service
+# with Mesa and Qt, AF_NETLINK, and the cache variables.
+
+[Unit]
+Description=Home Assistant panel, wall display
+Documentation=man:hapanel(1)
+Requires=hapanel-session.service
+After=hapanel-session.service hapanel-shadow.service network-online.target
+Wants=network-online.target
+Conflicts=hapanel-shadow.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+ExecStartPre=/bin/sh -c 'i=0; while [ ! -S /run/hapanel-session/wayland-0 ] && [ $$i -lt 50 ]; do sleep 0.2; i=$$((i+1)); done; [ -S /run/hapanel-session/wayland-0 ]'
+ExecStart=/usr/bin/hapanel panel --config /etc/hapanel/config.toml
+User=hapanel
+SupplementaryGroups=video render
+# D30: every isolation switch is set explicitly, although unset means safe.
+Environment=HAPANEL_READONLY=1 HAPANEL_ACTIONS=off HAPANEL_BRIDGE=off HAPANEL_MEDIA=stills
+Environment=QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR=/run/hapanel-session WAYLAND_DISPLAY=wayland-0
+Environment=XDG_CACHE_HOME=/var/cache/hapanel MESA_SHADER_CACHE_DIR=/var/cache/hapanel/mesa QML_DISK_CACHE_PATH=/var/cache/hapanel/qml
+# Absolute source path: a missing token fails the start. The credential name is
+# config.CREDENTIAL_FILE_NAME.
+LoadCredential=hapanel-ha-token:/etc/credstore/hapanel-ha-token
+StateDirectory=hapanel
+StateDirectoryMode=0700
+CacheDirectory=hapanel
+WatchdogSec=30s
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=char-drm rw
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+# yes, not private or strict: the cgroup memory reader must see the service cgroup.
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

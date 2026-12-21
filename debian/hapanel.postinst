@@ -1,12 +1,14 @@
 #!/bin/sh
 set -e
 
-# Library upgrades (Python, OpenSSL, module packages) reach the running
-# shadow after a try-restart, which leaves a halted unit alone.
+# Library upgrades (Python, OpenSSL, Qt, module packages) reach a running
+# shadow or panel after a try-restart, which leaves a halted unit alone.
+# The session unit is not restarted by a library trigger.
 case "$1" in
     triggered)
         if [ -d /run/systemd/system ]; then
             deb-systemd-invoke try-restart hapanel-shadow.service || true
+            deb-systemd-invoke try-restart hapanel.service || true
         fi
         ;;
 esac
