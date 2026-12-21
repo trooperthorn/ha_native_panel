@@ -2597,8 +2597,7 @@ def test_a_windrose_segments_delta_fires_only_rose_segments_and_leaves_the_other
 # --- Horizon (M3.10, horizon-ui) ------------------------------------------------------------------
 
 
-def _polyline_points(view: HorizonView) -> list[list[tuple[float, float]]]:
-    lines = (view.horizon, *view.day, *view.night)
+def _polyline_points_of(lines: Any) -> list[list[tuple[float, float]]]:
     return [
         [(line.points[i], line.points[i + 1]) for i in range(0, len(line.points) - 1, 2)]
         for line in lines
@@ -2625,16 +2624,21 @@ def test_the_horizon_polylines_and_marker_equal_the_views_points_when_shown(card
     horizon = card("Horizon.qml", view)
     _drain()
     with _Shown(horizon):
-        drawn = [
-            [(p.x(), p.y()) for p in horizon.proxy.property(name)[i]]
-            for name, count in (("arcHorizon", 1), ("arcDay", len(view.day)),
-                                ("arcNight", len(view.night)))
-            for i in range(count)
-        ]
-        assert drawn == _polyline_points(view)
-        assert len(horizon.find_all("horizonLine")) + len(horizon.find_all("dayArc")) + len(
-            horizon.find_all("nightArc")
-        ) == len(drawn)
+        expected = {
+            "horizonLine": _polyline_points_of((view.horizon,)),
+            "dayArc": _polyline_points_of(view.day),
+            "nightArc": _polyline_points_of(view.night),
+        }
+        for name, want in expected.items():
+            items = horizon.find_all(name)
+            assert len(items) == len(want)
+            for item, points in zip(items, want, strict=True):
+                count = _gauge_path_property(item, "data[0].pathElements[0].path.length")
+                assert int(count) == len(points)
+                for i, (x, y) in enumerate(points):
+                    path = f"data[0].pathElements[0].path[{i}]"
+                    assert _gauge_path_property(item, path + ".x") == pytest.approx(x)
+                    assert _gauge_path_property(item, path + ".y") == pytest.approx(y)
         marker = horizon.find("sunMarker")
         assert bool(marker.property("visible")) is True
         centre = marker.mapToItem(horizon.item, marker.boundingRect().center())
