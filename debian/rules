@@ -32,6 +32,7 @@ override_dh_auto_install:
 	dh_auto_install
 	mkdir -p debian/hapanel/usr/sbin
 	mv debian/hapanel/usr/bin/hapanel-set-token debian/hapanel/usr/sbin/hapanel-set-token
+	mv debian/hapanel/usr/bin/hapanel-set-pin debian/hapanel/usr/sbin/hapanel-set-pin
 
 execute_after_dh_clean:
 	rm -f debian/hapanel.hapanel.service debian/hapanel.hapanel-shadow.service debian/hapanel.hapanel-session.service debian/hapanel.sysusers

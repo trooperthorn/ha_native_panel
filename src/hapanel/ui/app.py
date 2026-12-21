@@ -137,7 +137,7 @@ def run(
     bridge = UiBridge()
     stats = GuiStats()
     timer = FrameTimer(stats)
-    port = ActionPort()
+    port = ActionPort(config.keypad)
     runtime = PanelRuntime(
         config, switches, state_dir, BridgeSink(bridge), env=env, codepoints=codepoints,
         stats=stats, on_dialog=port.on_dialog,

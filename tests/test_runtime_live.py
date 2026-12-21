@@ -22,7 +22,7 @@ from fakeha import TIMEOUT, TOKEN, FakeHA
 from hapanel import shadow
 from hapanel.engine import clocktext
 from hapanel.engine import runtime as runtime_module
-from hapanel.engine.actions.session import CardAction
+from hapanel.engine.actions.session import AlarmCode, CardAction, DialogAnswer
 from hapanel.engine.config import Config
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.calendar import week_window
@@ -1581,3 +1581,11 @@ async def test_a_locked_panel_takes_no_taps(fake: FakeHA, tmp_path: Path, creds:
         live.runtime.ui_input(TOGGLE)
         await live.heartbeat()  # the loop has handled the tap by now
         assert fake.of_type("call_service") == []
+
+
+async def test_the_input_history_keeps_no_pin_and_no_alarm_code(live: Live) -> None:
+    live.runtime.ui_input(DialogAnswer(1, True, "2468"))
+    live.runtime.ui_input(AlarmCode("1357"))
+    await live.until(lambda: len(live.runtime.inputs) == 2)
+    kept = [record.message for record in live.runtime.inputs]
+    assert kept == [DialogAnswer(1, True), AlarmCode("")]

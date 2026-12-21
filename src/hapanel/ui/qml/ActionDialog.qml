@@ -1,7 +1,7 @@
 import QtQuick
 
 // The one dialog of the action session: a question (Confirm, Cancel), an information panel
-// (Close) or a notice line that takes no touch. `port` is the ActionPort. All text is plain text.
+// (Close), the PIN keypad (Cancel) or a notice line that takes no touch. `port` is the ActionPort. All text is plain text.
 Item {
     id: root
 
@@ -114,13 +114,25 @@ Item {
                 }
             }
 
+            Loader {
+                objectName: "pinLoader"
+                anchors.horizontalCenter: parent.horizontalCenter
+                active: root.port ? root.port.kind === "pin" : false
+                visible: active
+                sourceComponent: Component {
+                    Keypad {
+                        onEntered: (code) => root.port.enterPin(code)
+                    }
+                }
+            }
+
             Row {
                 anchors.right: parent.right
                 spacing: 16
 
                 DialogKey {
                     objectName: "refuseKey"
-                    label: root.port && root.port.kind === "confirm" ? "Cancel" : "Close"
+                    label: root.port && root.port.kind !== "info" ? "Cancel" : "Close"
                     onPicked: root.port.answer(false)
                 }
 

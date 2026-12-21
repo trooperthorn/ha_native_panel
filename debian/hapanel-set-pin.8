@@ -1,0 +1,59 @@
+.TH HAPANEL\-SET\-PIN 8 "December 2026" "hapanel" "System Administration"
+.SH NAME
+hapanel\-set\-pin \- set or remove the panel PIN for hapanel
+.SH SYNOPSIS
+.B hapanel\-set\-pin
+.RB [ \-\-clear ]
+.RB [ \-\-no\-restart ]
+.SH DESCRIPTION
+.B hapanel\-set\-pin
+reads a PIN of 4 to 12 digits from standard input and stores its Argon2id hash
+for hapanel.service.
+It must run as root.
+.PP
+On a terminal the PIN is read twice without echo; the command refuses if echo
+cannot be turned off.
+Otherwise it is read once from a pipe.
+The PIN is never taken from the command line or the environment, never printed
+and never stored.
+.PP
+The panel asks for the PIN before it operates a lock, a garage door, a water
+valve or an entity in the
+.B pin
+list of the configuration, and before it arms the alarm.
+With no PIN set those calls are refused.
+The PIN does not unlock a locked panel, and it does not protect Home Assistant
+from another holder of the panel's token.
+.PP
+After five wrong entries the panel waits 60 seconds, doubling with each further
+one up to one hour.
+A restart keeps the count.
+.SH OPTIONS
+.TP
+.B \-\-clear
+Remove the PIN.
+.TP
+.B \-\-no\-restart
+Do not restart the panel.
+It keeps the old PIN until its next start.
+.SH EXIT STATUS
+.TP
+.B 0
+The PIN was set or removed.
+.TP
+.B 1
+The input was refused, the command was not run as root, the file could not be
+changed, or the panel did not restart (the file is then already changed).
+.TP
+.B 2
+Usage error.
+.SH FILES
+.TP
+.I /etc/credstore/hapanel\-pin
+The Argon2id hash.
+.TP
+.I /var/lib/hapanel/pin\-attempts.json
+The number of wrong entries in a row.
+.SH SEE ALSO
+.BR hapanel (1),
+.BR hapanel\-set\-token (8)

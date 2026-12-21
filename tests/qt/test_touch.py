@@ -9,7 +9,13 @@ from test_layer_screens import Loaded, _frame
 from test_main_view import _tile_view
 from test_view_root import _tree_frame
 
-from hapanel.engine.actions.session import CardAction, Dialog, DialogAnswer
+from hapanel.engine.actions.session import (
+    AlarmCode,
+    CardAction,
+    Dialog,
+    DialogAnswer,
+    EndOverride,
+)
 from hapanel.engine.layer import Content
 
 HOLD_MS = 1100  # over the style hints' 800 ms
@@ -18,14 +24,14 @@ HOLD_MS = 1100  # over the style hints' 800 ms
 class Screen:
     """Main.qml in FULL with two tiles, driven by synthetic mouse events."""
 
-    def __init__(self) -> None:
+    def __init__(self, keypad: bool = False) -> None:
         from hapanel.ui.actions import ActionPort
         from hapanel.ui.layer_model import LayerModel
         from hapanel.ui.view_root import ViewRoot
         from hapanel.ui.viewport import ViewportReporter
 
         self.sent: list[Any] = []
-        self.port = ActionPort()
+        self.port = ActionPort(keypad)
         self.port.set_send(self.sent.append)
         self.view_root = ViewRoot()
         self.model = LayerModel()
@@ -166,3 +172,45 @@ def test_a_bad_gesture_is_not_sent(screen: Screen) -> None:
     screen.port.cardGesture("p" * 600, "tap", 0.1)
     screen.port.answer(True)
     assert screen.sent == []
+
+
+def _keys(screen: Screen, *labels: str) -> None:
+    for label in labels:
+        key = screen.window.find("key" + label)
+        screen.click(key, key.width() / 2, key.height() / 2)
+
+
+def test_the_pin_keypad_shows_dots_and_hands_the_digits_on_once(screen: Screen) -> None:
+    screen.show(Dialog(3, "pin", "Close Garage?"))
+    keypad = screen.window.find("keypad")
+    _keys(screen, "1", "2", "3", "OK")
+    assert screen.sent == [] and keypad.property("digits") == "123"  # too short to send
+    _keys(screen, "Clear", "2", "4", "6", "8", "OK")
+    assert screen.sent == [DialogAnswer(3, True, "2468")]
+    assert keypad.property("digits") == ""
+
+
+def test_the_locked_screen_has_a_keypad_only_when_configured() -> None:
+    for wanted in (False, True):
+        made = Screen(keypad=wanted)
+        made.model.apply(_frame(Content.LOCKED))
+        made.settle()
+        assert (made.window.find("keypad") is not None) is wanted
+        if wanted:
+            _keys(made, "1", "3", "5", "7", "OK")
+            assert made.sent == [AlarmCode("1357")]
+            made.show(Dialog(1, "notice", "Code sent"))
+            assert made.window.find("noticeLine").property("text") == "Code sent"
+        assert made.window.messages == []
+        made.view_root.clear()
+        made.window.close()
+
+
+def test_the_override_bar_is_there_only_in_owner_override(screen: Screen) -> None:
+    assert screen.window.find("overrideBar") is None
+    screen.model.apply(_frame(Content.FULL, console="owner_override"))
+    screen.settle()
+    key = screen.window.find("endOverrideKey")
+    screen.click(key, key.width() / 2, key.height() / 2)
+    assert screen.sent == [EndOverride()]
+    assert screen.window.find("mainView").mapToScene(screen.point(key, 0, 0)).y() >= 72
