@@ -183,6 +183,35 @@ def still_url(ws_url: str, entity_id: str, allowlist: Iterable[str]) -> str:
     return f"{_SCHEMES[parts.scheme]}://{parts.netloc}{_CAMERA_PATH}{entity_id}"
 
 
+# Uploaded images (picture-glance, M3.11): only this exact shape, on the configured host.
+_IMAGE_PATH = re.compile(r"/api/image/serve/[0-9a-f]{32}/(?:original|256x256|512x512)")
+_IMAGE_PREFIX = "/api/image/serve/"
+
+
+def image_path(value: object) -> str | None:
+    """The path itself when `value` is a strict /api/image/serve/<id>/<size> path, else None.
+
+    `value` is that string, or a map whose `media_content_id` is that string. Nothing else passes:
+    no URL, query, fragment, percent escape, dot segment, /local/ or media-source id, and no
+    trailing newline (full match). The result is safe to append to the Home Assistant origin.
+    """
+    if isinstance(value, Mapping):
+        value = value.get("media_content_id")
+    if isinstance(value, str) and _IMAGE_PATH.fullmatch(value) is not None:
+        return value
+    return None
+
+
+def image_url(ws_url: str, path: str) -> str:
+    """The URL of an already checked image path on the host of the Home Assistant WebSocket URL."""
+    if image_path(path) is None:
+        raise StillUrlRefused("image path not allowed")
+    if ha_url_problem(ws_url) is not None:
+        raise StillUrlRefused("bad Home Assistant url")
+    parts = urlsplit(ws_url)
+    return f"{_SCHEMES[parts.scheme]}://{parts.netloc}{path}"
+
+
 def make_still_session() -> aiohttp.ClientSession:
     """The fetcher's own session: no decompression, no cookies, no proxy or netrc, one socket."""
     return aiohttp.ClientSession(
@@ -265,19 +294,47 @@ class StillsFetcher:
                 return None
             return await self._fetch_locked(entity_id)
 
+    async def fetch_source(self, source: str) -> bytes | None:
+        """An image path goes to `fetch_image`, anything else to `fetch` (a camera entity)."""
+        if image_path(source) is not None:
+            return await self.fetch_image(source)
+        return await self.fetch(source)
+
+    async def fetch_image(self, path: str) -> bytes | None:
+        """The validated JPEG bytes of an uploaded image, or None. Sends no token (M3.11).
+
+        Home Assistant serves /api/image/serve/ without authentication, so a 401 or 403 here is
+        an empty area, never a token verdict: it neither calls `on_auth_failure` nor stops
+        stills. Everything else is as for a camera still. Needs `active`.
+        """
+        if not self.active:
+            return None
+        async with self._lock:
+            if not self.active:
+                return None
+            try:
+                url = image_url(self._url, path)
+            except StillUrlRefused:
+                self._note("not_allowed")
+                return None
+            return await self._get(url, authorized=False)
+
     async def _fetch_locked(self, entity_id: str) -> bytes | None:
         try:
             url = still_url(self._url, entity_id, self._allowlist)
         except StillUrlRefused:
             self._note("not_allowed")
             return None
+        return await self._get(url, authorized=True)
+
+    async def _get(self, url: str, *, authorized: bool) -> bytes | None:
         status = 0
         body = b""
         try:
             async with self._timeout_factory(self._timeout):
                 if self._session is None:
                     self._session = self._session_factory()
-                headers = {"Authorization": f"Bearer {self._token}"}
+                headers = {"Authorization": f"Bearer {self._token}"} if authorized else {}
                 async with self._session.get(url, headers=headers, allow_redirects=False) as resp:
                     status = resp.status
                     if status in (_HTTP_UNAUTHORIZED, _HTTP_FORBIDDEN):
@@ -293,6 +350,9 @@ class StillsFetcher:
             return None
         except (aiohttp.ClientError, OSError):
             self._note("request_failed")
+            return None
+        if status in (_HTTP_UNAUTHORIZED, _HTTP_FORBIDDEN) and not authorized:
+            self._note("image_refused")
             return None
         if status == _HTTP_UNAUTHORIZED:
             await self._latch()
@@ -338,6 +398,7 @@ class StillsFetcher:
 # Fake stills (the HAPANEL_FAKE scenario source)
 
 FAKE_STILLS_DIR = "stills"
+FAKE_IMAGES_DIR = "images"
 _FAKE_JPEG_HEADERS = {"Content-Type": "image/jpeg"}
 
 
@@ -360,11 +421,28 @@ class FakeStills:
         if not still_entity_allowed(entity_id, self._allowlist):
             self._note("not_allowed")
             return None
+        return self._checked(FAKE_STILLS_DIR, f"{entity_id}.jpg")
+
+    async def fetch_image(self, path: str) -> bytes | None:
+        """`images/<id>.jpg` under the root for a strict image path, through the same checks."""
+        if image_path(path) is None:
+            self._note("not_allowed")
+            return None
+        image_id = path[len(_IMAGE_PREFIX) :].split("/", 1)[0]
+        return self._checked(FAKE_IMAGES_DIR, f"{image_id}.jpg")
+
+    async def fetch_source(self, source: str) -> bytes | None:
+        """An image path goes to `fetch_image`, anything else to `fetch` (a camera entity)."""
+        if image_path(source) is not None:
+            return await self.fetch_image(source)
+        return await self.fetch(source)
+
+    def _checked(self, subdir: str, name: str) -> bytes | None:
         refusal = check_headers(200, _FAKE_JPEG_HEADERS)
         if refusal is not None:  # cannot happen; the same call as a live still makes
             self._note(refusal.value)
             return None
-        body = self._read(entity_id)
+        body = self._read(subdir, name)
         if body is None:
             return None
         refusal = validate_body(body)
@@ -373,9 +451,9 @@ class FakeStills:
             return None
         return body
 
-    def _read(self, entity_id: str) -> bytes | None:
+    def _read(self, subdir: str, name: str) -> bytes | None:
         try:
-            path = (self._root / FAKE_STILLS_DIR / f"{entity_id}.jpg").resolve()
+            path = (self._root / subdir / name).resolve()
             if not path.is_relative_to(self._root):
                 self._note("path_escape")
                 return None
