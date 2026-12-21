@@ -1651,22 +1651,42 @@ def test_the_history_fixture_is_shifted_so_the_newest_row_is_now() -> None:
     assert [p.state is None for p in series.points].count(True) == 3  # the unavailable gap
 
 
-async def test_a_second_fake_history_fetch_with_the_same_data_tells_the_sink_nothing() -> None:
-    now = datetime(2031, 3, 9, 17, 40, tzinfo=UTC)
-    snapshots, fake_history = _history_snapshots(now)
-    waits: list[float] = []
+def test_a_second_fake_history_fetch_900_seconds_later_sends_no_frame(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    moving = [datetime(2026, 12, 20, 13, 5, tzinfo=UTC)]
+    scenario = _scenario(tmp_path, [], history=True)
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink, now=lambda: moving[0])
+    runtime.start()
+    assert sink.wait_frame(
+        lambda f: any(isinstance(v, WindroseView) and v.has_data for v in f.views)
+        or any(dict(c.changes).get("has_data") for c in f.cards)
+    )
+    loop, fake_history = runtime._loop, runtime._fake_history  # noqa: SLF001
+    assert loop is not None and fake_history is not None
+    before_snapshot = runtime._history  # noqa: SLF001
+    assert before_snapshot is not None
+    with sink._lock:  # noqa: SLF001
+        seen = len(sink.frames)
+    # The real fake runtime's now moves on: every fixture time is re-based, so the sink IS told,
+    # and only the presenter's field diff keeps a frame from following.
+    moving[0] += timedelta(seconds=HISTORY_SECONDS)
+    done = threading.Event()
 
-    async def sleep(seconds: float) -> None:
-        waits.append(seconds)
-        if len(waits) == 2:
-            raise asyncio.CancelledError
+    def again() -> None:
+        fake_history.fetch()
+        runtime._evaluate()  # noqa: SLF001
+        done.set()
 
-    fake_history._sleep = sleep  # noqa: SLF001
-    with pytest.raises(asyncio.CancelledError):
-        await fake_history.run()
-    assert fake_history.fetches == 2
-    assert waits == [HISTORY_SECONDS] * 2
-    assert len(snapshots) == 1  # the second 900 s fetch changed nothing, so no frame follows
+    loop.call_soon_threadsafe(again)
+    assert done.wait(WAIT)
+    assert fake_history.fetches >= 2
+    assert runtime._history is not before_snapshot  # noqa: SLF001  the sink was told
+    with sink._lock:  # noqa: SLF001
+        later = list(sink.frames[seen:])
+    runtime.stop()
+    assert not any(f.cards for f in later)
 
 
 def test_a_scenario_without_history_json_leaves_the_windrose_unknown(

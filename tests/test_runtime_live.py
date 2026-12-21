@@ -899,14 +899,18 @@ async def _push_wind_snapshot(live: Live) -> None:
     }})
 
 
-def _rose_data(frames: Frames) -> list[bool]:
-    """`has_data` of every windrose view in the tree frames and of every windrose card delta."""
-    out = [v.has_data for f in frames.frames for v in f.views if isinstance(v, WindroseView)]
+def _frame_rose_data(frame: UiFrame) -> list[bool]:
+    out = [v.has_data for v in frame.views if isinstance(v, WindroseView)]
     out += [
         bool(changes["has_data"])
-        for f in frames.frames for c in f.cards if "has_data" in (changes := dict(c.changes))
+        for c in frame.cards if "has_data" in (changes := dict(c.changes))
     ]
     return out
+
+
+def _rose_data(frames: Frames) -> list[bool]:
+    """`has_data` of every windrose view in the tree frames and of every windrose card delta."""
+    return [d for f in frames.frames for d in _frame_rose_data(f)]
 
 
 async def test_a_history_result_reaches_the_frame_as_windrose_deltas(
@@ -932,20 +936,19 @@ async def test_a_refetch_with_the_same_history_result_sends_no_frame(
     async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
         await _push_wind_snapshot(live)
         await live.until(lambda: True in _rose_data(live.frames))
+        first = next(i for i, f in enumerate(live.frames.frames) if True in _frame_rose_data(f))
         count = len(live.fake.of_type("history/history_during_period"))
-        steps = 0
-        async with asyncio.timeout(TIMEOUT):
-            while len(live.fake.of_type("history/history_during_period")) < 2 * count:
-                await live.time.advance(30.0)
-                await asyncio.sleep(0)
-                steps += 1
-        assert steps >= 1
-        before = len(live.frames.frames)
-        data_before = len(_rose_data(live.frames))
-        await live.time.advance(1.0)
-        # The same answer changed nothing: no new frame carries windrose data or a card delta.
-        assert len(_rose_data(live.frames)) == data_before
-        assert not any(f.cards for f in live.frames.frames[before:])
+        await live.advance_until(
+            lambda: len(live.fake.of_type("history/history_during_period")) >= 2 * count
+        )
+        # Let every second answer arrive and be handled, with time moving on after it.
+        for _ in range(5):
+            await live.time.advance(1.0)
+            await live.time.settle()
+            await asyncio.sleep(0)
+        # The same answer changed nothing: after the first data frame no frame has a card delta.
+        assert sum(1 for f in live.frames.frames if True in _frame_rose_data(f)) == 1
+        assert not any(f.cards for f in live.frames.frames[first + 1:])
 
 
 async def test_no_history_is_fetched_while_the_token_is_latched(
