@@ -27,6 +27,7 @@ from hapanel.engine.present.views import (
     EnergyView,
     EntitiesView,
     FlowView,
+    ForecastSlot,
     GaugeLevel,
     GaugeView,
     GlanceView,
@@ -38,6 +39,7 @@ from hapanel.engine.present.views import (
     MarkdownView,
     PictureView,
     PlaceholderView,
+    RadarView,
     Rect,
     SubButtonView,
     TileView,
@@ -85,12 +87,13 @@ INSIDE_BY_TYPE = {
     "calendar": "calendarBody",
     "windrose": "roseBody",
     "horizon": "horizonBody",
+    "radar": "radarBody",
     "flow": "flowBody",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
 # A slice that adds a view type before its component lists it here.
-NO_COMPONENT_YET: dict[str, str] = {"radar": "typeText", "picture_glance": "typeText"}
+NO_COMPONENT_YET: dict[str, str] = {"picture_glance": "typeText"}
 
 
 def _drain() -> None:
@@ -1697,6 +1700,7 @@ def _dummy_view(key: str) -> CardView:
         "calendar": _calendar_view,
         "windrose": _windrose_view,
         "horizon": _horizon_view,
+        "radar": _radar_view,
         "flow": _flow_view,
         "placeholder": _placeholder_view,
     }[key]()
@@ -2627,6 +2631,21 @@ def test_a_windrose_segments_delta_fires_only_rose_segments_and_leaves_the_other
     assert first.messages == [] and other.messages == []
 
 
+def _radar_view(strip: bool = True, title: str = "Radar <b>x</b>") -> RadarView:
+    slots = (
+        ForecastSlot("5:00 PM", chr(0xF0599), "21 C", "", "30%"),
+        ForecastSlot("6:00 PM", chr(0xF0590), "<b>19</b> C", "12 C", ""),
+        ForecastSlot("7:00 PM", "", "18 C", "", ""),
+    ) if strip else ()
+    return RadarView(
+        path="rd0", type="radar", rect=Rect(0.0, 0.0, 300.0, 220.0), visible=True,
+        interactive=False, style=ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        title=title, message="Radar not available on this display",
+        strip_label="Hourly forecast" if strip else "", slots=slots,
+        note="" if strip else "",
+    )  # fmt: skip
+
+
 # --- Horizon (M3.10, horizon-ui) ------------------------------------------------------------------
 
 
@@ -2887,3 +2906,89 @@ def test_a_flow_value_delta_fires_only_flow_nodes_and_leaves_the_other_card(card
     assert len(other.find_all("flowValue")) == 3
     assert first.proxy.apply([("nodes", one)]) == []
     assert first.messages == [] and other.messages == []
+
+
+# --- Radar (M3.11, radar-ui) -----------------------------------------------------------------
+
+
+def test_a_radar_card_loads_with_no_warning_and_shows_its_texts_when_shown(card: Any) -> None:
+    view = _radar_view()
+    radar = card("Radar.qml", view)
+    _drain()
+    assert radar.messages == []
+    with _Shown(radar):
+        assert radar.find("radarTitle").property("text") == "Radar <b>x</b>"
+        assert radar.find("radarMessage").property("text") == view.message
+        assert radar.find("stripLabel").property("text") == "Hourly forecast"
+        slots = radar.find_all("forecastSlot")
+        assert len(slots) == len(view.slots)
+        for name, want in (
+            ("slotTime", [s.time_text for s in view.slots]),
+            ("slotGlyph", [s.icon_glyph for s in view.slots]),
+            ("slotTemperature", [s.temperature_text for s in view.slots]),
+            ("slotLow", [s.low_text for s in view.slots]),
+            ("slotPrecipitation", [s.precipitation_text for s in view.slots]),
+        ):
+            assert [i.property("text") for i in radar.find_all(name)] == want
+        xs = [i.mapToItem(radar.item, i.boundingRect().topLeft()).x() for i in slots]
+        assert xs == sorted(xs) and len(set(xs)) == len(xs)
+        assert not any("Handler" in i.metaObject().className() for i in radar.items())
+
+
+def test_a_radar_card_without_a_strip_has_no_strip_and_no_note(card: Any) -> None:
+    radar = card("Radar.qml", _radar_view(strip=False))
+    _drain()
+    assert radar.messages == []
+    assert radar.find_all("forecastSlot") == []
+    assert bool(radar.find("forecastStrip").property("visible")) is False
+    assert bool(radar.find("stripLabel").property("visible")) is False
+    assert bool(radar.find("noteText").property("visible")) is False
+    assert bool(radar.find("radarMessage").property("visible")) is True
+
+
+def test_a_radar_note_is_shown_and_markup_stays_literal(card: Any) -> None:
+    radar = card("Radar.qml", _radar_view(strip=False))
+    _drain()
+    assert radar.proxy.apply([("note", "Forecast not <b>available</b>")]) == ["noteText"]
+    note = radar.find("noteText")
+    assert note.property("text") == "Forecast not <b>available</b>"
+    assert bool(note.property("visible")) is True
+    for name in ("radarTitle", "radarMessage", "stripLabel", "noteText"):
+        assert _qml_true(radar.find(name), "textFormat === Text.PlainText"), name
+    hostile = card("Radar.qml", _radar_view())
+    _drain()
+    with _Shown(hostile):
+        assert [i.property("text") for i in hostile.find_all("slotTemperature")][1] == "<b>19</b> C"
+        for item in hostile.find_all("slotTemperature"):
+            assert _qml_true(item, "textFormat === Text.PlainText")
+
+
+def test_a_radar_slots_delta_fires_only_forecast_slots_changed(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.ui.proxy import FIELDS
+
+    first = card("Radar.qml", _radar_view())
+    other = card("Radar.qml", _radar_view())
+    spies = {names[0]: QSignalSpy(getattr(first.proxy, names[1])) for names in FIELDS.values()}
+    one = (ForecastSlot("8:00 PM", "", "17 C", "", ""),)
+    assert first.proxy.apply([("slots", one)]) == ["forecastSlots"]
+    assert {name: spy.count() for name, spy in spies.items() if spy.count()} == {
+        "forecastSlots": 1
+    }
+    _drain()
+    assert len(first.find_all("forecastSlot")) == 1
+    assert len(other.find_all("forecastSlot")) == 3
+    assert first.proxy.apply([("slots", one)]) == []
+    assert first.messages == [] and other.messages == []
+
+
+def test_a_radar_card_shows_the_stale_mark_only_while_stale(card: Any) -> None:
+    radar = card("Radar.qml", _radar_view())
+    _drain()
+    assert bool(radar.find("staleMark").property("visible")) is False
+    radar.item.setProperty("stale", True)
+    assert bool(radar.find("staleMark").property("visible")) is True
+    radar.item.setProperty("stale", False)
+    assert bool(radar.find("staleMark").property("visible")) is False
+    assert radar.find_all("pressOverlay") == []

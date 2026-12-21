@@ -23,6 +23,7 @@ from hapanel.engine.present.views import (
     CalendarRow,
     CardView,
     EnergyLegendEntry,
+    ForecastSlot,
     GaugeLevel,
     GraphSeries,
     GraphTick,
@@ -105,6 +106,9 @@ FIELDS: dict[str, tuple[str, str]] = {
     "marker_y": ("sunY", "sunYChanged"),
     "nodes": ("flowNodes", "flowNodesChanged"),
     "edges": ("flowEdges", "flowEdgesChanged"),
+    "message": ("radarMessage", "radarMessageChanged"),
+    "strip_label": ("stripLabel", "stripLabelChanged"),
+    "slots": ("forecastSlots", "forecastSlotsChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -180,6 +184,9 @@ _DEFAULTS: dict[str, Any] = {
     "marker_y": 0.0,
     "nodes": (),
     "edges": (),
+    "message": "",
+    "strip_label": "",
+    "slots": (),
 }
 
 
@@ -294,6 +301,17 @@ def _rose_label_map(label: RoseLabel) -> dict[str, Any]:
     return {"text": label.text, "x": label.x, "y": label.y}
 
 
+def _forecast_slot_map(slot: ForecastSlot) -> dict[str, Any]:
+    """One forecast strip slot as the plain map QML reads."""
+    return {
+        "time": slot.time_text,
+        "glyph": slot.icon_glyph,
+        "temperature": slot.temperature_text,
+        "low": slot.low_text,
+        "precipitation": slot.precipitation_text,
+    }
+
+
 def _points(line: Polyline) -> list[QPointF]:
     """One arc polyline as the list of QPointF that `PathPolyline` reads."""
     pts = line.points
@@ -358,6 +376,8 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: [_flow_node_map(node) for node in self._values["nodes"]]
     if field == "edges":
         return lambda self: [_points(line) for line in self._values["edges"]]
+    if field == "slots":
+        return lambda self: [_forecast_slot_map(slot) for slot in self._values["slots"]]
     if field == "child_paths":
         return lambda self: list(self._values["child_paths"])
     if field == "sub_buttons":
@@ -444,6 +464,9 @@ class CardProxy(QObject):
     sunYChanged = Signal()  # noqa: N815
     flowNodesChanged = Signal()  # noqa: N815
     flowEdgesChanged = Signal()  # noqa: N815
+    radarMessageChanged = Signal()  # noqa: N815
+    stripLabelChanged = Signal()  # noqa: N815
+    forecastSlotsChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -556,6 +579,9 @@ class CardProxy(QObject):
     sunY = Property(float, _getter("marker_y"), notify=sunYChanged)  # noqa: N815
     flowNodes = Property(list, _getter("nodes"), notify=flowNodesChanged)  # noqa: N815
     flowEdges = Property(list, _getter("edges"), notify=flowEdgesChanged)  # noqa: N815
+    radarMessage = Property(str, _getter("message"), notify=radarMessageChanged)  # noqa: N815
+    stripLabel = Property(str, _getter("strip_label"), notify=stripLabelChanged)  # noqa: N815
+    forecastSlots = Property(list, _getter("slots"), notify=forecastSlotsChanged)  # noqa: N815
 
     def _get_still_generation(self) -> int:
         return self._still_generation
