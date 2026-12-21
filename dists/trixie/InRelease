@@ -4,35 +4,35 @@ Hash: SHA512
 Architectures: arm64 amd64
 Codename: trixie
 Components: main
-Date: Mon, 21 Dec 2026 08:19:42 +0000
+Date: Mon, 21 Dec 2026 08:25:42 +0000
 Description: hapanel builds from main
 Label: hapanel
 Origin: hapanel
 Suite: trixie
 MD5Sum:
- 09f2af604a1f2d899e5e2d2e719fab6f             4290 main/binary-amd64/Packages
- 3337d60ec2427a67b52946cd55ff8082             1283 main/binary-amd64/Packages.gz
- 09f2af604a1f2d899e5e2d2e719fab6f             4290 main/binary-arm64/Packages
- 3337d60ec2427a67b52946cd55ff8082             1283 main/binary-arm64/Packages.gz
+ f89173f3b9897c43d9cd695a3bf76636             5363 main/binary-amd64/Packages
+ 984771056f41b1f5c9978575c15485dd             1485 main/binary-amd64/Packages.gz
+ f89173f3b9897c43d9cd695a3bf76636             5363 main/binary-arm64/Packages
+ 984771056f41b1f5c9978575c15485dd             1485 main/binary-arm64/Packages.gz
 SHA1:
- 4b45cf806a6af2cf37a01a86493dbd7f59aba905             4290 main/binary-amd64/Packages
- 7ca58a46030291ddb8a2456fa1c86951be36d0ce             1283 main/binary-amd64/Packages.gz
- 4b45cf806a6af2cf37a01a86493dbd7f59aba905             4290 main/binary-arm64/Packages
- 7ca58a46030291ddb8a2456fa1c86951be36d0ce             1283 main/binary-arm64/Packages.gz
+ 2289b770951af2a500c772d28472ecffe498aee6             5363 main/binary-amd64/Packages
+ b413adb933e5844c5708a51ccf9152d127ded64b             1485 main/binary-amd64/Packages.gz
+ 2289b770951af2a500c772d28472ecffe498aee6             5363 main/binary-arm64/Packages
+ b413adb933e5844c5708a51ccf9152d127ded64b             1485 main/binary-arm64/Packages.gz
 SHA256:
- daf1fdbffcac91314dd4f8cbdaa7fe2201346d94fa6804099530aa6986f51026             4290 main/binary-amd64/Packages
- bfd89ed4ec95c194f9de995ed3a8d7e6c417aee7df8a5fb40964dbb7238196e1             1283 main/binary-amd64/Packages.gz
- daf1fdbffcac91314dd4f8cbdaa7fe2201346d94fa6804099530aa6986f51026             4290 main/binary-arm64/Packages
- bfd89ed4ec95c194f9de995ed3a8d7e6c417aee7df8a5fb40964dbb7238196e1             1283 main/binary-arm64/Packages.gz
+ 59844225ac8c4cc4bc279ddec4b2b00ddf916299e0bb76988093b7d02310efbd             5363 main/binary-amd64/Packages
+ 668df411a2ceddc2233aae532ffe252fea1a6022d1ab58185e76e447494fac8d             1485 main/binary-amd64/Packages.gz
+ 59844225ac8c4cc4bc279ddec4b2b00ddf916299e0bb76988093b7d02310efbd             5363 main/binary-arm64/Packages
+ 668df411a2ceddc2233aae532ffe252fea1a6022d1ab58185e76e447494fac8d             1485 main/binary-arm64/Packages.gz
 SHA512:
- 633752a215356f26314e3eb276c96cbea65f2dfd9cf24cc1532aba615ea11393d3e753a6bdb1a884e0304e6a5f9b271ecd3f2c67312db1fa5e7e19dee8dfdfcd             4290 main/binary-amd64/Packages
- de1743e61349396a462181afc18152be12fbe49872ab96e7a17a32e43b4f7e10daaeeac63d18c533824092dd0b4ced8cd627de73a4de0e3256d2a853f939c4a6             1283 main/binary-amd64/Packages.gz
- 633752a215356f26314e3eb276c96cbea65f2dfd9cf24cc1532aba615ea11393d3e753a6bdb1a884e0304e6a5f9b271ecd3f2c67312db1fa5e7e19dee8dfdfcd             4290 main/binary-arm64/Packages
- de1743e61349396a462181afc18152be12fbe49872ab96e7a17a32e43b4f7e10daaeeac63d18c533824092dd0b4ced8cd627de73a4de0e3256d2a853f939c4a6             1283 main/binary-arm64/Packages.gz
+ 791acc61929d649db558afd8a9a5850f475c5e3538ba3172e5b96d94833016fcbc4cf9ac79c6161fd6a13c609e7ce61d94f96a1b1bc6de57340080925bd6aae9             5363 main/binary-amd64/Packages
+ 635b859b1aed744cf9a9e0e47981628826401f6a878c330ffb4f6114ddf3cb07e277edf23e6a129210cde7a6b0409ab0425deda39d3386b7040cb98c1d17eef0             1485 main/binary-amd64/Packages.gz
+ 791acc61929d649db558afd8a9a5850f475c5e3538ba3172e5b96d94833016fcbc4cf9ac79c6161fd6a13c609e7ce61d94f96a1b1bc6de57340080925bd6aae9             5363 main/binary-arm64/Packages
+ 635b859b1aed744cf9a9e0e47981628826401f6a878c330ffb4f6114ddf3cb07e277edf23e6a129210cde7a6b0409ab0425deda39d3386b7040cb98c1d17eef0             1485 main/binary-arm64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYKAB0WIQR0foseQnxv6WJ2AJfmpCmXNF/VrAUCayjhHgAKCRDmpCmXNF/V
-rNXoAQCNUY2aM6n99diJRffwL5TAg2PgJGTymGfS9my18m2pFwEAjmd7srMSchxl
-zUhy+OjbjAj8UFeULuPGRIXKAdBqmQ0=
-=dABn
+iHUEARYKAB0WIQR0foseQnxv6WJ2AJfmpCmXNF/VrAUCayjihgAKCRDmpCmXNF/V
+rLBMAQCovW+cMUI3LuO1FaBH6EToJ6r8GP9WpshkyLi8eqBX6wEAm0RYWeGb89/5
+nClSa3h6i/WVKwrQ0TVHqt8xSrd21Qg=
+=xQFU
 -----END PGP SIGNATURE-----
