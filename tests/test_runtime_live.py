@@ -527,6 +527,20 @@ async def test_the_panel_subscribes_to_an_entity_named_only_by_a_section_visibil
     assert "light.kitchen" in ids
 
 
+async def test_the_panel_subscribes_to_the_sun_for_a_horizon_card(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: {
+        "views": [{
+            "path": "home", "type": "sections",
+            "sections": [{"cards": [{"type": "custom:horizon-card"}]}],
+        }]
+    }
+    async with running(fake, tmp_path, creds) as harness:
+        await harness.fake.wait_command(lambda: bool(harness.fake.of_type("subscribe_entities")))
+        assert "sun.sun" in harness.fake.of_type("subscribe_entities")[0]["entity_ids"]
+
+
 def test_state_file_names_match_the_shadow() -> None:
     assert runtime_module.MODEL_FILE == shadow.MODEL_FILE
     assert runtime_module.LATCH_FILE == shadow.LATCH_FILE

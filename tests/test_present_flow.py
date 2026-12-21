@@ -619,3 +619,34 @@ def test_the_scenarios_flow_card_has_values_and_nodes_that_do_not_overlap() -> N
         assert not any(_overlap(a, b) for b in view.nodes[i + 1:]), a.key
         assert view.plot.x <= a.x and a.x + a.width <= view.plot.x + view.plot.width + 0.01
         assert view.plot.y <= a.y and a.y + a.height <= view.plot.y + view.plot.height + 0.01
+
+
+def test_an_individual_option_that_is_not_a_list_never_gives_a_wrong_home_value() -> None:
+    store = _store(g=("300", "W"), a=("100", "W"))
+    fields: dict[str, Any] = {
+        "grid": {"entity": "sensor.g"}, "individual": {"entity": "sensor.a"},
+    }
+    assert _home(fields, store) == "300 W"
+    assert read_flow({"entities": fields}, store, Registries()).cut
+    assert _home(fields | {"home": {"subtract_individual": True}}, store) == "Unknown"
+
+
+def test_an_unreadable_individual_is_said() -> None:
+    store = _store(g=("300", "W"), a=("100", "W"))
+    fields = {"grid": {"entity": "sensor.g"}, "individual": [{"entity": "sensor.a"}, 5]}
+    data = read_flow({"entities": fields}, store, Registries())
+    assert data.cut and [n.key for n in data.nodes] == ["grid", "home", "individual0"]
+
+
+def test_invert_state_makes_the_home_balance_unknown() -> None:
+    store = _store(g=("300", "W"), a=("100", "W"), h=("7", "W"))
+    fields: dict[str, Any] = {"grid": {"entity": "sensor.g", "invert_state": True}}
+    assert _texts(fields, store) == {"grid": "300 W", "home": "Unknown"}
+    own = {"home": {"entity": "sensor.h", "override_state": True}}
+    assert _home(fields | own, store) == "7 W"
+    device: dict[str, Any] = {
+        "grid": {"entity": "sensor.g"},
+        "individual": [{"entity": "sensor.a", "invert_state": True}],
+    }
+    assert _home(device, store) == "300 W"
+    assert _home(device | {"home": {"subtract_individual": True}}, store) == "Unknown"

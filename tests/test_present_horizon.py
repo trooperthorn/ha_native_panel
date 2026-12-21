@@ -502,3 +502,26 @@ def test_a_new_ha_zone_rebuilds_the_horizon_and_the_same_zone_does_not() -> None
 def test_a_horizon_card_is_a_fixed_height_when_rows_are_auto() -> None:
     node = _node(grid_options={"rows": "auto"})
     assert content_height(node, 320.0, 999.0) == HORIZON_HEIGHT
+
+
+def test_a_stale_event_is_not_available_rather_than_a_polar_day() -> None:
+    old = NOON - timedelta(hours=3)
+    for state in (_sun(NOON, old, old), _sun(NOON, RISE, old)):
+        view = _view(state)
+        assert not view.has_data and view.note == HORIZON_NOTE_UNAVAILABLE
+
+
+def test_a_raise_while_the_zone_changes_keeps_the_old_zone_so_it_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _Rig(zone=None, sun=_sun(NOON))
+
+    def boom(*_args: Any) -> None:
+        raise RuntimeError("x")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rig.presenter, "_refresh", boom)
+        with pytest.raises(RuntimeError):
+            rig.presenter.set_time_zone(CHICAGO)
+    rig.presenter.set_time_zone(CHICAGO)
+    assert rig.view().sunrise_text == "7:25 AM"

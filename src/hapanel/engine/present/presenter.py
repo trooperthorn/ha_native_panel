@@ -517,15 +517,19 @@ class Presenter:
     def set_time_zone(self, name: str | None) -> None:
         """Record Home Assistant's `time_zone` (D43); the next tick or view build uses it. A
         horizon card shows times that change with the zone and `sun.sun` may not change for 20
-        minutes, so a changed zone builds the horizon cards again and emits what differs."""
+        minutes, so a changed zone builds the horizon cards again and emits what differs. A raise
+        restores the previous zone."""
         zone = name if isinstance(name, str) and name else None
-        changed = zone != self._time_zone
+        before = self._time_zone
         self._time_zone = zone
-        if changed and self._hash is not None:
-            self._refresh(
-                tuple(p for p, n in self._nodes.items() if self._view_type(n) == HORIZON_TYPE),
-                self._hash,
-            )
+        if zone == before or self._hash is None:
+            return
+        paths = tuple(p for p, n in self._nodes.items() if self._view_type(n) == HORIZON_TYPE)
+        try:
+            self._refresh(paths, self._hash)
+        except Exception:
+            self._time_zone = before
+            raise
 
     def _clock_paths(self) -> tuple[str, ...]:
         return tuple(p for p, n in self._nodes.items() if self._view_type(n) == CLOCK_TYPE)

@@ -249,7 +249,6 @@ def test_non_map_is_refused(caplog: pytest.LogCaptureFixture) -> None:
 def test_absent_id_is_known_empty() -> None:
     assert parse_history({}, REQ) == HistorySeries((), False)
     assert parse_history({"sensor.other": [{"s": "1", "lu": 1.0}]}, REQ) == HistorySeries((), False)
-    assert parse_history({"sensor.d": "junk"}, REQ) == HistorySeries((), False)
     assert parse_history({"sensor.d": []}, REQ) == HistorySeries((), False)
 
 
@@ -272,3 +271,17 @@ def test_model_hash_unchanged_by_collect_history() -> None:
     before = model_hash(model)
     collect_history(model)
     assert model_hash(model) == before
+
+
+@pytest.mark.parametrize("rows", [5, "text", {"s": "1"}, [5, "x"], [{"s": "1"}, {"s": "2"}]])
+def test_malformed_rows_are_refused_not_empty(
+    rows: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert parse_history({REQ.entity_id: rows}, REQ) is None
+    assert parse_history({REQ.entity_id: rows}, REQ) is None
+    assert [r.getMessage() for r in caplog.records] == ["history: history rows malformed"]
+
+
+def test_an_empty_row_list_is_known_empty() -> None:
+    series = parse_history({REQ.entity_id: []}, REQ)
+    assert series is not None and series.points == ()

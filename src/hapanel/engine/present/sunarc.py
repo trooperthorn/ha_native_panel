@@ -7,7 +7,8 @@ updates every 2 to 20 minutes (core sun/entity.py), so an idle panel sends no ex
 result does not depend on the real date.
 
 Rules: a state that is missing, `unavailable` or `unknown`, an attribute key that is absent, a
-timestamp that is not an ISO string with an offset (naive, garbage, out of range) or a
+timestamp that is not an ISO string with an offset (naive, garbage, out of range), an event more
+than `MAX_EVENT_BEHIND` before `last_updated` (stale: the next event is never in the past) or a
 `last_updated` that is not a usable epoch all make the data not available (None). An attribute
 that is present but None, or an event more than `MAX_EVENT_AHEAD` after `last_updated` (the polar
 case: the sun does not rise or set within about a day), is no event: its time is None, never a
@@ -96,7 +97,9 @@ def sun_times(state: EntityState | None, zone: tzinfo | None) -> SunTimes | None
         at = _instant(raw)
         if at is None:
             return None  # malformed: not a polar day
-        events.append(at if -MAX_EVENT_BEHIND <= at - updated <= MAX_EVENT_AHEAD else None)
+        if at - updated < -MAX_EVENT_BEHIND:
+            return None  # stale: not a polar day either
+        events.append(at if at - updated <= MAX_EVENT_AHEAD else None)
     local = zone or UTC
     try:
         return SunTimes(

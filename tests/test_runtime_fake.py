@@ -1669,26 +1669,32 @@ def test_a_second_fake_history_fetch_900_seconds_later_sends_no_frame(
     assert loop is not None and fake_history is not None
     before_snapshot = runtime._history  # noqa: SLF001
     assert before_snapshot is not None
-    with sink._lock:  # noqa: SLF001
-        seen = len(sink.frames)
+    presenter = runtime._presenter  # noqa: SLF001
+    assert presenter is not None
+
+    def sent() -> list[int]:
+        """The identity of each windrose view last sent: a changed card replaces its view."""
+        views = presenter._sent.values()  # noqa: SLF001
+        return [id(v) for v in views if isinstance(v, WindroseView)]
+
+    compared: list[list[int]] = []
     # The real fake runtime's now moves on: every fixture time is re-based, so the sink IS told,
     # and only the presenter's field diff keeps a frame from following.
     moving[0] += timedelta(seconds=HISTORY_SECONDS)
     done = threading.Event()
 
     def again() -> None:
+        compared.append(sent())
         fake_history.fetch()
-        runtime._evaluate()  # noqa: SLF001
+        compared.append(sent())
         done.set()
 
     loop.call_soon_threadsafe(again)
     assert done.wait(WAIT)
     assert fake_history.fetches >= 2
     assert runtime._history is not before_snapshot  # noqa: SLF001  the sink was told
-    with sink._lock:  # noqa: SLF001
-        later = list(sink.frames[seen:])
     runtime.stop()
-    assert not any(f.cards for f in later)
+    assert len(compared) == 2 and compared[0] and compared[0] == compared[1]
 
 
 def test_a_scenario_without_history_json_leaves_the_windrose_unknown(

@@ -359,14 +359,16 @@ def _history_state(value: object) -> str | None:
 def parse_history(result: object, request: HistoryRequest) -> HistorySeries | None:
     """The series of `request.entity_id` from compressed rows `{s, lu, lc?, a?}` (`lu` in epoch
     seconds, `lc` when `lu` is missing). Rows with a non-finite time are dropped, the rest
-    sorted; the newest MAX_HISTORY_POINTS are kept and `truncated` set. A non-map result is
-    refused (None, one fixed word in the log); a map without the id is known empty."""
+    sorted; the newest MAX_HISTORY_POINTS are kept and `truncated` set. A non-map result, rows
+    that are not a list and rows of which none can be read are refused (None, one fixed word in
+    the log); a map without the id, or with no rows, is known empty."""
     if not isinstance(result, Mapping):
         _log_once("history result is not a map")
         return None
-    rows = result.get(request.entity_id)
+    rows = result.get(request.entity_id, ())
     if not isinstance(rows, (list, tuple)):
-        return HistorySeries((), False)
+        _log_once("history rows malformed")
+        return None
     points: list[HistoryPoint] = []
     for row in rows:
         if not isinstance(row, Mapping):
@@ -377,6 +379,9 @@ def parse_history(result: object, request: HistoryRequest) -> HistorySeries | No
         if t is None:
             continue
         points.append(HistoryPoint(t, _history_state(row.get("s"))))
+    if rows and not points:
+        _log_once("history rows malformed")
+        return None
     points.sort(key=lambda p: p.t)
     truncated = len(points) > MAX_HISTORY_POINTS
     if truncated:
@@ -1198,7 +1203,7 @@ class HistoryFetcher:
                 continue
             series = parse_history(result, request)
             if series is None:
-                continue  # not a map: parse_history logged it, the last series stays
+                continue  # malformed: parse_history logged it, the last series stays
             self._results[request] = series
 
     def _log_code(self, code: str) -> None:

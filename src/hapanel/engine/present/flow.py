@@ -18,7 +18,10 @@ Every rule below was read from the card's README (flixlix/power-flow-card-plus),
 source: UNVERIFIED. For a single grid entity a positive value is import; for a single battery
 entity a positive value is discharge; in a map, `consumption` is the flow into the home (grid
 import, battery discharge) and `production` the flow out of it (grid export, battery charge)
-(default, open to change). Not read: `state_of_charge`, `secondary_info`, the power outage, colour
+(default, open to change). For an individual device, `consumption` is subtracted from the home
+value and `production` added to it. `invert_state` is not applied: a card that sets it on a source
+in the balance gets an `Unknown` home value, never one with the wrong sign. Not read:
+`state_of_charge`, `secondary_info`, the power outage, colour
 and threshold options and `clickable_entities`.
 
 `flow_geometry` places the nodes at fixed positions in a box (solar on top, grid, home and battery
@@ -78,7 +81,7 @@ class FlowNode:
 @dataclass(frozen=True, slots=True)
 class FlowData:
     nodes: tuple[FlowNode, ...]
-    cut: bool  # individual devices were left out by a bound
+    cut: bool  # individual devices were left out, by a bound or because they cannot be read
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +181,8 @@ def _node(
         terms.append((1.0, _BROKEN))
         return None
     terms.extend(made[1])
+    if config.get("invert_state") is True:
+        terms.append((1.0, _BROKEN))
     return made[0]
 
 
@@ -214,7 +219,12 @@ def read_flow(fields: Mapping[str, Any], store: EntityStore, registries: Registr
     individuals: list[FlowNode] = []
     subtracted: list[Term] = []
     listed = entities.get("individual")
-    listed = listed if isinstance(listed, list | tuple) else ()  # a model freezes lists
+    unread = False  # a device that is configured but cannot be drawn
+    if not isinstance(listed, list | tuple):  # a model freezes lists
+        if listed is not None:
+            unread = True
+            subtracted.append((1.0, _BROKEN))
+        listed = ()
     over = len(listed) > MAX_SCANNED_INDIVIDUALS
     count = 0
     for item in listed[:MAX_SCANNED_INDIVIDUALS]:
@@ -231,12 +241,15 @@ def read_flow(fields: Mapping[str, Any], store: EntityStore, registries: Registr
         ) if isinstance(item, Mapping) else None
         if made is None:
             subtracted.append((1.0, _BROKEN))  # a listed device we cannot read
+            unread = True
             continue
         subtracted.extend(made[1])
+        if item.get("invert_state") is True:
+            subtracted.append((1.0, _BROKEN))
         if count < MAX_FLOW_INDIVIDUALS:
             individuals.append(made[0])
         count += 1
-    cut = over or count > MAX_FLOW_INDIVIDUALS
+    cut = over or unread or count > MAX_FLOW_INDIVIDUALS
     home_raw = entities.get("home")
     home: Mapping[str, Any] = home_raw if isinstance(home_raw, Mapping) else {}
     own = _entity_id(home.get("entity"))

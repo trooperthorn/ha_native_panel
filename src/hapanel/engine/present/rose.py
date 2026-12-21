@@ -149,7 +149,7 @@ def bin_wind(
     total = calm = 0
     for t, raw_dir in _series(direction):
         deg = _degrees(raw_dir)
-        if deg is None:
+        if deg is None or not math.isfinite(deg + comp):
             continue
         at = bisect_right(times, t) - 1
         if at < 0:

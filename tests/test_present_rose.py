@@ -309,3 +309,8 @@ def test_huge_counts_in_bins_stay_finite():
     counts = tuple(tuple(10**30 if k == 12 else 0 for k in range(13)) for _ in range(16))
     g = rose_geometry(RoseBins(counts, 16 * 10**30, 0), BOX)
     _check(g, BOX)
+
+
+def test_a_direction_and_compensation_that_overflow_together_are_not_counted():
+    bins = bin_wind([(1.0, "1e308"), (2.0, "10")], [(0.0, "5")], "m/s", 1.7e308)
+    assert bins is not None and bins.total == 1
