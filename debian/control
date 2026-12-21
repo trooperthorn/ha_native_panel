@@ -15,6 +15,21 @@ Package: hapanel
 Architecture: all
 Depends: ${misc:Depends},
          ${python3:Depends},
-Description: native Home Assistant wall panel engine
- A Python engine that follows Home Assistant over its WebSocket API, with a
- headless read-only shadow service and the hapanel-set-token tool.
+         python3-pyside6.qtcore,
+         python3-pyside6.qtgui,
+         python3-pyside6.qtqml,
+         python3-pyside6.qtquick,
+         python3-pyside6.qtnetwork,
+         qml6-module-qtquick,
+         qml6-module-qtquick-shapes,
+         qml6-module-qtquick-controls,
+         qml6-module-qtquick-layouts,
+         qt6-wayland,
+         fonts-roboto,
+         labwc,
+         wlr-randr,
+Description: native Home Assistant wall panel, headless shadow and token tool
+ A Qt Quick wall panel for Home Assistant (the hapanel panel command, run
+ under the labwc compositor), a headless read-only shadow service that
+ follows Home Assistant over its WebSocket API, and the hapanel-set-token
+ tool that stores the access token as a systemd credential.

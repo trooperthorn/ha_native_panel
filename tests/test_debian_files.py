@@ -10,7 +10,23 @@ from hapanel import cli
 
 ROOT = Path(__file__).resolve().parent.parent
 DEBIAN = ROOT / "debian"
-ALLOWED_DEPENDS = {"${misc:Depends}", "${python3:Depends}"}
+ALLOWED_DEPENDS = {
+    "${misc:Depends}",
+    "${python3:Depends}",
+    "python3-pyside6.qtcore",
+    "python3-pyside6.qtgui",
+    "python3-pyside6.qtqml",
+    "python3-pyside6.qtquick",
+    "python3-pyside6.qtnetwork",
+    "qml6-module-qtquick",
+    "qml6-module-qtquick-shapes",
+    "qml6-module-qtquick-controls",
+    "qml6-module-qtquick-layouts",
+    "qt6-wayland",
+    "fonts-roboto",
+    "labwc",
+    "wlr-randr",
+}
 
 
 def _text(name: str) -> str:
@@ -35,8 +51,17 @@ def test_control_depends_allowlist() -> None:
     depends = {d.strip() for d in _binary_stanza()["Depends"].split(",") if d.strip()}
     assert depends == ALLOWED_DEPENDS
     lowered = _text("control").lower()
-    for banned in ("pyside6", "python3-gi", "gir1.2", "pip"):
+    for banned in ("python3-gi", "gir1.2", "gstreamer", "vectorimage", "markdown-it", "wlopm"):
         assert banned not in lowered
+    assert not re.search(r"\bpip\b", lowered)
+
+
+def test_description_covers_panel_shadow_and_token_tool() -> None:
+    description = _binary_stanza()["Description"]
+    assert "engine" not in description.split("\n")[0].lower()
+    assert "only an engine" not in description.lower()
+    for word in ("panel", "shadow", "hapanel-set-token"):
+        assert word in description.lower()
 
 
 def test_control_basics() -> None:
