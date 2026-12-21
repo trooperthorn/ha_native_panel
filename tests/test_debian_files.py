@@ -386,3 +386,30 @@ def test_set_token_man_page_names_both_units_and_the_refusal() -> None:
     assert "hapanel.service" in text
     assert "hapanel-shadow.service" in text
     assert "both" in text
+
+
+def _man_panel_options() -> list[str]:
+    parser = cli._parser()
+    subparsers = next(a for a in parser._actions if a.dest == "command")
+    panel = subparsers.choices["panel"]
+    return sorted(
+        option
+        for option in panel._option_string_actions
+        if option.startswith("--") and option != "--help"
+    )
+
+
+def test_hapanel_man_page_documents_panel_and_its_options() -> None:
+    page = _text("hapanel.1")
+    options = _man_panel_options()
+    assert options == ["--config", "--state-dir"]
+    synopsis = page.split(".SH SYNOPSIS", 1)[1].split(".SH ", 1)[0]
+    assert ".B hapanel panel" in synopsis
+    panel_options = page.split(".SS panel", 1)[1].split(".SS ", 1)[0]
+    for option in options:
+        assert option.replace("-", "\\-") in synopsis
+        assert option.replace("-", "\\-") in panel_options
+    for word in ("HAPANEL_FAKE", "HAPANEL_MEDIA", "hapanel.service", "hapanel\\-session.service"):
+        assert word in page
+    name = page.split(".SH NAME", 1)[1].split(".SH ", 1)[0]
+    assert "engine" not in name

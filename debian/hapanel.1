@@ -1,6 +1,6 @@
 .TH HAPANEL 1 "December 2026" "hapanel" "User Commands"
 .SH NAME
-hapanel \- Home Assistant wall panel engine and offline tools
+hapanel \- Home Assistant wall panel, headless shadow and offline tools
 .SH SYNOPSIS
 .B hapanel shadow \-\-config
 .I FILE
@@ -9,6 +9,12 @@ hapanel \- Home Assistant wall panel engine and offline tools
 .RB [ \-\-once ]
 .RB [ \-\-digest
 .IR ENTITY_ID ...]
+.br
+.B hapanel panel
+.RB [ \-\-config
+.IR FILE ]
+.RB [ \-\-state\-dir
+.IR DIR ]
 .br
 .B hapanel import \-\-root
 .I DIR
@@ -24,7 +30,19 @@ hapanel \- Home Assistant wall panel engine and offline tools
 .I ENTITY_ID STATE LAST_CHANGED
 .SH DESCRIPTION
 .B hapanel
-follows a Home Assistant server over its WebSocket API and checks dashboards offline.
+shows a Home Assistant dashboard on a wall display, follows a Home Assistant server over
+its WebSocket API headless, and checks dashboards offline.
+.PP
+.B panel
+shows the dashboard full screen as a Qt Quick client.
+It is read\-only: it sends no command to Home Assistant.
+Run as a systemd service (hapanel.service), it is the Wayland client of the labwc
+session (hapanel\-session.service), reports readiness and health to systemd, and
+logs one line, "screen main", "screen limited", "screen locked" or "screen nodata",
+each time the screen changes.
+The shadow and the panel conflict: systemd never runs both.
+The package installs both units and enables neither.
+See docs/BENCH.md for the install and rollback steps.
 .PP
 .B shadow
 runs the engine headless and read\-only.
@@ -54,6 +72,35 @@ Stop after startup completes.
 .BI \-\-digest " ENTITY_ID" ...
 Bench use only: log a SHA\-256 prefix of the id, state and last_changed of
 the named entities.
+.SS panel
+.TP
+.BI \-\-config " FILE"
+The configuration file.
+Without it the built\-in defaults apply.
+.TP
+.BI \-\-state\-dir " DIR"
+Directory that holds layer.json, and for the live source also auth\-latch.json and
+model.json.
+The default is $STATE_DIRECTORY, then /var/lib/hapanel.
+With HAPANEL_FAKE it is a temporary directory removed at exit unless given.
+.SS Environment
+.TP
+.B HAPANEL_FAKE
+Directory of a synthetic scenario.
+The panel then replays it and never contacts Home Assistant; the configuration must not
+set an address.
+Unset for the live source.
+.TP
+.BR HAPANEL_READONLY ", " HAPANEL_ACTIONS ", " HAPANEL_BRIDGE ", " HAPANEL_MEDIA
+The four isolation switches.
+Unset is safe.
+The live panel refuses HAPANEL_READONLY other than 1, HAPANEL_ACTIONS or HAPANEL_BRIDGE
+other than off, and HAPANEL_MEDIA=on.
+HAPANEL_MEDIA may be off, stills or unset; the packaged unit sets stills.
+The shadow is stricter and refuses HAPANEL_MEDIA=stills.
+.TP
+.B HAPANEL_HA_URL
+The Home Assistant address, which wins over the configuration file.
 .SS import and coverage
 .TP
 .BI \-\-root " DIR"
@@ -79,9 +126,12 @@ for the complete list.
 .TP
 .B 0
 Success.
+panel: stopped by SIGTERM or SIGINT after stopping its runtime.
 .TP
 .B 1
 Refused or failed.
+panel: an unsafe switch, a bad configuration, no address or token, PySide6 missing,
+or the screen could not be loaded.
 .TP
 .B 2
 Usage error (a missing or unknown option or subcommand).
@@ -108,12 +158,33 @@ shadow: Home Assistant refused the token because it is an administrator token.
 .I /etc/hapanel/config.toml
 Default configuration.
 .TP
+.I /etc/hapanel/labwc/
+The read\-only labwc configuration of the session.
+.TP
+.I /usr/share/doc/hapanel/examples/
+System\-wide examples (logind drop\-in, udev touch rule, output and rotation file),
+never active until copied by hand.
+.TP
 .I /var/lib/hapanel/auth\-latch.json
 Authentication latch; removed by
 .BR hapanel\-set\-token (8).
 .TP
 .I /etc/credstore/hapanel\-ha\-token
 The Home Assistant token, loaded by systemd as a credential.
+.SH UNITS
+.TP
+.B hapanel.service
+The panel (Type=notify, watchdog).
+It conflicts with hapanel\-shadow.service and needs hapanel\-session.service.
+Its address comes from a drop\-in copied from
+/etc/hapanel/panel\-ha\-address.conf.example.
+.TP
+.B hapanel\-session.service
+labwc as user hapanel on tty1.
+Starting it stops getty@tty1.
+.TP
+.B hapanel\-shadow.service
+The headless shadow.
 .SH SEE ALSO
 .BR hapanel\-set\-token (8),
 .BR systemctl (1)
