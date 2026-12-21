@@ -11,16 +11,23 @@ properties (`viewRoot` is a `ViewRoot` holding one `CardProxy` per live card); t
 `stills` image provider is added before the QML loads (Python keeps the reference; no
 `qmlRegister*`); a `StillDecoder` fed by the bridge decodes each frame's stills in one worker.
 The runtime is stopped and joined on every way out.
+
+SIGTERM and SIGINT are caught before the runtime starts: the handler queues `app.quit` on the
+event loop (a quit before `exec` would be lost), so the run ends through the same path as any
+other exit and returns 0; the old handlers come back on every way out. Under a Wayland platform
+the root window is asked for full screen (UNVERIFIED until M0.9); other platforms keep their size.
 """
 
 import logging
 import os
+import signal
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from types import FrameType
 
 from PySide6.QtCore import QObject, QTimer, QUrl
-from PySide6.QtGui import QFontDatabase, QGuiApplication
+from PySide6.QtGui import QFontDatabase, QGuiApplication, QWindow
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory
 
@@ -48,6 +55,8 @@ DECODER_WAIT_MS = 2000  # at most this long for the decode worker on the way out
 LAYER_MODEL_NAME = "layerModel"
 VIEW_ROOT_NAME = "viewRoot"
 REPORTER_NAME = "viewportReporter"
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+FULL_SCREEN_PLATFORM_PREFIX = "wayland"
 # A scheme no handler knows: the request fails at once with ProtocolUnknownError, off the wire.
 _REFUSED = QUrl("hapanel-refused:")
 
@@ -55,6 +64,26 @@ _REFUSED = QUrl("hapanel-refused:")
 def configure_environment() -> None:
     """Point Qt Quick Controls at the packaged conf. Call before QGuiApplication exists."""
     os.environ[CONF_VAR] = str(CONTROLS_CONF)
+
+
+def wants_full_screen(platform_name: str) -> bool:
+    """True under a Wayland platform (wayland, wayland-egl); other platforms keep their size."""
+    return platform_name.startswith(FULL_SCREEN_PLATFORM_PREFIX)
+
+
+def install_stop_handlers(app: QGuiApplication) -> Callable[[], None]:
+    """Make SIGTERM and SIGINT queue `app.quit`; the returned callable restores the old ones."""
+
+    def handler(signum: int, frame: FrameType | None) -> None:
+        QTimer.singleShot(0, app.quit)
+
+    old = {sig: signal.signal(sig, handler) for sig in STOP_SIGNALS}
+
+    def restore() -> None:
+        for sig, previous in old.items():
+            signal.signal(sig, previous)
+
+    return restore
 
 
 class RefusingNam(QNetworkAccessManager):
@@ -124,19 +153,27 @@ def run(
     if not engine.rootObjects():
         log.error(LOAD_FAILED)
         return 1
-    runtime.start()
+    if wants_full_screen(QGuiApplication.platformName()):
+        root = engine.rootObjects()[0]
+        if isinstance(root, QWindow):
+            root.showFullScreen()
+    restore_signals = install_stop_handlers(app)
     try:
+        runtime.start()
         try:
-            bridge.start_heartbeat()
-            clock_timer.start()
-            return int(app.exec())
-        finally:
             try:
-                clock_timer.stop()
+                bridge.start_heartbeat()
+                clock_timer.start()
+                return int(app.exec())
             finally:
                 try:
-                    bridge.stop_heartbeat()
+                    clock_timer.stop()
                 finally:
-                    decoder.wait(DECODER_WAIT_MS)
+                    try:
+                        bridge.stop_heartbeat()
+                    finally:
+                        decoder.wait(DECODER_WAIT_MS)
+        finally:
+            runtime.stop()
     finally:
-        runtime.stop()
+        restore_signals()

@@ -149,3 +149,11 @@ user is no longer wanted, deactivating it in Home Assistant is a separate
 decision and revokes its token (H1). The persistent journal drop-in can stay
 or be removed by deleting `/etc/systemd/journald.conf.d/hapanel.conf` and
 restarting `systemd-journald`.
+
+## Reading the panel's stop and screen lines
+
+`hapanel panel` logs one INFO line, `screen main`, `screen limited`, `screen locked` or
+`screen nodata`, each time the screen changes. Wait for `screen main` to know the full
+screen was reached. `SIGTERM` (or Ctrl-C) ends the panel with exit code 0 after it stops
+its runtime. Under a Wayland platform the window asks for full screen; that is UNVERIFIED
+until M0.9, and rollback is simply stopping the panel.

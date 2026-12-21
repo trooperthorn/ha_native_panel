@@ -6,6 +6,7 @@ clock and date text, which the model formats itself from an injected clock so no
 Home Assistant text reaches QML. QML never decides the layer; it reads `screen`.
 """
 
+import logging
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -15,6 +16,8 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from hapanel.engine import clocktext
 from hapanel.engine.layer import Content
 from hapanel.engine.present.frame import CONSOLE_UNKNOWN, UiFrame
+
+log = logging.getLogger(__name__)
 
 SCREEN_MAIN = "main"
 SCREEN_LIMITED = "limited"
@@ -92,7 +95,10 @@ class LayerModel(QObject):
         if not isinstance(frame, UiFrame):
             return
         layer = frame.layer
-        self._screen = _SCREENS[layer.content]
+        screen = _SCREENS[layer.content]
+        if screen != self._screen:
+            log.info("screen %s", screen)  # fixed words only: the CI and the bench read this
+        self._screen = screen
         self._no_data_kind = _NO_DATA_KINDS.get(layer.content, "")
         self._locked_kind = layer.locked_kind or ""
         self._threat_test = layer.threat_test
