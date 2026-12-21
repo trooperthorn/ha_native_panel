@@ -95,10 +95,11 @@ def test_rules() -> None:
     assert "cp data/systemd/hapanel-shadow.service debian/hapanel.hapanel-shadow.service" in text
     assert "cp data/sysusers.d/hapanel.conf debian/hapanel.sysusers" in text
     assert "cp data/systemd/hapanel-session.service debian/hapanel.hapanel-session.service" in text
-    for name in ("hapanel-shadow", "hapanel-session"):
+    assert "cp data/systemd/hapanel.service debian/hapanel.hapanel.service" in text
+    for name in ("hapanel", "hapanel-shadow", "hapanel-session"):
         call = f"\tdh_installsystemd --name={name} --no-enable --no-start --restart-after-upgrade\n"
         assert call in text
-    assert text.count("dh_installsystemd --name=") == 2
+    assert text.count("dh_installsystemd --name=") == 3
     assert "debian/hapanel.hapanel-session.service" in text.split("execute_after_dh_clean:\n", 1)[1]
     # dh_installsysusers is not in the compat 13 sequence, so the override must call it.
     override = text.split("override_dh_installsystemd:\n", 1)[1].split("\n\n", 1)[0]
@@ -126,6 +127,8 @@ def test_install_and_copyright() -> None:
         "etc/hapanel",
         "data/systemd/hapanel-shadow.service.d/ha-address.conf.example",
         "etc/hapanel",
+        "data/systemd/hapanel.service.d/panel-ha-address.conf.example",
+        "etc/hapanel",
         "data/labwc/rc.xml",
         "etc/hapanel/labwc",
         "data/labwc/menu.xml",
@@ -145,6 +148,8 @@ def test_sources_exist() -> None:
         "data/config.toml",
         "data/systemd/hapanel-shadow.service.d/ha-address.conf.example",
         "data/systemd/hapanel-session.service",
+        "data/systemd/hapanel.service",
+        "data/systemd/hapanel.service.d/panel-ha-address.conf.example",
         "data/labwc/rc.xml",
         "data/labwc/menu.xml",
         "data/labwc/autostart",

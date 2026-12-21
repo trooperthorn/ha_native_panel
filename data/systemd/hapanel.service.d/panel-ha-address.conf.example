@@ -1,0 +1,12 @@
+# Copy to /etc/systemd/system/hapanel.service.d/ha-address.conf, replace
+# <ha-ip> with the Home Assistant address, then run: systemctl daemon-reload
+#
+# The unit ships IPAddressDeny=any with no IPAddressAllow, so it cannot reach
+# anything until this drop-in exists (it fails closed). Use the same address as
+# for hapanel-shadow.service; the two units never run together.
+#
+# Set the HA url in /etc/hapanel/config.toml to the same IP literal, for
+# example ws://<ha-ip>:8123/api/websocket. IPAddressDeny=any also blocks DNS to
+# any server that is not allowed, so a host name in the url would not resolve.
+[Service]
+IPAddressAllow=<ha-ip>/32

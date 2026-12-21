@@ -9,6 +9,7 @@ override_dh_auto_test:
 
 # Plain copies: the repository is checked out on Windows.
 execute_before_dh_installsystemd:
+	cp data/systemd/hapanel.service debian/hapanel.hapanel.service
 	cp data/systemd/hapanel-shadow.service debian/hapanel.hapanel-shadow.service
 	cp data/systemd/hapanel-session.service debian/hapanel.hapanel-session.service
 
@@ -21,6 +22,7 @@ execute_before_dh_installsystemd:
 # upgrade try-restarts a running unit. One call per --name; the session unit has
 # no [Install] section, so --no-enable only states what is already true.
 override_dh_installsystemd:
+	dh_installsystemd --name=hapanel --no-enable --no-start --restart-after-upgrade
 	dh_installsystemd --name=hapanel-shadow --no-enable --no-start --restart-after-upgrade
 	dh_installsystemd --name=hapanel-session --no-enable --no-start --restart-after-upgrade
 	cp data/sysusers.d/hapanel.conf debian/hapanel.sysusers
@@ -32,4 +34,4 @@ override_dh_auto_install:
 	mv debian/hapanel/usr/bin/hapanel-set-token debian/hapanel/usr/sbin/hapanel-set-token
 
 execute_after_dh_clean:
-	rm -f debian/hapanel.hapanel-shadow.service debian/hapanel.hapanel-session.service debian/hapanel.sysusers
+	rm -f debian/hapanel.hapanel.service debian/hapanel.hapanel-shadow.service debian/hapanel.hapanel-session.service debian/hapanel.sysusers

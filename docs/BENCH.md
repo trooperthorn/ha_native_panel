@@ -175,7 +175,22 @@ and only after M0.9 has shown the session design works.
    Rollback: remove the file and run the same two commands.
 4. Start the session by hand to try it: `sudo systemctl start hapanel-session`.
    Read `journalctl -u hapanel-session -b` and `loginctl list-sessions`.
-5. Rollback of the session: `sudo systemctl stop hapanel-session` and
+5. The panel unit (`hapanel.service`, UNVERIFIED until M0.9). The package
+   installs it without enabling or starting it. Copy
+   `/etc/hapanel/panel-ha-address.conf.example` to
+   `/etc/systemd/system/hapanel.service.d/ha-address.conf` (create the
+   directory), put in the Home Assistant address, run `sudo systemctl
+   daemon-reload`, and set `[ha] url` in `/etc/hapanel/config.toml` to the same
+   IP literal. Starting it stops `hapanel-shadow.service` (`Conflicts=`) and
+   starts the session, which stops `getty@tty1`; try it by hand with
+   `sudo systemctl start hapanel` and read `journalctl -u hapanel -b`. Enable
+   it only after that works: `sudo systemctl disable hapanel-shadow` first, since
+   `hapanel-set-token` refuses while both are enabled. Rollback:
+   `sudo systemctl disable --now hapanel`, `sudo systemctl stop hapanel-session`,
+   `sudo systemctl start getty@tty1`, `sudo systemctl enable --now
+   hapanel-shadow` if the shadow was in use, and
+   `sudo rm -rf /etc/systemd/system/hapanel.service.d && sudo systemctl daemon-reload`.
+6. Rollback of the session: `sudo systemctl stop hapanel-session` and
    `sudo systemctl start getty@tty1`. Nothing was enabled, so a reboot also
    returns to the normal login. Never edit the boot command line or
    `config.txt` for this.
