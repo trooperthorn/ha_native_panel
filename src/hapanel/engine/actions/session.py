@@ -492,6 +492,18 @@ class ActionSession:
             entity_name(None, self._store.get(entity_id), entity_id), MAX_DETAIL_CHARS
         )
 
+    def toast(self, text: str, seconds: float) -> None:
+        """A pushed notification. Like every notice it never replaces a question."""
+        before = self._last_id
+        self._notice(text)
+        if self._last_id != before:
+            self._restart_expiry(self._last_id, seconds)
+
+    def show_info(self, entity_id: str) -> None:
+        """A pushed more-info: no controls, and never over a question."""
+        if self._ready() and (self._dialog is None or self._dialog.kind in (NOTICE, INFO)):
+            self._open_info(entity_id, "")
+
     def _notice(self, text: str) -> None:
         """A notice never replaces a question; it does replace an information dialog."""
         if self._dialog is not None and self._dialog.kind not in (NOTICE, INFO):

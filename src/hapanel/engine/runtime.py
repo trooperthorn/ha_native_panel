@@ -160,6 +160,18 @@ from hapanel.engine.actions.session import (
     EndOverride,
 )
 from hapanel.engine.blank import Blanker, Switch, wlopm_switch
+from hapanel.engine.bridge import (
+    Bridge,
+    ClosePushed,
+    MoreInfo,
+    Navigate,
+    PushPopup,
+    Refresh,
+    Report,
+    Screen,
+    Step,
+    Toast,
+)
 from hapanel.engine.config import (
     Config,
     TokenError,
@@ -176,7 +188,7 @@ from hapanel.engine.ha.calendar import (
     FakeCalendar,
     collect_calendars,
 )
-from hapanel.engine.ha.conn import HAConnection
+from hapanel.engine.ha.conn import HAConnection, HAConnectionError
 from hapanel.engine.ha.forecast import (
     FakeForecast,
     ForecastSession,
@@ -198,6 +210,7 @@ from hapanel.engine.ha.history import (
     needs_energy,
 )
 from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.reload import ForcedReload
 from hapanel.engine.ha.session import ChangeBatcher, EntitySession
 from hapanel.engine.ha.startup import StartupSequence
 from hapanel.engine.ha.stills import FakeStills, StillsFetcher, StillsPoller
@@ -216,9 +229,10 @@ from hapanel.engine.health import (
     watchdog_interval,
 )
 from hapanel.engine.importer.cards import CardClass
-from hapanel.engine.importer.model import CardNode, Dashboard, PolicyInputs
+from hapanel.engine.importer.model import CardNode, Dashboard, PolicyInputs, build_model
 from hapanel.engine.importer.pipeline import import_dashboard
 from hapanel.engine.layer import (
+    CONSOLE_STATES,
     Content,
     LayerInputs,
     LayerLoad,
@@ -229,6 +243,7 @@ from hapanel.engine.layer import (
 )
 from hapanel.engine.popup import (
     FIRST_SLOT,
+    POPUP,
     VIEW,
     ClosePopup,
     PopupSurface,
@@ -266,6 +281,8 @@ CLOCK_PERIOD = 60  # seconds between clock ticks when no clock card shows second
 INPUT_HISTORY = 256
 THREAD_NAME = "hapanel-runtime"
 MAX_POPUP_TITLE = 120
+PUSHED = "pushed"  # the key of a surface the bridge opened
+RELOAD_FILE = "force-reload.json"
 FAKE_VIEWPORT_WIDTH = 1920.0  # physical pixels; the panel size is not known yet (Q2)
 
 Sleep = Callable[[float], Awaitable[None]]
@@ -449,6 +466,14 @@ class PanelRuntime:
             on_frame=on_popup_frame if on_popup_frame is not None else _ignore,
             new_presenter=self._popup_presenter, clock=clock, sleep=sleep,
         )
+        self._bridge: Bridge | None = None
+        self._reload: ForcedReload | None = None
+        self._gui_size = (0, 0)
+        if live is not None and not switches.bridge_off:
+            if config.browser_id is None:
+                raise PanelRuntimeError("HAPANEL_BRIDGE=on needs [bridge] browser_id")
+            self._bridge = Bridge(config.browser_id, self._on_pushed, sleep)
+            self._reload = ForcedReload(switches, live.state_dir / RELOAD_FILE)
         self._throttle = FrameThrottle(sink, clock)
         self._viewport_width = logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale)
         self._tokens = ThemeTokens()
@@ -495,6 +520,7 @@ class PanelRuntime:
         self._fetcher: StillsFetcher | None = None
         self._pending_stills: dict[int, StillDelta] = {}
         self._logged_kinds: set[str] = set()
+        self._reloads: set[asyncio.Future[None]] = set()
         # Live-path state (loop thread).
         self._entities: EntitySession | None = None
         self._saved_state: str | None = None
@@ -876,6 +902,10 @@ class PanelRuntime:
                     log.error("closing the stills fetcher raised %s", type(error).__name__)
             await entities.close()
             await self._actions.aclose()
+            if self._bridge is not None:
+                await self._bridge.aclose()
+            for reload in tuple(self._reloads):
+                reload.cancel()
             await self._cancel_pump()
 
     async def _live_connected(self, conn: HAConnection) -> None:
@@ -884,10 +914,95 @@ class PanelRuntime:
         if sequence is None:
             return
         self._conn_now = conn
+        bridge = None
+        if self._bridge is not None:
+            self._report()
+            bridge = asyncio.ensure_future(self._bridge.run(conn))
+            bridge.add_done_callback(_log_helper_end)
         try:
             await sequence.on_connected(conn)
         finally:
             self._conn_now = None
+            if bridge is not None:
+                bridge.cancel()
+                await asyncio.gather(bridge, return_exceptions=True)
+
+    # -- the Browser Mod bridge ----------------------------------------------------------
+
+    def _report(self) -> None:
+        """Tell Browser Mod what the panel shows; an unchanged report sends nothing."""
+        if self._bridge is not None:
+            state = self._console_state()
+            self._bridge.report(Report(
+                self._layer_content.value,
+                state if state in CONSOLE_STATES else "unknown",
+                self._was_on, *self._gui_size,
+            ))
+
+    def _on_pushed(self, command: Step) -> None:
+        """Carry out one pushed command (already bounded by `bridge.parse`)."""
+        if isinstance(command, Screen):
+            if command.on:
+                self._power.screen_on()
+            else:
+                self._power.screen_off()
+            self._apply_power()
+        elif isinstance(command, ClosePushed):
+            if self._popup.key == PUSHED and command.tag in ("", self._popup.tag):
+                self._popup.close()
+        elif isinstance(command, Refresh):
+            task = asyncio.ensure_future(self._forced_reload())
+            self._reloads.add(task)
+            task.add_done_callback(self._reloads.discard)
+        elif not self._actions_ready():
+            log.warning("bridge: refused a command: the main view is not shown")
+        elif isinstance(command, PushPopup):
+            self._open_pushed(command)
+        elif isinstance(command, Navigate):
+            # The console pages only mirror console_state, which the lock layer follows itself.
+            if not command.path.startswith("/console-lock") and not self._navigate(command.path):
+                log.warning("bridge: refused a command: no such page")
+        elif isinstance(command, MoreInfo):
+            if self._store.get(command.entity_id) is None:
+                log.warning("bridge: refused a command: unknown entity")
+            else:
+                self._actions.show_info(command.entity_id)
+        elif isinstance(command, Toast):
+            self._actions.toast(command.text, command.seconds)
+
+    def _open_pushed(self, command: PushPopup) -> None:
+        """A pushed pop-up, built by the importer like a card of the dashboard. It lights a dark
+        panel, replaces whatever surface is open, and is refused when it names an entity the
+        panel does not subscribe to."""
+        config = {"views": [{"path": PUSHED, "type": "sections", "sections": [
+            {"type": "grid", "cards": [{**command.card, "grid_options": {"columns": "full"}}]},
+        ]}]}
+        model = build_model(
+            config, self._presenter_registries or Registries(),
+            {s.entity_id: s for s in self._store.states()}, PolicyInputs(self._config),
+        )
+        refs = {ref for node in model.live_nodes() for ref in node.entity_refs}
+        if any(self._store.get(ref) is None for ref in refs):
+            log.warning("bridge: refused a pop-up: unknown entity")
+            self._actions.toast("A pop-up was refused: it names an unknown entity", 5.0)
+            return
+        self._power.screen_on()
+        self._apply_power()
+        self._popup.open(
+            model, PUSHED, command.title, kind=VIEW if command.full_screen else POPUP,
+            dismissable=command.dismissable, seconds=command.seconds, tag=command.tag,
+        )
+
+    async def _forced_reload(self) -> None:
+        conn, reload = self._conn_now, self._reload
+        if conn is None or reload is None:
+            return
+        try:
+            outcome, _result = await reload.request(conn)
+        except HAConnectionError as error:
+            log.warning("bridge: the refresh failed: %s", type(error).__name__)
+            return
+        log.info("bridge: refresh %s", outcome.value)
 
     async def _send_action(self, message: dict[str, Any]) -> Any:
         conn = self._conn_now
@@ -987,6 +1102,7 @@ class PanelRuntime:
             self._on_power(on)
         if self._blanker is not None:
             self._blanker.want(on)
+        self._report()
 
     def _start_clock(self) -> None:
         """Start the clock ticker, replacing a running one (its period may have changed)."""
@@ -1038,6 +1154,8 @@ class PanelRuntime:
         elif isinstance(message, Touched):
             self._power.touch()
             self._apply_power()
+            if self._bridge is not None:
+                self._bridge.touched()
         elif isinstance(message, PopupInput):
             self._on_popup_input(message)
             return
@@ -1055,6 +1173,8 @@ class PanelRuntime:
                 log.warning("ignored a viewport message with an unusable width")
                 return
             self._viewport_width = width
+            self._gui_size = (round(message.width), round(message.height))
+            self._report()
             if self._presenter is not None:
                 self._presenter.set_viewport(width)
         elif isinstance(message, MeasuredHeight):
@@ -1496,7 +1616,8 @@ class PanelRuntime:
                 boot=self._boot,
                 last_known=self._last_known,
                 persisted_unreadable=(layer_store is not None and layer_store.unreadable)
-                or (self._sequence is not None and self._sequence.model_unreadable),
+                or (self._sequence is not None and self._sequence.model_unreadable)
+                or (self._reload is not None and self._reload.persisted_unreadable),
                 limited_after_seconds=self._config.limited_after_seconds,
             )
         )
@@ -1505,6 +1626,7 @@ class PanelRuntime:
         self._layer_content = result.content
         if result.content is not Content.FULL:
             self._popup.close()
+        self._report()
         if not self._actions_ready():
             # An open question must not outlive the screen it was asked on.
             self._actions.close(keep_notice=self._keypad_ready())

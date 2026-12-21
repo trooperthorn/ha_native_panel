@@ -196,6 +196,10 @@ class HAConnection:
                 raise
             return sub_id
 
+    async def send_only(self, type_: str, **fields: Any) -> None:
+        """Send a command that Home Assistant never answers; an answer would be ignored."""
+        await self._send(type_, fields, None)
+
     async def unsubscribe(self, sub_id: int) -> None:
         """Stop a subscription: drop its callback, then send unsubscribe_events.
 
