@@ -40,7 +40,7 @@ _SCHEMA: dict[str, frozenset[str]] = {
     "offline": frozenset({"limited_after_seconds"}),
     "bridge": frozenset({"browser_id"}),
     "cameras": frozenset({"allowlist"}),
-    "actions": frozenset({"remap", "confirm", "pin"}),
+    "actions": frozenset({"remap", "confirm", "pin", "keypad"}),
 }
 
 
@@ -69,6 +69,9 @@ class Config:
     action_remap: tuple[tuple[str, str], ...] = ()
     confirm_entities: tuple[str, ...] = ()
     pin_entities: tuple[str, ...] = ()
+    # The alarm keypad on the locked screen. Off by default: the code crosses the LAN in clear
+    # text until Home Assistant is reached over TLS (D11, H10).
+    keypad: bool = False
 
 
 def load_config(path: Path) -> Config:
@@ -120,6 +123,7 @@ def load_config(path: Path) -> Config:
     take("actions", "remap", _check_remap, "action_remap")
     take("actions", "confirm", _check_entities, "confirm_entities")
     take("actions", "pin", _check_entities, "pin_entities")
+    take("actions", "keypad", _check_flag, "keypad")
 
     if bad:
         raise ConfigError(f"invalid config {path.name}: " + ", ".join(bad))
@@ -172,6 +176,12 @@ def logical_width(physical_width: float, scale: float) -> float:
     if not math.isfinite(physical_width) or physical_width <= 0:
         raise ValueError("physical width must be positive")
     return physical_width / scale
+
+
+def _check_flag(value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError
+    return value
 
 
 def _check_offline(value: Any) -> int | None:

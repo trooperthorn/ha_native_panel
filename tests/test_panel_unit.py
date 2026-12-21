@@ -68,6 +68,7 @@ def _env(unit: Sections) -> dict[str, str]:
         ("Service", "ExecStart", "/usr/bin/hapanel panel --config /etc/hapanel/config.toml"),
         ("Service", "User", "hapanel"),
         ("Service", "SupplementaryGroups", "video render"),
+        ("Service", "ImportCredential", "hapanel-pin"),
         ("Service", "StateDirectory", "hapanel"),
         ("Service", "StateDirectoryMode", "0700"),
         ("Service", "CacheDirectory", "hapanel"),

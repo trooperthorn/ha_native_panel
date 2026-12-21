@@ -6,11 +6,14 @@ from typing import Any
 
 import pytest
 
+from hapanel.engine.actions.pin import PinResult
 from hapanel.engine.actions.session import (
     CONFIRM,
     INFO,
     NOTICE,
+    PIN,
     ActionSession,
+    AlarmCode,
     CardAction,
     Dialog,
     DialogAnswer,
@@ -42,7 +45,8 @@ def state(entity_id: str, value: str, **attributes: Any) -> EntityState:
 
 class Rig:
     def __init__(self, *, readonly: bool = False, actions_off: bool = False,
-                 config: Config | None = None) -> None:
+                 config: Config | None = None, pin: Any = None, keypad: bool = False,
+                 console: str = "normal") -> None:
         config = config or Config()
         self.store = EntityStore()
         self.states = {
@@ -63,13 +67,14 @@ class Rig:
         self.sent: list[dict[str, Any]] = []
         self.shown: list[Dialog | None] = []
         self.is_ready = True
+        self.is_locked = False
         self.fail = False
         self.session = ActionSession(
             store=self.store, config=config,
             switches=Switches(readonly, actions_off, True, True, None, None),
             sender=self._send, clock=lambda: self.now, sleep=self._sleep,
-            show=self.shown.append, node=self.nodes.get, console_state=lambda: "normal",
-            ready=lambda: self.is_ready,
+            show=self.shown.append, node=self.nodes.get, console_state=lambda: console,
+            ready=lambda: self.is_ready, locked=lambda: self.is_locked, pin=pin, keypad=keypad,
         )
         self.sleeps: list[tuple[float, asyncio.Event]] = []
         self.session.set_model(self.model, Registries(), Translations())
@@ -100,11 +105,11 @@ class Rig:
         self.session.on_action(CardAction(path, gesture, seconds))
         await self.drain()
 
-    async def answer(self, accepted: bool, *, after: float = 1.0) -> None:
+    async def answer(self, accepted: bool, code: str = "", *, after: float = 1.0) -> None:
         dialog = self.dialog
         assert dialog is not None
         self.now += after
-        self.session.on_answer(DialogAnswer(dialog.id, accepted))
+        self.session.on_answer(DialogAnswer(dialog.id, accepted, code))
         await self.drain()
 
     @staticmethod
@@ -292,3 +297,107 @@ async def test_closing_cancels_a_call_in_flight() -> None:
     assert started
     async with asyncio.timeout(5):
         await rig.session.aclose()
+
+
+class FakePin:
+    def __init__(self, *results: PinResult) -> None:
+        self.results = list(results)
+        self.wait = 0.0
+        self.seen: list[str] = []
+
+    def locked_for(self) -> float:
+        return self.wait
+
+    async def verify(self, pin: str) -> PinResult:
+        self.seen.append(pin)
+        result = self.results.pop(0)
+        if result is PinResult.LOCKED:
+            self.wait = 61.0
+        return result
+
+
+async def test_the_right_pin_sends_and_also_confirms() -> None:
+    pin = FakePin(PinResult.WRONG, PinResult.RIGHT)
+    rig = Rig(pin=pin)
+    await rig.act(1)
+    assert rig.dialog is not None
+    assert (rig.dialog.kind, rig.dialog.title, rig.dialog.state) == (PIN, "Close Garage?", "")
+    await rig.answer(True, "1111")
+    assert rig.sent == []
+    assert rig.dialog is not None and rig.dialog.state == "Wrong PIN"
+    await rig.answer(True, "2222")
+    assert pin.seen == ["1111", "2222"]
+    assert rig.calls() == ["cover.close_cover"]
+    assert rig.dialog is None
+
+
+async def test_a_locked_pin_says_when_and_a_cancel_checks_nothing() -> None:
+    pin = FakePin(PinResult.LOCKED)
+    rig = Rig(pin=pin)
+    await rig.act(1)
+    await rig.answer(False, "1111")
+    assert pin.seen == []
+    await rig.act(1)
+    await rig.answer(True, "1111")
+    assert rig.dialog is not None and rig.dialog.title == "PIN locked, try again in 2 min"
+    assert rig.sent == []
+
+
+async def test_a_pin_checked_while_the_view_goes_away_sends_nothing() -> None:
+    rig = Rig(pin=FakePin(PinResult.RIGHT))
+    await rig.act(1)
+    assert rig.dialog is not None
+    rig.now += 1
+    rig.session.on_answer(DialogAnswer(rig.dialog.id, True, "1111"))
+    rig.is_ready = False
+    await rig.drain()
+    assert rig.sent == []
+
+
+async def test_the_keypad_sends_a_code_only_when_on_and_locked() -> None:
+    for keypad, locked in ((False, True), (True, False)):
+        rig = Rig(keypad=keypad, console="away_locked")
+        rig.is_ready, rig.is_locked = False, locked
+        rig.session.on_alarm_code(AlarmCode("1234"))
+        await rig.drain()
+        assert rig.sent == []
+    rig = Rig(keypad=True, console="away_locked")
+    rig.is_ready, rig.is_locked = False, True
+    for bad in ("123", "123456789", "12a4", ""):
+        rig.session.on_alarm_code(AlarmCode(bad))
+    rig.session.on_alarm_code(AlarmCode("0123"))
+    await rig.drain()
+    assert rig.calls() == ["alarm_control_panel.alarm_disarm"]
+    assert rig.sent[0]["service_data"] == {"code": "0123"}
+    assert rig.dialog is not None and rig.dialog.title == "Code sent"
+
+
+async def test_five_codes_a_minute() -> None:
+    rig = Rig(keypad=True, console="away_locked")
+    rig.is_ready, rig.is_locked = False, True
+    for _ in range(6):
+        rig.now += 1
+        rig.session.on_alarm_code(AlarmCode("1234"))
+        await rig.drain()
+    assert len(rig.sent) == 5
+    rig.now += 60
+    rig.session.on_alarm_code(AlarmCode("1234"))
+    await rig.drain()
+    assert len(rig.sent) == 6
+
+
+async def test_the_override_ends_after_a_question_and_only_in_owner_override() -> None:
+    rig = Rig()
+    rig.session.on_end_override()
+    await rig.drain()
+    assert rig.dialog is not None and rig.dialog.title == "Not allowed on this panel"
+    rig = Rig(console="owner_override")
+    rig.session.on_end_override()
+    await rig.drain()
+    assert rig.dialog is not None and rig.dialog.title == "End owner override?"
+    await rig.answer(True)
+    assert rig.sent[0]["target"] == {"entity_id": ["input_boolean.console_end_override"]}
+
+
+def test_no_code_in_a_repr() -> None:
+    assert "1234" not in repr(DialogAnswer(1, True, "1234")) + repr(AlarmCode("1234"))

@@ -1,2 +1,3 @@
 debian/hapanel.1
 debian/hapanel-set-token.8
+debian/hapanel-set-pin.8

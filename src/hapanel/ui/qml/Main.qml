@@ -15,6 +15,7 @@ Window {
     Loader {
         objectName: "mainLoader"
         anchors.fill: parent
+        anchors.topMargin: overrideLoader.active ? 72 : 0
         active: layerModel.screen === "main"
         sourceComponent: Component {
             MainView {
@@ -25,6 +26,22 @@ Window {
                 enabled: !actionPort.modal
                 reconnectText: layerModel.reconnectText
                 dataStale: layerModel.stale
+            }
+        }
+    }
+
+    Loader {
+        id: overrideLoader
+
+        objectName: "overrideLoader"
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        active: layerModel.screen === "main" && layerModel.consoleText === "owner_override"
+        sourceComponent: Component {
+            OverrideBar {
+                enabled: !actionPort.modal
+                onEnded: actionPort.endOverride()
             }
         }
     }
@@ -63,6 +80,9 @@ Window {
             LockedScreen {
                 threat: layerModel.lockedKind === "threat"
                 threatTest: layerModel.threatTest
+                keypad: actionPort.keypad
+                notice: actionPort.kind === "notice" ? actionPort.title : ""
+                onCodeEntered: (code) => actionPort.enterAlarmCode(code)
             }
         }
     }

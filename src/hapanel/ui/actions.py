@@ -13,21 +13,32 @@ from typing import Any
 
 from PySide6.QtCore import Property, QObject, Qt, Signal, Slot
 
-from hapanel.engine.actions.session import GESTURES, NOTICE, CardAction, Dialog, DialogAnswer
+from hapanel.engine.actions.session import (
+    GESTURES,
+    NOTICE,
+    AlarmCode,
+    CardAction,
+    Dialog,
+    DialogAnswer,
+    EndOverride,
+)
 from hapanel.ui.viewport import MAX_PATH_CHARS
+
+Message = CardAction | DialogAnswer | AlarmCode | EndOverride
 
 
 class ActionPort(QObject):
     changed = Signal()
     dialogReady = Signal(object)  # noqa: N815
 
-    def __init__(self, parent: QObject | None = None) -> None:
+    def __init__(self, keypad: bool = False, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._send: Callable[[CardAction | DialogAnswer], object] | None = None
+        self._keypad = keypad
+        self._send: Callable[[Message], object] | None = None
         self._dialog: Dialog | None = None
         self.dialogReady.connect(self._store, Qt.ConnectionType.QueuedConnection)
 
-    def set_send(self, send: Callable[[CardAction | DialogAnswer], object]) -> None:
+    def set_send(self, send: Callable[[Message], object]) -> None:
         self._send = send
 
     def on_dialog(self, dialog: Dialog | None) -> None:
@@ -51,6 +62,24 @@ class ActionPort(QObject):
         if self._send is not None and self._dialog is not None:
             self._send(DialogAnswer(self._dialog.id, accepted))
 
+    @Slot(str)
+    def enterPin(self, code: str) -> None:  # noqa: N802
+        if self._send is not None and self._dialog is not None:
+            self._send(DialogAnswer(self._dialog.id, True, code))
+
+    @Slot(str)
+    def enterAlarmCode(self, code: str) -> None:  # noqa: N802
+        if self._send is not None:
+            self._send(AlarmCode(code))
+
+    @Slot()
+    def endOverride(self) -> None:  # noqa: N802
+        if self._send is not None:
+            self._send(EndOverride())
+
+    def _get_keypad(self) -> bool:
+        return self._keypad
+
     def _get_kind(self) -> str:
         return "" if self._dialog is None else self._dialog.kind
 
@@ -68,6 +97,7 @@ class ActionPort(QObject):
             return []
         return [{"name": name, "value": value} for name, value in self._dialog.details]
 
+    keypad = Property(bool, _get_keypad, constant=True)
     kind = Property(str, _get_kind, notify=changed)
     modal = Property(bool, _get_modal, notify=changed)
     title = Property(str, _get_title, notify=changed)

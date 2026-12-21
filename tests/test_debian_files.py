@@ -169,7 +169,7 @@ def test_ascii_no_em_dash_and_lf() -> None:
         assert "\u2014" not in raw.decode("ascii")
 
 
-MAN_PAGES = ("hapanel.1", "hapanel-set-token.8")
+MAN_PAGES = ("hapanel.1", "hapanel-set-token.8", "hapanel-set-pin.8")
 
 
 def _exit_constants(module: str) -> dict[str, int]:
@@ -211,6 +211,15 @@ def test_set_token_man_page_names_every_exit_code() -> None:
     codes = set(_exit_constants("settoken").values())
     assert codes == {0, 1, 2}
     assert codes <= _documented_codes("hapanel-set-token.8")
+
+
+def test_set_pin_man_page_names_every_exit_code() -> None:
+    codes = set(_exit_constants("setpin").values())
+    assert codes == {0, 1, 2} and codes <= _documented_codes("hapanel-set-pin.8")
+
+
+def test_the_pin_hash_library_maps_to_its_debian_name() -> None:
+    assert _text("py3dist-overrides") == "argon2-cffi python3-argon2\n"
 
 
 def test_man_pages_contain_no_token_example() -> None:

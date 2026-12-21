@@ -139,6 +139,7 @@ jobs:
           dpkg-deb -c "$deb" > "$RUNNER_TEMP/contents.txt"
           grep -q ' \./usr/lib/sysusers.d/hapanel.conf$' "$RUNNER_TEMP/contents.txt"
           grep -q ' \./usr/sbin/hapanel-set-token$' "$RUNNER_TEMP/contents.txt"
+          grep -q ' \./usr/sbin/hapanel-set-pin$' "$RUNNER_TEMP/contents.txt"
       - name: Install
         run: |
           set -eu
@@ -181,6 +182,20 @@ jobs:
             echo "the .deb holds a system-wide file that must stay an example"
             exit 1
           fi
+      - name: Set a PIN with Debian's argon2
+        run: |
+          set -eu
+          printf '246810\n' | hapanel-set-pin --no-restart
+          test "$(stat -c '%a %U' /etc/credstore/hapanel-pin)" = "600 root"
+          grep -q '^\$argon2id\$' /etc/credstore/hapanel-pin
+          python3 -c "
+          from pathlib import Path
+          from hapanel.engine.actions.pin import check_pin
+          stored = Path('/etc/credstore/hapanel-pin').read_text().strip()
+          assert check_pin(stored, '246810') and not check_pin(stored, '246811')
+          "
+          hapanel-set-pin --clear --no-restart
+          test ! -e /etc/credstore/hapanel-pin
       - name: Verify the unit
         run: |
           set +e

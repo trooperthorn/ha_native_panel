@@ -149,11 +149,14 @@ from typing import Any, Protocol
 
 import aiohttp
 
+from hapanel.engine.actions.pin import ATTEMPTS_FILE, PinGuard, read_pin_hash
 from hapanel.engine.actions.session import (
     ActionSession,
+    AlarmCode,
     CardAction,
     Dialog,
     DialogAnswer,
+    EndOverride,
 )
 from hapanel.engine.config import (
     Config,
@@ -308,7 +311,10 @@ class ScrollWindow:
     height: float
 
 
-UiMessage = UiInput | Viewport | MeasuredHeight | ScrollWindow | CardAction | DialogAnswer
+UiMessage = (
+    UiInput | Viewport | MeasuredHeight | ScrollWindow
+    | CardAction | DialogAnswer | AlarmCode | EndOverride
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -386,6 +392,7 @@ class PanelRuntime:
             store=self._store, config=config, switches=switches, sender=self._send_action,
             clock=clock, sleep=sleep, show=on_dialog if on_dialog is not None else _ignore,
             node=self._node_at, console_state=self._console_state, ready=self._actions_ready,
+            locked=self._keypad_ready, pin=_pin_guard(live, clock), keypad=config.keypad,
         )
         self._throttle = FrameThrottle(sink, clock)
         self._viewport_width = logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale)
@@ -830,6 +837,10 @@ class PanelRuntime:
         """Taps count only on a main view that shows current data."""
         return self._layer_content is Content.FULL and not self._stale()
 
+    def _keypad_ready(self) -> bool:
+        """Alarm codes count only on the locked screen, over a live connection."""
+        return self._layer_content is Content.LOCKED and not self._stale()
+
     async def _cancel_pump(self) -> None:
         pump, self._pump = self._pump, None
         if pump is not None:
@@ -881,11 +892,15 @@ class PanelRuntime:
             self._evaluate()
 
     def _on_input(self, message: UiMessage) -> None:
-        self._inputs.append(InputRecord(message, threading.get_ident()))
+        self._inputs.append(InputRecord(_without_code(message), threading.get_ident()))
         if isinstance(message, CardAction):
             self._actions.on_action(message)
         elif isinstance(message, DialogAnswer):
             self._actions.on_answer(message)
+        elif isinstance(message, AlarmCode):
+            self._actions.on_alarm_code(message)
+        elif isinstance(message, EndOverride):
+            self._actions.on_end_override()
         elif isinstance(message, Viewport):
             try:
                 width = logical_width(message.width, self._config.display_scale)
@@ -1316,7 +1331,8 @@ class PanelRuntime:
             log.warning("journal %s", result.journal)
         self._layer_content = result.content
         if not self._actions_ready():
-            self._actions.close()  # an open question must not outlive the screen it was asked on
+            # An open question must not outlive the screen it was asked on.
+            self._actions.close(keep_notice=self._keypad_ready())
         if self._poller is not None and not self._stills_open():
             self._poller.forget()  # C30: the held bytes go at once, not at the next tick
         if result.content is Content.FULL and not self._gui_has_tree:
@@ -1369,6 +1385,20 @@ class PanelRuntime:
                     log.error("the UI sink raised %s", type(error).__name__)
         finally:
             self._pump = None
+
+
+def _without_code(message: UiMessage) -> UiMessage:
+    """The message as the input history keeps it: no PIN and no alarm code."""
+    if isinstance(message, DialogAnswer):
+        return DialogAnswer(message.id, message.accepted)
+    return AlarmCode("") if isinstance(message, AlarmCode) else message
+
+
+def _pin_guard(live: _Live | None, clock: Callable[[], float]) -> PinGuard | None:
+    hashed = None if live is None else read_pin_hash(live.env)
+    if live is None or hashed is None:
+        return None
+    return PinGuard(hashed, live.state_dir / ATTEMPTS_FILE, clock)
 
 
 def _ignore(_dialog: Dialog | None) -> None:

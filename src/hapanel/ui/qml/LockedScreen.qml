@@ -1,11 +1,16 @@
 import QtQuick
 
-// LOCKED: fixed text only. There is no keypad and no override button on this screen.
+// LOCKED: fixed text, and the alarm keypad when `[actions] keypad` turns it on. The code goes to
+// Home Assistant; only a changed console state unlocks the screen, never this file.
 Rectangle {
     id: root
 
     property bool threat: false
     property bool threatTest: false
+    property bool keypad: false
+    property string notice: ""
+
+    signal codeEntered(string code)
 
     objectName: "lockedScreen"
     color: "black"
@@ -36,9 +41,31 @@ Rectangle {
         Text {
             objectName: "unlockLine"
             anchors.horizontalCenter: parent.horizontalCenter
-            text: "Unlock at the alarm keypad."
+            text: root.keypad ? "Enter your code to disarm." : "Unlock at the alarm keypad."
             color: "#cccccc"
             font.pixelSize: 40
+            textFormat: Text.PlainText
+        }
+
+        Loader {
+            objectName: "keypadLoader"
+            anchors.horizontalCenter: parent.horizontalCenter
+            active: root.keypad
+            sourceComponent: Component {
+                Keypad {
+                    most: 8
+                    onEntered: (code) => root.codeEntered(code)
+                }
+            }
+        }
+
+        Text {
+            objectName: "noticeLine"
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: text !== ""
+            text: root.notice
+            color: "white"
+            font.pixelSize: 28
             textFormat: Text.PlainText
         }
     }

@@ -22,11 +22,13 @@ dependencies = [
     "attrs==25.3.0",  # python3-attr
     "idna==3.10",  # python3-idna
     "PyYAML==6.0.2",  # python3-yaml 6.0.2-1+b2 (ships on the Pi, PLAN.md D31)
+    "argon2-cffi==21.1.0",  # python3-argon2 21.1.0-3 (debian/py3dist-overrides names it)
 ]
 
 [project.scripts]
 hapanel = "hapanel.cli:main"
 hapanel-set-token = "hapanel.settoken:entry"
+hapanel-set-pin = "hapanel.setpin:entry"
 
 [project.optional-dependencies]
 dev = [
@@ -67,6 +69,11 @@ files = ["src"]
 [[tool.mypy.overrides]]
 # Qt comes from Debian (python3-pyside6) and is installed only in the CI qt job.
 module = ["PySide6.*", "shiboken6.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# A development machine may lack it; the import is inside the two functions that use it.
+module = ["argon2.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

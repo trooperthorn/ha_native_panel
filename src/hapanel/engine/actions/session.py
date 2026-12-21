@@ -24,12 +24,17 @@ GUI draws them as plain text. Log lines carry reasons only.
 
 import asyncio
 import logging
+import math
+import re
+from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from hapanel.engine.actions.gate import (
     ACK_CONFIRM,
+    ACK_PIN,
+    END_OVERRIDE_ENTITY,
     Allowlist,
     CallRequest,
     Gate,
@@ -37,6 +42,7 @@ from hapanel.engine.actions.gate import (
     Reason,
     Sender,
 )
+from hapanel.engine.actions.pin import PinGuard, PinResult
 from hapanel.engine.format import clean_text, state_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import Change, EntityStore
@@ -68,7 +74,12 @@ ARM_SECONDS = 0.5  # a yes sooner than this is the second half of a double tap
 MAX_DETAILS = 12
 MAX_DETAIL_CHARS = 80
 
-CONFIRM, INFO, NOTICE = "confirm", "info", "notice"
+CONFIRM, INFO, NOTICE, PIN = "confirm", "info", "notice", "pin"
+
+ALARM_ENTITY = "alarm_control_panel.elk_m1_area_1"  # the gate's fixed disarm pair
+CODE_SHAPE = re.compile(r"[0-9]{4,8}")
+CODES_PER_WINDOW = 5
+CODE_WINDOW_SECONDS = 60.0
 
 _VERBS = {
     "turn_on": "Turn on", "turn_off": "Turn off", "toggle": "Toggle", "press": "Press",
@@ -102,7 +113,7 @@ _HIDDEN_PARTS = ("token", "url", "picture", "password", "code", "secret")
 @dataclass(frozen=True, slots=True)
 class Dialog:
     id: int
-    kind: str  # confirm | info | notice
+    kind: str  # confirm | info | notice | pin
     title: str
     state: str = ""
     details: tuple[tuple[str, str], ...] = ()
@@ -119,10 +130,24 @@ class CardAction:
 
 @dataclass(frozen=True, slots=True)
 class DialogAnswer:
-    """GUI to engine: the answer to dialog `id`; closing it is `accepted=False`."""
+    """GUI to engine: the answer to dialog `id`; closing it is `accepted=False`. `code` is the
+    PIN of a `pin` dialog and never appears in a repr."""
 
     id: int
     accepted: bool
+    code: str = field(default="", repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class AlarmCode:
+    """GUI to engine: a code from the keypad of the locked screen."""
+
+    code: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class EndOverride:
+    """GUI to engine: the end-override button."""
 
 
 class _Policy(Protocol):
@@ -160,6 +185,9 @@ class ActionSession:
         node: Callable[[str], CardNode | None],
         console_state: Callable[[], str],
         ready: Callable[[], bool],
+        locked: Callable[[], bool] = lambda: False,
+        pin: PinGuard | None = None,
+        keypad: bool = False,
     ) -> None:
         self._store = store
         self._config = config
@@ -171,6 +199,10 @@ class ActionSession:
         self._node = node
         self._console_state = console_state
         self._ready = ready
+        self._locked = locked  # LOCKED on fresh data: the keypad's screen
+        self._pin = pin
+        self._keypad = keypad
+        self._codes: deque[float] = deque()
         self._registries = Registries()
         self._translations = Translations()
         self._gate: Gate | None = None
@@ -179,8 +211,8 @@ class ActionSession:
         self._pending: CallRequest | None = None
         self._last_id = 0
         self._opened = 0.0
-        self._tasks: set[asyncio.Future[None]] = set()
-        self._expiry: asyncio.Future[None] | None = None
+        self._tasks: set[asyncio.Future[object]] = set()
+        self._expiry: asyncio.Future[object] | None = None
 
     def set_model(
         self, model: Dashboard, registries: Registries, translations: Translations
@@ -223,8 +255,41 @@ class ActionSession:
         if answer.accepted and self._clock() - self._opened < ARM_SECONDS:
             return
         self.close()
-        if answer.accepted and dialog.kind == CONFIRM and pending is not None and self._ready():
+        if not answer.accepted or pending is None or not self._ready():
+            return
+        if dialog.kind == CONFIRM:
             self._start(self._submit(pending, frozenset({ACK_CONFIRM})))
+        elif dialog.kind == PIN:
+            self._start(self._check_pin(pending, answer.code))
+
+    def on_alarm_code(self, message: AlarmCode) -> None:
+        """Send the code to the alarm; Home Assistant and the ELK decide, this panel does not."""
+        if not self._keypad or not self._locked() or not CODE_SHAPE.fullmatch(message.code):
+            return
+        now = self._clock()
+        while self._codes and now - self._codes[0] >= CODE_WINDOW_SECONDS:
+            self._codes.popleft()
+        if len(self._codes) >= CODES_PER_WINDOW:
+            self._notice("Too many tries, wait a minute")
+            return
+        self._codes.append(now)
+        self._start(self._send_code(message.code))
+
+    async def _send_code(self, code: str) -> None:
+        call = CallRequest(
+            "alarm_control_panel", "alarm_disarm", {"entity_id": [ALARM_ENTITY]}, {"code": code},
+            card="keypad",
+        )
+        if await self._submit(call, frozenset()):
+            self._notice("Code sent")
+
+    def on_end_override(self) -> None:
+        if not self._ready() or (self._dialog is not None and self._dialog.kind != NOTICE):
+            return
+        call = CallRequest(
+            "input_boolean", "turn_on", {"entity_id": [END_OVERRIDE_ENTITY]}, {}, card="override"
+        )
+        self._ask(call, "End owner override?")
 
     def on_changes(self, changes: list[Change]) -> None:
         """Keep an open information dialog current."""
@@ -235,7 +300,9 @@ class ActionSession:
         ):
             self._put(self._info(self._entity, dialog.id))
 
-    def close(self) -> None:
+    def close(self, *, keep_notice: bool = False) -> None:
+        if keep_notice and self._dialog is not None and self._dialog.kind == NOTICE:
+            return
         self._pending = None
         if self._expiry is not None:
             self._expiry.cancel()
@@ -279,23 +346,58 @@ class ActionSession:
         else:
             self._start(self._submit(call, frozenset()))
 
-    async def _submit(self, call: CallRequest, acknowledged: frozenset[str]) -> None:
+    async def _submit(self, call: CallRequest, acknowledged: frozenset[str]) -> bool:
+        """True when Home Assistant took the call."""
         gate = self._gate
         if gate is None:
-            self._notice(NOT_ALLOWED)
-            return
+            self._notice(NOT_CONNECTED)
+            return False
         result: GateResult = await gate.submit(
             call, self._console_state(), acknowledged=acknowledged
         )
         if result.allowed:
-            return
+            return True
         log.info("action refused: %s", result.reason.value)
         if result.reason is Reason.NEEDS_CONFIRM and self._ready():
             self._ask(call)
+        elif result.reason is Reason.NEEDS_PIN and self._pin is not None and self._ready():
+            self._ask_pin(call)
         else:
             self._notice(_NOTICES.get(result.reason, NOT_ALLOWED))
+        return False
 
-    def _ask(self, call: CallRequest) -> None:
+    def _ask_pin(self, call: CallRequest, state: str = "") -> None:
+        """The PIN dialog; a right PIN also confirms the call its title names."""
+        wait = 0.0 if self._pin is None else self._pin.locked_for()
+        self.close()
+        if wait > 0:
+            self._notice(f"PIN locked, try again in {math.ceil(wait / 60)} min")
+            return
+        self._open(Dialog(self._next_id(), PIN, self._title(call), state))
+        self._pending = call
+
+    async def _check_pin(self, call: CallRequest, code: str) -> None:
+        if self._pin is None:
+            return
+        result = await self._pin.verify(code)
+        if not self._ready():
+            return
+        if result is PinResult.RIGHT:
+            await self._submit(call, frozenset({ACK_CONFIRM, ACK_PIN}))
+        elif result is PinResult.FAILED:
+            self._notice("The PIN could not be checked")
+        else:
+            self._ask_pin(call, "Wrong PIN")
+
+    def _title(self, call: CallRequest) -> str:
+        targets = (call.target or {}).get("entity_id", [])
+        verb = _VERBS.get(str(call.service), "Run")
+        names = ", ".join(self._name(entity_id) for entity_id in targets[:3])
+        if len(targets) > 3:
+            names += f" and {len(targets) - 3} more"
+        return f"{verb} {names}?" if names else f"{verb}?"
+
+    def _ask(self, call: CallRequest, title: str = "") -> None:
         # What the gate would refuse anyway is said at once, not after a question.
         if self._gate is not None:
             checked = self._gate.check(call, self._console_state())
@@ -303,13 +405,8 @@ class ActionSession:
                 log.info("action refused: %s", checked.reason.value)
                 self._notice(_NOTICES.get(checked.reason, NOT_ALLOWED))
                 return
-        targets = (call.target or {}).get("entity_id", [])
-        verb = _VERBS.get(str(call.service), "Run")
-        names = ", ".join(self._name(entity_id) for entity_id in targets[:3])
-        if len(targets) > 3:
-            names += f" and {len(targets) - 3} more"
         self.close()
-        self._open(Dialog(self._next_id(), CONFIRM, f"{verb} {names}?" if names else f"{verb}?"))
+        self._open(Dialog(self._next_id(), CONFIRM, title or self._title(call)))
         self._pending = call
 
     # -- dialogs -------------------------------------------------------------------------
@@ -379,13 +476,13 @@ class ActionSession:
             self._dialog = dialog
             self._show(dialog)
 
-    def _start(self, work: Coroutine[Any, Any, None]) -> asyncio.Future[None]:
+    def _start(self, work: Coroutine[Any, Any, object]) -> asyncio.Future[object]:
         task = asyncio.ensure_future(work)
         self._tasks.add(task)
         task.add_done_callback(self._done)
         return task
 
-    def _done(self, task: asyncio.Future[None]) -> None:
+    def _done(self, task: asyncio.Future[object]) -> None:
         self._tasks.discard(task)
         if not task.cancelled() and (error := task.exception()) is not None:
             log.error("an action task raised %s", type(error).__name__)

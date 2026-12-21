@@ -57,6 +57,9 @@ Environment=XDG_CACHE_HOME=/var/cache/hapanel MESA_SHADER_CACHE_DIR=/var/cache/h
 # Absolute source path: a missing token fails the start. The credential name is
 # config.CREDENTIAL_FILE_NAME.
 LoadCredential=hapanel-ha-token:/etc/credstore/hapanel-ha-token
+# The optional panel PIN hash. ImportCredential= looks in /etc/credstore and, unlike
+# LoadCredential=, a missing file does not fail the start.
+ImportCredential=hapanel-pin
 StateDirectory=hapanel
 StateDirectoryMode=0700
 CacheDirectory=hapanel
