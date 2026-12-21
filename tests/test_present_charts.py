@@ -412,3 +412,17 @@ def test_bad_time_ranges_give_no_bars(t_range) -> None:
 def test_a_bad_y_span_falls_back_to_the_default() -> None:
     (bar,) = charts.stacked_bars([(0.0, ((1.0, "#a"),))], HOUR_RANGE, (NAN, 5.0), BAR_BOX)
     assert bar.segments[0].y == 20.0 and bar.segments[0].height == 100.0
+
+
+def test_a_box_off_the_pixel_grid_keeps_every_coordinate_rounded_and_inside() -> None:
+    box = ChartBox(10.004, 20.003, 240.007, 100.009)
+    parts = ((3.0, "#a"), (-1.5, "#b"))
+    buckets = [(h * 3600.0 + off, parts) for h in range(24) for off in (0.0, 1800.0)]
+    bars = charts.stacked_bars(buckets, HOUR_RANGE, (-2.0, 4.0), box)
+    assert bars
+    for bar in bars:
+        assert round(bar.x, 2) == bar.x and round(bar.width, 2) == bar.width
+        assert box.x <= bar.x and bar.x + bar.width <= box.x + box.width
+        for seg in bar.segments:
+            assert round(seg.y, 2) == seg.y and round(seg.height, 2) == seg.height
+            assert box.y <= seg.y and seg.y + seg.height <= box.y + box.height

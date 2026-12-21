@@ -150,6 +150,18 @@ def _px(value: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, round(value, COORD_DECIMALS)))
 
 
+def _inward(lo: float, hi: float) -> tuple[float, float]:
+    """`lo` and `hi` moved inward onto the 0.01 px grid, so a rounded coordinate between them
+    stays between the exact edges."""
+    step = 10.0**-COORD_DECIMALS
+    a, b = round(lo, COORD_DECIMALS), round(hi, COORD_DECIMALS)
+    if a < lo - 1e-9:
+        a = round(a + step, COORD_DECIMALS)
+    if b > hi + 1e-9:
+        b = round(b - step, COORD_DECIMALS)
+    return a, max(a, b)
+
+
 def series_polylines(
     points: "list[StatPoint] | tuple[StatPoint, ...]",
     t_range: tuple[float, float],
@@ -236,8 +248,11 @@ def stacked_bars(
     slot = bw * _HOUR / (rt1 - rt0)
     inset = slot * (1 - BAR_FILL) / 2
 
+    x0, x1 = _inward(bx, bx + bw)
+    y0, y1 = _inward(by, by + bh)
+
     def edge(value: float) -> float:
-        return _px(by + bh - _unit((value - lo) / (hi - lo)) * bh, by, by + bh)
+        return _px(by + bh - _unit((value - lo) / (hi - lo)) * bh, y0, y1)
 
     timed = [(_num(t), parts) for t, parts in buckets]
     ordered = sorted(
@@ -265,8 +280,8 @@ def stacked_bars(
                 segments.append(BarSegment(top, height, str(color)))
         if not segments:
             continue
-        x = _px(bx + _unit((t - rt0) / (rt1 - rt0)) * bw + inset, bx, bx + bw)
-        width = round(min(slot * BAR_FILL, bx + bw - x), COORD_DECIMALS)
+        x = _px(bx + _unit((t - rt0) / (rt1 - rt0)) * bw + inset, x0, x1)
+        width = round(min(slot * BAR_FILL, x1 - x), COORD_DECIMALS)
         bars.append(Bar(x, max(0.0, width), tuple(segments)))
     return tuple(bars)
 

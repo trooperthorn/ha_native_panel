@@ -12,6 +12,7 @@ from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.importer.model import CardNode
 from hapanel.engine.layout import ENERGY_HEIGHT, content_height
 from hapanel.engine.present import presenter as presenter_module
+from hapanel.engine.present import views as views_module
 from hapanel.engine.present.charts import StatPoint
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.views import (
@@ -159,6 +160,7 @@ def test_legend_words_are_fixed_whatever_the_ids_or_card_title() -> None:
     prefs = EnergyPrefs(from_grid=("sensor.<b>evil</b>",), solar=("sensor.s",))
     snap = _snap(prefs, **{"sensor__<b>evil</b>": {1: 1.0}, "sensor__s": {1: 2.0}})
     view = _view(snap, title="<b>x</b>")
+    assert {e.name for e in view.legend} == {"Grid", "Solar"}
     assert {e.name for e in view.legend} <= FIXED_WORDS
     assert {name for _key, name, _color in ENERGY_CATEGORIES} == FIXED_WORDS
     assert len({color for _key, _name, color in ENERGY_CATEGORIES}) == 5
@@ -249,6 +251,39 @@ def test_set_energy_touches_only_energy_paths() -> None:
     snap = rig.presenter.snapshot()
     assert snap is not None
     assert isinstance(snap.views[0], EnergyView) and snap.views[0].has_data
+
+
+def test_set_energy_rebuilds_only_energy_cards(monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = _Rig()
+    built: list[str] = []
+    for name in ("energy_view", "tile_view", "graph_view"):
+        real = getattr(presenter_module, name)
+
+        def spy(*args: Any, _real: Any = real, _name: str = name) -> Any:
+            built.append(_name)
+            return _real(*args)
+
+        monkeypatch.setattr(presenter_module, name, spy)
+    rig.presenter.set_energy(SNAP)
+    assert built == ["energy_view"]
+
+
+def test_show_legend_follows_the_card_option() -> None:
+    snap = _snap(EnergyPrefs(from_grid=("sensor.g",)), sensor__g={1: 2.0})
+    shown = _view(snap)
+    hidden = _view(snap, show_legend=False)
+    assert shown.show_legend is True and hidden.show_legend is False
+    assert hidden.plot.height > shown.plot.height
+    assert _view(snap, show_legend=True).show_legend is True
+
+
+def test_more_time_points_than_the_bound_keep_the_newest() -> None:
+    per = {i / 3: 1.0 for i in range(60)}  # every 20 minutes, 60 points
+    snap = _snap(EnergyPrefs(from_grid=("sensor.g",)), sensor__g=per)  # type: ignore[arg-type]
+    view = _view(snap)
+    assert len(view.bars) == views_module.MAX_BARS
+    newest_x = view.plot.x + view.plot.width * (59 / 3) / 24
+    assert view.bars[-1].x >= newest_x - 1.0
 
 
 def test_the_same_snapshot_twice_emits_nothing() -> None:

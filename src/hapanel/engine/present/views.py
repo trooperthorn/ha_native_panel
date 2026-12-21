@@ -184,8 +184,9 @@ GRAPH_PALETTE: Final = (
     "#9c6b4e", "#97bbf5", "#01ab63", "#094bad", "#c99000", "#d84f3e",
 )  # fmt: skip
 # The energy-usage bars' colours: the frontend's default `--energy-*-color` values (hass_frontend
-# 20260930.5). The frontend sets a second `--energy-grid-return-color` (#a280db), probably for dark
-# mode; which theme it belongs to was not checked, so every dark-mode value is UNVERIFIED.
+# 20260930.5). The frontend sets a second `--energy-grid-return-color` (#a280db) in its dark-theme
+# variable block (next to the dark codemirror colours and the inverted map filter), so it is the
+# dark value; this module does not use it, and every dark-mode value is UNVERIFIED.
 ENERGY_COLOR_TO_BATTERY: Final = "#f06292"
 ENERGY_COLOR_TO_GRID: Final = "#8353d1"
 ENERGY_COLOR_USED_SOLAR: Final = "#ff9800"
@@ -1484,10 +1485,12 @@ def energy_view(
     from `present.charts` (`y_range` with zero included, then `stacked_bars` and `time_ticks`),
     so they are finite and inside `plot`. The legend lists the categories with a bar. Without a
     snapshot or any usable hour `has_data` is false and there are no bars, labels, ticks or
-    legend."""
+    legend. `show_legend` is false only when the card sets `show_legend: false`, as the frontend
+    does; then the plot box is taller, as for a statistics graph without a legend."""
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
-    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title), True)))
+    show_legend = node.fields.get("show_legend") is not False
+    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title), show_legend)))
     plot = Rect(box.x, box.y, box.width, box.height)
     bars: tuple[Bar, ...] = ()
     legend: tuple[EnergyLegendEntry, ...] = ()
@@ -1504,7 +1507,7 @@ def energy_view(
                 ("from_battery", prefs.from_battery),
             )
         }  # fmt: skip
-        hours = sorted({t for per in sums.values() for t in per})[:MAX_BARS]
+        hours = sorted({t for per in sums.values() for t in per})[-MAX_BARS:]
         buckets: list[tuple[float, tuple[tuple[float | None, str], ...]]] = []
         extremes: list[float | None] = []
         for t in hours:
@@ -1546,5 +1549,5 @@ def energy_view(
             tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
         ),
         title=title, plot=plot, bars=bars, legend=legend, y_labels=y_labels, x_ticks=x_ticks,
-        show_legend=True, has_data=bool(bars),
+        show_legend=show_legend, has_data=bool(bars),
     )
