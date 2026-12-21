@@ -557,7 +557,33 @@ def _row_specs(row: Any, depth: int = 0) -> list[ActionSpec]:
         # hui-button-entity-row.ts:73-82 and hui-input-button-entity-row.ts:73-82, with the
         # row's own `confirmation`.
         return [_control(entity_id, f"{domain}.press", confirmation=confirmation)]
+    if domain in _ROW_CONTROLS:
+        return [
+            _control(entity_id, service, variable, kind, confirmation)
+            for service, variable, kind in _ROW_CONTROLS[domain]
+        ]
+    if domain in _ENTITY_ROW_TOGGLES:
+        return [_toggle_control(entity_id)]
     return []
+
+
+# The default row of each domain (hui-toggle-entity-row, hui-lock-entity-row,
+# hui-script-entity-row, hui-scene-entity-row, hui-cover-entity-row, hui-number-entity-row and
+# hui-input-number-entity-row by name; their code was not read again: UNVERIFIED). A lock's row
+# shows the one of its two that applies.
+_ROW_CONTROLS: dict[str, tuple[_Control, ...]] = {
+    "lock": (("lock.lock", "code", "code"), ("lock.unlock", "code", "code")),
+    "script": (("script.turn_on", None, None),),
+    "scene": (("scene.turn_on", None, None),),
+    "cover": (("cover.open_cover", None, None), ("cover.stop_cover", None, None),
+              ("cover.close_cover", None, None)),
+    "number": (("number.set_value", "value", "value"),),
+    "input_number": (("input_number.set_value", "value", "value"),),
+}
+_ENTITY_ROW_TOGGLES = frozenset({
+    "alert", "automation", "fan", "group", "input_boolean", "light", "remote", "siren", "switch",
+    "valve",
+})
 
 
 # common/const.ts:102-111 (DOMAINS_TOGGLE)
@@ -670,8 +696,8 @@ def control_actions(
     `entity` is the card's host entity (None when it has none); `entities` rows carry their
     own. Each spec has `variable` and `variable_kind` when the control supplies a value (kinds
     in `VARIABLE_KINDS`). A control whose service is not read from local or pinned source is
-    refused as "unverified control". Not yet covered: entity rows other than button,
-    input_button, button-type and call-service rows (toggle, valve, lock, number, script rows).
+    refused as "unverified control". Not covered: the climate, humidifier, media player, select,
+    text, date and vacuum rows, which stay text.
     """
     entity_id = _entity(entity)
     out: list[ActionSpec] = []

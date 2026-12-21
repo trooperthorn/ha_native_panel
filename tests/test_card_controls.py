@@ -6,9 +6,19 @@ import pytest
 
 from hapanel.engine.config import Config
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.store import EntityState
+from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.importer.model import CardNode, PolicyInputs, build_model
-from hapanel.engine.present.controls import build_controls
+from hapanel.engine.present.controls import (
+    build_controls,
+    card_controls,
+    control_rows,
+    is_control_card,
+    row_controls,
+)
+from hapanel.engine.present.rows import build_rows
+from hapanel.engine.present.views import Rect, tile_view
+from hapanel.engine.theme import ThemeTokens
+from hapanel.engine.visibility import EvalContext
 
 
 def card(entity: str, *features: str, **fields: Any) -> CardNode:
@@ -87,3 +97,115 @@ def test_a_lock_offers_plain_buttons() -> None:
     assert [c[1] for c in controls(card("lock.front", "lock-commands"), "locked")] == [
         "Lock", "Unlock",
     ]
+
+
+def any_card(config: dict[str, Any]) -> CardNode:
+    raw = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": [config]}]}]}
+    return build_model(raw, Registries(), {}, PolicyInputs(Config())).views[0].sections[0].cards[0]
+
+
+def store_of(*states: tuple[str, str, dict[str, Any]]) -> EntityStore:
+    store = EntityStore()
+    store.apply({"a": {e: {"s": s, "a": a, "lc": 1.0} for e, s, a in states}})
+    return store
+
+
+ROWS = any_card({"type": "entities", "entities": [
+    "sensor.temp", "switch.fan", "lock.door", "script.movies", "input_number.bed",
+    "cover.shade", "switch.gone", "valve.water",
+]})
+
+
+def rows_store(lock: str = "locked") -> EntityStore:
+    return store_of(
+        ("sensor.temp", "20", {}), ("switch.fan", "on", {}), ("lock.door", lock, {}),
+        ("script.movies", "off", {}), ("cover.shade", "open", {}), ("valve.water", "open", {}),
+        ("input_number.bed", "35", {"min": 0, "max": 100, "step": 5}),
+        ("switch.gone", "unavailable", {}),
+    )
+
+
+def test_each_entity_row_has_the_controls_of_its_domain() -> None:
+    made = row_controls(ROWS, rows_store())
+    assert {e: [c.view.label for c in row] for e, row in made.items()} == {
+        "switch.fan": ["Toggle"], "lock.door": ["Unlock"], "script.movies": ["Run"],
+        "input_number.bed": ["Value"], "cover.shade": ["Open", "Stop", "Close"],
+        "valve.water": ["Toggle"],
+    }
+    assert [(c.view.column, c.view.columns) for c in made["cover.shade"]] == [
+        (0, 3), (1, 3), (2, 3)
+    ]
+
+
+def test_a_rows_index_does_not_move_with_the_state_of_another_row() -> None:
+    before, after = card_controls(ROWS, rows_store()), card_controls(ROWS, rows_store("unlocked"))
+    assert len(before) == len(after) == 8
+    changed = set(before) ^ set(after)
+    assert {before.get(i, after.get(i)).view.label for i in changed} == {"Lock", "Unlock"}
+    assert all(before[i].spec == after[i].spec for i in set(before) & set(after))
+
+
+def test_the_rows_of_an_entities_card_show_their_controls() -> None:
+    rows = build_rows(
+        ROWS.fields["entities"], rows_store(), Registries(), ThemeTokens(), EvalContext(1000.0),
+        controls=row_controls(ROWS, rows_store()),
+    )
+    assert [(r.kind, len(r.controls)) for r in rows] == [
+        ("entity", 0), ("toggle", 1), ("entity", 1), ("entity", 1), ("entity", 1), ("entity", 3),
+        ("toggle", 0), ("toggle", 1),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("config", "state", "attributes", "labels", "rows"),
+    [
+        ({"type": "thermostat", "entity": "climate.hall",
+          "features": [{"type": "climate-hvac-modes"}]},
+         "heat", {"temperature": 70, "min_temp": 50, "max_temp": 90, "hvac_modes": ["off", "heat"]},
+         ["Off", "Heat", "Temperature"], 2),
+        ({"type": "humidifier", "entity": "humidifier.den"},
+         "on", {"humidity": 45, "min_humidity": 20, "max_humidity": 80}, ["Humidity"], 1),
+        ({"type": "alarm-panel", "entity": "alarm_control_panel.elk"},
+         "armed_away", {}, ["Arm home", "Arm away", "Disarm"], 1),
+        ({"type": "custom:mini-media-player", "entity": "media_player.den"},
+         "playing", {"volume_level": 0.4, "source_list": ["Radio", "TV"], "source": "TV"},
+         ["Play", "Pause", "Volume", "Radio", "TV"], 3),
+        ({"type": "custom:bubble-card", "card_type": "media-player", "entity": "media_player.den"},
+         "off", {}, ["Play", "Pause"], 1),
+        ({"type": "custom:bubble-card", "card_type": "button", "button_type": "slider",
+          "entity": "input_number.bed"},
+         "35", {"min": 0, "max": 100, "step": 5}, ["Value"], 0),
+        ({"type": "thermostat", "entity": "climate.hall"}, "unavailable", {}, [], 0),
+    ],
+)
+def test_control_cards(
+    config: dict[str, Any], state: str, attributes: dict[str, Any], labels: list[str], rows: int
+) -> None:
+    node = any_card(config)
+    entity = EntityState(config["entity"], state, attributes)
+    assert is_control_card(node)
+    assert [c.view.label for c in build_controls(node, entity)] == labels
+    assert control_rows(node, entity) == rows
+
+
+def test_a_set_point_named_twice_is_one_slider() -> None:
+    node = any_card({"type": "thermostat", "entity": "climate.hall",
+                     "features": [{"type": "target-temperature"}]})
+    state = EntityState("climate.hall", "heat", {"temperature": 70, "min_temp": 50, "max_temp": 90})
+    assert [c.view.label for c in build_controls(node, state)] == ["Temperature"]
+
+
+def test_a_plain_bubble_button_and_a_tile_are_no_control_cards() -> None:
+    bubble = {"type": "custom:bubble-card", "card_type": "button", "entity": "light.a"}
+    assert not is_control_card(any_card(bubble))
+    assert not is_control_card(card("light.a"))
+
+
+def test_a_control_card_is_drawn_as_a_tile_with_what_it_measures() -> None:
+    node = any_card({"type": "thermostat", "entity": "climate.hall", "name": "Hall"})
+    state = EntityState("climate.hall", "heat", {
+        "temperature": 70, "min_temp": 50, "max_temp": 90, "current_temperature": 68.5,
+    })
+    view = tile_view(node, Rect(0, 0, 400, 110), True, state, Registries(), ThemeTokens())
+    assert view.type == "tile" and not view.interactive and view.name == "Hall"
+    assert view.state_text.endswith(" - now 68.5\u00b0") and len(view.controls) == 1

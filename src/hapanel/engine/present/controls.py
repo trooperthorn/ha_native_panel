@@ -12,17 +12,27 @@ button per option, `MAX_OPTIONS` at most. A lock's or an alarm's `code` variable
 button: the code, where one is needed, is asked for separately. A missing or unavailable entity
 has no controls.
 
+`card_controls(node, store)` is the same for any card, by the index the GUI reports. For an
+entities card that index is the control's place in the card's config, so it does not move when
+another row appears or goes; `row_controls` gives them per entity, for the rows.
+
+`is_control_card(node)` names the cards drawn as a tile with all their controls below it
+(`control_rows` counts them): thermostat, humidifier, alarm panel, media player and the bubble
+slider.
+
 Each control has a place: `row`, `column` and `columns`. Neighbouring buttons share a row.
 """
 
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from hapanel.engine.actions.gate import field_options, field_range
 from hapanel.engine.format import clean_text
-from hapanel.engine.ha.store import EntityState
+from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.importer.actions import ActionSpec
+from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import CardNode
 
 BUTTON, SLIDER, OPTION = "button", "slider", "option"
@@ -47,6 +57,10 @@ _SLIDER_LABELS = {
 }
 _CURRENT = {"position": "current_position", "tilt_position": "current_tilt_position"}
 _OPTION_NOW = {"fan_mode": "fan_mode", "mode": "mode", "source": "source"}
+CONTROL_CARDS = frozenset({
+    "thermostat", "humidifier", "alarm-panel", "custom:alarmo-card", "custom:mini-media-player",
+})
+_ROW_VERBS = {"script": "Run", "scene": "Activate"}
 _PATH = re.compile(r"controls\[\d+\]")
 
 
@@ -63,6 +77,7 @@ class ControlView:
     high: float = 0.0
     step: float = 0.0  # 0: continuous
     text: str = ""  # a slider's value as text
+    index: int = -1  # what the GUI reports; -1 is its place in the list
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,15 +160,79 @@ def _of_spec(spec: ActionSpec, state: EntityState) -> list[Control]:
     return [] if slider is None else [Control(slider, spec)]
 
 
+def is_bubble_slider(node: CardNode) -> bool:
+    return node.type == "custom:bubble-card" and (
+        node.fields.get("card_type") == "slider"
+        or (node.fields.get("card_type"), node.fields.get("button_type")) == ("button", "slider")
+    )
+
+
+def is_control_card(node: CardNode) -> bool:
+    if node.card_class is CardClass.PLACEHOLDER:
+        return False
+    return node.type in CONTROL_CARDS or is_bubble_slider(node) or (
+        node.type == "custom:bubble-card" and node.fields.get("card_type") == "media-player"
+    )
+
+
+def control_rows(node: CardNode, state: EntityState | None) -> int:
+    """The rows of controls below the name; a bubble slider's one control sits beside it."""
+    if is_bubble_slider(node):
+        return 0
+    controls = build_controls(node, state)
+    return controls[-1].view.row + 1 if controls else 0
+
+
+def row_controls(node: CardNode, store: EntityStore) -> Mapping[str, tuple[Control, ...]]:
+    """The controls of an entities card's rows, by entity id. An entity named twice has the
+    controls of its first row on both."""
+    found: dict[str, list[Control]] = {}
+    seen: set[tuple[str, tuple[str, ...]]] = set()
+    for index, spec in enumerate(control_specs(node)):
+        entity_id = spec.entity_id
+        state = store.get(entity_id) if entity_id is not None else None
+        if entity_id is None or state is None or state.state in ("unavailable", "unknown"):
+            continue
+        if (entity_id, spec.services) in seen:
+            continue
+        seen.add((entity_id, spec.services))
+        domain = entity_id.partition(".")[0]
+        if domain == "lock" and (spec.services == ("lock.unlock",)) != (state.state == "locked"):
+            continue
+        for control in _of_spec(spec, state)[:1]:
+            label = _ROW_VERBS.get(domain, control.view.label)
+            view = replace(control.view, label=label, index=index)
+            found.setdefault(entity_id, []).append(replace(control, view=view))
+    return {
+        entity_id: tuple(
+            replace(c, view=replace(c.view, column=column, columns=len(row)))
+            for column, c in enumerate(row)
+        )
+        for entity_id, row in found.items()
+    }
+
+
+def card_controls(node: CardNode, store: EntityStore) -> Mapping[int, Control]:
+    """Every control of a card by the index the GUI reports."""
+    if node.type == "entities":
+        return {c.view.index: c for row in row_controls(node, store).values() for c in row}
+    entity = node.fields.get("entity")
+    state = store.get(entity) if isinstance(entity, str) else None
+    return dict(enumerate(build_controls(node, state)))
+
+
 def build_controls(node: CardNode, state: EntityState | None) -> tuple[Control, ...]:
     """The controls of `node` for its own entity, placed; empty without a usable state."""
     if state is None or state.state == "unavailable":
         return ()
     rows: list[list[Control]] = []
     joining = False
+    seen: set[tuple[tuple[str, ...], str | None]] = set()
     for spec in control_specs(node):
-        if spec.entity_id != state.entity_id:
+        key = (spec.services, spec.variable)  # a feature may repeat the card's own set point
+        if spec.entity_id != state.entity_id or key in seen:
             continue
+        seen.add(key)
         made = _of_spec(spec, state)
         if not made:
             continue

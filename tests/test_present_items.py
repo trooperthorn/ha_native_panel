@@ -232,7 +232,7 @@ def test_item_is_frozen_and_hashable() -> None:
 
 def test_item_is_a_state_free_value() -> None:
     assert isinstance(item("light.lamp").active, bool)
-    assert all(isinstance(getattr(item("light.lamp"), f.name), str | bool)
+    assert all(isinstance(getattr(item("light.lamp"), f.name), str | bool | tuple)
                for f in dataclasses.fields(ItemView))
 
 

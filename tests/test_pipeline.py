@@ -380,11 +380,12 @@ def test_nonfinite_and_huge_rows_import(rows: float, placeholder: bool) -> None:
 
 # Recorded with the importer at c2147b3 (importer and fixtures identical to dba6dc8), before
 # CardNode gained `auto_template`. The "synthetic" pair was re-recorded when the scenario's flow
-# card gained solar, battery, home and two individuals (M3.10); the importer did not change.
+# card gained solar, battery, home and two individuals (M3.10); the importer did not change. It was
+# re-recorded again when entity rows gained their controls (M5.2).
 RECORDED = {
     "synthetic": (
-        "4229d3b314fc7210496ad266e80bdeb80cd863d53c31e248273075af26ce9f80",
-        "198318aff14538016ca49264dee6a9143c3ac1cfdddd4f565870852f4a47d4d9",
+        "05f0718b5323e59bb94527c6495024c90963dca7e06c021b0561cd63551b411a",
+        "ed5b559238aa335223ffbedf89bc910e9b78a032a0ec0e44992077da8d2bf21f",
     ),
     "model_fixture": (
         "fd06098f99692fe396eb1fb48b5b15ee99f9363793f98e1a1a7e288bddc7af70",

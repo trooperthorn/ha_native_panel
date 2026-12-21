@@ -2,6 +2,7 @@
 
 import dataclasses
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -366,6 +367,30 @@ def _row(
         kind, name, state, "mdi:x" if glyph else "", glyph,
         "#44739e", "#f0f0f0", "#b0b0b0", active,
     )  # fmt: skip
+
+
+def test_an_entity_rows_control_reports_its_own_index(card: Any) -> None:
+    from hapanel.engine.present.controls import ControlView
+
+    buttons = tuple(
+        ControlView("button", label, column=n, columns=2, index=5 + n)
+        for n, label in enumerate(("Open", "Close"))
+    )
+    entities = card("Entities.qml", _entities_view((
+        replace(_row("toggle", "Plug", active=True),
+                controls=(ControlView("button", "Toggle", index=2),)),
+        replace(_row("entity", "Shade", "Open"), controls=buttons),
+        _row("entity", "Temp", "20"),
+    )))
+    heard: list[tuple[Any, ...]] = []
+    entities.item.control.connect(lambda *used: heard.append(used))
+    strips = [s for s in entities.find_all("rowStrip") if s.isVisible()]
+    assert len(strips) == 1
+    strips[0].picked.emit(1, "Close", 0.0)
+    assert heard == [(6, "Close", 0.0)]
+    assert [s.isVisible() for s in entities.find_all("rowState")] == [False, False, True]
+    assert [s.isVisible() for s in entities.find_all("rowToggleArea")] == [True, False, False]
+    assert entities.messages == []
 
 
 def _container_view(

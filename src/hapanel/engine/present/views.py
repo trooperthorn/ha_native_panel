@@ -161,7 +161,12 @@ from hapanel.engine.present.charts import (
     time_ticks,
     y_range,
 )
-from hapanel.engine.present.controls import ControlView, build_controls
+from hapanel.engine.present.controls import (
+    ControlView,
+    build_controls,
+    is_control_card,
+    row_controls,
+)
 from hapanel.engine.present.flow import FlowNode, flow_geometry, read_flow
 from hapanel.engine.present.items import (
     MAX_ITEMS,
@@ -671,6 +676,21 @@ def merge_structure(
     return merge_deltas(kept, new_deltas), (*subtrees, *new_subtrees)
 
 
+def _control_details(state: EntityState) -> list[str]:
+    """What else a control card says: the measured value, or what a media player plays."""
+    attributes = state.attributes
+    out: list[str] = []
+    for key, unit in (("current_temperature", "\u00b0"), ("current_humidity", "%")):
+        value = attributes.get(key)
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            out.append(f"now {value:g}{unit}")
+    for key in ("media_title", "media_artist"):
+        value = attributes.get(key)
+        if isinstance(value, str) and value and state.state not in ("off", "idle", "standby"):
+            out.append(value)
+    return out
+
+
 def tile_view(
     node: CardNode,
     rect: Rect,
@@ -681,7 +701,8 @@ def tile_view(
     translations: Translations | None = None,
     codepoints: Mapping[str, int] | None = None,
 ) -> TileView:
-    """The view of a tile. A missing entity reads as unavailable and inert."""
+    """The view of a tile, or of a card drawn as one with its controls (`is_control_card`), which
+    takes a touch on its controls only. A missing entity reads as unavailable and inert."""
     entity = node.fields.get("entity")
     entity_id = entity if isinstance(entity, str) else ""
     if store_state is None:
@@ -690,6 +711,9 @@ def tile_view(
     else:
         style = card_style(store_state, tokens)
         text = state_text(store_state, registries.entities.get(entity_id), translations)
+    own = is_control_card(node)
+    if own and store_state is not None:
+        text = clean_text(" - ".join([text, *_control_details(store_state)]), MAX_NAME)
     configured = node.fields.get("icon")
     icon = icon_for(
         configured if isinstance(configured, str) else None,
@@ -702,7 +726,7 @@ def tile_view(
         type=TILE_TYPE,
         rect=rect,
         visible=visible,
-        interactive=style.interactive,
+        interactive=style.interactive and not own,
         style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
         icon=icon,
         icon_glyph=glyph_for(icon, codepoints or {}),
@@ -1145,7 +1169,7 @@ def entities_view(
 ) -> EntitiesView:
     """The view of an entities card: title, optional icon and its rows (`rows.build_rows`).
 
-    The card is inert (rows, toggles included, call no service) and uses the card background."""
+    Only the rows' controls take a touch. It uses the card background."""
     fields_ = node.fields
     title = fields_.get("title")
     configured = fields_.get("icon")
@@ -1163,7 +1187,7 @@ def entities_view(
         icon=icon,
         icon_glyph=glyph_for(icon, codepoints or {}),
         items=build_rows(fields_.get("entities"), store, registries, tokens, ctx, translations,
-                         codepoints),
+                         codepoints, row_controls(node, store)),
     )
 
 

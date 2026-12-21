@@ -165,8 +165,7 @@ def _text_blocks(text: str) -> list[str]:
 @pytest.mark.parametrize("name", NEW_CARD_FILES)
 def test_the_heading_glance_and_badge_files_take_no_touch_and_one_line_text(name: str) -> None:
     text = _text(name)
-    assert "TapHandler" not in text
-    assert "Handler" not in text
+    assert "Handler" not in text or name == "cards/Entities.qml"  # its rows have controls
     assert "MouseArea" not in text
     blocks = _text_blocks(text)
     assert blocks or name == "cards/BadgesRow.qml"  # the row draws no text of its own
@@ -177,9 +176,9 @@ def test_the_heading_glance_and_badge_files_take_no_touch_and_one_line_text(name
     assert "wrapMode" not in text
 
 
-def test_the_entities_card_draws_the_toggle_as_plain_shapes_and_has_no_touch() -> None:
+def test_the_entities_card_draws_the_toggle_as_plain_shapes() -> None:
     text = _text("cards/Entities.qml")
-    assert "TapHandler" not in text and "Handler" not in text and "MouseArea" not in text
+    assert text.count("Handler {") == 1 and "MouseArea" not in text  # the toggle
     assert "Switch" not in text and "CheckBox" not in text and "import QtQuick." not in text
     assert 'objectName: "toggleTrack"' in text and 'objectName: "toggleKnob"' in text
     # Fixed row heights: the card measures nothing and reports nothing.

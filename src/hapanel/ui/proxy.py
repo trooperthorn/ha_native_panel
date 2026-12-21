@@ -203,6 +203,7 @@ def _item_map(item: ItemView) -> dict[str, Any]:
         "nameColor": item.name_color,
         "stateColor": item.state_color,
         "active": item.active,
+        "controls": [control_map(control) for control in item.controls],
     }
 
 
@@ -222,7 +223,7 @@ def control_map(control: ControlView) -> dict[str, Any]:
         "kind": control.kind, "label": control.label, "row": control.row,
         "column": control.column, "columns": control.columns, "active": control.active,
         "value": control.value, "low": control.low, "high": control.high, "step": control.step,
-        "text": control.text,
+        "text": control.text, "index": control.index,
     }
 
 

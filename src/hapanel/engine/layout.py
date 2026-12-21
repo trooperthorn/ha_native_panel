@@ -657,6 +657,7 @@ ENTITIES_PAD_BOTTOM = 16.0  # UNVERIFIED: content padding below the last row
 ENTITIES_ROW_HEIGHT = 40.0  # UNVERIFIED: an entity, toggle, attribute or unsupported row
 ENTITIES_DIVIDER_HEIGHT = 17.0  # UNVERIFIED: a divider row
 ENTITIES_SECTION_HEIGHT = 48.0  # UNVERIFIED: a section row with its label
+CONTROL_ROW_HEIGHT = 54.0  # ControlStrip.qml rowHeight and rowGap
 # The bubble-card room button. With `rows` auto the card is as tall as its container,
 # `.bubble-container { height: 50px }` (ha_card_bubble src/components/base-card/styles.css:84);
 # whether the frontend adds padding around it is UNVERIFIED until the M3.13 browser dump.
@@ -693,6 +694,11 @@ def rows_height(title: object, kinds: Iterable[str]) -> float:
     top = ENTITIES_TITLE_HEIGHT if isinstance(title, str) and title.strip() else ENTITIES_PAD_TOP
     body = sum(_ROW_KIND_HEIGHTS.get(kind, ENTITIES_ROW_HEIGHT) for kind in kinds)
     return _r(top + body + ENTITIES_PAD_BOTTOM)
+
+
+def control_card_height(rows: int) -> float:
+    """A name line as tall as a tile, then the control rows as Tile.qml places them."""
+    return ROW_HEIGHT + rows * CONTROL_ROW_HEIGHT
 
 
 def is_camera_picture(node: CardNode) -> bool:

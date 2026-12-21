@@ -27,7 +27,6 @@ from hapanel.engine.present.presenter import DependencyIndex, Presenter, Present
 from hapanel.engine.present.views import (
     NO_RECT,
     BubbleButtonView,
-    PlaceholderView,
     SubButtonView,
     bubble_button_view,
 )
@@ -318,15 +317,14 @@ class BubbleRig:
         return {d.path: dict(d.changes) for u in self.updates for d in u.deltas}
 
 
-def test_the_card_is_drawn_as_a_bubble_view_and_a_slider_stays_a_placeholder() -> None:
+def test_the_card_is_drawn_as_a_bubble_view_and_a_slider_as_a_tile() -> None:
     rig = BubbleRig()
     view = next(v for v in rig.full.views if v.path == CARD)
     assert isinstance(view, BubbleButtonView)
     assert [s.shown for s in view.sub_buttons] == [False, True]
     assert rig.full.tree is not None and rig.full.tree.types[0] == "bubble"
     slider = BubbleRig({"card_type": "slider"})
-    placeholder = next(v for v in slider.full.views if v.path == CARD)
-    assert isinstance(placeholder, PlaceholderView) or placeholder.type == "placeholder"
+    assert next(v for v in slider.full.views if v.path == CARD).type == "tile"
 
 
 def test_a_sub_button_visibility_flip_is_one_delta_of_one_field() -> None:
