@@ -12,10 +12,12 @@ from hapanel.engine.ha.store import EntityState
 from hapanel.engine.ha.subscriptions import (
     CONTROL_IDS,
     SubscriptionError,
+    implicit_entity_ids,
     subscription_ids,
 )
 from hapanel.engine.importer.decluttering import expand_dashboard
 from hapanel.engine.importer.model import Dashboard, PolicyInputs, build_model
+from hapanel.engine.present.presenter import DependencyIndex
 
 CAMERAS = ("camera.front", "camera.back")
 CONFIG = Config(camera_allowlist=CAMERAS)
@@ -220,8 +222,63 @@ def test_sun_is_absent_without_a_live_horizon_card() -> None:
     assert "sun.sun" not in subscription_ids(dropped, CONFIG, implicit_entities=True).ids
 
 
-def test_the_weatherwise_weather_entity_is_not_added() -> None:
-    model = build([HORIZON, {"type": "custom:weatherwise-card", "entity": "weather.home"}])
+def test_the_weatherwise_entity_key_is_ignored_and_the_forecast_card_entity_is_implicit() -> None:
+    model = build([
+        {"type": "custom:weatherwise-card", "entity": "weather.ignored"},
+        {"type": "weather-forecast", "entity": "weather.home"},
+        {"type": "weather-forecast", "entity": "weather.second"},
+    ])
     ids = subscription_ids(model, CONFIG, implicit_entities=True).ids
-    assert "weather.home" not in ids
-    assert "sun.sun" in ids
+    assert "weather.ignored" not in ids
+    assert "weather.home" in ids  # from the weather-forecast card's own refs as well
+    radar = next(n for n in model.live_nodes() if n.type == "custom:weatherwise-card")
+    assert "weather.ignored" not in radar.entity_refs
+    assert implicit_entity_ids(radar, "weather.home") == ("weather.home",)
+    assert implicit_entity_ids(radar) == ()
+    lone = build([
+        {"type": "custom:weatherwise-card", "entity": "weather.ignored"},
+        {"type": "weather-forecast", "entity": "weather.home", "show_forecast": False},
+    ])
+    only = next(n for n in lone.live_nodes() if n.type == "weather-forecast")
+    assert only.entity_refs == ("weather.home",)
+
+
+def test_the_implicit_forecast_entity_needs_a_radar_card_with_a_strip() -> None:
+    weather = {"type": "weather-forecast", "entity": "weather.home"}
+    for radar in (
+        {"type": "custom:weatherwise-card", "view": "state"},
+        {"type": "custom:weatherwise-card", "show_hourly": False},
+        {"type": "custom:weatherwise-card", "view": 5},
+    ):
+        model = build([radar, weather])
+        node = next(n for n in model.live_nodes() if n.type == "custom:weatherwise-card")
+        assert implicit_entity_ids(node, "weather.home") == ()
+    for radar in ({"type": "custom:weatherwise-card"}, {"type": "custom:weatherwise-card",
+                                                         "view": "metro"}):
+        model = build([radar, weather])
+        node = next(n for n in model.live_nodes() if n.type == "custom:weatherwise-card")
+        assert implicit_entity_ids(node, "weather.home") == ("weather.home",)
+
+
+def test_the_default_set_is_the_same_with_and_without_the_radar_card() -> None:
+    weather = {"type": "weather-forecast", "entity": "weather.home"}
+    plain = build([weather])
+    with_radar = build([{"type": "custom:weatherwise-card"}, weather])
+    assert subscription_ids(plain, CONFIG).ids == subscription_ids(with_radar, CONFIG).ids
+    assert subscription_ids(plain, CONFIG, section_visibility=True).ids == subscription_ids(
+        with_radar, CONFIG, section_visibility=True
+    ).ids
+
+
+def test_the_dependency_index_maps_the_weather_entity_to_the_radar_path() -> None:
+    model = build([
+        {"type": "custom:weatherwise-card"},
+        {"type": "weather-forecast", "entity": "weather.home"},
+    ])
+    radar = next(n for n in model.live_nodes() if n.type == "custom:weatherwise-card")
+    weather = next(n for n in model.live_nodes() if n.type == "weather-forecast")
+    assert DependencyIndex.build(model).paths_for("weather.home") == frozenset(
+        {radar.path, weather.path}
+    )
+    bare = build([{"type": "custom:weatherwise-card"}])
+    assert DependencyIndex.build(bare).paths_for("weather.home") == frozenset()

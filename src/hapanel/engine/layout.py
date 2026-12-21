@@ -705,6 +705,27 @@ def is_camera_picture(node: CardNode) -> bool:
     )
 
 
+RADAR_TYPE = "custom:weatherwise-card"
+RADAR_GAP = "radar not available on this display"  # the registry gap text of the radar card
+
+
+def is_radar_card(node: CardNode) -> bool:
+    """A weatherwise card the registry made a placeholder for the radar gap alone. An invalid
+    config has another reason and stays a generic placeholder."""
+    return (
+        node.type == RADAR_TYPE
+        and node.card_class is CardClass.PLACEHOLDER
+        and node.reason == RADAR_GAP
+    )
+
+
+def radar_has_strip(node: CardNode) -> bool:
+    """Whether the radar card shows the hourly strip: the metro view (or no `view`) and
+    `show_hourly` not false."""
+    view = node.fields.get("view")
+    return (view is None or view == "metro") and node.fields.get("show_hourly") is not False
+
+
 def content_height(
     node: CardNode,
     width: float,

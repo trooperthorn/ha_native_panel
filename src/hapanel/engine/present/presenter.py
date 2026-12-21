@@ -129,6 +129,7 @@ from datetime import UTC, datetime
 from types import MappingProxyType
 
 from hapanel.engine.ha.calendar import CalendarSnapshot
+from hapanel.engine.ha.forecast import forecast_entity
 from hapanel.engine.ha.history import EnergySnapshot, HistorySnapshot
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import validate_entity_ids
@@ -283,10 +284,11 @@ class DependencyIndex:
             for entity_id in entity_ids:
                 index.setdefault(entity_id, set()).add(path)
 
+        forecast = forecast_entity(model)
         for node in model.live_nodes():
             host = node.fields.get("entity")
             add(_valid_ids(node.entity_refs), node.path)
-            add(_valid_ids(implicit_entity_ids(node)), node.path)
+            add(_valid_ids(implicit_entity_ids(node, forecast)), node.path)
             add(
                 _valid_ids(
                     extract_visibility(node.visibility, host if isinstance(host, str) else None).ids
