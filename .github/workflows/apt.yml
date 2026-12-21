@@ -33,6 +33,7 @@ jobs:
       contents: write # push the gh-pages branch
       actions: read # download the CI run's artifact
       attestations: read
+      pages: write # ask GitHub Pages to rebuild
     steps:
       - name: Download the .deb from the CI run
         env:
@@ -159,3 +160,17 @@ jobs:
           git add -A
           git commit --quiet -m "Publish hapanel from ${SHA}"
           git push --quiet origin gh-pages
+
+      - name: Ask GitHub Pages to rebuild
+        # A push made with GITHUB_TOKEN does not start a Pages build, so request one.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          if ! out=$(gh api "repos/$GITHUB_REPOSITORY/pages" 2>&1); then
+            case "$out" in
+              *"HTTP 404"*) echo "::warning::GitHub Pages is not enabled yet; enable it on gh-pages"; exit 0 ;;
+              *) echo "$out"; exit 1 ;;
+            esac
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" --jq .status
