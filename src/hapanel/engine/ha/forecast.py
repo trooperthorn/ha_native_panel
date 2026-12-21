@@ -12,7 +12,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
-from hapanel.engine.format import clean_text
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import Dashboard
 from hapanel.engine.layout import is_radar_card, radar_has_strip
@@ -65,7 +64,10 @@ def forecast_type(supported_features: object) -> str | None:
 def _number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # an int too large for a float
+        return None
     return number if math.isfinite(number) else None
 
 
@@ -85,8 +87,8 @@ def _when(value: object) -> str | None:
 def _condition(value: object) -> str | None:
     if not isinstance(value, str):
         return None
-    text = clean_text(value.translate(_BIDI), MAX_CONDITION).strip()
-    return text or None
+    text = value.translate(_BIDI).strip()
+    return text if text and len(text) <= MAX_CONDITION else None
 
 
 def parse_forecast(event: object, expected_type: str) -> tuple[ForecastEntry, ...] | None:
@@ -101,10 +103,11 @@ def parse_forecast(event: object, expected_type: str) -> tuple[ForecastEntry, ..
     raw = event.get("forecast")
     if not isinstance(raw, list | tuple):
         return None
-    if len(raw) > MAX_FORECAST_ENTRIES:
-        _log_once("entry limit reached")
     out: list[ForecastEntry] = []
-    for item in raw[:MAX_FORECAST_ENTRIES]:
+    for item in raw:
+        if len(out) >= MAX_FORECAST_ENTRIES:
+            _log_once("entry limit reached")
+            break
         when = _when(item.get("datetime")) if isinstance(item, Mapping) else None
         if when is None or not isinstance(item, Mapping):
             _log_once("malformed entry skipped")

@@ -1,5 +1,6 @@
 """E19 pure part: the forecast parser, the type choice and the forecast entity (M3.11)."""
 
+import json
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -95,14 +96,42 @@ def test_nan_infinities_bools_and_long_strings_are_dropped() -> None:
     result = parse_forecast(_event([{
         "datetime": NOW, "condition": "c" * 500, "temperature": float("nan"),
         "templow": float("inf"), "precipitation_probability": True, "is_daytime": 1,
-    }, {"datetime": "2" * 100}, {"datetime": NOW, "condition": 5, "temperature": "20",
-                                  "templow": float("-inf")}]), "hourly")
+    }, {"datetime": NOW, "condition": 5, "temperature": "20", "templow": float("-inf")}]),
+        "hourly")
     assert result is not None and len(result) == 2
     first, second = result
-    assert first.temperature is None and first.templow is None
-    assert first.precipitation_probability is None and first.is_daytime is None
-    assert first.condition is not None and len(first.condition) <= fc.MAX_CONDITION
+    assert first == ForecastEntry(NOW)  # the over-long condition is dropped, not truncated
     assert second == ForecastEntry(NOW)
+
+
+def test_a_condition_at_the_limit_is_kept() -> None:
+    text = "c" * fc.MAX_CONDITION
+    result = parse_forecast(_event([{"datetime": NOW, "condition": text}]), "hourly")
+    assert result is not None and result[0].condition == text
+
+
+def test_an_over_long_datetime_is_dropped() -> None:
+    long_valid = "2026-12-20T10:00:00" + "." + "0" * fc.MAX_TIME_LENGTH
+    assert len(long_valid) > fc.MAX_TIME_LENGTH
+    assert parse_forecast(_event([{"datetime": long_valid}]), "hourly") is None
+    ok = "2026-12-20T10:00:00" + "." + "0" * 6
+    result = parse_forecast(_event([{"datetime": ok}]), "hourly")
+    assert result is not None and result[0].datetime == ok
+
+
+def test_an_integer_too_large_for_a_float_is_dropped() -> None:
+    huge = json.loads("1" + "0" * 400)
+    result = parse_forecast(_event([{
+        "datetime": NOW, "temperature": huge, "templow": huge,
+        "precipitation_probability": huge, "condition": "rain",
+    }]), "hourly")
+    assert result == (ForecastEntry(NOW, "rain"),)
+
+
+def test_the_bound_counts_usable_entries_not_raw_ones() -> None:
+    entries: list[object] = [None] * MAX_FORECAST_ENTRIES
+    entries.append({"datetime": NOW})
+    assert parse_forecast(_event(entries), "hourly") == (ForecastEntry(NOW),)
 
 
 def test_markup_stays_literal() -> None:

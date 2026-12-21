@@ -235,12 +235,29 @@ def test_the_weatherwise_entity_key_is_ignored_and_the_forecast_card_entity_is_i
     assert "weather.ignored" not in radar.entity_refs
     assert implicit_entity_ids(radar, "weather.home") == ("weather.home",)
     assert implicit_entity_ids(radar) == ()
-    lone = build([
-        {"type": "custom:weatherwise-card", "entity": "weather.ignored"},
-        {"type": "weather-forecast", "entity": "weather.home", "show_forecast": False},
+
+
+def test_subscription_ids_passes_the_first_forecast_entity_to_the_implicit_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model = build([
+        {"type": "custom:weatherwise-card"},
+        {"type": "weather-forecast", "entity": "weather.home"},
+        {"type": "weather-forecast", "entity": "weather.second"},
     ])
-    only = next(n for n in lone.live_nodes() if n.type == "weather-forecast")
-    assert only.entity_refs == ("weather.home",)
+    seen: list[tuple[str, str | None]] = []
+    real = subscriptions.implicit_entity_ids
+
+    def spy(node: Any, forecast: str | None = None) -> tuple[str, ...]:
+        seen.append((node.type, forecast))
+        return real(node, forecast)
+
+    monkeypatch.setattr(subscriptions, "implicit_entity_ids", spy)
+    subscription_ids(model, CONFIG, implicit_entities=True)
+    assert seen and all(forecast == "weather.home" for _, forecast in seen)
+    seen.clear()
+    subscription_ids(model, CONFIG)
+    assert seen == []
 
 
 def test_the_implicit_forecast_entity_needs_a_radar_card_with_a_strip() -> None:
@@ -282,3 +299,12 @@ def test_the_dependency_index_maps_the_weather_entity_to_the_radar_path() -> Non
     )
     bare = build([{"type": "custom:weatherwise-card"}])
     assert DependencyIndex.build(bare).paths_for("weather.home") == frozenset()
+    two = build([
+        {"type": "weather-forecast", "entity": "weather.home"},
+        {"type": "weather-forecast", "entity": "weather.second"},
+        {"type": "custom:weatherwise-card"},
+    ])
+    radar2 = next(n for n in two.live_nodes() if n.type == "custom:weatherwise-card")
+    index = DependencyIndex.build(two)
+    assert radar2.path in index.paths_for("weather.home")
+    assert radar2.path not in index.paths_for("weather.second")
