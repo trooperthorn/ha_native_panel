@@ -28,6 +28,7 @@ Depends: ${misc:Depends},
          fonts-roboto,
          labwc,
          wlr-randr,
+         wlopm,
 Description: native Home Assistant wall panel, headless shadow and token tool
  A Qt Quick wall panel for Home Assistant (the hapanel panel command, run
  under the labwc compositor), a headless read-only shadow service that

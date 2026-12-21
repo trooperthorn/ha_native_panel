@@ -27,19 +27,23 @@ class Screen:
     def __init__(self, keypad: bool = False) -> None:
         from hapanel.ui.actions import ActionPort
         from hapanel.ui.layer_model import LayerModel
+        from hapanel.ui.power import TouchGate
         from hapanel.ui.view_root import ViewRoot
         from hapanel.ui.viewport import ViewportReporter
 
         self.sent: list[Any] = []
         self.port = ActionPort(keypad)
         self.port.set_send(self.sent.append)
+        self.now = 0.0
+        self.gate = TouchGate(lambda: self.now)
         self.view_root = ViewRoot()
         self.model = LayerModel()
         self.reporter = ViewportReporter(lambda _m: None)
         self.window = Loaded("Main.qml", self.model, {
             "viewRoot": self.view_root, "viewportReporter": self.reporter,
-            "actionPort": self.port,
+            "actionPort": self.port, "power": self.gate,
         })
+        self.window.root.installEventFilter(self.gate)
         self.model.apply(_frame(Content.FULL))
         self.view_root.apply(_tree_frame(_tile_view()))
         self.settle()
@@ -218,3 +222,46 @@ def test_the_override_bar_is_there_only_in_owner_override(screen: Screen) -> Non
     screen.click(key, key.width() / 2, key.height() / 2)
     assert screen.sent == [EndOverride()]
     assert screen.window.find("mainView").mapToScene(screen.point(key, 0, 0)).y() >= 72
+
+
+def test_a_dark_panel_draws_nothing_and_swallows_the_waking_touch(screen: Screen) -> None:
+    from hapanel.engine.runtime import Touched
+
+    told: list[Any] = []
+    gate = screen.gate
+    gate.set_send(told.append)
+    tile = screen.window.find("card:p0")
+    shown = screen.window.find("screen")
+    screen.click(tile, tile.width() - 10, 10)
+    screen.click(tile, tile.width() - 10, 10)
+    assert told == [Touched()] and len(_gestures(screen)) == 2  # told once a second at most
+    gate.on_power(False)
+    screen.settle()
+    assert shown.property("opacity") == 0
+    screen.click(tile, tile.width() - 10, 10)
+    assert len(told) == 2 and len(_gestures(screen)) == 2
+    gate.on_power(True)
+    screen.settle()
+    assert shown.property("opacity") == 1
+    screen.click(tile, tile.width() - 10, 10)
+    assert len(_gestures(screen)) == 3
+
+
+def test_a_wake_during_the_contact_still_swallows_all_of_it(screen: Screen) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    gate = screen.gate
+    gate.on_power(False)
+    screen.settle()
+    tile = screen.window.find("card:p0")
+    where = screen.point(tile, tile.width() - 10, 10)
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    QTest.mousePress(screen.window.root, left, none, where)
+    gate.on_power(True)
+    screen.settle()
+    QTest.mouseRelease(screen.window.root, left, none, where)
+    screen.settle()
+    assert _gestures(screen) == []
+    screen.click(tile, tile.width() - 10, 10)
+    assert _gestures(screen) == [("p0", "tap")]

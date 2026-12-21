@@ -42,6 +42,7 @@ from hapanel.ui.actions import ActionPort
 from hapanel.ui.bench import FrameTimer, write_geometry
 from hapanel.ui.bridge import BridgeSink, UiBridge
 from hapanel.ui.layer_model import LayerModel
+from hapanel.ui.power import TouchGate
 from hapanel.ui.stills import PROVIDER_ID, StillDecoder, StillsProvider
 from hapanel.ui.theme import NAME as THEME_NAME
 from hapanel.ui.theme import Theme
@@ -61,6 +62,7 @@ LAYER_MODEL_NAME = "layerModel"
 VIEW_ROOT_NAME = "viewRoot"
 REPORTER_NAME = "viewportReporter"
 ACTIONS_NAME = "actionPort"
+POWER_NAME = "power"
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 FULL_SCREEN_PLATFORM_PREFIX = "wayland"
 # A scheme no handler knows: the request fails at once with ProtocolUnknownError, off the wire.
@@ -138,10 +140,12 @@ def run(
     stats = GuiStats()
     timer = FrameTimer(stats)
     port = ActionPort(config.keypad)
+    gate = TouchGate()
     runtime = PanelRuntime(
         config, switches, state_dir, BridgeSink(bridge), env=env, codepoints=codepoints,
-        stats=stats, on_dialog=port.on_dialog,
+        stats=stats, on_dialog=port.on_dialog, on_power=gate.on_power,
     )
+    gate.set_send(runtime.ui_input)
     port.set_send(runtime.ui_input)
     bridge.set_heartbeat(runtime.gui_heartbeat)
     layer_model = LayerModel()
@@ -163,6 +167,7 @@ def run(
     engine.rootContext().setContextProperty(VIEW_ROOT_NAME, view_root)
     engine.rootContext().setContextProperty(REPORTER_NAME, reporter)
     engine.rootContext().setContextProperty(ACTIONS_NAME, port)
+    engine.rootContext().setContextProperty(POWER_NAME, gate)
     engine.setNetworkAccessManagerFactory(factory)
     engine.addImageProvider(PROVIDER_ID, provider)
     engine.load(QUrl.fromLocalFile(str(MAIN_QML)))
@@ -172,6 +177,7 @@ def run(
     root = engine.rootObjects()[0]
     if isinstance(root, QQuickWindow):
         timer.watch(root)
+        root.installEventFilter(gate)
     if wants_full_screen(QGuiApplication.platformName()) and isinstance(root, QWindow):
         root.showFullScreen()
     restore_signals = install_stop_handlers(app)

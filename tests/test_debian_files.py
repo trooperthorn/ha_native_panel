@@ -26,6 +26,7 @@ ALLOWED_DEPENDS = {
     "fonts-roboto",
     "labwc",
     "wlr-randr",
+    "wlopm",
 }
 
 
@@ -58,7 +59,7 @@ def test_control_depends_allowlist() -> None:
     depends = {d.strip() for d in _binary_stanza()["Depends"].split(",") if d.strip()}
     assert depends == ALLOWED_DEPENDS
     lowered = _text("control").lower()
-    for banned in ("python3-gi", "gir1.2", "gstreamer", "vectorimage", "markdown-it", "wlopm"):
+    for banned in ("python3-gi", "gir1.2", "gstreamer", "vectorimage", "markdown-it"):
         assert banned not in lowered
     assert not re.search(r"\bpip\b", lowered)
 

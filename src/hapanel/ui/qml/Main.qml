@@ -12,88 +12,96 @@ Window {
     color: "black"
     title: "hapanel"
 
-    Loader {
-        objectName: "mainLoader"
+    // Dark: nothing of the panel is drawn. Opacity and not visible, because the main view measures
+    // its cards by their visibility and would lose its scroll position.
+    Item {
+        objectName: "screen"
         anchors.fill: parent
-        anchors.topMargin: overrideLoader.active ? 72 : 0
-        active: layerModel.screen === "main"
-        sourceComponent: Component {
-            MainView {
-                cards: viewRoot
-                reporter: viewportReporter
-                actions: actionPort
-                // A question or an information panel takes every touch.
-                enabled: !actionPort.modal
-                reconnectText: layerModel.reconnectText
-                dataStale: layerModel.stale
+        opacity: power.dark ? 0 : 1
+
+        Loader {
+            objectName: "mainLoader"
+            anchors.fill: parent
+            anchors.topMargin: overrideLoader.active ? 72 : 0
+            active: layerModel.screen === "main"
+            sourceComponent: Component {
+                MainView {
+                    cards: viewRoot
+                    reporter: viewportReporter
+                    actions: actionPort
+                    // A question or an information panel takes every touch.
+                    enabled: !actionPort.modal
+                    reconnectText: layerModel.reconnectText
+                    dataStale: layerModel.stale
+                }
             }
         }
-    }
 
-    Loader {
-        id: overrideLoader
+        Loader {
+            id: overrideLoader
 
-        objectName: "overrideLoader"
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.top: parent.top
-        active: layerModel.screen === "main" && layerModel.consoleText === "owner_override"
-        sourceComponent: Component {
-            OverrideBar {
-                enabled: !actionPort.modal
-                onEnded: actionPort.endOverride()
+            objectName: "overrideLoader"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            active: layerModel.screen === "main" && layerModel.consoleText === "owner_override"
+            sourceComponent: Component {
+                OverrideBar {
+                    enabled: !actionPort.modal
+                    onEnded: actionPort.endOverride()
+                }
             }
         }
-    }
 
-    // Only over the main view: the engine drops its dialog when that view goes, and so does this.
-    Loader {
-        objectName: "dialogLoader"
-        anchors.fill: parent
-        active: layerModel.screen === "main" && actionPort.kind !== ""
-        sourceComponent: Component {
-            ActionDialog {
-                port: actionPort
+        // Only over the main view: the engine drops its dialog when that view goes, and so does this.
+        Loader {
+            objectName: "dialogLoader"
+            anchors.fill: parent
+            active: layerModel.screen === "main" && actionPort.kind !== ""
+            sourceComponent: Component {
+                ActionDialog {
+                    port: actionPort
+                }
             }
         }
-    }
 
-    Loader {
-        objectName: "limitedLoader"
-        anchors.fill: parent
-        active: layerModel.screen === "limited"
-        sourceComponent: Component {
-            LimitedScreen {
-                clockText: layerModel.clockText
-                dateText: layerModel.dateText
-                connText: layerModel.connText
-                consoleText: layerModel.consoleText
+        Loader {
+            objectName: "limitedLoader"
+            anchors.fill: parent
+            active: layerModel.screen === "limited"
+            sourceComponent: Component {
+                LimitedScreen {
+                    clockText: layerModel.clockText
+                    dateText: layerModel.dateText
+                    connText: layerModel.connText
+                    consoleText: layerModel.consoleText
+                }
             }
         }
-    }
 
-    Loader {
-        objectName: "lockedLoader"
-        anchors.fill: parent
-        active: layerModel.screen === "locked"
-        sourceComponent: Component {
-            LockedScreen {
-                threat: layerModel.lockedKind === "threat"
-                threatTest: layerModel.threatTest
-                keypad: actionPort.keypad
-                notice: actionPort.kind === "notice" ? actionPort.title : ""
-                onCodeEntered: (code) => actionPort.enterAlarmCode(code)
+        Loader {
+            objectName: "lockedLoader"
+            anchors.fill: parent
+            active: layerModel.screen === "locked"
+            sourceComponent: Component {
+                LockedScreen {
+                    threat: layerModel.lockedKind === "threat"
+                    threatTest: layerModel.threatTest
+                    keypad: actionPort.keypad
+                    notice: actionPort.kind === "notice" ? actionPort.title : ""
+                    onCodeEntered: (code) => actionPort.enterAlarmCode(code)
+                }
             }
         }
-    }
 
-    Loader {
-        objectName: "nodataLoader"
-        anchors.fill: parent
-        active: layerModel.screen === "nodata"
-        sourceComponent: Component {
-            NoDataScreen {
-                kind: layerModel.noDataKind
+        Loader {
+            objectName: "nodataLoader"
+            anchors.fill: parent
+            active: layerModel.screen === "nodata"
+            sourceComponent: Component {
+                NoDataScreen {
+                    kind: layerModel.noDataKind
+                }
             }
         }
     }
