@@ -211,8 +211,13 @@ class Live:
         }})
 
     async def heartbeat(self) -> None:
+        # `until` may move the clock past the beat's own time, so compare with the time before it.
+        asked = self.time.now
         assert self.runtime.gui_heartbeat()
-        await self.until(lambda: self.runtime.last_heartbeat == self.time.now)
+        await self.until(
+            lambda: self.runtime.last_heartbeat is not None
+            and self.runtime.last_heartbeat >= asked
+        )
 
 
 @pytest.fixture
