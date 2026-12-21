@@ -957,6 +957,9 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
             "markdown", "container", "picture", "gauge", "graph", "energy",
             "calendar", "windrose", "horizon", "flow", "radar", "picture_glance",
         } <= seen_types
+        # The M3 exit rule: the scenario draws no generic placeholder (Placeholder.qml keeps its
+        # own load test above); tests/test_main_view_coverage.py names the offending path.
+        assert "placeholder" not in seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
         # landed on the tile, and the release must send nothing.
