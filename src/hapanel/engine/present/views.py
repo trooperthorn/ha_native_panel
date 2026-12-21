@@ -1590,7 +1590,8 @@ def _event_span(
 ) -> tuple[bool, datetime, date, date, datetime | None, datetime | None] | None:
     """(all_day, start instant, first day, last day, local start, local end) of an event, the
     days being local and inclusive. An all-day end is exclusive; a timed event ending exactly at
-    local midnight does not cover that day. None when a time does not parse."""
+    local midnight does not cover that day. None when a time does not parse or lies outside the
+    range datetime can hold (the event is skipped)."""
     try:
         if event.all_day:
             first = date.fromisoformat(event.start[:10])
@@ -1599,14 +1600,14 @@ def _event_span(
             return True, datetime.combine(first, time(), tzinfo=zone), first, last, None, None
         start = datetime.fromisoformat(event.start)
         end_at = datetime.fromisoformat(event.end)
-    except ValueError:
+        start = start if start.tzinfo else start.replace(tzinfo=UTC)
+        end_at = end_at if end_at.tzinfo else end_at.replace(tzinfo=UTC)
+        local_start, local_end = start.astimezone(zone), end_at.astimezone(zone)
+        last = local_end.date()
+        if local_end > local_start and local_end.time() == time():
+            last -= timedelta(days=1)
+    except (ValueError, OverflowError):
         return None
-    start = start if start.tzinfo else start.replace(tzinfo=UTC)
-    end_at = end_at if end_at.tzinfo else end_at.replace(tzinfo=UTC)
-    local_start, local_end = start.astimezone(zone), end_at.astimezone(zone)
-    last = local_end.date()
-    if local_end > local_start and local_end.time() == time():
-        last -= timedelta(days=1)
     return False, start, local_start.date(), last, local_start, local_end
 
 
@@ -1621,7 +1622,8 @@ def calendar_view(
     """The view of a calendar card: the week list of its own calendars' events (E19, M3.9).
 
     Events are grouped by local day inside the snapshot's window (days without events get no
-    heading); all-day events come first, then timed ones by start, then by summary. A multi-day
+    heading); all-day events come first, then timed ones by start, then by summary (a timed
+    event continuing from an earlier day is timed, so it follows the all-day events). A multi-day
     event appears on each day it covers inside the window: all-day and middle days show no time,
     the first day shows the start (and the end when it is the same day), the last day shows
     "Until <end>". Day labels are fixed English names and times 12 hour, as the clock card. At most
@@ -1636,9 +1638,14 @@ def calendar_view(
     calendars = card_calendars(node)
     rows: list[CalendarRow] = []
     error = ""
+    known_empty = False
     if snapshot is not None:
         error = CALENDAR_ERROR if any(c in snapshot.errors for c in calendars) else ""
         by_id = dict(snapshot.events)
+        # Empty is known only when nothing was capped and every calendar of the card answered.
+        known_empty = not snapshot.truncated and all(
+            c in by_id or c in snapshot.errors for c in calendars
+        )
         first_day = snapshot.window[0].astimezone(zone).date()
         last_day = snapshot.window[1].astimezone(zone).date() - timedelta(days=1)
         days: dict[date, list[tuple[Any, ...]]] = {}
@@ -1663,7 +1670,7 @@ def calendar_view(
                         text = f"Until {time_text(local_end)}"
                     else:
                         text = ""
-                    key = (not all_day and day == first, start, summary, index)
+                    key = (not all_day, start, summary, index)
                     days.setdefault(day, []).append(
                         (key, CalendarRow(ROW_EVENT, summary, text, location, color))
                     )
@@ -1684,5 +1691,5 @@ def calendar_view(
             tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
         ),
         title=title, rows=tuple(rows), error=error, has_data=bool(rows),
-        empty_text=CALENDAR_EMPTY if snapshot is not None and not rows and not error else "",
+        empty_text=CALENDAR_EMPTY if known_empty and not rows and not error else "",
     )

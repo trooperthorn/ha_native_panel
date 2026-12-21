@@ -13,6 +13,7 @@ from hapanel.engine.ha.calendar import (
     MAX_SUMMARY,
     CalendarEvent,
     CalendarSnapshot,
+    parse_events,
     week_window,
 )
 from hapanel.engine.ha.registries import Registries
@@ -131,11 +132,11 @@ def test_a_dst_week_golden() -> None:
         CalendarRow("event", "Late show", "Until 1:30 AM", "", C0),
         CalendarRow("event", "Retreat", "8:00 PM", "", C1),
         _day("Wednesday, March 17"),
+        CalendarRow("event", "Conference", "", "", C0),
         CalendarRow("event", "Retreat", "", "", C1),
-        CalendarRow("event", "Conference", "", "", C0),
         _day("Thursday, March 18"),
-        CalendarRow("event", "Retreat", "Until 10:00 AM", "", C1),
         CalendarRow("event", "Conference", "", "", C0),
+        CalendarRow("event", "Retreat", "Until 10:00 AM", "", C1),
         _day("Friday, March 19"),
         CalendarRow("event", "Conference", "", "", C0),
     )
@@ -293,6 +294,35 @@ def test_a_malformed_event_time_is_skipped() -> None:
     assert [r.text for r in view.rows if r.kind == "event"] == ["good"]
 
 
+def test_extreme_dates_that_parse_events_accepts_are_skipped() -> None:
+    raw = {"events": [
+        {"summary": "far", "start": "2027-03-18T10:00:00-05:00",
+         "end": "9999-12-31T23:59:59-06:00"},
+        {"summary": "old", "start": "0001-01-01", "end": "0001-01-01"},
+        {"summary": "ok", "start": "2027-03-15", "end": "2027-03-16"},
+    ]}
+    events = parse_events(raw, HOME)
+    assert events is not None
+    view = _view(_snap(home=events))
+    assert [r.text for r in view.rows if r.kind == "event"] == ["ok"]
+
+
+def test_empty_is_not_claimed_when_unknown() -> None:
+    cut = CalendarSnapshot(WINDOW, ((HOME, ()), (WORK, ())), (), True)
+    assert _view(cut).empty_text == ""
+    pending = CalendarSnapshot(WINDOW, ((HOME, ()),), (), False)
+    assert _view(pending).empty_text == ""
+
+
+def test_an_all_day_event_precedes_a_continuing_timed_event() -> None:
+    view = _view(_snap(
+        home=(_all_day("Holiday", "2027-03-18", "2027-03-19"),),
+        work=(_timed("Trip", "2027-03-16T20:00:00-05:00", "2027-03-18T10:00:00-05:00"),),
+    ))
+    thursday = view.rows[view.rows.index(_day("Thursday, March 18")) + 1:]
+    assert [r.text for r in thursday] == ["Holiday", "Trip"]
+
+
 # --- the presenter --------------------------------------------------------------------------------
 
 
@@ -406,3 +436,18 @@ def test_set_calendar_before_a_model_stores_it_and_sends_nothing() -> None:
     updates: list[PresenterUpdate] = []
     presenter = Presenter(EntityStore(), Registries(), TOKENS, 1000.0, updates.append)
     assert presenter.set_calendar(WEEK) is False and updates == []
+
+
+def test_an_extreme_event_does_not_stop_the_dashboard_or_later_updates() -> None:
+    events = parse_events({"events": [
+        {"summary": "far", "start": "2027-03-18T10:00:00-05:00",
+         "end": "9999-12-31T23:59:59-06:00"},
+    ]}, HOME)
+    assert events is not None
+    snap = _snap(home=events)
+    rig = _Rig()
+    assert rig.presenter.set_calendar(snap) in (True, False)
+    assert rig.presenter.set_calendar(WEEK) is True
+    early: list[PresenterUpdate] = []
+    presenter = Presenter(EntityStore(), Registries(), TOKENS, 1000.0, early.append)
+    assert presenter.set_calendar(snap) is False
