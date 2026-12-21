@@ -133,6 +133,7 @@ from hapanel.engine.ha.history import EnergySnapshot, HistorySnapshot
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import validate_entity_ids
 from hapanel.engine.ha.store import Change, EntityStore
+from hapanel.engine.ha.subscriptions import implicit_entity_ids
 from hapanel.engine.ha.templates import TemplateResult
 from hapanel.engine.importer.auto_entities import (
     empty_child,
@@ -281,6 +282,7 @@ class DependencyIndex:
         for node in model.live_nodes():
             host = node.fields.get("entity")
             add(_valid_ids(node.entity_refs), node.path)
+            add(_valid_ids(implicit_entity_ids(node)), node.path)
             add(
                 _valid_ids(
                     extract_visibility(node.visibility, host if isinstance(host, str) else None).ids

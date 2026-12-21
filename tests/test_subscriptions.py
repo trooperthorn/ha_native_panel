@@ -179,3 +179,49 @@ def test_ids_are_lowercased_and_deduplicated() -> None:
     config = Config(camera_allowlist=("CAMERA.Front", "camera.front"))
     ids = subscription_ids(None, config).ids
     assert ids.count("camera.front") == 1
+
+
+HORIZON = {"type": "custom:horizon-card"}
+
+
+def test_sun_is_off_by_default_and_a_live_horizon_card_adds_it_on_request() -> None:
+    model = build([{"type": "tile", "entity": "light.k1"}, HORIZON])
+    assert all("sun.sun" not in node.entity_refs for node in model.live_nodes())
+    default = subscription_ids(model, CONFIG)
+    assert "sun.sun" not in default.ids
+    assert default == subscription_ids(model, CONFIG, implicit_entities=False)
+    opted = subscription_ids(model, CONFIG, implicit_entities=True)
+    assert set(opted.ids) == {*default.ids, "sun.sun"}
+    assert opted.ids[: len(default.ids)] == default.ids
+
+
+def test_a_horizon_card_in_a_stack_or_a_conditional_adds_sun() -> None:
+    gate = {"condition": "state", "entity": "input_boolean.gate", "state": "on"}
+    for card in (
+        {"type": "vertical-stack", "cards": [HORIZON]},
+        {"type": "conditional", "conditions": [gate], "card": HORIZON},
+    ):
+        model = build([card])
+        assert "sun.sun" in subscription_ids(model, CONFIG, implicit_entities=True).ids
+
+
+def test_sun_is_absent_without_a_live_horizon_card() -> None:
+    assert "sun.sun" not in subscription_ids(
+        build([{"type": "tile", "entity": "light.k1"}]), CONFIG, implicit_entities=True
+    ).ids
+    placeholder = build([{"type": "custom:horizon-card", "moon": "yes"}])
+    node = next(n for n in placeholder.live_nodes() if n.type == "custom:horizon-card")
+    assert node.card_class.value == "placeholder"
+    assert "sun.sun" not in subscription_ids(placeholder, CONFIG, implicit_entities=True).ids
+    dropped = build([
+        popup("#unused", HORIZON), {"type": "tile", "entity": "light.k1"},
+    ])
+    assert {p.card_class.value for p in dropped.popups} == {"dropped"}
+    assert "sun.sun" not in subscription_ids(dropped, CONFIG, implicit_entities=True).ids
+
+
+def test_the_weatherwise_weather_entity_is_not_added() -> None:
+    model = build([HORIZON, {"type": "custom:weatherwise-card", "entity": "weather.home"}])
+    ids = subscription_ids(model, CONFIG, implicit_entities=True).ids
+    assert "weather.home" not in ids
+    assert "sun.sun" in ids

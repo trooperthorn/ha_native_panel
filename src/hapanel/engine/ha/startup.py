@@ -239,6 +239,7 @@ class StartupSequence:
         theme_sink: ThemeSink | None = None,
         translation_sink: TranslationSink | None = None,
         section_visibility: bool = False,
+        implicit_entities: bool = False,
         statistics: StatisticsSource | None = None,
         energy: EnergySource | None = None,
         calendars: CalendarSource | None = None,
@@ -268,6 +269,7 @@ class StartupSequence:
         self._translation_sink = translation_sink
         self._translations: Translations | None = None
         self._section_visibility = section_visibility
+        self._implicit_entities = implicit_entities
         self._user_id: str | None = None
         self._user_name: str | None = None  # never logged, not in repr
         self._time_zone: str | None = None
@@ -556,7 +558,8 @@ class StartupSequence:
         self, conn: HAConnection, model: Dashboard | None, changed: asyncio.Event
     ) -> None:
         ids = subscription_ids(
-            model, self._config, section_visibility=self._section_visibility
+            model, self._config, section_visibility=self._section_visibility,
+            implicit_entities=self._implicit_entities,
         ).ids
         specs = collect_templates(model, conn.user_name)
         self._ids = frozenset(ids)
@@ -682,7 +685,8 @@ class StartupSequence:
         if self._published_hash != self._last_hash:
             self._publish(model)
         ids = subscription_ids(
-            model, self._config, section_visibility=self._section_visibility
+            model, self._config, section_visibility=self._section_visibility,
+            implicit_entities=self._implicit_entities,
         ).ids
         if frozenset(ids) != self._ids:
             self._ids = frozenset(ids)

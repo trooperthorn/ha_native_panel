@@ -658,7 +658,7 @@ class PanelRuntime:
             self._config, entities, TemplateSession(self._on_template_update), hooks,
             model_path=live.state_dir / MODEL_FILE, state_logger=self._on_live_state,
             sleep=self._sleep, theme_sink=hooks, translation_sink=hooks,
-            section_visibility=True,
+            section_visibility=True, implicit_entities=True,
             statistics=StatisticsFetcher(_StatsSink(self), self._now, self._sleep),
             energy=EnergyFetcher(
                 _EnergySink(self), self._now, self._sleep, time_zone=self._ha_time_zone

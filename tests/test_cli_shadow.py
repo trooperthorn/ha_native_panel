@@ -5,6 +5,7 @@ directory. Nothing waits on the wall clock; the guard timeouts only stop a hang.
 """
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -136,6 +137,18 @@ async def test_the_shadow_sends_no_history_command_for_a_windrose_card(
     assert await shadow(tmp_path, write_config(tmp_path, fake.url), "--once") == EXIT_OK
     assert fake.commands
     assert not [c for c in fake.commands if c["type"].startswith("history/")]
+
+
+async def test_the_shadow_with_a_horizon_card_never_names_sun_sun(
+    fake: FakeHA, tmp_path: Path, env: dict[str, str]
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: {"views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{"type": "custom:horizon-card"}]}],
+    }]}
+    assert await shadow(tmp_path, write_config(tmp_path, fake.url), "--once") == EXIT_OK
+    assert fake.of_type("subscribe_entities")
+    assert "sun.sun" not in json.dumps(fake.commands)
 
 
 async def test_once_with_config_url_logs_the_source(

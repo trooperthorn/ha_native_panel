@@ -17,7 +17,8 @@ from dataclasses import dataclass
 
 from hapanel.engine.config import Config
 from hapanel.engine.ha.session import SubscriptionError, validate_entity_ids
-from hapanel.engine.importer.model import Dashboard
+from hapanel.engine.importer.cards import CardClass
+from hapanel.engine.importer.model import CardNode, Dashboard
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +31,20 @@ CONTROL_IDS: tuple[str, ...] = (
 )
 
 
+HORIZON_TYPE = "custom:horizon-card"
+SUN_ENTITY = "sun.sun"
+
+
+def implicit_entity_ids(node: CardNode) -> tuple[str, ...]:
+    """Entities a live card reads that its config does not name (E11).
+
+    A non-placeholder horizon card reads `sun.sun`. The id is never in `entity_refs`, so the
+    model and its hash do not change. The weatherwise entity is not added here (M3.11)."""
+    if node.type == HORIZON_TYPE and node.card_class in (CardClass.NATIVE, CardClass.DEGRADED):
+        return (SUN_ENTITY,)
+    return ()
+
+
 @dataclass(frozen=True)
 class SubscriptionSet:
     ids: tuple[str, ...]
@@ -37,13 +52,18 @@ class SubscriptionSet:
 
 
 def subscription_ids(
-    model: Dashboard | None, config: Config, *, section_visibility: bool = False
+    model: Dashboard | None,
+    config: Config,
+    *,
+    section_visibility: bool = False,
+    implicit_entities: bool = False,
 ) -> SubscriptionSet:
     """Build the set for `EntitySession.set_entity_ids`.
 
     `section_visibility` also adds the entity refs of every non-disabled section of a view, the
     entities its visibility conditions name. Only the live panel passes it; the shadow does not,
-    so its subscription set and wire traffic stay as they were.
+    so its subscription set and wire traffic stay as they were. `implicit_entities` adds the
+    entities a live card reads without naming them (`implicit_entity_ids`), likewise opt-in.
     """
     ids: dict[str, None] = {}
     notes: list[str] = []
@@ -67,6 +87,9 @@ def subscription_ids(
             for set_index, candidates in enumerate(node.candidate_sets):
                 for index, raw in enumerate(candidates.matched):
                     add(raw, f"{node.path}.candidate_sets[{set_index}].matched[{index}]")
+            if implicit_entities:
+                for index, raw in enumerate(implicit_entity_ids(node)):
+                    add(raw, f"{node.path}.implicit[{index}]")
         if section_visibility:
             for view in model.views:
                 for section in view.sections:
