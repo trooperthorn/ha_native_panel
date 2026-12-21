@@ -361,6 +361,65 @@ before it. `none` means nothing was measured.
 | `max_batch_ms`, `latency_ms` and frame time at 10 times the rate | step 3 | no frame over 16 ms from the slot | |
 | `rss` and `memory_peak` | step 4 | under 600 MB | |
 
+## 7. Turn features on (Sean-only, UNVERIFIED until run)
+
+Do this after section 4 works. Turn on one feature at a time and use it for a day before the
+next. The packaged unit stays as it is: every switch goes into a drop-in, so undoing one is
+removing its file or line, then
+`sudo systemctl daemon-reload && sudo systemctl restart hapanel`. Settings go into
+`/etc/hapanel/config.toml`; a wrong key stops the start and the journal names it.
+
+1. **Camera stills.** List the cameras, the doorbell and person-alert ones too:
+
+   ```
+   [cameras]
+   allowlist = ["camera.<name>", "camera.<name>"]
+   ```
+
+2. **Actions.** First make the Home Assistant changes H2, H2b and H4 of the plan: they protect
+   the console lock from any token, this panel's included. Then create
+   `/etc/systemd/system/hapanel.service.d/switches.conf`:
+
+   ```
+   [Service]
+   Environment=HAPANEL_READONLY=0 HAPANEL_ACTIONS=on
+   ```
+
+   Test one lamp first: tap it, watch the lamp, and read `journalctl -u hapanel`. Then a slider,
+   then something that asks for confirmation, and answer Cancel once.
+3. **PIN.** Run `sudo hapanel-set-pin`; it restarts the panel. Without a PIN, the calls that need
+   one are refused with a notice. Test a wrong PIN once.
+4. **Blanking.** Set both keys, using the connector name that `wlr-randr` shows:
+
+   ```
+   [display]
+   output = "HDMI-A-1"
+   idle_off_seconds = 600
+   ```
+
+   Check that the display sleeps, that a touch wakes it, and that this first touch does nothing
+   else. If a touch does not wake it, remove `idle_off_seconds` over SSH and restart.
+5. **Pushed pop-ups.** Make the changes H3, H5 and H6 first (H6: the panel was written for Browser
+   Mod 3.4.1). Stop the kiosk: two displays must never use one Browser Mod id at the same time.
+   Set the id, which must already be registered, and add `HAPANEL_BRIDGE=on` to the
+   `Environment=` line of `switches.conf`:
+
+   ```
+   [bridge]
+   browser_id = "<id>"
+   ```
+
+6. **Live video.** Install the suggested packages, then turn it on:
+   `sudo apt install gstreamer1.0-gl gstreamer1.0-nice gstreamer1.0-plugins-bad gstreamer1.0-plugins-good gstreamer1.0-qt6 python3-gi gir1.2-gst-plugins-bad-1.0`,
+   then `sudo cp /etc/hapanel/panel-live-video.conf.example /etc/systemd/system/hapanel.service.d/live-video.conf`.
+   Open a camera pop-up. The journal shows `live video: starting`, `connected` and
+   `first picture after N s`. "Live video unavailable" means that the still stayed; the journal
+   says why. While it plays, watch go2rtc and ffmpeg on the Home Assistant host. If together they
+   stay above 15 percent of one core, remove the drop-in. Open at most one test pop-up a minute.
+
+The alarm keypad on the locked screen is `keypad = true` in the `[actions]` table. The code then
+crosses the network in clear text until Home Assistant is reached over TLS (H10), so it is off.
+
 ## Reading the panel's stop and screen lines
 
 `hapanel panel` logs one INFO line, `screen main`, `screen limited`, `screen locked` or
