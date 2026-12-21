@@ -241,6 +241,14 @@ from hapanel.engine.layer import (
     PowerControl,
     resolve_layer,
 )
+from hapanel.engine.live_video import (
+    LiveVideo,
+    VideoCandidate,
+    VideoOffer,
+    VideoOrder,
+    VideoReport,
+    VideoState,
+)
 from hapanel.engine.popup import (
     FIRST_SLOT,
     POPUP,
@@ -368,7 +376,7 @@ class PopupInput:
 UiMessage = (
     UiInput | Viewport | MeasuredHeight | ScrollWindow
     | CardAction | CardControl | DialogAnswer | AlarmCode | EndOverride | Touched
-    | PopupInput | ClosePopup
+    | PopupInput | ClosePopup | VideoReport
 )
 
 
@@ -400,6 +408,7 @@ class PanelRuntime:
         display: Switch | None = None,
         on_popup: Callable[[PopupView | None], None] | None = None,
         on_popup_frame: Callable[[UiFrame], None] | None = None,
+        on_video: Callable[[VideoOrder], None] | None = None,
     ) -> None:
         live: _Live | None = None
         if switches.fake is None:
@@ -461,8 +470,15 @@ class PanelRuntime:
             locked=self._keypad_ready, pin=_pin_guard(live, clock), keypad=config.keypad,
             navigate=self._navigate,
         )
+        self._on_popup = on_popup if on_popup is not None else _ignore
+        self._video: LiveVideo | None = None
+        if live is not None and not switches.media_off and not switches.media_stills:
+            self._video = LiveVideo(
+                order=on_video if on_video is not None else _ignore,
+                conn=lambda: self._conn_now, sleep=sleep, clock=clock,
+            )
         self._popup = PopupSurface(
-            show=on_popup if on_popup is not None else _ignore,
+            show=self._show_popup,
             on_frame=on_popup_frame if on_popup_frame is not None else _ignore,
             new_presenter=self._popup_presenter, clock=clock, sleep=sleep,
         )
@@ -901,6 +917,8 @@ class PanelRuntime:
                 except Exception as error:  # the WebSocket session below must still close
                     log.error("closing the stills fetcher raised %s", type(error).__name__)
             await entities.close()
+            if self._video is not None:
+                await self._video.aclose()
             await self._actions.aclose()
             if self._bridge is not None:
                 await self._bridge.aclose()
@@ -1046,6 +1064,28 @@ class PanelRuntime:
                 )
         return False
 
+    def _show_popup(self, view: PopupView | None) -> None:
+        """Tell the GUI what is open. The live picture of the surface before it stops first."""
+        if self._video is not None:
+            self._video.stop()
+        self._on_popup(view)
+        if self._video is not None and view is not None:  # after the surface has sent its cards
+            asyncio.get_running_loop().call_soon(self._start_video, view.id)
+
+    def _start_video(self, surface_id: int) -> None:
+        """Live video for the first allowed camera of a pop-up; another view keeps its stills."""
+        surface, video = self._popup, self._video
+        view, model = surface.view, surface.model
+        if video is None or view is None or model is None or view.id != surface_id:
+            return
+        if view.kind == VIEW and surface.key != PUSHED:
+            return
+        for node in model.live_nodes():
+            entity = node.fields.get("entity")
+            if node.type == "picture-entity" and entity in self._config.camera_allowlist:
+                video.start(str(entity), node.path)
+                return
+
     def _on_popup_input(self, message: PopupInput) -> None:
         """What the GUI measured of the open surface; one that has gone is ignored."""
         surface, inner = self._popup, message.message
@@ -1144,6 +1184,10 @@ class PanelRuntime:
             self._evaluate()
 
     def _on_input(self, message: UiMessage) -> None:
+        if isinstance(message, VideoOffer | VideoCandidate | VideoState):
+            if self._video is not None:  # not kept in the history: an offer holds stream keys
+                self._video.on_report(message)
+            return
         self._inputs.append(InputRecord(_without_code(message), threading.get_ident()))
         if isinstance(message, CardAction):
             self._actions.on_action(message)

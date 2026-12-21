@@ -59,9 +59,19 @@ def test_control_depends_allowlist() -> None:
     depends = {d.strip() for d in _binary_stanza()["Depends"].split(",") if d.strip()}
     assert depends == ALLOWED_DEPENDS
     lowered = _text("control").lower()
-    for banned in ("python3-gi", "gir1.2", "gstreamer", "vectorimage", "markdown-it"):
+    for banned in ("vectorimage", "markdown-it"):
         assert banned not in lowered
     assert not re.search(r"\bpip\b", lowered)
+
+
+def test_the_live_video_packages_are_only_suggested() -> None:
+    """The packaged unit shows stills, so an install must not pull GStreamer in."""
+    suggests = {d.strip() for d in _binary_stanza()["Suggests"].split(",") if d.strip()}
+    assert suggests == {
+        "gstreamer1.0-gl", "gstreamer1.0-nice", "gstreamer1.0-plugins-bad",
+        "gstreamer1.0-plugins-good", "gstreamer1.0-qt6", "python3-gi", "gir1.2-gst-plugins-bad-1.0",
+    }
+    assert "Recommends" not in _binary_stanza()
 
 
 def test_description_covers_panel_shadow_and_token_tool() -> None:
@@ -130,6 +140,8 @@ def test_install_and_copyright() -> None:
         "etc/hapanel",
         "data/systemd/hapanel.service.d/panel-ha-address.conf.example",
         "etc/hapanel",
+        "data/systemd/hapanel.service.d/panel-live-video.conf.example",
+        "etc/hapanel",
         "data/labwc/rc.xml",
         "etc/hapanel/labwc",
         "data/labwc/menu.xml",
@@ -151,6 +163,7 @@ def test_sources_exist() -> None:
         "data/systemd/hapanel-session.service",
         "data/systemd/hapanel.service",
         "data/systemd/hapanel.service.d/panel-ha-address.conf.example",
+        "data/systemd/hapanel.service.d/panel-live-video.conf.example",
         "data/labwc/rc.xml",
         "data/labwc/menu.xml",
         "data/labwc/autostart",

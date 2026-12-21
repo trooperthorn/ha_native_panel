@@ -67,6 +67,19 @@ Item {
                 textFormat: Text.PlainText
             }
 
+            Text {
+                objectName: "liveFailed"
+                anchors.left: parent.left
+                anchors.leftMargin: 24
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 4
+                visible: root.port ? root.port.liveFailed : false
+                text: "Live video unavailable"
+                color: "#ffcc00"
+                font.pixelSize: 14
+                textFormat: Text.PlainText
+            }
+
             DialogKey {
                 id: closeKey
 

@@ -103,8 +103,8 @@ Unset is safe.
 The live panel sends a service call only with both HAPANEL_READONLY=0 and HAPANEL_ACTIONS=on.
 HAPANEL_BRIDGE=on takes pop-ups pushed through Browser Mod and needs browser_id in the bridge
 table of the configuration; never run it while another display uses that id.
-It refuses HAPANEL_MEDIA=on.
-HAPANEL_MEDIA may be off, stills or unset; the packaged unit sets stills.
+HAPANEL_MEDIA=stills shows camera stills and HAPANEL_MEDIA=on also live video in camera pop\-ups,
+which needs the suggested GStreamer packages; the packaged unit sets stills.
 The shadow is stricter and refuses HAPANEL_MEDIA=stills.
 .TP
 .B HAPANEL_HA_URL

@@ -1,0 +1,10 @@
+# Live video in camera pop-ups (M5.4). Copy to
+# /etc/systemd/system/hapanel.service.d/live-video.conf, then run:
+# systemctl daemon-reload
+#
+# It needs the packages that "apt show hapanel" lists under Suggests; without them the
+# pop-ups keep their still pictures. The H.264 decoder of the Pi is a V4L2 device, which
+# the shipped unit does not allow. UNVERIFIED until M0.5 and M0.9.
+[Service]
+Environment=HAPANEL_MEDIA=on
+DeviceAllow=char-video4linux rw

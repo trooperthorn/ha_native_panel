@@ -1,0 +1,202 @@
+"""The WebRTC receiver of the live camera pop-up (M5.4, PLAN.md 8.4).
+
+    webrtcbin (one per stream) ! rtph264depay ! h264parse ! v4l2h264dec ! glupload ! qml6glsink
+
+`Receiver` owns one pipeline for the life of the process. Only `webrtcbin` is made and removed per
+stream; the decoder stays, and no end of stream ever reaches it, because repeated start and stop
+of the Pi's decoder is where its known faults are. All methods run on the GUI thread. GStreamer
+calls the pad and promise callbacks on its own threads, so `report` must be thread-safe.
+
+Everything is imported in `load`, so a machine without GStreamer or its Python bindings only loses
+live video. The decoder and the sink are parameters: the tests use software ones. The hardware
+path (`v4l2h264dec`, dmabuf, `qml6glsink`) is UNVERIFIED until M0.5 and M0.8.
+"""
+
+import logging
+from collections.abc import Callable, Sequence
+from typing import Any
+
+from hapanel.engine.live_video import (
+    VideoCandidate,
+    VideoOffer,
+    VideoReport,
+    VideoState,
+    is_host_candidate,
+)
+
+log = logging.getLogger(__name__)
+
+H264_CAPS = "application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000"
+DECODER = "v4l2h264dec"
+OUTPUT = ("glupload", "qml6glsink")
+
+
+class VideoUnavailable(Exception):
+    """This machine cannot receive video; the text names what is missing."""
+
+
+def load() -> Any:
+    """The GStreamer bindings, initialised."""
+    try:
+        import gi
+
+        for name in ("Gst", "GstSdp", "GstWebRTC"):
+            gi.require_version(name, "1.0")
+        from gi.repository import Gst, GstSdp, GstWebRTC
+    except (ImportError, ValueError):
+        raise VideoUnavailable("the GStreamer Python bindings") from None
+    if not Gst.init_check(None)[0]:
+        raise VideoUnavailable("GStreamer")
+    return Gst, GstSdp, GstWebRTC
+
+
+class Receiver:
+    def __init__(
+        self, report: Callable[[VideoReport], object], *, decoder: str = DECODER,
+        output: Sequence[str] = OUTPUT,
+    ) -> None:
+        self._gst, self._sdp, self._rtc = load()
+        gst = self._gst
+        self._report = report
+        self._id = 0  # 0: no stream
+        self._webrtc: Any = None
+        self._shown = False
+        self.broken = False  # the decoder or the sink failed: no more live video
+        self._pipe = gst.Pipeline.new("live")
+        chain = [self._make(name) for name in ("rtph264depay", "h264parse", decoder, *output)]
+        if decoder == DECODER:
+            gst.util_set_object_arg(chain[2], "capture-io-mode", "dmabuf")
+        for element in chain:
+            self._pipe.add(element)
+        for left, right in zip(chain, chain[1:], strict=False):
+            if not left.link(right):
+                raise VideoUnavailable("a working video chain")
+        self._lasting = chain[2:]  # a fault in one of these ends live video, not only the stream
+        self._entry = chain[0].get_static_pad("sink")
+        self._entry.add_probe(gst.PadProbeType.EVENT_DOWNSTREAM, self._keep_running)
+        self.sink = chain[-1]
+        # Live pictures are drawn as they come; waiting for a preroll would never end.
+        self.sink.set_property("sync", False)
+        self.sink.set_property("async", False)
+        self.sink.get_static_pad("sink").add_probe(gst.PadProbeType.BUFFER, self._on_picture)
+
+    def _make(self, name: str) -> Any:
+        element = self._gst.ElementFactory.make(name)
+        if element is None:
+            raise VideoUnavailable(name)
+        return element
+
+    def start(self, stream: int) -> None:
+        self.stop()
+        gst = self._gst
+        self._id, self._shown = stream, False
+        self._webrtc = webrtc = self._make("webrtcbin")
+        webrtc.set_property("bundle-policy", self._rtc.WebRTCBundlePolicy.MAX_BUNDLE)
+        self._pipe.add(webrtc)
+        webrtc.emit(
+            "add-transceiver", self._rtc.WebRTCRTPTransceiverDirection.RECVONLY,
+            gst.Caps.from_string(H264_CAPS),
+        )
+        webrtc.connect("on-negotiation-needed", self._on_negotiation, stream)
+        webrtc.connect("on-ice-candidate", self._on_candidate, stream)
+        webrtc.connect("pad-added", self._on_pad)
+        webrtc.connect("notify::connection-state", self._on_connection, stream)
+        if self._pipe.set_state(gst.State.PLAYING) == gst.StateChangeReturn.FAILURE:
+            self._fail("the video pipeline did not start")
+            return
+        webrtc.sync_state_with_parent()
+
+    def answer(self, stream: int, sdp: str) -> None:
+        if stream != self._id:
+            return
+        _result, message = self._sdp.SDPMessage.new()
+        if self._sdp.sdp_message_parse_buffer(sdp.encode(), message) != self._sdp.SDPResult.OK:
+            self._report(VideoState(stream, False))
+            return
+        self._webrtc.emit(
+            "set-remote-description",
+            self._rtc.WebRTCSessionDescription.new(self._rtc.WebRTCSDPType.ANSWER, message),
+            self._gst.Promise.new(),
+        )
+
+    def candidate(self, message: VideoCandidate) -> None:
+        if message.id == self._id:
+            self._webrtc.emit("add-ice-candidate", message.line, message.candidate)
+
+    def stop(self) -> None:
+        self._id = 0
+        webrtc, self._webrtc = self._webrtc, None
+        if webrtc is None:
+            return
+        peer = self._entry.get_peer()
+        if peer is not None:
+            peer.unlink(self._entry)
+        webrtc.set_state(self._gst.State.NULL)
+        self._pipe.remove(webrtc)
+
+    def close(self) -> None:
+        self.stop()
+        self._pipe.set_state(self._gst.State.NULL)
+
+    def poll(self) -> None:
+        """Read the bus. An error of the stream ends it; one of the decoder ends live video."""
+        bus = self._pipe.get_bus()
+        while (message := bus.pop_filtered(self._gst.MessageType.ERROR)) is not None:
+            error, _debug = message.parse_error()
+            source = message.src
+            if any(source == part or source.has_as_ancestor(part) for part in self._lasting):
+                self._fail(f"{source.get_name()} failed: {error.domain}")
+                return
+            log.warning("live video: the stream failed: %s", error.domain)
+            if self._id:
+                self._report(VideoState(self._id, False))
+
+    def _fail(self, reason: str) -> None:
+        log.error("live video: %s; it stays off until the next start", reason)
+        self.broken = True
+        stream = self._id
+        self.close()
+        if stream:
+            self._report(VideoState(stream, False))
+
+    # -- on GStreamer's threads --------------------------------------------------------------
+
+    def _keep_running(self, _pad: Any, info: Any) -> Any:
+        ends = info.get_event().type == self._gst.EventType.EOS
+        return self._gst.PadProbeReturn.DROP if ends else self._gst.PadProbeReturn.OK
+
+    def _on_picture(self, _pad: Any, _info: Any) -> Any:
+        if self._id and not self._shown:
+            self._shown = True
+            self._report(VideoState(self._id, True))
+        return self._gst.PadProbeReturn.OK
+
+    def _on_negotiation(self, webrtc: Any, stream: int) -> None:
+        promise = self._gst.Promise.new_with_change_func(self._on_offer, webrtc, stream)
+        webrtc.emit("create-offer", None, promise)
+
+    def _on_offer(self, promise: Any, webrtc: Any, stream: int) -> None:
+        reply = promise.get_reply()
+        offer = None if reply is None else reply.get_value("offer")
+        if offer is None:
+            self._report(VideoState(stream, False))
+            return
+        webrtc.emit("set-local-description", offer, self._gst.Promise.new())
+        self._report(VideoOffer(stream, offer.sdp.as_text()))
+
+    def _on_candidate(self, _webrtc: Any, line: int, candidate: str, stream: int) -> None:
+        if is_host_candidate(candidate):
+            self._report(VideoCandidate(stream, line, candidate))
+
+    def _on_pad(self, webrtc: Any, pad: Any) -> None:
+        if webrtc is not self._webrtc or self._entry.is_linked():
+            return
+        if pad.direction == self._gst.PadDirection.SRC:
+            pad.link(self._entry)
+
+    def _on_connection(self, webrtc: Any, _spec: Any, stream: int) -> None:
+        state = webrtc.get_property("connection-state")
+        if state == self._rtc.WebRTCPeerConnectionState.CONNECTED:
+            log.info("live video: connected")
+        elif state == self._rtc.WebRTCPeerConnectionState.FAILED:
+            self._report(VideoState(stream, False))

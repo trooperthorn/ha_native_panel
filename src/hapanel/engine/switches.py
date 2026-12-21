@@ -133,18 +133,7 @@ def check_live_switches(switches: Switches) -> None:
     HAPANEL_READONLY=0 and HAPANEL_ACTIONS=on are allowed (M4): both must be set before the gate
     sends anything, and unset still means safe (D30). `hapanel shadow` stays read-only and has its
     own check. HAPANEL_BRIDGE=on is allowed (M5.3) and needs `[bridge] browser_id`, which the
-    runtime checks. HAPANEL_MEDIA=on waits for M5.4; HAPANEL_FAKE must be unset.
+    runtime checks. HAPANEL_MEDIA=on is allowed (M5.4). HAPANEL_FAKE must be unset.
     """
-    wrong = [
-        message
-        for message, safe in (
-            (
-                "HAPANEL_MEDIA must be off, stills or unset",
-                switches.media_off or switches.media_stills,
-            ),
-            ("HAPANEL_FAKE must be unset", switches.fake is None),
-        )
-        if not safe
-    ]
-    if wrong:
-        raise ValueError("refusing to start: " + "; ".join(wrong))
+    if switches.fake is not None:
+        raise ValueError("refusing to start: HAPANEL_FAKE must be unset")
