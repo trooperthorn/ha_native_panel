@@ -1054,3 +1054,18 @@ def test_an_auto_rows_graph_is_a_fixed_height_and_follows_the_viewport() -> None
     rig.presenter.set_viewport(500.0)
     assert node.path in rig.moved()
     assert rig.presenter.snapshot() is not None
+
+
+def test_an_auto_rows_energy_card_is_a_fixed_height_and_follows_the_viewport() -> None:
+    from hapanel.engine.layout import ENERGY_HEIGHT
+
+    card = {"type": "energy-usage-graph", "grid_options": {"rows": "auto", "columns": "full"}}
+    raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
+        {"type": "grid", "cards": [card]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    node = model.views[0].sections[0].cards[0]
+    assert content_height(node, 320.0, 999.0) == ENERGY_HEIGHT  # the measured height is ignored
+    rig = Rig(model, digest, 1000.0, Registries())
+    assert rig.rects()[node.path].height == ENERGY_HEIGHT
+    rig.presenter.set_viewport(500.0)
+    assert node.path in rig.moved()

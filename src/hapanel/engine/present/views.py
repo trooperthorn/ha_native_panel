@@ -100,7 +100,13 @@ from typing import Any, Final
 
 from hapanel.engine.clocktext import date_text, load_zone, local_time, resolve_zone, time_text
 from hapanel.engine.format import MAX_TEXT, clean_text, measure_text, state_text
-from hapanel.engine.ha.history import card_entities, stat_params
+from hapanel.engine.ha.history import (
+    MAX_KWH,
+    EnergySnapshot,
+    card_entities,
+    split_hour,
+    stat_params,
+)
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.ha.templates import TemplateResult, has_template
@@ -110,10 +116,13 @@ from hapanel.engine.importer.model import CardNode
 from hapanel.engine.layout import glance_columns, glance_elements
 from hapanel.engine.markdown import MdBlock, tokenize
 from hapanel.engine.present.charts import (
+    MAX_BARS,
+    Bar,
     ChartBox,
     StatPoint,
     sane_box,
     series_polylines,
+    stacked_bars,
     time_ticks,
     y_range,
 )
@@ -145,6 +154,7 @@ MARKDOWN_TYPE: Final = "markdown"
 PICTURE_TYPE: Final = "picture"
 GAUGE_TYPE: Final = "gauge"
 GRAPH_TYPE: Final = "graph"
+ENERGY_TYPE: Final = "energy"
 TEMPLATE_ERROR: Final = "Template error"  # fixed words; the server's text never reaches a view
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
@@ -173,6 +183,23 @@ GRAPH_PALETTE: Final = (
     "#4269d0", "#f4bd4a", "#ff725c", "#6cc5b0", "#a463f2", "#ff8ab7",
     "#9c6b4e", "#97bbf5", "#01ab63", "#094bad", "#c99000", "#d84f3e",
 )  # fmt: skip
+# The energy-usage bars' colours: the frontend's default `--energy-*-color` values (hass_frontend
+# 20260930.5). The frontend sets a second `--energy-grid-return-color` (#a280db), probably for dark
+# mode; which theme it belongs to was not checked, so every dark-mode value is UNVERIFIED.
+ENERGY_COLOR_TO_BATTERY: Final = "#f06292"
+ENERGY_COLOR_TO_GRID: Final = "#8353d1"
+ENERGY_COLOR_USED_SOLAR: Final = "#ff9800"
+ENERGY_COLOR_USED_BATTERY: Final = "#4db6ac"
+ENERGY_COLOR_USED_GRID: Final = "#488fc2"
+# The bar categories in the frontend's order (energy usage graph, series `order`), with the fixed
+# English legend words (default, open to change; HA text never reaches the legend).
+ENERGY_CATEGORIES: Final = (
+    ("to_battery", "Battery in", ENERGY_COLOR_TO_BATTERY),
+    ("to_grid", "Grid return", ENERGY_COLOR_TO_GRID),
+    ("used_solar", "Solar", ENERGY_COLOR_USED_SOLAR),
+    ("used_battery", "Battery out", ENERGY_COLOR_USED_BATTERY),
+    ("used_grid", "Grid", ENERGY_COLOR_USED_GRID),
+)
 _BASE_FIELDS: Final = frozenset({"path", "type"})
 _logged: set[str] = set()
 
@@ -370,6 +397,24 @@ class GraphView(CardView):
     x_ticks: tuple[GraphTick, ...]
     show_legend: bool
     has_data: bool  # at least one polyline
+
+
+@dataclass(frozen=True, slots=True)
+class EnergyLegendEntry:
+    name: str  # a fixed English word
+    color: str  # `#rrggbb`
+
+
+@dataclass(frozen=True, slots=True)
+class EnergyView(CardView):
+    title: str
+    plot: Rect  # the axis box in card pixels; every bar lies inside it
+    bars: tuple[Bar, ...]  # one per hour with data, at most `MAX_BARS`
+    legend: tuple[EnergyLegendEntry, ...]  # the categories that have a bar, in drawing order
+    y_labels: tuple[GraphTick, ...]  # bottom, middle, top, each with the kWh unit
+    x_ticks: tuple[GraphTick, ...]
+    show_legend: bool
+    has_data: bool  # at least one bar
 
 
 @dataclass(frozen=True, slots=True)
@@ -1399,4 +1444,107 @@ def graph_view(
         ),
         title=title, plot=plot, series=tuple(series) if has_data else (),
         y_labels=y_labels, x_ticks=x_ticks, show_legend=legend, has_data=has_data,
+    )
+
+
+def _hourly_sums(
+    snapshot: EnergySnapshot, ids: tuple[str, ...], start: float, end: float
+) -> dict[float, float]:
+    """The summed `change` of `ids` per hour start inside [start, end), each value finite,
+    at least 0 and at most `MAX_KWH` (the split treats negatives as 0 too)."""
+    sums: dict[float, float] = {}
+    for sid in dict.fromkeys(ids):
+        for point in snapshot.series.get((sid, "change"), ()):
+            t = point.t
+            value = point.value
+            if (
+                not isinstance(t, int | float) or not math.isfinite(t) or not start <= t < end
+                or isinstance(value, bool) or not isinstance(value, int | float)
+                or not math.isfinite(value)
+            ):
+                continue
+            sums[t] = min(sums.get(t, 0.0) + min(max(float(value), 0.0), MAX_KWH), MAX_KWH)
+    return sums
+
+
+def energy_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    tokens: ThemeTokens,
+    snapshot: EnergySnapshot | None,
+    time_zone: str | None,
+) -> EnergyView:
+    """The view of an energy-usage-graph card from today's energy statistics (C56, E18).
+
+    Per hour the summed `change` of each prefs group goes through `split_hour`. The bars follow
+    the frontend: `to_battery` and `to_grid` are the summed charge and export drawn below zero
+    (the frontend negates both; the design text names only `to_grid`), then `used_solar`,
+    `used_battery` and `used_grid` above it. The day window is the snapshot's. Coordinates come
+    from `present.charts` (`y_range` with zero included, then `stacked_bars` and `time_ticks`),
+    so they are finite and inside `plot`. The legend lists the categories with a bar. Without a
+    snapshot or any usable hour `has_data` is false and there are no bars, labels, ticks or
+    legend."""
+    title_raw = node.fields.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title), True)))
+    plot = Rect(box.x, box.y, box.width, box.height)
+    bars: tuple[Bar, ...] = ()
+    legend: tuple[EnergyLegendEntry, ...] = ()
+    y_labels: tuple[GraphTick, ...] = ()
+    x_ticks: tuple[GraphTick, ...] = ()
+    if snapshot is not None:
+        t_range = (snapshot.day_start.timestamp(), snapshot.day_end.timestamp())
+        prefs = snapshot.prefs
+        sums = {
+            name: _hourly_sums(snapshot, ids, *t_range)
+            for name, ids in (
+                ("from_grid", prefs.from_grid), ("to_grid", prefs.to_grid),
+                ("solar", prefs.solar), ("to_battery", prefs.to_battery),
+                ("from_battery", prefs.from_battery),
+            )
+        }  # fmt: skip
+        hours = sorted({t for per in sums.values() for t in per})[:MAX_BARS]
+        buckets: list[tuple[float, tuple[tuple[float | None, str], ...]]] = []
+        extremes: list[float | None] = []
+        for t in hours:
+            got = {name: per.get(t, 0.0) for name, per in sums.items()}
+            split = split_hour(
+                got["from_grid"], got["to_grid"], got["solar"], got["to_battery"],
+                got["from_battery"],
+            )
+            values = {
+                "to_battery": -got["to_battery"], "to_grid": -got["to_grid"],
+                "used_solar": split.used_solar, "used_battery": split.used_battery,
+                "used_grid": split.used_grid,
+            }  # fmt: skip
+            buckets.append((t, tuple((values[n], c) for n, _word, c in ENERGY_CATEGORIES)))
+            extremes.append(sum(v for v in values.values() if v > 0))
+            extremes.append(sum(v for v in values.values() if v < 0))
+        span = y_range(extremes, include_zero=True)
+        bars = stacked_bars(buckets, t_range, span, box)
+        if bars:
+            drawn = {seg.color for bar in bars for seg in bar.segments}
+            legend = tuple(
+                EnergyLegendEntry(word, color)
+                for _name, word, color in ENERGY_CATEGORIES
+                if color in drawn
+            )
+            steps = GRAPH_Y_LABELS - 1
+            y_labels = tuple(
+                GraphTick(
+                    round(box.y + box.height * (1 - i / steps), 2),
+                    _axis_text(span[0] + (span[1] - span[0]) * i / steps) + " kWh",
+                )
+                for i in range(GRAPH_Y_LABELS)
+            )
+            x_ticks = tuple(GraphTick(x, text) for x, text in time_ticks(
+                t_range, box, time_zone or "UTC"))
+    return EnergyView(
+        path=node.path, type=ENERGY_TYPE, rect=rect, visible=visible, interactive=False,
+        style=ViewStyle(
+            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+        ),
+        title=title, plot=plot, bars=bars, legend=legend, y_labels=y_labels, x_ticks=x_ticks,
+        show_legend=True, has_data=bool(bars),
     )
