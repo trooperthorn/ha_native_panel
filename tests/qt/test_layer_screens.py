@@ -55,9 +55,13 @@ class Loaded:
         # Python object alive, and a collected model reads as null in every binding.
         self.model = model
         from hapanel.ui.actions import ActionPort
+        from hapanel.ui.popup import PopupPort
         from hapanel.ui.power import TouchGate
 
-        self.context = {"actionPort": ActionPort(), "power": TouchGate(), **(context or {})}
+        self.context = {
+            "actionPort": ActionPort(), "power": TouchGate(), "popupPort": PopupPort(),
+            **(context or {}),
+        }
         self._qobject = QObject
         qInstallMessageHandler(lambda _mode, _ctx, message: self.messages.append(message))
         self.app = QGuiApplication.instance() or QGuiApplication([])

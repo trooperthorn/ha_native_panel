@@ -95,7 +95,7 @@ NOT_ALLOWED = "Not allowed on this panel"
 NOT_CONNECTED = "Not connected"
 UNAVAILABLE = "Unavailable"
 KEYPAD_OFF = "This needs an alarm code, and the keypad is off"
-NOT_BUILT = "Pop-ups and other views are not available yet"
+NO_SUCH_PAGE = "That page is not available on this panel"
 
 # Attributes that say nothing to a person, or that must not be shown.
 _HIDDEN = frozenset({
@@ -203,7 +203,9 @@ class ActionSession:
         locked: Callable[[], bool] = lambda: False,
         pin: PinGuard | None = None,
         keypad: bool = False,
+        navigate: Callable[[str], bool] = lambda _path: False,
     ) -> None:
+        self._navigate = navigate  # opens a pop-up or a view; False when there is none
         self._store = store
         self._config = config
         self._switches = switches
@@ -261,7 +263,8 @@ class ActionSession:
         elif spec.kind in ("toggle", "perform_action"):
             self._call(spec, action.path, action.seconds)
         elif spec.kind == "navigate":
-            self._notice(NOT_BUILT)
+            if not self._navigate(spec.navigation_path or ""):
+                self._notice(NO_SUCH_PAGE)
         else:
             self._notice(NOT_ALLOWED)
 

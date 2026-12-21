@@ -42,6 +42,7 @@ from hapanel.ui.actions import ActionPort
 from hapanel.ui.bench import FrameTimer, write_geometry
 from hapanel.ui.bridge import BridgeSink, UiBridge
 from hapanel.ui.layer_model import LayerModel
+from hapanel.ui.popup import PopupPort
 from hapanel.ui.power import TouchGate
 from hapanel.ui.stills import PROVIDER_ID, StillDecoder, StillsProvider
 from hapanel.ui.theme import NAME as THEME_NAME
@@ -63,6 +64,7 @@ VIEW_ROOT_NAME = "viewRoot"
 REPORTER_NAME = "viewportReporter"
 ACTIONS_NAME = "actionPort"
 POWER_NAME = "power"
+POPUP_NAME = "popupPort"
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
 FULL_SCREEN_PLATFORM_PREFIX = "wayland"
 # A scheme no handler knows: the request fails at once with ProtocolUnknownError, off the wire.
@@ -141,10 +143,14 @@ def run(
     timer = FrameTimer(stats)
     port = ActionPort(config.keypad)
     gate = TouchGate()
+    provider = StillsProvider()  # the engine owns it once added; Python keeps its own reference
+    popup = PopupPort(provider, config.display_scale)
     runtime = PanelRuntime(
         config, switches, state_dir, BridgeSink(bridge), env=env, codepoints=codepoints,
         stats=stats, on_dialog=port.on_dialog, on_power=gate.on_power,
+        on_popup=popup.on_popup, on_popup_frame=popup.on_frame,
     )
+    popup.set_send(runtime.ui_input)
     gate.set_send(runtime.ui_input)
     port.set_send(runtime.ui_input)
     bridge.set_heartbeat(runtime.gui_heartbeat)
@@ -153,7 +159,6 @@ def run(
     theme = Theme()
     view_root = ViewRoot()
     reporter = ViewportReporter(runtime.ui_input, config.display_scale)
-    provider = StillsProvider()  # the engine owns it once added; Python keeps its own reference
     decoder = StillDecoder(provider)
     decoder.ready.connect(view_root.set_still_ready)
     bridge.route(layer_model, theme, view_root, decoder, timer)
@@ -168,6 +173,7 @@ def run(
     engine.rootContext().setContextProperty(REPORTER_NAME, reporter)
     engine.rootContext().setContextProperty(ACTIONS_NAME, port)
     engine.rootContext().setContextProperty(POWER_NAME, gate)
+    engine.rootContext().setContextProperty(POPUP_NAME, popup)
     engine.setNetworkAccessManagerFactory(factory)
     engine.addImageProvider(PROVIDER_ID, provider)
     engine.load(QUrl.fromLocalFile(str(MAIN_QML)))
