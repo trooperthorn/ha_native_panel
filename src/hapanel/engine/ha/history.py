@@ -213,6 +213,178 @@ def parse_statistics(
     return out
 
 
+HISTORY_COMMAND = "history/history_during_period"
+WINDROSE_TYPE = "custom:windrose-card"
+DEFAULT_HISTORY_HOURS = 24  # PLAN.md 4.6 says one day (default, open to change)
+MAX_HISTORY_HOURS = 168  # a longer period is cut to a week and reported (default, open to change)
+MAX_HISTORY_REQUESTS = 8  # distinct entities over all windrose cards (default, open to change)
+MAX_HISTORY_POINTS = 40000  # points kept per series, the newest kept (UNVERIFIED)
+MAX_STATE_LENGTH = 255  # a longer state is a gap (default, open to change)
+MAX_PERIOD_CODE_LENGTH = 64
+# The fork's CHECK_REGEX (PeriodCodeHelper.ts) without the month, quarter and year units, which
+# are not offered here (default, open to change); the digits are bounded.
+_PERIOD_CODE = re.compile(r"(?:[+-]\d{1,9}(?:mi|[shdw]))+")
+_PERIOD_PART = re.compile(r"([+-])(\d+)(mi|[shdw])")
+_UNIT_SECONDS = {"s": 1, "mi": 60, "h": 3600, "d": 86400, "w": 604800}
+_GAP_STATES = frozenset({"unknown", "unavailable"})
+
+
+@dataclass(frozen=True)
+class HistoryRequest:
+    entity_id: str
+    hours: int
+
+
+@dataclass(frozen=True)
+class HistoryPoint:
+    t: float  # epoch seconds
+    state: str | None  # None is a gap (unknown, unavailable, empty or over-long)
+
+
+@dataclass(frozen=True)
+class HistorySeries:
+    points: tuple[HistoryPoint, ...]
+    truncated: bool
+
+
+def _config_entity(value: object) -> str | None:
+    """The entity id of a windrose entity config, None when absent, malformed or an `attribute`
+    entity (states are fetched without attributes: a stated gap)."""
+    if not isinstance(value, Mapping):
+        return None
+    entity = value.get("entity")
+    if not _is_entity_id(entity):
+        return None
+    if value.get("attribute"):
+        _log_once("attribute entity not requested")
+        return None
+    return str(entity)
+
+
+def rose_entities(node_fields: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    """(direction entity, speed entity) of a windrose card; None for one that is absent,
+    malformed or configured with an `attribute`. The speed entity is the first
+    `windspeed_entities` item with `use_for_windrose: true`, else item 0 (the fork,
+    CardConfigWrapper.ts:206)."""
+    direction = _config_entity(node_fields.get("wind_direction_entity"))
+    speeds = node_fields.get("windspeed_entities")
+    speed: str | None = None
+    if isinstance(speeds, (list, tuple)) and speeds:
+        chosen = speeds[0]
+        for item in speeds[:MAX_HISTORY_REQUESTS * 8]:
+            if isinstance(item, Mapping) and item.get("use_for_windrose") is True:
+                chosen = item
+                break
+        speed = _config_entity(chosen)
+    return direction, speed
+
+
+def history_hours(node_fields: Mapping[str, Any]) -> tuple[int, bool]:
+    """(hours, cut) a windrose card asks for. `data_period.period_back` in the fork's period
+    code (units mi, s, h, d, w; -24h, -1d, -1d-6h); a missing period is 24 h, any other
+    `data_period` option, a malformed or future code gives 24 h and one fixed log word. Rounded up
+    to whole hours; above MAX_HISTORY_HOURS the period is cut and `cut` is True."""
+    period = node_fields.get("data_period")
+    if period is None or (isinstance(period, Mapping) and not period):
+        return DEFAULT_HISTORY_HOURS, False
+    code = period.get("period_back") if isinstance(period, Mapping) else None
+    if (
+        not isinstance(period, Mapping)
+        or set(period) != {"period_back"}
+        or not isinstance(code, str)
+        or len(code) > MAX_PERIOD_CODE_LENGTH
+        or _PERIOD_CODE.fullmatch(code) is None
+    ):
+        _log_once("history period option not supported")
+        return DEFAULT_HISTORY_HOURS, False
+    seconds = 0
+    for sign, number, unit in _PERIOD_PART.findall(code):
+        seconds += (1 if sign == "+" else -1) * int(number) * _UNIT_SECONDS[unit]
+    if seconds >= 0:
+        _log_once("history period option not supported")
+        return DEFAULT_HISTORY_HOURS, False
+    hours = max(1, math.ceil(-seconds / 3600))
+    if hours > MAX_HISTORY_HOURS:
+        return MAX_HISTORY_HOURS, True
+    return hours, False
+
+
+def collect_history(model: Dashboard) -> tuple[HistoryRequest, ...]:
+    """The requests the live windrose cards need (placeholders and dropped pop-ups excluded):
+    the direction and one speed entity of each, distinct (the longest period wins) and bounded
+    to MAX_HISTORY_REQUESTS. A period cut to MAX_HISTORY_HOURS is logged once."""
+    hours_by_id: dict[str, int] = {}
+    for node in model.live_nodes():
+        if node.type != WINDROSE_TYPE or node.card_class is not CardClass.DEGRADED:
+            continue
+        hours, cut = history_hours(node.fields)
+        if cut:
+            _log_once("history period cut")
+        for eid in rose_entities(node.fields):
+            if eid is None:
+                continue
+            if eid not in hours_by_id and len(hours_by_id) >= MAX_HISTORY_REQUESTS:
+                _log_once("history request limit reached")
+                continue
+            hours_by_id[eid] = max(hours, hours_by_id.get(eid, 0))
+    return tuple(HistoryRequest(eid, h) for eid, h in hours_by_id.items())
+
+
+def history_command(request: HistoryRequest, now: datetime) -> dict[str, Any]:
+    """The read-only command for `request`: one id, minimal and without attributes, no
+    `end_time`. `now` must be aware."""
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    start = now.astimezone(UTC) - timedelta(hours=request.hours)
+    return {
+        "type": HISTORY_COMMAND,
+        "start_time": start.isoformat(),
+        "entity_ids": [request.entity_id],
+        "minimal_response": True,
+        "no_attributes": True,
+    }
+
+
+def _history_state(value: object) -> str | None:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > MAX_STATE_LENGTH
+        or value.strip().lower() in _GAP_STATES
+    ):
+        return None
+    return value
+
+
+def parse_history(result: object, request: HistoryRequest) -> HistorySeries | None:
+    """The series of `request.entity_id` from compressed rows `{s, lu, lc?, a?}` (`lu` in epoch
+    seconds, `lc` when `lu` is missing). Rows with a non-finite time are dropped, the rest
+    sorted; the newest MAX_HISTORY_POINTS are kept and `truncated` set. A non-map result is
+    refused (None, one fixed word in the log); a map without the id is known empty."""
+    if not isinstance(result, Mapping):
+        _log_once("history result is not a map")
+        return None
+    rows = result.get(request.entity_id)
+    if not isinstance(rows, (list, tuple)):
+        return HistorySeries((), False)
+    points: list[HistoryPoint] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        t = _number(row.get("lu"))
+        if t is None:
+            t = _number(row.get("lc"))
+        if t is None:
+            continue
+        points.append(HistoryPoint(t, _history_state(row.get("s"))))
+    points.sort(key=lambda p: p.t)
+    truncated = len(points) > MAX_HISTORY_POINTS
+    if truncated:
+        _log_once("history series truncated")
+        points = points[-MAX_HISTORY_POINTS:]
+    return HistorySeries(tuple(points), truncated)
+
+
 ENERGY_COMMAND_UNITS = {"energy": "kWh"}  # as the frontend sends
 MAX_ENERGY_SOURCES = 16  # energy_sources entries read (default, open to change)
 MAX_ENERGY_IDS = 32  # statistic ids kept over all five groups (default, open to change)
