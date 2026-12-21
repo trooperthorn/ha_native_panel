@@ -460,6 +460,88 @@ async def test_unsubscribe_sends_the_command_and_removes_the_callback(
     assert [m["subscription"] for m in sent] == [sub_id]
 
 
+async def _give_up(conn: HAConnection, fake: FakeHA, events: list[Any]) -> int:
+    """Subscribe, let the request reach the fake, then cancel the caller as a timeout does."""
+    task = asyncio.ensure_future(conn.subscribe("hold", events.append))
+    async with asyncio.timeout(5):
+        await wait_for(lambda: bool(fake.held))
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    return fake.held[-1]
+
+
+async def test_a_subscribe_accepted_after_the_caller_gave_up_is_unsubscribed(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    events: list[Any] = []
+    try:
+        sub_id = await _give_up(conn, fake, events)
+        assert sub_id not in conn._subs and sub_id not in conn._results
+        assert not [m for m in fake.received if m["type"] == "unsubscribe_events"]
+        await fake.release_held()  # the late answer: accepted
+        async with asyncio.timeout(5):
+            await wait_for(lambda: fake.received[-1]["type"] == "unsubscribe_events")
+        assert fake.received[-1]["subscription"] == sub_id
+        assert fake.ws is not None
+        await fake.ws.send_json({"id": sub_id, "type": "event", "event": {"late": True}})
+        await conn.send_command("probe")  # answered after the event, so the event was read
+        assert events == []
+        assert not conn._abandoned and not conn._drops and not conn._results
+        sent = [m for m in fake.received if m["type"] == "unsubscribe_events"]
+        assert len(sent) == 1
+    finally:
+        await conn.close()
+
+
+async def test_a_subscribe_refused_after_the_caller_gave_up_sends_nothing(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    try:
+        sub_id = await _give_up(conn, fake, [])
+        assert fake.ws is not None
+        error = {"code": "unknown_error", "message": "x"}
+        await fake.ws.send_json({"id": sub_id, "type": "result", "success": False, "error": error})
+        await conn.send_command("probe")
+        assert not conn._abandoned
+        assert not [m for m in fake.received if m["type"] == "unsubscribe_events"]
+    finally:
+        await conn.close()
+
+
+async def test_a_command_the_caller_gave_up_on_leaves_nothing_behind(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    try:
+        task = asyncio.ensure_future(conn.send_command("hold"))
+        async with asyncio.timeout(5):
+            await wait_for(lambda: bool(fake.held))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert not conn._results
+        await fake.release_held()
+        assert await conn.send_command("probe") is None
+    finally:
+        await conn.close()
+
+
+async def test_closing_with_an_abandoned_subscribe_is_clean(
+    fake: FakeHA, make_conn: Callable[..., HAConnection]
+) -> None:
+    conn = make_conn()
+    await conn.connect()
+    await _give_up(conn, fake, [])
+    await conn.close()
+    assert not conn._abandoned and not conn._drops
+
+
 async def test_unsubscribe_tolerates_not_found_and_raises_other_errors(
     fake: FakeHA, make_conn: Callable[..., HAConnection]
 ) -> None:
