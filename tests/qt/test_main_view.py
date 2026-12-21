@@ -1708,13 +1708,13 @@ def test_an_entities_toggle_is_drawn_as_shapes_and_follows_the_active_flag(card:
     assert entities.messages == []
 
 
-def test_an_entities_card_has_no_touch_handler(card: Any) -> None:
+def test_rows_without_controls_take_no_touch(card: Any) -> None:
     entities = card("Entities.qml", _entities_view(ALL_ROW_KINDS))
     visited = entities.items()
     assert any(i.objectName() == "rowToggle" for i in visited)  # the walk reaches the delegates
     for item in visited:
-        for child in [item, *item.children()]:
-            assert "Handler" not in child.metaObject().className()
+        if any("Handler" in child.metaObject().className() for child in item.children()):
+            assert item.objectName() == "rowToggleArea" and not item.isVisible()
 
 
 # --- auto-entities membership and the card registry (M3.4 part 2) ------------------------------
