@@ -101,6 +101,7 @@ from typing import Any, Final
 from hapanel.engine.clocktext import date_text, load_zone, local_time, resolve_zone, time_text
 from hapanel.engine.format import MAX_TEXT, clean_text, measure_text, state_text
 from hapanel.engine.ha.calendar import (
+    MAX_CALENDARS,
     MAX_LOCATION,
     MAX_SUMMARY,
     CalendarEvent,
@@ -165,6 +166,7 @@ ENERGY_TYPE: Final = "energy"
 CALENDAR_TYPE: Final = "calendar"
 MAX_CALENDAR_ROWS: Final = 60  # rows (day headings and events) per card (default, open to change)
 CALENDAR_ERROR: Final = "Calendar not available"  # fixed words; HA's text never reaches a view
+CALENDAR_CUT: Final = "Some events may be missing"  # a bound or a bad date dropped events
 CALENDAR_EMPTY: Final = "No events"
 CALENDAR_NO_TITLE: Final = "No title"  # an event whose summary is empty
 ROW_DAY: Final = "day"
@@ -445,7 +447,9 @@ class CalendarRow:
 class CalendarView(CardView):
     title: str
     rows: tuple[CalendarRow, ...]  # at most `MAX_CALENDAR_ROWS`
-    error: str  # `CALENDAR_ERROR` when a calendar of the card failed, else ""
+    # `CALENDAR_ERROR` when a calendar of the card failed, else `CALENDAR_CUT` when events or
+    # calendars were dropped, else ""
+    error: str
     has_data: bool  # at least one row
     empty_text: str  # `CALENDAR_EMPTY` when the snapshot is in, nothing failed and no row, else ""
 
@@ -1630,7 +1634,9 @@ def calendar_view(
     `MAX_CALENDAR_ROWS` rows; a heading is added only with room for its first event. The colour is
     `GRAPH_PALETTE` by the calendar's index on the card, as the frontend does by index; the
     registry's calendar colour option is ignored (a stated gap). A calendar of the card that
-    reported an error sets the fixed `CALENDAR_ERROR`. The clock is never read, so the view
+    reported an error sets the fixed `CALENDAR_ERROR`; otherwise events dropped by a bound or for
+    a date that cannot be held, or a card listing more entries than are read, set the fixed
+    `CALENDAR_CUT`, so a cut list never passes for a whole one. The clock is never read, so the view
     changes only with the snapshot. The card is inert; every text is cleaned again."""
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
@@ -1642,10 +1648,11 @@ def calendar_view(
     if snapshot is not None:
         error = CALENDAR_ERROR if any(c in snapshot.errors for c in calendars) else ""
         by_id = dict(snapshot.events)
-        # Empty is known only when nothing was capped and every calendar of the card answered.
-        known_empty = not snapshot.truncated and all(
-            c in by_id or c in snapshot.errors for c in calendars
-        )
+        # Empty is known only when every calendar of the card answered (a cut sets `error`).
+        known_empty = all(c in by_id or c in snapshot.errors for c in calendars)
+        raw = node.fields.get("entities")
+        listed = len(raw) if isinstance(raw, (list, tuple)) else 0
+        cut = snapshot.truncated or (len(calendars) == MAX_CALENDARS and listed > MAX_CALENDARS)
         first_day = snapshot.window[0].astimezone(zone).date()
         last_day = snapshot.window[1].astimezone(zone).date() - timedelta(days=1)
         days: dict[date, list[tuple[Any, ...]]] = {}
@@ -1653,6 +1660,7 @@ def calendar_view(
             for event in by_id.get(calendar, ()):
                 span = _event_span(event, zone)
                 if span is None:
+                    cut = True
                     continue
                 all_day, start, first, last, local_start, local_end = span
                 summary = clean_text(event.summary, MAX_SUMMARY).strip() or CALENDAR_NO_TITLE
@@ -1677,14 +1685,18 @@ def calendar_view(
                     day += timedelta(days=1)
         for day in sorted(days):
             if len(rows) + 2 > MAX_CALENDAR_ROWS:
+                cut = True
                 break
             rows.append(
                 CalendarRow(ROW_DAY, date_text(datetime.combine(day, time())), "", "", "")
             )
             for _key, row in sorted(days[day], key=lambda pair: pair[0]):
                 if len(rows) >= MAX_CALENDAR_ROWS:
+                    cut = True
                     break
                 rows.append(row)
+        if cut and not error:
+            error = CALENDAR_CUT
     return CalendarView(
         path=node.path, type=CALENDAR_TYPE, rect=rect, visible=visible, interactive=False,
         style=ViewStyle(

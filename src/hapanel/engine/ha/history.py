@@ -820,6 +820,8 @@ class EnergyFetcher:
         if prefs_result is None:
             return
         prefs = parse_energy_prefs(prefs_result)
+        if not isinstance(prefs_result.get("energy_sources"), (list, tuple)):
+            return  # malformed: keep the last snapshot
         window = energy_day_window(self._now(), self._time_zone())
         command = energy_command(prefs, window)
         series: Snapshot = {}
@@ -833,7 +835,10 @@ class EnergyFetcher:
         snapshot = EnergySnapshot(prefs, series, window[0], window[1])
         if snapshot != self._published:
             self._published = snapshot
-            self._sink.on_energy(snapshot)
+            try:
+                self._sink.on_energy(snapshot)
+            except Exception as exc:  # must not end the hand-off with every other session
+                log.error("energy sink raised %s", type(exc).__name__)
 
     def _log_code(self, code: str) -> None:
         text = code if _CODE.fullmatch(code) else "unknown"

@@ -378,3 +378,29 @@ async def test_a_closed_connection_ends_the_task(rig: Rig) -> None:
         await asyncio.gather(rig.tasks[0], return_exceptions=True)
     assert rig.tasks[0].done()
     assert rig.tasks[0].exception() is None
+
+
+async def test_malformed_energy_sources_keep_the_snapshot(rig: Rig) -> None:
+    rig.fetcher.set_enabled(True)
+    await rig.start()
+    await rig.settled(1)
+    rig.fake.results[ENERGY_PREFS_COMMAND] = lambda _d: {"energy_sources": "text"}
+    rig.gates[-1].set()
+    await rig.settled(2)
+    assert len(rig.sink.snapshots) == 1
+    assert not rig.tasks[0].done()
+
+
+async def test_a_sink_error_does_not_end_the_task(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    def boom(_snapshot: EnergySnapshot) -> None:
+        raise ValueError("SECRET-TEXT")
+
+    rig.sink.on_energy = boom  # type: ignore[method-assign]
+    rig.fetcher.set_enabled(True)
+    await rig.start()
+    await rig.settled(1)
+    assert "energy sink raised ValueError" in caplog.text
+    assert "SECRET-TEXT" not in caplog.text
+    assert not rig.tasks[0].done()

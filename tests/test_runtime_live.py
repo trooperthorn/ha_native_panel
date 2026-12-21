@@ -24,6 +24,8 @@ from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.calendar import week_window
+from hapanel.engine.ha.history import energy_day_window
+from hapanel.engine.ha.registries import Registries
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import CONSOLE_STATE_ENTITY, UiFrame
 from hapanel.engine.present.views import ROW_EVENT, CalendarView, EnergyView
@@ -942,3 +944,37 @@ async def test_only_the_models_calendar_ids_are_subscribed(
         window = week_window(STAT_NOW, CONFIG_RESULT["time_zone"])
         assert asked[0]["start"] == window[0].isoformat()
         assert asked[0]["end"] == window[1].isoformat()
+
+
+@pytest.mark.parametrize("kind", ["energy", "calendar"])
+async def test_a_rebuilt_presenter_is_given_the_stored_snapshot(
+    fake: FakeHA, tmp_path: Path, creds: Path, kind: str
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: (
+        ENERGY_DASHBOARD if kind == "energy" else CALENDAR_DASHBOARD
+    )
+    fake.results["energy/get_prefs"] = lambda _d: ENERGY_PREFS
+    fake.results["recorder/statistics_during_period"] = lambda _d: _energy_result()
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        runtime = live.runtime
+        await live.until(lambda: getattr(runtime, f"_{kind}") is not None)
+        stored = getattr(runtime, f"_{kind}")
+        presenter = runtime._new_presenter(Registries())  # noqa: SLF001
+        assert getattr(presenter, f"_{kind}") is stored
+
+
+async def test_the_energy_day_is_home_assistants_local_day(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: ENERGY_DASHBOARD
+    fake.results["energy/get_prefs"] = lambda _d: ENERGY_PREFS
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.push_snapshot()
+        await live.fake.wait_command(
+            lambda: bool(live.fake.of_type("recorder/statistics_during_period"))
+        )
+        asked = live.fake.of_type("recorder/statistics_during_period")[0]
+        start, end = energy_day_window(STAT_NOW, CONFIG_RESULT["time_zone"])
+        assert datetime.fromisoformat(asked["start_time"]) == start
+        assert datetime.fromisoformat(asked["end_time"]) == end

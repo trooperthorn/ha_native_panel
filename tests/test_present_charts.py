@@ -416,7 +416,7 @@ def test_a_bad_y_span_falls_back_to_the_default() -> None:
 
 def test_a_box_off_the_pixel_grid_keeps_every_coordinate_rounded_and_inside() -> None:
     box = ChartBox(10.004, 20.003, 240.007, 100.009)
-    parts = ((3.0, "#a"), (-1.5, "#b"))
+    parts = ((9.0, "#a"), (-9.0, "#b"))  # past the span, so the bars reach both box edges
     buckets = [(h * 3600.0 + off, parts) for h in range(24) for off in (0.0, 1800.0)]
     bars = charts.stacked_bars(buckets, HOUR_RANGE, (-2.0, 4.0), box)
     assert bars

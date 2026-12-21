@@ -471,3 +471,43 @@ async def test_a_late_event_for_an_old_window_or_a_removed_calendar_is_ignored(r
     old = (window[0] - timedelta(days=7), window[0])
     rig.session._receive("calendar.b", old, {"events": [event("Old")]})  # noqa: SLF001
     assert len(rig.sink.snapshots) == count
+
+
+async def test_a_refused_calendar_is_tried_again_after_the_retry_delay(rig: Rig) -> None:
+    refuse = [True]
+    rig.fake.reject = lambda d: (
+        ("not_found", "") if refuse[0] and d["type"] == SUBSCRIBE
+        and d["entity_id"] == "calendar.home" else None
+    )
+    rig.session.set_calendars(("calendar.home", "calendar.work"))
+    await rig.start()
+    await rig.settled(1)
+    assert rig.sink.snapshots[-1].errors == ("calendar.home",)
+    assert rig.delays == [cal.RETRY_SECONDS]
+    refuse[0] = False
+    rig.gates[-1].set()
+    await rig.settled(2)
+    assert [c["entity_id"] for c in rig.subscribes()] == [
+        "calendar.home", "calendar.work", "calendar.home"]
+    assert rig.delays[1] == cal.MAX_WAKE_SECONDS  # nothing is left to try again
+    await rig.push(2, {"events": [event("Back")]})
+    await rig.heard(2)
+    assert rig.sink.snapshots[-1].errors == ()
+    assert rig.sink.snapshots[-1].events[0][1][0].summary == "Back"
+
+
+async def test_a_calendar_removed_while_disconnected_loses_its_events(rig: Rig) -> None:
+    rig.session.set_calendars(("calendar.home", "calendar.work"))
+    await rig.start()
+    await rig.settled(1)
+    await rig.push(0, {"events": [event("Old")]})
+    await rig.heard(2)
+    await rig.fake.drop()
+    async with asyncio.timeout(TIMEOUT):
+        await rig.tasks[0]
+    rig.session.set_calendars(("calendar.work",))
+    await rig.start()
+    await rig.settled(2)
+    rig.session.set_calendars(("calendar.home", "calendar.work"))
+    await rig.settled(3)
+    assert all(name != "calendar.home" for name, _events in rig.sink.snapshots[-1].events)

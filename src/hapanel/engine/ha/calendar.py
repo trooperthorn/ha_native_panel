@@ -36,6 +36,7 @@ MAX_CALENDARS = 8  # distinct calendar entities per dashboard (default, open to 
 MAX_EVENTS_PER_CALENDAR = 100  # (default, open to change)
 MAX_CALENDAR_EVENTS = 400  # events in one snapshot, over all calendars (default, open to change)
 CALENDAR_TIMEOUT_SECONDS = 60.0  # per subscribe or unsubscribe (default, open to change)
+RETRY_SECONDS = 300.0  # until a refused or unanswered subscribe is tried again (default)
 MAX_LOGGED_CODES = 16
 MAX_WAKE_SECONDS = 3600.0  # the window is re-read at least hourly (default, open to change)
 MAX_SUMMARY = 128  # (default, open to change)
@@ -216,7 +217,8 @@ class CalendarSnapshot:
 
     `events` pairs a calendar id with its events, in the model's calendar order, for the
     calendars that answered; `errors` lists, in the same order, the calendars whose subscribe
-    failed, timed out or pushed `events: null`. At most MAX_CALENDAR_EVENTS events in all.
+    failed, timed out or pushed `events: null`. A calendar refused after a reconnect in the same
+    week is in both: its last events and the error. At most MAX_CALENDAR_EVENTS events in all.
     `truncated` is true when a cap may have cut events (a calendar holding the per-calendar
     maximum, or the overall limit reached), so a calendar shown empty then is not known empty.
     """
@@ -241,8 +243,9 @@ class CalendarSession:
     boundary every subscription is dropped and the new window subscribed. `set_calendars` while
     connected touches only the difference. A CommandError marks that calendar as an error and
     logs its code once per code; a timeout logs a fixed word once and the next calendar still
-    goes. A calendar in error is tried again on the next connection or week. Neither ends the
-    session; only the socket closing does. Subscription ids restart on every connection, so
+    goes. A calendar without a subscription is tried again after RETRY_SECONDS (Home Assistant may
+    still be loading it after a restart), on the next connection and in the next week. Neither ends
+    the session; only the socket closing does. Subscription ids restart on every connection, so
     nothing carries over. Ids, text and values are never logged.
     """
 
@@ -301,8 +304,13 @@ class CalendarSession:
                     return
                 self._publish()
                 delay = min(max((window[1] - self._now()).total_seconds(), 0.0), MAX_WAKE_SECONDS)
+                failed = self._errors - self._subs.keys()
+                if failed:
+                    delay = min(delay, RETRY_SECONDS)
                 if not await _wait_any(conn, self._sleep, self._wake, delay):
                     return
+                # One whose late answer brought events is no longer in error and is left alone.
+                self._attempted -= failed & self._errors
         finally:
             self._connected = False
 
@@ -318,6 +326,8 @@ class CalendarSession:
             self._attempted.discard(calendar)
             self._events.pop(calendar, None)
             self._errors.discard(calendar)
+        for calendar in self._events.keys() - wanted:  # removed while disconnected
+            del self._events[calendar]
         for calendar in self._ids:
             if calendar in self._attempted:
                 continue

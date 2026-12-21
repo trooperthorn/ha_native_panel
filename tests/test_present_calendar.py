@@ -9,6 +9,7 @@ import pytest
 
 from hapanel.engine import clocktext
 from hapanel.engine.ha.calendar import (
+    MAX_CALENDARS,
     MAX_LOCATION,
     MAX_SUMMARY,
     CalendarEvent,
@@ -22,6 +23,7 @@ from hapanel.engine.importer.model import CardNode
 from hapanel.engine.present import presenter as presenter_module
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.views import (
+    CALENDAR_CUT,
     CALENDAR_EMPTY,
     CALENDAR_ERROR,
     GRAPH_PALETTE,
@@ -194,7 +196,7 @@ def test_the_row_bound_truncates_and_never_ends_on_a_heading() -> None:
         for i in range(100)
     )
     view = _view(_snap(home=many))
-    assert len(view.rows) == MAX_CALENDAR_ROWS
+    assert len(view.rows) == MAX_CALENDAR_ROWS and view.error == CALENDAR_CUT
     assert view.rows[0] == _day("Monday, March 15")
     assert [r.text for r in view.rows[1:]] == [f"e{i:03d}" for i in range(MAX_CALENDAR_ROWS - 1)]
     # A later day that would only fit its heading is left out entirely.
@@ -203,7 +205,7 @@ def test_the_row_bound_truncates_and_never_ends_on_a_heading() -> None:
         for i in range(MAX_CALENDAR_ROWS - 1)
     ) + (_timed("late", "2027-03-16T10:00:00-05:00", "2027-03-16T11:00:00-05:00"),)
     view = _view(_snap(home=nearly))
-    assert len(view.rows) == MAX_CALENDAR_ROWS
+    assert len(view.rows) == MAX_CALENDAR_ROWS and view.error == CALENDAR_CUT
     assert view.rows[-1].kind == "event" and view.rows[-1].text == f"e{MAX_CALENDAR_ROWS - 2:03d}"
 
 
@@ -309,9 +311,21 @@ def test_extreme_dates_that_parse_events_accepts_are_skipped() -> None:
 
 def test_empty_is_not_claimed_when_unknown() -> None:
     cut = CalendarSnapshot(WINDOW, ((HOME, ()), (WORK, ())), (), True)
-    assert _view(cut).empty_text == ""
+    assert _view(cut).empty_text == "" and _view(cut).error == CALENDAR_CUT
     pending = CalendarSnapshot(WINDOW, ((HOME, ()),), (), False)
     assert _view(pending).empty_text == ""
+
+
+def test_a_dropped_event_or_calendar_is_said_and_never_reads_as_no_events() -> None:
+    far = _timed("far", "2027-03-18T10:00:00-05:00", "9999-12-31T23:59:59-06:00")
+    view = _view(_snap(home=(far,)))
+    assert view.rows == () and view.empty_text == ""
+    assert view.error == CALENDAR_CUT == "Some events may be missing"
+    ids = [f"calendar.c{i}" for i in range(MAX_CALENDARS + 1)]
+    answered = CalendarSnapshot(WINDOW, tuple((c, ()) for c in ids[:MAX_CALENDARS]), ())
+    assert _view(answered, entities=ids).error == CALENDAR_CUT
+    whole = _view(answered, entities=ids[:MAX_CALENDARS])
+    assert whole.error == "" and whole.empty_text == CALENDAR_EMPTY
 
 
 def test_an_all_day_event_precedes_a_continuing_timed_event() -> None:
