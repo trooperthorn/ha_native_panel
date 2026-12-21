@@ -56,6 +56,9 @@ class Sender:
         self.webrtc = self.pipe.get_by_name("send")
         self.webrtc.connect("on-ice-candidate", lambda _w, n, c: to_panel("candidate", n, c))
         self.pipe.set_state(self.gst.State.PLAYING)
+        # webrtcbin rejects the offered video while its own input has no format yet.
+        pad = self.webrtc.sinkpads[0]
+        _until(lambda: pad.get_current_caps() is not None, "the sender's format", lambda: None)
         _result, message = self.sdp.SDPMessage.new()
         self.sdp.sdp_message_parse_buffer(offer.encode(), message)
         kind = self.rtc.WebRTCSDPType.OFFER
@@ -106,7 +109,7 @@ class Bench:
                 self.from_sender.remove((kind, line, text))
                 if kind == "answer":
                     answer = usable_answer(text)
-                    assert answer is not None
+                    assert answer is not None, f"offer:\n{sdp}\nanswer:\n{text}"
                     self.receiver.answer(stream, answer)
                 elif is_host_candidate(text):
                     self.receiver.candidate(VideoCandidate(stream, line, text))
