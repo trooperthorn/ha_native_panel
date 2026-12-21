@@ -2249,6 +2249,9 @@ def test_a_calendar_card_lists_the_rows_in_order_as_plain_text_and_is_inert(card
         drawn = sorted(
             rows, key=lambda r: float(r.mapToItem(calendar.item, QPointF(0.0, 0.0)).y())
         )
+        # Read while shown: an item taken out of its window reports itself as not visible.
+        bars = calendar.find_all("colorBar")
+        drawn_bars = [b for b in bars if bool(b.property("visible"))]
     assert [str(r.property("objectName")) == "calendarDay" for r in drawn] == [
         r.kind == "day" for r in view.rows
     ]
@@ -2261,9 +2264,7 @@ def test_a_calendar_card_lists_the_rows_in_order_as_plain_text_and_is_inert(card
     assert times == [r.time_text for r in view.rows if r.kind == "event" and r.time_text]
     places = [t.property("text") for t in calendar.find_all("eventLocation") if t.property("text")]
     assert places == ["Main St <i>1</i>"]
-    bars = calendar.find_all("colorBar")
     assert len(bars) == len(view.rows)
-    drawn_bars = [b for b in bars if bool(b.property("visible"))]
     assert len(drawn_bars) == len([r for r in view.rows if r.kind == "event"])
     assert sorted(b.property("color").name().lower() for b in drawn_bars) == sorted(
         r.color.lower() for r in view.rows if r.kind == "event"
