@@ -477,7 +477,9 @@ class Presenter:
         time_zone: str | None = None,
         template_lookup: Callable[[CardNode], TemplateResult | None] | None = None,
         camera_allowlist: Iterable[str] = (),
+        first_slot: int = 0,
     ) -> None:
+        self._first_slot = first_slot  # so that two presenters never share a still slot
         self._cameras = frozenset(camera_allowlist)
         self._slots: dict[str, int] = {}  # picture card path -> slot, per model hash
         self._stills: dict[int, tuple[int, float]] = {}  # slot -> (generation, age seconds)
@@ -994,7 +996,7 @@ class Presenter:
         """The slot of a picture card: the next free integer the first time it is built."""
         slot = self._slots.get(path)
         if slot is None:
-            slot = self._slots[path] = len(self._slots)
+            slot = self._slots[path] = self._first_slot + len(self._slots)
         return slot
 
     def _picture_nodes(self) -> dict[int, CardNode]:

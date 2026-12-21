@@ -168,6 +168,7 @@ from hapanel.engine.config import (
     resolve_ha_url,
 )
 from hapanel.engine.fake import FakeSource, Scenario, read_scenario
+from hapanel.engine.format import clean_text
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.calendar import (
     CalendarSession,
@@ -214,6 +215,7 @@ from hapanel.engine.health import (
     run_watchdog,
     watchdog_interval,
 )
+from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import CardNode, Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import import_dashboard
 from hapanel.engine.layer import (
@@ -225,15 +227,26 @@ from hapanel.engine.layer import (
     PowerControl,
     resolve_layer,
 )
+from hapanel.engine.popup import (
+    FIRST_SLOT,
+    VIEW,
+    ClosePopup,
+    PopupSurface,
+    PopupView,
+    popup_model,
+    view_model,
+)
 from hapanel.engine.present.frame import (
     CONSOLE_STATE_ENTITY,
     FRAME_INTERVAL,
     FrameThrottle,
     StillDelta,
+    UiFrame,
     UiSink,
     conn_view,
     layer_view,
 )
+from hapanel.engine.present.items import entity_name
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.views import merge_structure
 from hapanel.engine.switches import HA_URL_VAR, Switches, check_fake_switches, check_live_switches
@@ -252,6 +265,7 @@ STOP_TIMEOUT = 5.0
 CLOCK_PERIOD = 60  # seconds between clock ticks when no clock card shows seconds
 INPUT_HISTORY = 256
 THREAD_NAME = "hapanel-runtime"
+MAX_POPUP_TITLE = 120
 FAKE_VIEWPORT_WIDTH = 1920.0  # physical pixels; the panel size is not known yet (Q2)
 
 Sleep = Callable[[float], Awaitable[None]]
@@ -326,9 +340,18 @@ class Touched:
     """A press reached the window (sent at most once a second); it wakes a dark panel."""
 
 
+@dataclass(frozen=True, slots=True)
+class PopupInput:
+    """A size, a card height or the scroll window of the surface `id`, not of the main view."""
+
+    id: int
+    message: Viewport | MeasuredHeight | ScrollWindow
+
+
 UiMessage = (
     UiInput | Viewport | MeasuredHeight | ScrollWindow
     | CardAction | CardControl | DialogAnswer | AlarmCode | EndOverride | Touched
+    | PopupInput | ClosePopup
 )
 
 
@@ -358,6 +381,8 @@ class PanelRuntime:
         on_dialog: Callable[[Dialog | None], None] | None = None,
         on_power: Callable[[bool], None] | None = None,
         display: Switch | None = None,
+        on_popup: Callable[[PopupView | None], None] | None = None,
+        on_popup_frame: Callable[[UiFrame], None] | None = None,
     ) -> None:
         live: _Live | None = None
         if switches.fake is None:
@@ -417,6 +442,12 @@ class PanelRuntime:
             clock=clock, sleep=sleep, show=on_dialog if on_dialog is not None else _ignore,
             node=self._node_at, console_state=self._console_state, ready=self._actions_ready,
             locked=self._keypad_ready, pin=_pin_guard(live, clock), keypad=config.keypad,
+            navigate=self._navigate,
+        )
+        self._popup = PopupSurface(
+            show=on_popup if on_popup is not None else _ignore,
+            on_frame=on_popup_frame if on_popup_frame is not None else _ignore,
+            new_presenter=self._popup_presenter, clock=clock, sleep=sleep,
         )
         self._throttle = FrameThrottle(sink, clock)
         self._viewport_width = logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale)
@@ -469,13 +500,24 @@ class PanelRuntime:
         self._saved_state: str | None = None
         self._save_failed = False
 
-    def _new_presenter(self, registries: Registries, user_id: str | None = None) -> Presenter:
+    def _popup_presenter(
+        self, emit: Callable[[PresenterUpdate], None], first_slot: int
+    ) -> Presenter:
+        registries = self._presenter_registries
+        if registries is None:
+            raise PanelRuntimeError("no registries")
+        return self._new_presenter(registries, self._presenter_user_id, emit, first_slot)
+
+    def _new_presenter(
+        self, registries: Registries, user_id: str | None = None,
+        emit: Callable[[PresenterUpdate], None] | None = None, first_slot: int = 0,
+    ) -> Presenter:
         presenter = Presenter(
             self._store,
             registries,
             self._tokens,
             self._viewport_width,
-            self._on_present,
+            emit if emit is not None else self._on_present,
             user_id=user_id,
             translations=self._translations,
             codepoints=self._codepoints,
@@ -483,6 +525,7 @@ class PanelRuntime:
             time_zone=self._ha_time_zone(),
             template_lookup=self._template_lookup(),
             camera_allowlist=self._config.camera_allowlist,
+            first_slot=first_slot,
         )
         if self._statistics is not None:  # a rebuilt presenter keeps the series already fetched
             presenter.set_statistics(*self._statistics)
@@ -854,7 +897,57 @@ class PanelRuntime:
         return await conn.send_command(message["type"], **fields)
 
     def _node_at(self, path: str) -> CardNode | None:
-        return None if self._presenter is None else self._presenter.node(path)
+        """The card a gesture may use: only those of the open surface while there is one."""
+        presenter = self._popup.presenter or self._presenter
+        return None if presenter is None else presenter.node(path)
+
+    def _navigate(self, path: str) -> bool:
+        """Open the pop-up or the view an imported navigate action names; False for neither."""
+        model = self._model
+        if model is None:
+            return False
+        if path.startswith("#"):
+            for popup in model.popups:
+                if popup.hash == path and popup.card_class is not CardClass.DROPPED:
+                    entity = popup.header.fields.get("entity")
+                    entity_id = entity if isinstance(entity, str) else ""
+                    title = popup.name or (
+                        entity_name(None, self._store.get(entity_id), entity_id)
+                        if entity_id else path[1:]
+                    )
+                    return self._popup.open(
+                        popup_model(popup, model), path, clean_text(title, MAX_POPUP_TITLE)
+                    )
+            return False
+        name = path.rstrip("/").rpartition("/")[2]
+        for index, view in enumerate(model.views):
+            if view.path == name:
+                if index == 0:  # the main view is what lies under every surface
+                    self._popup.close()
+                    return True
+                title = name.replace("-", " ").replace("_", " ").capitalize()
+                return self._popup.open(
+                    view_model(view, model), path, clean_text(title, MAX_POPUP_TITLE), kind=VIEW
+                )
+        return False
+
+    def _on_popup_input(self, message: PopupInput) -> None:
+        """What the GUI measured of the open surface; one that has gone is ignored."""
+        surface, inner = self._popup, message.message
+        if surface.view is None or surface.view.id != message.id:
+            return
+        if isinstance(inner, Viewport):
+            try:
+                width = logical_width(inner.width, self._config.display_scale)
+            except (ValueError, TypeError):
+                return
+            surface.feed(lambda presenter: presenter.set_viewport(width))
+        elif isinstance(inner, MeasuredHeight):
+            surface.feed(lambda p: p.report_height(inner.path, inner.width, inner.height))
+        else:
+            surface.window = self._scroll_window(inner)
+            return
+        surface.relayout()
 
     def _console_state(self) -> str:
         entity = self._store.get(CONSOLE_STATE_ENTITY)
@@ -888,6 +981,8 @@ class PanelRuntime:
             return
         self._was_on = on
         log.info("panel %s", "on" if on else "dark")
+        if not on:
+            self._popup.close()  # the next touch wakes the main view
         if self._on_power is not None:
             self._on_power(on)
         if self._blanker is not None:
@@ -925,6 +1020,7 @@ class PanelRuntime:
         try:
             presenter.set_time_zone(self._ha_time_zone())
             presenter.tick_clock()
+            self._popup.feed(lambda p: p.tick_clock())
         except Exception as error:
             self._gui_has_tree = False
             log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
@@ -942,6 +1038,12 @@ class PanelRuntime:
         elif isinstance(message, Touched):
             self._power.touch()
             self._apply_power()
+        elif isinstance(message, PopupInput):
+            self._on_popup_input(message)
+            return
+        elif isinstance(message, ClosePopup):
+            self._popup.on_close(message)
+            return
         elif isinstance(message, AlarmCode):
             self._actions.on_alarm_code(message)
         elif isinstance(message, EndOverride):
@@ -970,6 +1072,12 @@ class PanelRuntime:
     def _set_window(self, message: ScrollWindow) -> None:
         """Take the GUI's scroll window; the poller reads it at its next tick (no request is
         sent for a card that has left it)."""
+        window = self._scroll_window(message)
+        if window is not None:
+            self._window = window
+
+    def _scroll_window(self, message: ScrollWindow) -> tuple[float, float] | None:
+        """The window in logical pixels, or None (logged once) for an unusable value."""
         try:
             top, height = float(message.top), float(message.height)
         except (ValueError, TypeError):
@@ -978,9 +1086,9 @@ class PanelRuntime:
             self._log_once(
                 "scroll_window", logging.WARNING, "ignored a scroll window with an unusable value"
             )
-            return
+            return None
         scale = self._config.display_scale
-        self._window = (top / scale, height / scale)
+        return top / scale, height / scale
 
     def _log_once(self, kind: str, level: int, message: str, *args: object) -> None:
         """Log a fixed-words line at most once per kind."""
@@ -991,6 +1099,8 @@ class PanelRuntime:
 
     def _wanted_stills(self) -> tuple[tuple[int, str], ...]:
         presenter, window = self._presenter, self._window
+        if self._popup.presenter is not None:  # a covered card is not worth a request
+            presenter, window = self._popup.presenter, self._popup.window
         if presenter is None or window is None:
             return ()
         return presenter.wanted_stills(window[0], window[1])
@@ -1009,6 +1119,9 @@ class PanelRuntime:
         )
 
     def _on_still(self, slot: int, generation: int, data: bytes | None, age: float) -> None:
+        if slot >= FIRST_SLOT:
+            self._popup.on_still(slot, generation, data, age)
+            return
         presenter = self._presenter
         if presenter is None:
             return
@@ -1037,6 +1150,8 @@ class PanelRuntime:
         if poller is None or presenter is None:
             return
         for slot, generation, data, age in poller.resend():
+            if slot >= FIRST_SLOT:
+                continue  # the open surface keeps its own
             try:
                 presenter.set_still(slot, generation, age)
             except Exception as error:
@@ -1076,6 +1191,7 @@ class PanelRuntime:
 
     def _refresh_templates(self) -> None:
         self._templates_queued = False
+        self._popup.feed(lambda presenter: presenter.refresh_templates())
         if self._presenter is None:
             return
         try:
@@ -1089,7 +1205,8 @@ class PanelRuntime:
 
     def _on_statistics(self, snapshot: Snapshot) -> None:
         """Fresh series (loop thread): keep them, give them to the presenter and offer a frame."""
-        self._statistics = (snapshot, self._now())
+        series = self._statistics = (snapshot, self._now())
+        self._popup.feed(lambda presenter: presenter.set_statistics(*series))
         presenter = self._presenter
         if presenter is None:
             return
@@ -1108,6 +1225,7 @@ class PanelRuntime:
         """A fresh energy snapshot (loop thread): keep it, give it to the presenter and offer a
         frame when it changed a card."""
         self._energy = snapshot
+        self._popup.feed(lambda presenter: presenter.set_energy(snapshot))
         presenter = self._presenter
         if presenter is None:
             return
@@ -1127,6 +1245,7 @@ class PanelRuntime:
         """A fresh calendar snapshot (loop thread): keep it, give it to the presenter and offer a
         frame when it changed a card."""
         self._calendar = snapshot
+        self._popup.feed(lambda presenter: presenter.set_calendar(snapshot))
         presenter = self._presenter
         if presenter is None:
             return
@@ -1146,6 +1265,7 @@ class PanelRuntime:
         """A fresh history snapshot (loop thread): keep it, give it to the presenter and offer a
         frame when it changed a card."""
         self._history = snapshot
+        self._popup.feed(lambda presenter: presenter.set_history(snapshot))
         presenter = self._presenter
         if presenter is None:
             return
@@ -1165,6 +1285,7 @@ class PanelRuntime:
         """A fresh forecast snapshot (loop thread): keep it, give it to the presenter and offer a
         frame when it changed a card."""
         self._forecast = snapshot
+        self._popup.feed(lambda presenter: presenter.set_forecast(snapshot))
         presenter = self._presenter
         if presenter is None:
             return
@@ -1235,8 +1356,11 @@ class PanelRuntime:
 
     def _on_live_model(self, model: Dashboard, model_hash: str) -> None:
         """A model the startup sequence imported: build the presenter and present it."""
+        if model_hash != self._model_hash:
+            self._popup.close()  # its cards belong to the old model
         self._model, self._model_hash = model, model_hash
         self._adopt_presenter()
+        self._popup.refresh()
         self._present_model()
         self._evaluate()
 
@@ -1272,6 +1396,7 @@ class PanelRuntime:
             and presenter.translations == self._translations
         ):
             return False
+        self._popup.close()
         self._presenter = self._new_presenter(registries, user_id)
         self._presenter_registries = registries
         self._presenter_user_id = user_id
@@ -1290,6 +1415,7 @@ class PanelRuntime:
                 log.error(
                     "the presenter raised %s; the next full frame resyncs", type(error).__name__
                 )
+        self._popup.feed(lambda presenter: presenter.on_changes(changes))
         self._actions.on_changes(changes)
         self._refresh_forecast(changes)
         self._evaluate()
@@ -1377,6 +1503,8 @@ class PanelRuntime:
         if result.journal is not None:
             log.warning("journal %s", result.journal)
         self._layer_content = result.content
+        if result.content is not Content.FULL:
+            self._popup.close()
         if not self._actions_ready():
             # An open question must not outlive the screen it was asked on.
             self._actions.close(keep_notice=self._keypad_ready())
@@ -1448,7 +1576,7 @@ def _pin_guard(live: _Live | None, clock: Callable[[], float]) -> PinGuard | Non
     return PinGuard(hashed, live.state_dir / ATTEMPTS_FILE, clock)
 
 
-def _ignore(_dialog: Dialog | None) -> None:
+def _ignore(_value: object) -> None:
     """No GUI asked for dialogs."""
 
 

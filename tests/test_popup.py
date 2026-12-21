@@ -1,0 +1,172 @@
+"""Hash pop-ups and other views above the main view (engine/popup.py, runtime)."""
+
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from fakeha import FakeHA
+from hapanel.engine.actions.session import CardAction
+from hapanel.engine.config import Config
+from hapanel.engine.ha.registries import Registries
+from hapanel.engine.importer.model import Dashboard, PolicyInputs, build_model
+from hapanel.engine.layer import Content
+from hapanel.engine.popup import ClosePopup, PopupView, popup_model
+from hapanel.engine.present.frame import UiFrame
+from hapanel.engine.runtime import MeasuredHeight, PopupInput, Touched, Viewport
+from test_runtime_live import CONSOLE_STATE_ENTITY, Live, creds, fake, rec, running
+
+__all__ = ["creds", "fake"]
+
+
+def _go(path: str) -> dict[str, Any]:
+    return {"type": "tile", "entity": "light.kitchen",
+            "tap_action": {"action": "navigate", "navigation_path": path}}
+
+
+RAW: dict[str, Any] = {"views": [
+    {"path": "home", "type": "sections", "sections": [{"cards": [
+        _go("#kitchen"), _go("/lovelace/garden-shed"),
+        {"type": "tile", "entity": "light.kitchen", "tap_action": {"action": "toggle"}},
+        {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#kitchen",
+         "name": "Kitchen", "entity": "light.kitchen", "cards": [
+             {"type": "tile", "entity": "light.kitchen", "tap_action": {"action": "toggle"},
+              "grid_options": {"columns": 6}},
+             _go("/lovelace/home"),
+         ]},
+    ]}]},
+    {"path": "garden-shed", "type": "sections", "sections": [{"cards": [
+        {"type": "tile", "entity": "light.kitchen"},
+    ]}]},
+]}
+CARD = "views[0].sections[0].cards"
+
+
+class Shown:
+    def __init__(self) -> None:
+        self.views: list[PopupView | None] = []
+        self.frames: list[UiFrame] = []
+
+    @property
+    def now(self) -> PopupView | None:
+        return self.views[-1] if self.views else None
+
+
+@pytest.fixture
+def shown() -> Shown:
+    return Shown()
+
+
+@pytest.fixture
+async def live(
+    fake: FakeHA, tmp_path: Path, creds: Path, shown: Shown  # noqa: F811
+) -> AsyncIterator[Live]:
+    fake.results["lovelace/config"] = lambda _d: RAW
+    async with running(
+        fake, tmp_path, creds, over={"readonly": False, "actions_off": False}, idle=600,
+        on_popup=shown.views.append, on_popup_frame=shown.frames.append,
+    ) as harness:
+        await harness.push_snapshot()
+        await harness.until(lambda: Content.FULL in harness.frames.contents())
+        yield harness
+
+
+async def _open(live: Live, shown: Shown, index: int = 0) -> PopupView:
+    live.runtime.ui_input(CardAction(f"{CARD}[{index}]", "tap", 0.1))
+    await live.until(lambda: shown.now is not None and bool(shown.frames))
+    view = shown.now
+    assert view is not None
+    return view
+
+
+def test_a_popups_header_is_a_button_and_its_cards_are_stacked() -> None:
+    model = build_model(RAW, Registries(), {}, PolicyInputs(Config()))
+    assert isinstance(model, Dashboard)
+    made = popup_model(model.popups[0], model)
+    cards = made.views[0].sections[0].cards
+    assert [c.type for c in cards] == ["custom:bubble-card", "tile", "tile"]
+    assert cards[0].fields["card_type"] == "button"
+    assert {c.grid_options.columns for c in cards} == {"full"}
+
+
+async def test_a_tap_opens_the_popup_with_its_cards(live: Live, shown: Shown) -> None:
+    view = await _open(live, shown)
+    assert (view.title, view.kind, view.dismissable) == ("Kitchen", "popup", True)
+    first = shown.frames[0]
+    assert first.tree is not None and first.layer.content is Content.FULL
+    assert first.tree.types == ("bubble", "tile", "tile")
+    rects = [v.rect for v in first.views]
+    assert len({r.x for r in rects}) == 1 and len({r.width for r in rects}) == 1
+
+
+async def test_its_cards_act_and_the_covered_ones_do_not(live: Live, shown: Shown) -> None:
+    await _open(live, shown)
+    live.runtime.ui_input(CardAction(f"{CARD}[2]", "tap", 0.1))  # on the main view
+    await live.heartbeat()
+    assert live.fake.of_type("call_service") == []
+    live.runtime.ui_input(CardAction(f"{CARD}[3].cards[0]", "tap", 0.1))
+    await live.fake.wait_command(lambda: bool(live.fake.of_type("call_service")))
+    assert live.fake.of_type("call_service")[0]["service"] == "turn_off"
+
+
+async def test_a_state_change_reaches_it_and_a_size_moves_its_cards(
+    live: Live, shown: Shown
+) -> None:
+    view = await _open(live, shown)
+    sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+    await live.fake.push(sub_id, {"c": {"light.kitchen": {"+": {"s": "off", "lc": 2.0}}}})
+    await live.until(lambda: any(
+        dict(d.changes).get("state_text") == "Off" for f in shown.frames for d in f.cards
+    ))
+    live.runtime.ui_input(PopupInput(view.id, Viewport(400.0, 600.0)))
+    await live.until(lambda: any("rect" in dict(d.changes) for f in shown.frames for d in f.cards))
+    count = len(shown.frames)
+    live.runtime.ui_input(PopupInput(view.id + 1, Viewport(300.0, 600.0)))
+    live.runtime.ui_input(PopupInput(view.id, MeasuredHeight("nowhere", 10.0, 10.0)))
+    await live.heartbeat()
+    assert len(shown.frames) == count
+
+
+async def test_the_close_key_closes_only_its_own_surface(live: Live, shown: Shown) -> None:
+    view = await _open(live, shown)
+    live.runtime.ui_input(ClosePopup(view.id + 1))
+    await live.heartbeat()
+    assert shown.now == view
+    live.runtime.ui_input(ClosePopup(view.id))
+    await live.until(lambda: shown.now is None)
+
+
+async def test_another_view_fills_the_screen_and_home_closes(live: Live, shown: Shown) -> None:
+    view = await _open(live, shown, 1)
+    assert (view.title, view.kind) == ("Garden shed", "view")
+    live.runtime.ui_input(ClosePopup(view.id))
+    await live.until(lambda: shown.now is None)
+    await _open(live, shown)
+    live.runtime.ui_input(CardAction(f"{CARD}[3].cards[1]", "tap", 0.1))
+    await live.until(lambda: shown.now is None)
+
+
+async def test_a_lock_and_a_dark_panel_close_it(live: Live, shown: Shown) -> None:
+    await _open(live, shown)
+    await live.time.advance(600)
+    await live.until(lambda: shown.now is None)
+    live.runtime.ui_input(Touched())
+    await _open(live, shown)
+    sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+    await live.fake.push(sub_id, {"a": {CONSOLE_STATE_ENTITY: rec("away_locked")}})
+    await live.until(lambda: shown.now is None)
+    live.runtime.ui_input(CardAction(f"{CARD}[0]", "tap", 0.1))
+    await live.heartbeat()
+    assert shown.now is None
+
+
+async def test_a_reconnect_with_the_same_dashboard_keeps_it_open(
+    live: Live, shown: Shown
+) -> None:
+    view = await _open(live, shown)
+    await live.fake.drop()
+    await live.advance_until(lambda: len(live.fake.of_type("subscribe_entities")) > 1)
+    await live.push_snapshot()
+    await live.until(lambda: live.frames.items[-1][0].layer.conn_state == "connected")
+    assert shown.now == view

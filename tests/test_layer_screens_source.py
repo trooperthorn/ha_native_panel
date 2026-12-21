@@ -20,11 +20,11 @@ def test_main_has_one_loader_per_screen_kind_with_a_literal_component() -> None:
     text = (QML_ROOT / "Main.qml").read_text(encoding="ascii")
     names = re.findall(r'objectName: "(\w+Loader)"', text)
     assert names == [
-        "mainLoader", "overrideLoader", "dialogLoader",
+        "mainLoader", "overrideLoader", "popupLoader", "dialogLoader",
         "limitedLoader", "lockedLoader", "nodataLoader",
     ]
-    assert text.count("Loader {") == 6
-    assert text.count("sourceComponent: Component {") == 6
+    assert text.count("Loader {") == 7
+    assert text.count("sourceComponent: Component {") == 7
     for screen in ("main", "limited", "locked", "nodata"):
         assert f'active: layerModel.screen === "{screen}"' in text
 

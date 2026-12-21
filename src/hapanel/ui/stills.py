@@ -117,6 +117,11 @@ class StillsProvider(QQuickImageProvider):
             for key in [k for k in self._images if k[0] == slot and k[1] < generation]:
                 self._bytes -= int(self._images.pop(key).sizeInBytes())
 
+    def forget_slots(self, slots: set[int]) -> None:
+        with self._lock:
+            for key in [k for k in self._images if k[0] in slots]:
+                self._bytes -= int(self._images.pop(key).sizeInBytes())
+
     def clear(self) -> None:
         with self._lock:
             self._images.clear()
@@ -192,8 +197,8 @@ class StillDecoder(QObject):
     def reset(self) -> None:
         """Forget everything: a new tree renumbers the slots, a leaving FULL destroys the cards."""
         self._epoch += 1
+        self._provider.forget_slots(set(self._newest))  # another decoder may share the provider
         self._newest = {}
-        self._provider.clear()
 
     def on_frame(self, frame: UiFrame) -> None:
         """Apply a frame's stills (after its cards): reset on a tree or a layer other than FULL."""

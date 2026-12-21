@@ -29,8 +29,8 @@ Window {
                     cards: viewRoot
                     reporter: viewportReporter
                     actions: actionPort
-                    // A question or an information panel takes every touch.
-                    enabled: !actionPort.modal
+                    // A question, an information panel or a pop-up takes every touch.
+                    enabled: !actionPort.modal && !popupPort.shown
                     reconnectText: layerModel.reconnectText
                     dataStale: layerModel.stale
                 }
@@ -47,8 +47,22 @@ Window {
             active: layerModel.screen === "main" && layerModel.consoleText === "owner_override"
             sourceComponent: Component {
                 OverrideBar {
-                    enabled: !actionPort.modal
+                    enabled: !actionPort.modal && !popupPort.shown
                     onEnded: actionPort.endOverride()
+                }
+            }
+        }
+
+        Loader {
+            objectName: "popupLoader"
+            anchors.fill: parent
+            active: layerModel.screen === "main" && popupPort.shown
+            sourceComponent: Component {
+                PopupPanel {
+                    port: popupPort
+                    actions: actionPort
+                    enabled: !actionPort.modal
+                    dataStale: layerModel.stale
                 }
             }
         }
