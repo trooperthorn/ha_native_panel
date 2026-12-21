@@ -29,6 +29,13 @@ ALLOWED_DEPENDS = {
 }
 
 
+EXAMPLES = (
+    "data/examples/labwc-output.sh.example",
+    "data/examples/logind-hapanel.conf.example",
+    "data/examples/udev-touch.rules.example",
+)
+
+
 def _text(name: str) -> str:
     return (DEBIAN / name).read_text(encoding="ascii")
 
@@ -87,6 +94,12 @@ def test_rules() -> None:
     assert "systemctl" not in text
     assert "cp data/systemd/hapanel-shadow.service debian/hapanel.hapanel-shadow.service" in text
     assert "cp data/sysusers.d/hapanel.conf debian/hapanel.sysusers" in text
+    assert "cp data/systemd/hapanel-session.service debian/hapanel.hapanel-session.service" in text
+    for name in ("hapanel-shadow", "hapanel-session"):
+        call = f"\tdh_installsystemd --name={name} --no-enable --no-start --restart-after-upgrade\n"
+        assert call in text
+    assert text.count("dh_installsystemd --name=") == 2
+    assert "debian/hapanel.hapanel-session.service" in text.split("execute_after_dh_clean:\n", 1)[1]
     # dh_installsysusers is not in the compat 13 sequence, so the override must call it.
     override = text.split("override_dh_installsystemd:\n", 1)[1].split("\n\n", 1)[0]
     assert "\tdh_installsysusers" in override
@@ -113,6 +126,14 @@ def test_install_and_copyright() -> None:
         "etc/hapanel",
         "data/systemd/hapanel-shadow.service.d/ha-address.conf.example",
         "etc/hapanel",
+        "data/labwc/rc.xml",
+        "etc/hapanel/labwc",
+        "data/labwc/menu.xml",
+        "etc/hapanel/labwc",
+        "data/labwc/autostart",
+        "etc/hapanel/labwc",
+        "data/pam.d/hapanel-session",
+        "etc/pam.d",
     ]
     assert "Apache-2.0" in _text("copyright")
 
@@ -123,6 +144,12 @@ def test_sources_exist() -> None:
         "data/sysusers.d/hapanel.conf",
         "data/config.toml",
         "data/systemd/hapanel-shadow.service.d/ha-address.conf.example",
+        "data/systemd/hapanel-session.service",
+        "data/labwc/rc.xml",
+        "data/labwc/menu.xml",
+        "data/labwc/autostart",
+        "data/pam.d/hapanel-session",
+        *EXAMPLES,
     ):
         assert (ROOT / rel).is_file()
 
@@ -285,9 +312,37 @@ def test_gitignore_lists_debian_build_outputs() -> None:
         "debian/*.substvars",
         "debian/debhelper-build-stamp",
         "debian/hapanel.hapanel-shadow.service",
+        "debian/hapanel.hapanel-session.service",
         "debian/hapanel.sysusers",
     ):
         assert entry in lines
+
+
+def test_examples_are_docs_only_and_system_files_are_not_packaged() -> None:
+    assert _text("hapanel.examples").split() == list(EXAMPLES)
+    for rel in EXAMPLES:
+        head = (ROOT / rel).read_text(encoding="ascii").splitlines()[0]
+        assert head.startswith("# EXAMPLE, not active"), rel
+    install = _text("hapanel.install").split()
+    for target in install[1::2]:
+        for banned in ("logind.conf.d", "udev", "getty", "boot", "cmdline", "config.txt"):
+            assert banned not in target, target
+    for source in install[0::2]:
+        assert not source.startswith("data/examples/"), source
+    for name in ("rules", "hapanel.install", "hapanel.examples"):
+        for banned in ("logind.conf.d", "udev/rules.d", "getty@", "cmdline.txt", "config.txt"):
+            assert banned not in _text(name), (name, banned)
+
+
+def test_session_files_are_lf_ascii_and_have_no_em_dash() -> None:
+    for sub in ("labwc", "pam.d", "examples"):
+        files = [p for p in (ROOT / "data" / sub).iterdir() if p.is_file()]
+        assert files
+        for path in files:
+            raw = path.read_bytes()
+            raw.decode("ascii")
+            assert b"\r" not in raw, path
+            assert b"\xe2\x80\x94" not in raw, path
 
 
 def test_set_token_man_page_names_both_units_and_the_refusal() -> None:

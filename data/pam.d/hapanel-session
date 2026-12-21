@@ -1,0 +1,10 @@
+# PAM stack for hapanel-session.service (PAMName=hapanel-session), installed as
+# /etc/pam.d/hapanel-session. Inert unless that unit is started. The unit starts
+# the program as an already chosen user, so there is no auth line and no password
+# is asked for. pam_systemd opens the logind session on seat0 and tty1.
+# UNVERIFIED until M0.9 and H6: that pam_systemd.so is present (package
+# libpam-systemd, name UNVERIFIED for trixie, so not in Depends) and that the
+# session becomes active.
+account  required  pam_unix.so
+session  required  pam_unix.so
+session  required  pam_systemd.so

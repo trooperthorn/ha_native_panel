@@ -1,0 +1,72 @@
+# M3.12 labwc session: starts the labwc compositor as user hapanel on tty1 with the
+# read-only configuration under /etc/hapanel/labwc. PLAN.md 12.2, GUI-DESIGN.md 9.3.
+#
+# This unit is not enabled and not started by the package, and it has no [Install]
+# section on purpose: only hapanel.service pulls it in (Requires= and After= there),
+# so installing or upgrading the package never touches getty@tty1. Starting it
+# stops getty@tty1 (Conflicts=); the rollback is in docs/BENCH.md.
+#
+# UNVERIFIED until M0.9 and pi-platform.md 12 test H6 (U16, U43): the whole session
+# design, that is
+# - the PAM session (pam_systemd) giving labwc a logind session on seat0 and tty1 and
+#   DRM master through libseat;
+# - the socket path: pam_systemd replaces an Environment= XDG_RUNTIME_DIR with
+#   /run/user/<uid>, so the variable is set again by env in ExecStart, pointing at
+#   RuntimeDirectory=hapanel-session (/run/hapanel-session). The path is therefore
+#   fixed without knowing the uid, which sysusers assigns dynamically; the app unit
+#   uses the same directory as its XDG_RUNTIME_DIR;
+# - NotifyAccess=all is not used, because systemd.exec advises against it with
+#   PAMName=; this unit is Type=simple and labwc sends no notification;
+# - cgroup controls: the PAM session moves labwc into a session scope, so cgroup
+#   based controls such as IPAddressDeny= may not apply to it. The seccomp
+#   RestrictAddressFamilies=AF_UNIX AF_NETLINK is the real network control (labwc
+#   needs no IP socket) and it holds on the process whatever its cgroup;
+# - every sandbox line below, and that the DRM and input devices stay reachable
+#   without PrivateDevices.
+# SystemCallFilter and MemoryDenyWriteExecute are left out until M0.9 measures them.
+#
+# labwc holds no credential and no Home Assistant address.
+
+[Unit]
+Description=Home Assistant panel, labwc session
+Documentation=man:hapanel(1)
+Conflicts=getty@tty1.service
+After=getty@tty1.service systemd-user-sessions.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=hapanel
+PAMName=hapanel-session
+TTYPath=/dev/tty1
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+RuntimeDirectory=hapanel-session
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/env XDG_RUNTIME_DIR=/run/hapanel-session /usr/bin/labwc -C /etc/hapanel/labwc
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallArchitectures=native
+UMask=0077

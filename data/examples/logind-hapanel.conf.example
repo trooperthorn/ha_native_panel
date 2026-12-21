@@ -1,0 +1,9 @@
+# EXAMPLE, not active. logind drop-in that stops logind from starting its own login
+# prompts on the virtual terminals, so the panel session owns tty1.
+# Manual step: copy it as root to /etc/systemd/logind.conf.d/hapanel.conf and reboot
+# or run "systemctl restart systemd-logind" from a console you can leave.
+# Rollback: remove that file and restart systemd-logind.
+# UNVERIFIED until M0.9 and H6.
+[Login]
+NAutoVTs=0
+ReserveVT=0

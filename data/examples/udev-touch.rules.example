@@ -1,0 +1,7 @@
+# EXAMPLE, not active. udev rule that tags a touch controller for the panel seat.
+# Manual step: replace the vendor and product ids (see "udevadm info" for the
+# device), copy it as root to /etc/udev/rules.d/70-hapanel-touch.rules and run
+# "udevadm control --reload && udevadm trigger --subsystem-match=input".
+# Rollback: remove that file and run the same two commands.
+# UNVERIFIED until M0.9 and H6.
+SUBSYSTEM=="input", ENV{ID_INPUT_TOUCHSCREEN}=="1", ENV{ID_VENDOR_ID}=="0000", ENV{ID_MODEL_ID}=="0000", TAG+="seat", ENV{ID_SEAT}="seat0"

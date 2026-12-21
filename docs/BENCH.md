@@ -150,6 +150,36 @@ decision and revokes its token (H1). The persistent journal drop-in can stay
 or be removed by deleting `/etc/systemd/journald.conf.d/hapanel.conf` and
 restarting `systemd-journald`.
 
+## 4. Panel session files (manual, Sean-only, UNVERIFIED until M0.9)
+
+The package installs `hapanel-session.service`, `/etc/hapanel/labwc/` and
+`/etc/pam.d/hapanel-session` but enables and starts nothing, so an `apt upgrade`
+leaves a running shadow as it is and `getty@tty1` untouched. Starting the session
+unit stops `getty@tty1` (`Conflicts=`). These steps are only for the bench Pi,
+and only after M0.9 has shown the session design works.
+
+1. Output and rotation. Copy
+   `/usr/share/doc/hapanel/examples/labwc-output.sh.example` to
+   `/etc/hapanel/labwc-output.sh`, set the connector name and transform. Rotation
+   comes from this file and not yet from `config.toml`. Rollback:
+   `sudo rm /etc/hapanel/labwc-output.sh`.
+2. Optional logind drop-in. Copy
+   `/usr/share/doc/hapanel/examples/logind-hapanel.conf.example` to
+   `/etc/systemd/logind.conf.d/hapanel.conf` and restart `systemd-logind` from a
+   console you can leave. Rollback: remove that file and restart
+   `systemd-logind`.
+3. Optional touch rule. Copy
+   `/usr/share/doc/hapanel/examples/udev-touch.rules.example` to
+   `/etc/udev/rules.d/70-hapanel-touch.rules`, put in the real ids, then
+   `sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input`.
+   Rollback: remove the file and run the same two commands.
+4. Start the session by hand to try it: `sudo systemctl start hapanel-session`.
+   Read `journalctl -u hapanel-session -b` and `loginctl list-sessions`.
+5. Rollback of the session: `sudo systemctl stop hapanel-session` and
+   `sudo systemctl start getty@tty1`. Nothing was enabled, so a reboot also
+   returns to the normal login. Never edit the boot command line or
+   `config.txt` for this.
+
 ## Reading the panel's stop and screen lines
 
 `hapanel panel` logs one INFO line, `screen main`, `screen limited`, `screen locked` or

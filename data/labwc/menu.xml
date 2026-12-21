@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Empty root menu (PLAN.md 12.2, C54): labwc has nothing to show on a click on the
+  background. Installed as /etc/hapanel/labwc/menu.xml. UNVERIFIED until M0.9 (U43).
+-->
+<openbox_menu>
+  <menu id="root-menu"/>
+</openbox_menu>

@@ -20,6 +20,7 @@ debian/files
 debian/*.substvars
 debian/debhelper-build-stamp
 debian/hapanel.hapanel-shadow.service
+debian/hapanel.hapanel-session.service
 debian/hapanel.sysusers
 debian/*.debhelper.log
 .pybuild/
