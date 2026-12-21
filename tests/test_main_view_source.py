@@ -67,6 +67,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "StatisticsGraph",
         "EnergyUsageGraph",
         "CalendarList",
+        "Windrose",
         "Placeholder",
     ]
     assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
@@ -85,6 +86,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("graph", "graph"),
         ("energy", "energy"),
         ("calendar", "calendar"),
+        ("windrose", "windrose"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
@@ -325,6 +327,25 @@ def test_the_calendar_card_is_plain_one_line_text_with_no_touch() -> None:
         assert f'objectName: "{name}"' in text
     assert text.count("Text {") == text.count("textFormat: Text.PlainText")
     assert text.count("Text {") == text.count("maximumLineCount: 1")
+
+
+def test_the_windrose_card_draws_engine_arcs_as_plain_text_with_no_touch() -> None:
+    text = _text("cards/Windrose.qml")
+    assert "Handler" not in text and "MouseArea" not in text and "Timer" not in text
+    assert "PathSvg" not in text
+    for name in (
+        "roseBody", "roseTitle", "roseRing", "roseArc", "roseLabel", "calmText", "noteText",
+        "roseLegend", "legendName", "staleMark",
+    ):
+        assert f'objectName: "{name}"' in text
+    assert "property bool stale" in text and "visible: root.stale" in text
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+    assert text.count("Text {") == text.count("maximumLineCount: 1")
+    # One stroked arc per segment: flat cap, no fill, the engine's numbers only.
+    assert text.count("PathAngleArc {") == 1 and "capStyle: ShapePath.FlatCap" in text
+    assert 'fillColor: "transparent"' in text
+    for field in ("cx", "cy", "radius", "width", "start", "sweep", "color"):
+        assert f"modelData.{field}" in text
 
 
 def test_the_main_view_connects_height_reports_only_to_the_reporter() -> None:

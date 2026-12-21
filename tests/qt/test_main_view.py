@@ -12,6 +12,7 @@ from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
 from hapanel.engine.present.charts import Bar, BarSegment
 from hapanel.engine.present.items import ItemView
+from hapanel.engine.present.rose import RoseLabel, RoseRing, RoseSegment
 from hapanel.engine.present.views import (
     BadgesView,
     BubbleButtonView,
@@ -39,6 +40,8 @@ from hapanel.engine.present.views import (
     TileView,
     ViewStyle,
     WeatherView,
+    WindroseLegendEntry,
+    WindroseView,
 )
 from hapanel.engine.runtime import MeasuredHeight, PanelRuntime, ScrollWindow, Viewport
 from test_runtime_fake import (
@@ -77,11 +80,12 @@ INSIDE_BY_TYPE = {
     "graph": "graphBody",
     "energy": "energyBody",
     "calendar": "calendarBody",
+    "windrose": "roseBody",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
 # A slice that adds a view type before its component lists it here.
-NO_COMPONENT_YET: dict[str, str] = {"windrose": "typeText"}
+NO_COMPONENT_YET: dict[str, str] = {}
 
 
 def _drain() -> None:
@@ -210,6 +214,36 @@ def _energy_view(has_data: bool = True) -> EnergyView:
         (GraphTick(172.0, "0 kWh"), GraphTick(48.0, "2 kWh")) if has_data else (),
         (GraphTick(20.0, "00"), GraphTick(284.0, "12")) if has_data else (),
         True, has_data,
+    )  # fmt: skip
+
+
+def _windrose_view(
+    has_data: bool = True, note: str = "", title: str = "Wind <b>t</b>"
+) -> WindroseView:
+    segments = (
+        (
+            RoseSegment(150.0, 110.0, 30.0, 20.0, -99.0, 18.0, "#66c2a5"),
+            RoseSegment(150.0, 110.0, 50.0, 20.0, -99.0, 18.0, "#fc8d62"),
+            RoseSegment(150.0, 110.0, 30.0, 20.0, 0.0, 18.0, "#66c2a5"),
+        )
+        if has_data
+        else ()
+    )
+    return WindroseView(
+        "wr0", "windrose", Rect(0.0, 0.0, 300.0, 240.0), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        title, 150.0, 110.0, 70.0, 12.0,
+        (RoseRing(35.0, 50.0), RoseRing(70.0, 100.0)) if has_data else (),
+        segments,
+        (
+            RoseLabel("N", 150.0, 30.0), RoseLabel("E", 230.0, 110.0),
+            RoseLabel("S", 150.0, 190.0), RoseLabel("W", 70.0, 110.0),
+        ),
+        "Calm 12.5%" if has_data else "",
+        (WindroseLegendEntry("Bft 2", "#66c2a5"), WindroseLegendEntry("Bft 4", "#fc8d62"))
+        if has_data
+        else (),
+        has_data, note,
     )  # fmt: skip
 
 
@@ -763,7 +797,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
             "markdown", "container", "placeholder", "picture", "gauge", "graph", "energy",
-            "calendar",
+            "calendar", "windrose",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -1604,6 +1638,7 @@ def _dummy_view(key: str) -> CardView:
         "graph": _graph_view,
         "energy": _energy_view,
         "calendar": _calendar_view,
+        "windrose": _windrose_view,
         "placeholder": _placeholder_view,
     }[key]()
 
@@ -2394,3 +2429,90 @@ def test_a_calendar_card_reports_its_height_and_the_loop_settles_in_a_window() -
         qInstallMessageHandler(None)
         engine.deleteLater()
         _drain()
+
+
+# --- Windrose (M3.10, wind-ui) --------------------------------------------------------------------
+
+
+def test_a_windrose_card_draws_one_arc_per_segment_in_the_views_colours(card: Any) -> None:
+    view = _windrose_view()
+    rose = card("Windrose.qml", view)
+    _drain()
+    assert rose.messages == []
+    arcs = rose.find_all("roseArc")
+    assert len(arcs) == len(view.segments)
+    for arc in arcs:
+        assert _qml_true(arc, "data.length === 1")
+    for colour in {seg.color for seg in view.segments}:
+        drawn = sum(
+            _qml_true(arc, f'data[0].strokeColor == "{colour}"') for arc in arcs
+        )
+        assert drawn == sum(seg.color == colour for seg in view.segments), colour
+    assert len(rose.find_all("roseRing")) == len(view.rings)
+    assert [t.property("text") for t in rose.find_all("roseLabel")] == ["N", "E", "S", "W"]
+    assert rose.find("calmText").property("text") == "Calm 12.5%"
+    assert [t.property("text") for t in rose.find_all("legendName")] == ["Bft 2", "Bft 4"]
+    assert not any("Handler" in i.metaObject().className() for i in rose.items())
+
+
+def test_the_windrose_arcs_and_labels_stay_inside_the_card_when_shown(card: Any) -> None:
+    from PySide6.QtCore import QPointF
+
+    view = _windrose_view()
+    rose = card("Windrose.qml", view)
+    _drain()
+    with _Shown(rose):
+        width = float(rose.item.property("width"))
+        height = float(rose.item.property("height"))
+        for seg in view.segments:
+            reach = seg.radius + seg.width / 2
+            assert seg.cx - reach >= 0 and seg.cx + reach <= width
+            assert seg.cy - reach >= 0 and seg.cy + reach <= height
+        for label in rose.find_all("roseLabel"):
+            origin = label.mapToItem(rose.item, QPointF(0.0, 0.0))
+            assert origin.x() >= 0 and origin.x() + label.width() <= width
+            assert origin.y() >= 0 and origin.y() + label.height() <= height
+        assert bool(rose.find("roseLegend").property("visible")) is True
+
+
+def test_a_windrose_note_is_shown_only_when_the_view_has_one(card: Any) -> None:
+    quiet = card("Windrose.qml", _windrose_view())
+    noted = card("Windrose.qml", _windrose_view(False, "No wind history"))
+    _drain()
+    assert bool(quiet.find("noteText").property("visible")) is False
+    note = noted.find("noteText")
+    assert bool(note.property("visible")) is True
+    assert note.property("text") == "No wind history"
+    assert noted.find_all("roseArc") == []
+    assert noted.proxy.apply([("note", "")]) == ["noteText"]
+    assert bool(note.property("visible")) is False
+
+
+def test_a_hostile_windrose_title_shows_literally(card: Any) -> None:
+    rose = card("Windrose.qml", _windrose_view())
+    _drain()
+    title = rose.find("roseTitle")
+    assert title.property("text") == "Wind <b>t</b>"
+    assert _qml_true(title, "textFormat === Text.PlainText")
+
+
+def test_a_windrose_segments_delta_fires_only_rose_segments_and_leaves_the_other_card(
+    card: Any,
+) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.ui.proxy import FIELDS
+
+    first = card("Windrose.qml", _windrose_view())
+    other = card("Windrose.qml", _windrose_view())
+    spies = {names[0]: QSignalSpy(getattr(first.proxy, names[1])) for names in FIELDS.values()}
+    one = (RoseSegment(150.0, 110.0, 40.0, 20.0, 10.0, 18.0, "#8da0cb"),)
+    assert first.proxy.apply([("segments", one)]) == ["roseSegments"]
+    assert {name: spy.count() for name, spy in spies.items() if spy.count()} == {
+        "roseSegments": 1
+    }
+    _drain()
+    assert len(first.find_all("roseArc")) == 1
+    assert len(other.find_all("roseArc")) == 3
+    assert first.proxy.apply([("segments", one)]) == []
+    assert first.messages == [] and other.messages == []

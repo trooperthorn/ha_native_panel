@@ -17,6 +17,7 @@ from PySide6.QtCore import Property, QObject, QPointF, QRectF, Signal
 from hapanel.engine.markdown import MdBlock
 from hapanel.engine.present.charts import Bar
 from hapanel.engine.present.items import ItemView
+from hapanel.engine.present.rose import RoseLabel, RoseRing, RoseSegment
 from hapanel.engine.present.views import (
     CalendarRow,
     CardView,
@@ -83,6 +84,15 @@ FIELDS: dict[str, tuple[str, str]] = {
     "rows": ("calendarRows", "calendarRowsChanged"),
     "error": ("calendarError", "calendarErrorChanged"),
     "empty_text": ("emptyText", "emptyTextChanged"),
+    "cx": ("roseCx", "roseCxChanged"),
+    "cy": ("roseCy", "roseCyChanged"),
+    "radius": ("roseRadius", "roseRadiusChanged"),
+    "hole": ("roseHole", "roseHoleChanged"),
+    "rings": ("roseRings", "roseRingsChanged"),
+    "segments": ("roseSegments", "roseSegmentsChanged"),
+    "labels": ("roseLabels", "roseLabelsChanged"),
+    "calm_text": ("calmText", "calmTextChanged"),
+    "note": ("noteText", "noteTextChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -138,6 +148,15 @@ _DEFAULTS: dict[str, Any] = {
     "rows": (),
     "error": "",
     "empty_text": "",
+    "cx": 0.0,
+    "cy": 0.0,
+    "radius": 0.0,
+    "hole": 0.0,
+    "rings": (),
+    "segments": (),
+    "labels": (),
+    "calm_text": "",
+    "note": "",
 }
 
 
@@ -229,6 +248,29 @@ def _calendar_row_map(row: CalendarRow) -> dict[str, Any]:
     }
 
 
+def _rose_ring_map(ring: RoseRing) -> dict[str, Any]:
+    """One windrose ring as the plain map QML reads."""
+    return {"radius": ring.radius, "percent": ring.percent}
+
+
+def _rose_segment_map(seg: RoseSegment) -> dict[str, Any]:
+    """One windrose arc (centre, mid radius, stroke width, angles in degrees, colour)."""
+    return {
+        "cx": seg.cx,
+        "cy": seg.cy,
+        "radius": seg.radius,
+        "width": seg.width,
+        "start": seg.start,
+        "sweep": seg.sweep,
+        "color": seg.color,
+    }
+
+
+def _rose_label_map(label: RoseLabel) -> dict[str, Any]:
+    """One windrose compass label as the plain map QML reads."""
+    return {"text": label.text, "x": label.x, "y": label.y}
+
+
 def _tick_map(tick: GraphTick) -> dict[str, Any]:
     """One graph label or tick as the plain map QML reads."""
     return {"pos": tick.pos, "text": tick.text}
@@ -261,6 +303,12 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: [_legend_map(entry) for entry in self._values["legend"]]
     if field == "rows":
         return lambda self: [_calendar_row_map(row) for row in self._values["rows"]]
+    if field == "rings":
+        return lambda self: [_rose_ring_map(ring) for ring in self._values["rings"]]
+    if field == "segments":
+        return lambda self: [_rose_segment_map(seg) for seg in self._values["segments"]]
+    if field == "labels":
+        return lambda self: [_rose_label_map(label) for label in self._values["labels"]]
     if field == "child_paths":
         return lambda self: list(self._values["child_paths"])
     if field == "sub_buttons":
@@ -327,6 +375,15 @@ class CardProxy(QObject):
     calendarRowsChanged = Signal()  # noqa: N815
     calendarErrorChanged = Signal()  # noqa: N815
     emptyTextChanged = Signal()  # noqa: N815
+    roseCxChanged = Signal()  # noqa: N815
+    roseCyChanged = Signal()  # noqa: N815
+    roseRadiusChanged = Signal()  # noqa: N815
+    roseHoleChanged = Signal()  # noqa: N815
+    roseRingsChanged = Signal()  # noqa: N815
+    roseSegmentsChanged = Signal()  # noqa: N815
+    roseLabelsChanged = Signal()  # noqa: N815
+    calmTextChanged = Signal()  # noqa: N815
+    noteTextChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -419,6 +476,15 @@ class CardProxy(QObject):
     calendarRows = Property(list, _getter("rows"), notify=calendarRowsChanged)  # noqa: N815
     calendarError = Property(str, _getter("error"), notify=calendarErrorChanged)  # noqa: N815
     emptyText = Property(str, _getter("empty_text"), notify=emptyTextChanged)  # noqa: N815
+    roseCx = Property(float, _getter("cx"), notify=roseCxChanged)  # noqa: N815
+    roseCy = Property(float, _getter("cy"), notify=roseCyChanged)  # noqa: N815
+    roseRadius = Property(float, _getter("radius"), notify=roseRadiusChanged)  # noqa: N815
+    roseHole = Property(float, _getter("hole"), notify=roseHoleChanged)  # noqa: N815
+    roseRings = Property(list, _getter("rings"), notify=roseRingsChanged)  # noqa: N815
+    roseSegments = Property(list, _getter("segments"), notify=roseSegmentsChanged)  # noqa: N815
+    roseLabels = Property(list, _getter("labels"), notify=roseLabelsChanged)  # noqa: N815
+    calmText = Property(str, _getter("calm_text"), notify=calmTextChanged)  # noqa: N815
+    noteText = Property(str, _getter("note"), notify=noteTextChanged)  # noqa: N815
 
     def _get_still_generation(self) -> int:
         return self._still_generation
