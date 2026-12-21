@@ -23,6 +23,7 @@ from hapanel.engine.ha.conn import HAConnection
 from hapanel.engine.ha.history import (
     FAST_SECONDS,
     STATISTICS_COMMAND,
+    FakeStatistics,
     StatisticsFetcher,
     StatRequest,
     next_fetch_delay,
@@ -303,3 +304,43 @@ async def test_the_sequence_without_a_fetcher_sends_no_recorder_command(rig: Rig
     assert rig.stat_commands() == []
     assert not [c for c in rig.fake.commands if c["type"].startswith("recorder/")]
 
+
+
+async def test_a_request_ha_never_answers_times_out_and_the_rest_still_go(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Silent:
+        def __init__(self) -> None:
+            self.sent: list[list[str]] = []
+
+        async def send_command(self, _kind: str, **fields: Any) -> Any:
+            self.sent.append(list(fields["statistic_ids"]))
+            await asyncio.Event().wait()  # never answered
+
+    sink = Sink()
+    fetcher = StatisticsFetcher(sink, lambda: START, timeout_factory=lambda _s: asyncio.timeout(0))
+    fetcher.set_requests((
+        StatRequest(("sensor.a",), "hour", ("mean",), 1),
+        StatRequest(("sensor.b",), "day", ("mean",), 1),
+    ))
+    conn = Silent()
+    async with asyncio.timeout(TIMEOUT):
+        await fetcher._fetch_all(conn)  # type: ignore[arg-type]  # noqa: SLF001
+    assert conn.sent == [["sensor.a"], ["sensor.b"]]
+    assert caplog.text.count("statistics request timed out") == 1
+
+
+def test_fake_statistics_move_their_newest_entry_to_the_current_hour() -> None:
+    sink = Sink()
+    old = datetime(2020, 1, 1, 5, tzinfo=UTC).timestamp() * 1000.0
+    data = {"sensor.a": [
+        {"start": old - 3_600_000.0, "mean": 1.0}, {"start": old, "mean": 2.0}, "junk",
+    ]}
+    now = datetime(2031, 6, 1, 14, 37, 12, tzinfo=UTC)
+    fake = FakeStatistics(data, sink, lambda: now)
+    fake.set_requests((StatRequest(("sensor.a",), "hour", ("mean",), 1),))
+    fake.fetch()
+    points = sink.snapshots[-1][("sensor.a", "mean")]
+    hour = datetime(2031, 6, 1, 14, tzinfo=UTC).timestamp()
+    assert [(p.t, p.value) for p in points] == [(hour - 3600.0, 1.0), (hour, 2.0)]
+    assert data["sensor.a"][1] == {"start": old, "mean": 2.0}  # the fixture is not changed

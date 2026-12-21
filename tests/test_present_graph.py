@@ -265,3 +265,12 @@ def test_a_fetch_time_later_than_the_live_clock_is_the_only_time_input() -> None
     second = rig.presenter.snapshot()
     assert first is not None and second is not None
     assert first.views[0] != second.views[0]  # the window moved with the fetch time
+
+
+def test_an_absurdly_wide_card_keeps_the_plot_box_bounded() -> None:
+    from hapanel.engine.present.charts import MAX_BOX_PX
+
+    view = _view(_snap(a=_series(1.0, 2.0, 3.0)), Rect(0.0, 0.0, 1e300, 1e300))
+    box = view.plot
+    for edge in (box.x, box.y, box.x + box.width, box.y + box.height):
+        assert math.isfinite(edge) and abs(edge) <= 2 * MAX_BOX_PX

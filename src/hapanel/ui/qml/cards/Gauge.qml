@@ -20,7 +20,9 @@ Rectangle {
     readonly property real valueFontSize: 18
     readonly property real nameFontSize: 12
     readonly property real needleWidth: 3
-    readonly property real fraction: card ? Math.max(0, Math.min(1, card.fraction)) : 0
+    // isFinite first: Math.min(1, NaN) is NaN, so the clamp alone would pass a NaN on.
+    readonly property real fraction: card && isFinite(card.fraction)
+        ? Math.max(0, Math.min(1, card.fraction)) : 0
     readonly property bool hasNeedle: card ? card.needle : false
     readonly property var levels: card ? card.levels : []
     readonly property string valueColor: card ? card.valueColor : "transparent"

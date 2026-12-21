@@ -832,7 +832,7 @@ class PanelRuntime:
                 "statistics_presenter", logging.ERROR,
                 "the presenter raised %s; the next full frame resyncs", type(error).__name__,
             )
-        if self._outbox is not None:
+        if self._outbox is not None or not self._gui_has_tree:
             self._evaluate()
 
     def _on_heartbeat(self) -> None:

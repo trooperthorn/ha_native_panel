@@ -120,7 +120,7 @@ def _finite(value: object) -> float:
     return 0.0 if out is None else max(-MAX_BOX_PX, min(MAX_BOX_PX, out))
 
 
-def _sane_box(box: ChartBox) -> tuple[float, float, float, float]:
+def sane_box(box: ChartBox) -> tuple[float, float, float, float]:
     return (
         _finite(box.x),
         _finite(box.y),
@@ -144,7 +144,7 @@ def series_polylines(
     if rt0 is None or rt1 is None or rt1 < rt0:
         return ()
     t0, t1 = rt0, rt1
-    bx, by, bw, bh = _sane_box(box)
+    bx, by, bw, bh = sane_box(box)
     rlo, rhi = _num(y_span[0]), _num(y_span[1])
     lo, hi = _DEFAULT_Y if rlo is None or rhi is None else (rlo, rhi)
     lo, hi = _clamp_value(lo), _clamp_value(hi)
@@ -220,7 +220,7 @@ def time_ticks(
     t0, t1 = rt0, rt1
     if abs(t0) > MAX_TICK_EPOCH or abs(t1) > MAX_TICK_EPOCH:
         return ()
-    bx, _by, bw, _bh = _sane_box(box)
+    bx, _by, bw, _bh = sane_box(box)
     span = t1 - t0
     step = next(
         (s for s in _TICK_STEPS if span / s <= MAX_TICKS),

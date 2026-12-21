@@ -112,6 +112,7 @@ from hapanel.engine.markdown import MdBlock, tokenize
 from hapanel.engine.present.charts import (
     ChartBox,
     StatPoint,
+    sane_box,
     series_polylines,
     time_ticks,
     y_range,
@@ -1300,7 +1301,7 @@ def gauge_view(
     style = card_style(store_state, tokens)
     return GaugeView(
         path=node.path, type=GAUGE_TYPE, rect=rect, visible=visible,
-        interactive=style.interactive and _acts(node),
+        interactive=False,  # inert, like every M3 card but the tile and the bubble button
         style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
         name=name,
         value_text=measure_text(shown, unit, precision) or "Unknown",
@@ -1348,7 +1349,7 @@ def graph_view(
     title_raw = config.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     legend = config.get("hide_legend") is not True
-    box = _graph_box(rect.width, rect.height, bool(title), legend)
+    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title), legend)))
     plot = Rect(box.x, box.y, box.width, box.height)
     picked: list[tuple[str, tuple[StatPoint, ...]]] = []
     for sid, configured in card_entities(config):

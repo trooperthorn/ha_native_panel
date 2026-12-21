@@ -289,3 +289,9 @@ def test_a_state_change_to_unavailable_changes_the_look_only() -> None:
     names = {n for n, _ in diff_fields(old, new)}
     assert {"available", "value_text", "fraction", "value_color"} <= names
     assert "name" not in names and "needle" not in names
+
+
+def test_a_gauge_with_a_tap_action_is_still_inert() -> None:
+    # M3.8 gauges draw only: no press feedback, whatever the configured action.
+    view = _view("50", tap_action={"action": "more-info"})
+    assert view.available and not view.interactive

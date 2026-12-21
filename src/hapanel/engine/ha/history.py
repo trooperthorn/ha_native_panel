@@ -13,6 +13,7 @@ import logging
 import math
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
@@ -38,6 +39,7 @@ MAX_POINTS_PER_SERIES = 2048  # points kept per series, the newest kept (default
 MAX_ID_LENGTH = 255
 FETCH_MINUTE = 20  # hourly fetch at HH:20:00 on the injected wall clock
 FAST_SECONDS = 300.0  # while any request uses the 5minute period (default, open to change)
+STATISTICS_TIMEOUT_SECONDS = 60.0  # per request; a slow recorder query (default, open to change)
 MAX_LOGGED_CODES = 16
 _CODE = re.compile(r"[a-z0-9_]{1,64}")
 # week and month count as one point per day (a deliberate overcount; default, open to change)
@@ -237,6 +239,10 @@ def fetch_interval(requests: tuple[StatRequest, ...], now: datetime) -> float:
     return next_fetch_delay(now)
 
 
+def _plain_number(value: object) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+
+
 class FakeStatistics:
     """Answers the same requests from a scenario's `statistics.json` (fake mode, no network).
 
@@ -265,11 +271,34 @@ class FakeStatistics:
     def set_requests(self, requests: tuple[StatRequest, ...]) -> None:
         self._requests = tuple(requests)
 
+    def _shifted(self) -> Mapping[str, Any]:
+        """The fixture with every `start` moved so its newest entry is the current hour: a
+        scenario's graphs keep drawing whatever the date (its times are only a shape)."""
+        starts = [
+            entry["start"]
+            for entries in self._data.values() if isinstance(entries, list)
+            for entry in entries
+            if isinstance(entry, Mapping) and _plain_number(entry.get("start"))
+        ]
+        if not starts:
+            return self._data
+        hour = self._now().replace(minute=0, second=0, microsecond=0)
+        shift = hour.timestamp() * 1000.0 - max(starts)
+        return {
+            sid: [
+                {**entry, "start": entry["start"] + shift}
+                if isinstance(entry, Mapping) and _plain_number(entry.get("start")) else entry
+                for entry in entries
+            ] if isinstance(entries, list) else entries
+            for sid, entries in self._data.items()
+        }
+
     def fetch(self) -> None:
         self.fetches += 1
+        data = self._shifted()
         merged: dict[tuple[str, str], tuple[StatPoint, ...]] = {}
         for request in self._requests:
-            merged.update(parse_statistics(self._data, request))
+            merged.update(parse_statistics(data, request))
         if merged != self._published:
             self._published = merged
             self._sink.on_statistics(merged)
@@ -296,10 +325,14 @@ class StatisticsFetcher:
         sink: StatisticsSink,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeout_factory: Callable[
+            [float], AbstractAsyncContextManager[object]
+        ] = asyncio.timeout,
     ) -> None:
         self._sink = sink
         self._now = now
         self._sleep = sleep
+        self._timeout_factory = timeout_factory
         self._requests: tuple[StatRequest, ...] = ()
         self._results: dict[StatRequest, Snapshot] = {}
         self._published: Snapshot = {}
@@ -356,7 +389,12 @@ class StatisticsFetcher:
             command = statistics_command(request, self._now())
             kind = command.pop("type")
             try:
-                result = await conn.send_command(kind, **command)
+                # A request HA never answers must not stop every later refresh.
+                async with self._timeout_factory(STATISTICS_TIMEOUT_SECONDS):
+                    result = await conn.send_command(kind, **command)
+            except TimeoutError:
+                _log_once("statistics request timed out")
+                continue
             except CommandError as exc:
                 self._log_code(exc.code)
                 continue
