@@ -9,7 +9,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -135,7 +135,7 @@ class Rig:
     async def start_sequence(self) -> HAConnection:
         seq = StartupSequence(
             Config(), self.entities, TemplateSession(), self.sink,
-            model_path=self.tmp_path / "model.json", calendars=self.session,
+            model_path=self.tmp_path / "model.json", calendars=self.session, debounce=0,
         )
         conn = await self.connect()
         self.tasks.append(asyncio.create_task(seq.on_connected(conn)))
@@ -201,7 +201,7 @@ async def test_one_subscribe_per_calendar_with_exact_fields(rig: Rig) -> None:
     assert first["id"] < second["id"]
     assert rig.timeouts.seconds == [CALENDAR_TIMEOUT_SECONDS] * 2
     assert CALENDAR_TIMEOUT_SECONDS == 60.0
-    assert rig.delays == [6 * 86400 + 11 * 3600 + 55 * 60]  # to the next Sunday midnight
+    assert rig.delays == [cal.MAX_WAKE_SECONDS]  # the 6d 11h 55m to Sunday, capped at an hour
 
 
 async def test_nothing_is_subscribed_without_calendars(rig: Rig) -> None:
@@ -333,6 +333,7 @@ async def test_the_snapshot_is_bounded_over_all_calendars(
     await rig.heard(6)
     last = rig.sink.snapshots[-1]
     assert [len(found) for _c, found in last.events] == [100, 100, 100, 100, 0]
+    assert last.truncated
     assert sum(len(found) for _c, found in last.events) == MAX_CALENDAR_EVENTS
     assert "calendar: snapshot limit reached" in caplog.text
 
@@ -353,7 +354,7 @@ async def test_the_week_rollover_unsubscribes_and_resubscribes(rig: Rig) -> None
     assert new[0]["start"] == "2026-12-27T00:00:00+00:00"
     assert new[0]["end"] == "2027-01-03T00:00:00+00:00"
     assert rig.sink.snapshots[-1] == CalendarSnapshot(NEXT_WEEK, (), ())
-    assert rig.delays[1] == 7 * 86400
+    assert rig.delays[1] == cal.MAX_WAKE_SECONDS
     await rig.fake.push(old_ids[0], {"events": [event("Late")]})  # a dropped subscription
     await rig.push(2, {"events": [event("New week", "2026-12-28T09:00:00+00:00")]})
     await rig.heard(len(rig.sink.snapshots) + 1)
@@ -396,7 +397,10 @@ async def test_a_set_change_through_the_sequence_follows_the_model(rig: Rig) -> 
     )
     await rig.subscribed(2)
     assert [c["entity_id"] for c in rig.subscribes()] == ["calendar.home", "calendar.other"]
-    assert len(rig.fake.of_type(UNSUBSCRIBE)) >= 1
+    home_id = rig.subscribes()[0]["id"]
+    await rig.fake.wait_command(
+        lambda: home_id in [c["subscription"] for c in rig.fake.of_type(UNSUBSCRIBE)]
+    )
 
 
 async def test_the_socket_closing_ends_the_task_and_ids_restart_per_connection(rig: Rig) -> None:
@@ -435,3 +439,35 @@ def test_set_calendars_is_bounded_and_deduplicated() -> None:
     session.set_calendars(tuple(f"calendar.c{i % 20}" for i in range(40)))
     assert len(session._ids) == cal.MAX_CALENDARS  # noqa: SLF001
 
+
+async def test_a_reconnect_in_the_same_week_keeps_the_last_events(rig: Rig) -> None:
+    rig.session.set_calendars(("calendar.home",))
+    await rig.start()
+    await rig.settled(1)
+    await rig.push(0, {"events": [event("Kept")]})
+    await rig.heard(2)
+    await rig.fake.drop()
+    async with asyncio.timeout(TIMEOUT):
+        await rig.tasks[0]
+    count = len(rig.sink.snapshots)
+    await rig.start()
+    await rig.subscribed(2)
+    await rig.settled(2)
+    assert all(
+        snap.events and snap.events[0][1][0].summary == "Kept"
+        for snap in rig.sink.snapshots[count - 1:]
+    )
+
+
+async def test_a_late_event_for_an_old_window_or_a_removed_calendar_is_ignored(rig: Rig) -> None:
+    rig.session.set_calendars(("calendar.a", "calendar.b"))
+    await rig.start()
+    await rig.settled(1)
+    window = rig.sink.snapshots[-1].window
+    rig.session.set_calendars(("calendar.b",))
+    await rig.settled(2)
+    count = len(rig.sink.snapshots)
+    rig.session._receive("calendar.a", window, {"events": [event("Removed")]})  # noqa: SLF001
+    old = (window[0] - timedelta(days=7), window[0])
+    rig.session._receive("calendar.b", old, {"events": [event("Old")]})  # noqa: SLF001
+    assert len(rig.sink.snapshots) == count

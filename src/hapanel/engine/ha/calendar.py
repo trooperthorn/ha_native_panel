@@ -37,6 +37,7 @@ MAX_EVENTS_PER_CALENDAR = 100  # (default, open to change)
 MAX_CALENDAR_EVENTS = 400  # events in one snapshot, over all calendars (default, open to change)
 CALENDAR_TIMEOUT_SECONDS = 60.0  # per subscribe or unsubscribe (default, open to change)
 MAX_LOGGED_CODES = 16
+MAX_WAKE_SECONDS = 3600.0  # the window is re-read at least hourly (default, open to change)
 MAX_SUMMARY = 128  # (default, open to change)
 MAX_LOCATION = 64  # (default, open to change)
 MAX_ENTITY_ITEMS = 32  # entries read from one card's `entities` (default, open to change)
@@ -197,11 +198,14 @@ class CalendarSnapshot:
     `events` pairs a calendar id with its events, in the model's calendar order, for the
     calendars that answered; `errors` lists, in the same order, the calendars whose subscribe
     failed, timed out or pushed `events: null`. At most MAX_CALENDAR_EVENTS events in all.
+    `truncated` is true when a cap may have cut events (a calendar holding the per-calendar
+    maximum, or the overall limit reached), so a calendar shown empty then is not known empty.
     """
 
     window: tuple[datetime, datetime]
     events: tuple[tuple[str, tuple[CalendarEvent, ...]], ...]
     errors: tuple[str, ...]
+    truncated: bool = False
 
 
 class CalendarSink(Protocol):
@@ -260,7 +264,7 @@ class CalendarSession:
     async def on_connected(self, conn: HAConnection) -> None:
         """Supervisor-side task: subscribe, renew at the week boundary, until the socket closes."""
         self._connected = True
-        self._window = None
+        self._errors = set()  # a calendar in error is tried again; good events stay until replaced
         self._attempted = set()
         self._subs = {}
         try:
@@ -277,7 +281,7 @@ class CalendarSession:
                 except ConnectionClosed:
                     return
                 self._publish()
-                delay = max((window[1] - self._now()).total_seconds(), 0.0)
+                delay = min(max((window[1] - self._now()).total_seconds(), 0.0), MAX_WAKE_SECONDS)
                 if not await _wait_any(conn, self._sleep, self._wake, delay):
                     return
         finally:
@@ -360,6 +364,7 @@ class CalendarSession:
         if self._window is None:
             return None
         room = MAX_CALENDAR_EVENTS
+        truncated = False
         events: list[tuple[str, tuple[CalendarEvent, ...]]] = []
         for calendar in self._ids:
             found = self._events.get(calendar)
@@ -367,11 +372,14 @@ class CalendarSession:
                 continue
             if len(found) > room:
                 _log_once("snapshot limit reached")
+                truncated = True
+            if len(found) >= MAX_EVENTS_PER_CALENDAR:
+                truncated = True
             kept = found[:room]
             room -= len(kept)
             events.append((calendar, kept))
         errors = tuple(c for c in self._ids if c in self._errors)
-        return CalendarSnapshot(self._window, tuple(events), errors)
+        return CalendarSnapshot(self._window, tuple(events), errors, truncated)
 
     def _publish(self) -> None:
         snapshot = self._snapshot()
