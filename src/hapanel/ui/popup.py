@@ -2,7 +2,8 @@
 
 `on_popup` and `on_frame` run on the engine thread and only emit; the queued slots store what is
 open and hand the frames to the pop-up's own ViewRoot and StillDecoder. The pop-up's reporter wraps
-each message in `PopupInput`, so the engine can tell its sizes from the main view's.
+each message in `PopupInput`, so the engine can tell its sizes, gestures and controls from
+the main view's: `gestures` is the pop-up's own ActionPort.
 """
 
 from collections.abc import Callable
@@ -12,6 +13,7 @@ from PySide6.QtCore import Property, QObject, Qt, Signal, Slot
 from hapanel.engine.popup import VIEW, ClosePopup, PopupView
 from hapanel.engine.present.frame import UiFrame
 from hapanel.engine.runtime import PopupInput, UiMessage
+from hapanel.ui.actions import ActionPort
 from hapanel.ui.stills import StillDecoder, StillsProvider
 from hapanel.ui.view_root import ViewRoot
 from hapanel.ui.viewport import ViewportReporter
@@ -34,6 +36,8 @@ class PopupPort(QObject):
         self._live_failed = False
         self._root = ViewRoot(self)
         self._reporter = ViewportReporter(self._report, display_scale, self)
+        self._gestures = ActionPort(parent=self)
+        self._gestures.set_send(self._report)
         self._decoder: StillDecoder | None = None
         if provider is not None:
             self._decoder = StillDecoder(provider, parent=self)
@@ -100,6 +104,9 @@ class PopupPort(QObject):
     def _get_root(self) -> QObject:
         return self._root
 
+    def _get_gestures(self) -> QObject:
+        return self._gestures
+
     def _get_reporter(self) -> QObject:
         return self._reporter
 
@@ -109,4 +116,5 @@ class PopupPort(QObject):
     dismissable = Property(bool, _get_dismissable, notify=changed)
     liveFailed = Property(bool, _get_live_failed, notify=changed)  # noqa: N815
     cards = Property(QObject, _get_root, constant=True)
+    gestures = Property(QObject, _get_gestures, constant=True)
     reporter = Property(QObject, _get_reporter, constant=True)

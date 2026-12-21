@@ -106,6 +106,7 @@ class VideoPort(QObject):
         self._item: QQuickItem | None = None
         self._home: QQuickItem | None = None
         self._stream: VideoStart | None = None
+        self._playing = False  # the stream has shown its first picture
         self._timer = QTimer(self)
         self._timer.setInterval(POLL_MS)
         self._timer.timeout.connect(self._poll)
@@ -119,6 +120,9 @@ class VideoPort(QObject):
             self._receiver, item = make(self.report)
         except VideoUnavailable as missing:
             log.warning("live video is not available: missing %s", missing)
+            return
+        except Exception as error:  # the panel must start without it
+            log.error("live video is not available: setting it up raised %s", type(error).__name__)
             return
         self._item, self._home = item, item.parentItem()
 
@@ -147,7 +151,7 @@ class VideoPort(QObject):
             if self._receiver is None or self._receiver.broken:
                 self.report(VideoState(order.id, False))
                 return
-            self._stream = order
+            self._stream, self._playing = order, False
             self._place()
             self._timer.start()
             self._receiver.start(order.id)
@@ -165,25 +169,28 @@ class VideoPort(QObject):
     def _stop(self) -> None:
         if self._stream is None or self._item is None:
             return
-        self._stream = None
+        self._stream, self._playing = None, False
         self._timer.stop()
         self._receiver.stop()
         self._item.setVisible(False)
         self._item.setParentItem(self._home)
 
     def _place(self) -> None:
-        """Keep the item over its card, which may appear late, move or be made again."""
+        """Keep the item over its card, which may appear late, move or be made again. It shows only
+        over a card and only once its stream has a picture."""
         slot = None if self._stream is None else self._find_slot(self._stream.path)
         if slot is not None and self._item is not None:
             if self._item.parentItem() is not slot:
                 self._item.setParentItem(slot)
             self._item.setSize(slot.size())
+        if self._item is not None:
+            self._item.setVisible(slot is not None and self._playing)
 
     @Slot(int)
     def _show(self, stream: int) -> None:
-        if self._stream is not None and self._stream.id == stream and self._item is not None:
+        if self._stream is not None and self._stream.id == stream:
+            self._playing = True
             self._place()
-            self._item.setVisible(True)
 
     @Slot()
     def _poll(self) -> None:

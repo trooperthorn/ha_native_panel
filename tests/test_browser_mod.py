@@ -160,13 +160,14 @@ def _reported(live: Live, key: str) -> list[Any]:
 async def test_it_connects_under_its_id_and_reports_the_layer(live: Live) -> None:
     assert live.fake.of_type("browser_mod/connect")[0]["browserID"] == "panel"
     paths = [b["path"] for b in _reported(live, "browser")]
-    await live.fake.wait_command(
+    # `until` runs the 16 ms batch sleep a change can wait on; `wait_command` would hang on it.
+    await live.until(
         lambda: [b["path"] for b in _reported(live, "browser")][-1:] == ["/hapanel/full/normal"]
     )
     assert all(p.startswith("/hapanel/") for p in paths)
     sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
     await live.fake.push(sub_id, {"a": {CONSOLE_STATE_ENTITY: rec("away_locked")}})
-    await live.fake.wait_command(
+    await live.until(
         lambda: _reported(live, "browser")[-1]["path"] == "/hapanel/locked/away_locked"
     )
 

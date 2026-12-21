@@ -1603,7 +1603,9 @@ async def test_the_idle_timer_darkens_and_a_touch_wakes(
         assert power == [False]
         live.runtime.ui_input(Touched())
         await live.until(lambda: display == [True, False, True])
-        assert power == [False, True]
+        assert power == [False]  # touches do not count before there is a picture
+        await live.time.advance(1.0)
+        await live.until(lambda: power == [False, True])
 
 
 async def test_the_default_never_goes_dark(fake: FakeHA, tmp_path: Path, creds: Path) -> None:

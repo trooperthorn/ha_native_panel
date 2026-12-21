@@ -13,6 +13,7 @@ path (`v4l2h264dec`, dmabuf, `qml6glsink`) is UNVERIFIED until M0.5 and M0.8.
 """
 
 import logging
+import time
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -29,6 +30,7 @@ log = logging.getLogger(__name__)
 H264_CAPS = "application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000"
 DECODER = "v4l2h264dec"
 OUTPUT = ("glupload", "qml6glsink")
+STALL_SECONDS = 5.0  # a stream that shows nothing new for this long has failed
 
 
 class VideoUnavailable(Exception):
@@ -61,6 +63,8 @@ class Receiver:
         self._id = 0  # 0: no stream
         self._webrtc: Any = None
         self._shown = False
+        self._since = 0  # pictures older than this belong to an earlier stream
+        self._last = 0.0
         self.broken = False  # the decoder or the sink failed: no more live video
         self._pipe = gst.Pipeline.new("live")
         chain = [self._make(name) for name in ("rtph264depay", "h264parse", decoder, *output)]
@@ -88,7 +92,11 @@ class Receiver:
 
     def start(self, stream: int) -> None:
         self.stop()
+        if self.broken:
+            self._report(VideoState(stream, False))
+            return
         gst = self._gst
+        self._since = self._now()
         self._id, self._shown = stream, False
         self._webrtc = webrtc = self._make("webrtcbin")
         webrtc.set_property("bundle-policy", self._rtc.WebRTCBundlePolicy.MAX_BUNDLE)
@@ -128,11 +136,17 @@ class Receiver:
         webrtc, self._webrtc = self._webrtc, None
         if webrtc is None:
             return
+        webrtc.set_state(self._gst.State.NULL)  # first: unlinking a running one posts an error
         peer = self._entry.get_peer()
         if peer is not None:
             peer.unlink(self._entry)
-        webrtc.set_state(self._gst.State.NULL)
         self._pipe.remove(webrtc)
+        self.poll()  # what this stream still had to say must not count against the next one
+
+    def _now(self) -> int:
+        """The pipeline's running time, which its pictures are stamped with."""
+        clock = self._pipe.get_clock()
+        return 0 if clock is None else int(clock.get_time() - self._pipe.get_base_time())
 
     def close(self) -> None:
         self.stop()
@@ -147,9 +161,12 @@ class Receiver:
             if any(source == part or source.has_as_ancestor(part) for part in self._lasting):
                 self._fail(f"{source.get_name()} failed: {error.domain}")
                 return
-            log.warning("live video: the stream failed: %s", error.domain)
             if self._id:
+                log.warning("live video: the stream failed: %s", error.domain)
                 self._report(VideoState(self._id, False))
+        if self._id and self._shown and time.monotonic() - self._last > STALL_SECONDS:
+            log.warning("live video: the stream stalled")
+            self._report(VideoState(self._id, False))
 
     def _fail(self, reason: str) -> None:
         log.error("live video: %s; it stays off until the next start", reason)
@@ -165,8 +182,12 @@ class Receiver:
         ends = info.get_event().type == self._gst.EventType.EOS
         return self._gst.PadProbeReturn.DROP if ends else self._gst.PadProbeReturn.OK
 
-    def _on_picture(self, _pad: Any, _info: Any) -> Any:
-        if self._id and not self._shown:
+    def _on_picture(self, _pad: Any, info: Any) -> Any:
+        stamp = info.get_buffer().pts
+        if not self._id or stamp == self._gst.CLOCK_TIME_NONE or stamp < self._since:
+            return self._gst.PadProbeReturn.DROP  # left in the decoder by an earlier stream
+        self._last = time.monotonic()
+        if not self._shown:
             self._shown = True
             self._report(VideoState(self._id, True))
         return self._gst.PadProbeReturn.OK
@@ -198,5 +219,8 @@ class Receiver:
         state = webrtc.get_property("connection-state")
         if state == self._rtc.WebRTCPeerConnectionState.CONNECTED:
             log.info("live video: connected")
-        elif state == self._rtc.WebRTCPeerConnectionState.FAILED:
+        elif stream == self._id and state in (
+            self._rtc.WebRTCPeerConnectionState.FAILED,
+            self._rtc.WebRTCPeerConnectionState.CLOSED,
+        ):
             self._report(VideoState(stream, False))

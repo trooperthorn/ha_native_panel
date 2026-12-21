@@ -7,7 +7,6 @@ Item {
     id: root
 
     property QtObject port: null
-    property QtObject actions: null
     property bool dataStale: false
     readonly property real displayScale: port ? port.reporter.displayScale : 1
 
@@ -102,7 +101,7 @@ Item {
             anchors.bottom: parent.bottom
             cards: root.port ? root.port.cards : null
             reporter: root.port ? root.port.reporter : null
-            actions: root.actions
+            actions: root.port ? root.port.gestures : null
             dataStale: root.dataStale
         }
     }

@@ -173,6 +173,30 @@ def test_two_streams_play_through_one_decoder(bench: Bench) -> None:
     assert decoder.get_state(0)[1] == bench.gst[0].State.PLAYING
 
 
+def test_a_picture_of_an_earlier_stream_is_not_this_streams(bench: Bench) -> None:
+    bench.play(1)
+    bench.receiver.stop()
+    bench.reports.clear()
+    # The decoder may still hand one out after the next stream has started.
+    bench.receiver._id, bench.receiver._shown = 2, False  # noqa: SLF001
+    bench.receiver._since = 1 << 62  # noqa: SLF001
+    gst = bench.gst[0]
+    info = type("Info", (), {"get_buffer": lambda _self: type("B", (), {"pts": 5})()})()
+    assert bench.receiver._on_picture(None, info) == gst.PadProbeReturn.DROP  # noqa: SLF001
+    assert bench.reports == []
+    bench.receiver._id = 0  # noqa: SLF001
+
+
+def test_a_stream_that_stops_sending_has_failed(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(module, "STALL_SECONDS", 1.0)
+    bench.play(1)
+    bench.senders[0].pipe.set_state(bench.gst[0].State.PAUSED)
+    _until(lambda: VideoState(1, False) in bench.reports, "stall", bench.receiver.poll)
+    assert not bench.receiver.broken
+
+
 def test_an_end_of_stream_stops_before_the_decoder(bench: Bench) -> None:
     gst = bench.gst[0]
     seen: list[Any] = []
@@ -276,6 +300,28 @@ def test_the_live_picture_covers_the_still_only_once_it_exists(screen: Any) -> N
     port.close()
 
 
+def test_a_card_that_appears_after_the_first_picture_still_gets_it(screen: Any) -> None:
+    from PySide6.QtQuick import QQuickItem
+
+    from hapanel.ui.video import VideoPort
+
+    item = QQuickItem(screen.window.root.contentItem())
+    item.setVisible(False)
+    slots: list[Any] = []
+    port = VideoPort(lambda _name: slots[-1] if slots else None, lambda: None)
+    port.set_send(lambda _message: None)
+    port.prepare(lambda _report: (FakeReceiver(), item))
+    port.on_order(VideoStart(3, "p"))
+    port.report(VideoState(3, True))
+    screen.settle()
+    assert not item.isVisible()
+    slot = QQuickItem(screen.window.root.contentItem())
+    slots.append(slot)
+    port._poll()  # noqa: SLF001
+    assert item.isVisible() and item.parentItem() is slot
+    port.close()
+
+
 def test_without_gstreamer_a_start_is_answered_with_a_failure(screen: Any) -> None:
     from hapanel.ui.video import VideoPort
 
@@ -286,6 +332,21 @@ def test_without_gstreamer_a_start_is_answered_with_a_failure(screen: Any) -> No
     port = VideoPort(lambda _name: None, lambda: None)
     port.set_send(sent.append)
     port.prepare(missing)
+    port.on_order(VideoStart(1, "p"))
+    screen.settle()
+    assert sent == [VideoState(1, False)]
+
+
+def test_a_fault_while_setting_up_leaves_the_panel_without_video(screen: Any) -> None:
+    from hapanel.ui.video import VideoPort
+
+    def broken(_report: Any) -> Any:
+        raise TypeError("x")
+
+    sent: list[Any] = []
+    port = VideoPort(lambda _name: None, lambda: None)
+    port.set_send(sent.append)
+    port.prepare(broken)
     port.on_order(VideoStart(1, "p"))
     screen.settle()
     assert sent == [VideoState(1, False)]

@@ -157,6 +157,7 @@ from hapanel.engine.actions.session import (
     CardControl,
     Dialog,
     DialogAnswer,
+    DialogControl,
     EndOverride,
 )
 from hapanel.engine.blank import Blanker, Switch, wlopm_switch
@@ -367,15 +368,16 @@ class Touched:
 
 @dataclass(frozen=True, slots=True)
 class PopupInput:
-    """A size, a card height or the scroll window of the surface `id`, not of the main view."""
+    """A size, a card height, the scroll window, a gesture or a control of the surface `id`, not
+    of the main view: its cards can have the same paths."""
 
     id: int
-    message: Viewport | MeasuredHeight | ScrollWindow
+    message: Viewport | MeasuredHeight | ScrollWindow | CardAction | CardControl
 
 
 UiMessage = (
     UiInput | Viewport | MeasuredHeight | ScrollWindow
-    | CardAction | CardControl | DialogAnswer | AlarmCode | EndOverride | Touched
+    | CardAction | CardControl | DialogControl | DialogAnswer | AlarmCode | EndOverride | Touched
     | PopupInput | ClosePopup | VideoReport
 )
 
@@ -472,6 +474,7 @@ class PanelRuntime:
         )
         self._on_popup = on_popup if on_popup is not None else _ignore
         self._video: LiveVideo | None = None
+        self._video_lost = False  # the connection went away under a stream
         if live is not None and not switches.media_off and not switches.media_stills:
             self._video = LiveVideo(
                 order=on_video if on_video is not None else _ignore,
@@ -882,7 +885,7 @@ class PanelRuntime:
             asyncio.ensure_future(self._run_live_timer()),
         ]
         if self._display is not None:
-            self._blanker = Blanker(self._display, self._sleep)
+            self._blanker = Blanker(self._display, self._sleep, self._on_lit)
             tasks.append(asyncio.ensure_future(self._blanker.run()))
         if self._stats is not None:
             tasks.append(asyncio.ensure_future(self._reporter(self._stats).run()))
@@ -1068,9 +1071,24 @@ class PanelRuntime:
         """Tell the GUI what is open. The live picture of the surface before it stops first."""
         if self._video is not None:
             self._video.stop()
+        self._actions.surface_changed()
+        self._video_lost = False
         self._on_popup(view)
         if self._video is not None and view is not None:  # after the surface has sent its cards
             asyncio.get_running_loop().call_soon(self._start_video, view.id)
+
+    def _follow_connection(self) -> None:
+        """Home Assistant ends the stream with the socket: stop it, and start again after."""
+        video, view = self._video, self._popup.view
+        if video is None:
+            return
+        if not self._actions_ready():  # the values are stale: the socket is down
+            if video.active:
+                self._video_lost = True
+                video.stop()
+        elif self._video_lost and view is not None:
+            self._video_lost = False
+            self._start_video(view.id)
 
     def _start_video(self, surface_id: int) -> None:
         """Live video for the first allowed camera of a pop-up; another view keeps its stills."""
@@ -1086,6 +1104,12 @@ class PanelRuntime:
                 video.start(str(entity), node.path)
                 return
 
+    def _on_card_input(self, message: CardAction | CardControl) -> None:
+        if isinstance(message, CardAction):
+            self._actions.on_action(message)
+        else:
+            self._actions.on_control(message)
+
     def _on_popup_input(self, message: PopupInput) -> None:
         """What the GUI measured of the open surface; one that has gone is ignored."""
         surface, inner = self._popup, message.message
@@ -1097,6 +1121,9 @@ class PanelRuntime:
             except (ValueError, TypeError):
                 return
             surface.feed(lambda presenter: presenter.set_viewport(width))
+        elif isinstance(inner, CardAction | CardControl):
+            self._on_card_input(inner)
+            return
         elif isinstance(inner, MeasuredHeight):
             surface.feed(lambda p: p.report_height(inner.path, inner.width, inner.height))
         else:
@@ -1138,11 +1165,17 @@ class PanelRuntime:
         log.info("panel %s", "on" if on else "dark")
         if not on:
             self._popup.close()  # the next touch wakes the main view
-        if self._on_power is not None:
+        # On a wake the GUI stays black, and swallows touches, until the display shows a picture.
+        waits = on and self._blanker is not None and self._blanker.dark
+        if self._on_power is not None and not waits:
             self._on_power(on)
         if self._blanker is not None:
             self._blanker.want(on)
         self._report()
+
+    def _on_lit(self) -> None:
+        if self._was_on and self._on_power is not None:
+            self._on_power(True)
 
     def _start_clock(self) -> None:
         """Start the clock ticker, replacing a running one (its period may have changed)."""
@@ -1189,10 +1222,11 @@ class PanelRuntime:
                 self._video.on_report(message)
             return
         self._inputs.append(InputRecord(_without_code(message), threading.get_ident()))
-        if isinstance(message, CardAction):
-            self._actions.on_action(message)
-        elif isinstance(message, CardControl):
-            self._actions.on_control(message)
+        if isinstance(message, CardAction | CardControl):
+            if self._popup.view is None:  # sent before the pop-up that now covers the card
+                self._on_card_input(message)
+        elif isinstance(message, DialogControl):
+            self._actions.on_dialog_control(message)
         elif isinstance(message, DialogAnswer):
             self._actions.on_answer(message)
         elif isinstance(message, Touched):
@@ -1670,6 +1704,7 @@ class PanelRuntime:
         self._layer_content = result.content
         if result.content is not Content.FULL:
             self._popup.close()
+        self._follow_connection()
         self._report()
         if not self._actions_ready():
             # An open question must not outlive the screen it was asked on.

@@ -101,11 +101,11 @@ async def test_a_tap_opens_the_popup_with_its_cards(live: Live, shown: Shown) ->
 
 
 async def test_its_cards_act_and_the_covered_ones_do_not(live: Live, shown: Shown) -> None:
-    await _open(live, shown)
+    view = await _open(live, shown)
     live.runtime.ui_input(CardAction(f"{CARD}[2]", "tap", 0.1))  # on the main view
     await live.heartbeat()
     assert live.fake.of_type("call_service") == []
-    live.runtime.ui_input(CardAction(f"{CARD}[3].cards[0]", "tap", 0.1))
+    live.runtime.ui_input(PopupInput(view.id, CardAction(f"{CARD}[3].cards[0]", "tap", 0.1)))
     await live.fake.wait_command(lambda: bool(live.fake.of_type("call_service")))
     assert live.fake.of_type("call_service")[0]["service"] == "turn_off"
 
@@ -142,8 +142,8 @@ async def test_another_view_fills_the_screen_and_home_closes(live: Live, shown: 
     assert (view.title, view.kind) == ("Garden shed", "view")
     live.runtime.ui_input(ClosePopup(view.id))
     await live.until(lambda: shown.now is None)
-    await _open(live, shown)
-    live.runtime.ui_input(CardAction(f"{CARD}[3].cards[1]", "tap", 0.1))
+    view = await _open(live, shown)
+    live.runtime.ui_input(PopupInput(view.id, CardAction(f"{CARD}[3].cards[1]", "tap", 0.1)))
     await live.until(lambda: shown.now is None)
 
 

@@ -19,7 +19,11 @@ class Rig:
         self.asked: list[bool] = []
         self.works = True
         self.naps: list[asyncio.Event] = []
-        self.blanker = Blanker(self.switch, self.sleep)
+        self.lit = 0
+        self.blanker = Blanker(self.switch, self.sleep, self.on_lit)
+
+    def on_lit(self) -> None:
+        self.lit += 1
 
     async def switch(self, on: bool) -> bool:
         self.asked.append(on)
@@ -27,6 +31,8 @@ class Rig:
         return self.works
 
     async def sleep(self, seconds: float) -> None:
+        if seconds == blank.SETTLE_SECONDS:
+            return
         assert seconds == 5.0
         event = asyncio.Event()
         self.naps.append(event)
@@ -68,6 +74,35 @@ async def test_a_failed_wake_is_tried_again() -> None:
     rig.naps[-1].set()
     await rig.drain()
     assert rig.asked == [True, False, True, True]
+    task.cancel()
+
+
+async def test_touches_count_only_once_a_dark_display_is_lit() -> None:
+    rig = Rig()
+    task = asyncio.ensure_future(rig.blanker.run())
+    await rig.drain()
+    assert (rig.blanker.dark, rig.lit) == (False, 0)
+    rig.blanker.want(False)
+    await rig.drain()
+    assert rig.blanker.dark
+    rig.works = False
+    rig.blanker.want(True)
+    await rig.drain()
+    assert (rig.blanker.dark, rig.lit) == (True, 0)
+    rig.works = True
+    rig.naps[-1].set()
+    await rig.drain()
+    assert (rig.blanker.dark, rig.lit) == (False, 1)
+    task.cancel()
+
+
+async def test_a_display_that_cannot_be_switched_off_does_not_hold_the_wake() -> None:
+    rig = Rig()
+    rig.works = False
+    task = asyncio.ensure_future(rig.blanker.run())
+    rig.blanker.want(False)
+    await rig.drain()
+    assert not rig.blanker.dark
     task.cancel()
 
 
