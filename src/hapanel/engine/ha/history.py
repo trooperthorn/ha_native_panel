@@ -1017,3 +1017,202 @@ class EnergyFetcher:
         if text not in self._codes and len(self._codes) < MAX_LOGGED_CODES:
             self._codes.add(text)
             log.warning("history: energy request refused: %s", text)
+
+
+# The card's refresh_interval is ignored: a stated gap (default, open to change).
+HISTORY_SECONDS = 900.0
+HISTORY_TIMEOUT_SECONDS = 60.0  # per request (default, open to change)
+
+
+@dataclass(frozen=True)
+class HistorySnapshot:
+    """The last good series per (entity id, hours). A request that never answered is absent, so
+    unknown differs from a known empty series."""
+
+    series: Mapping[tuple[str, int], HistorySeries]
+
+    def get(self, entity_id: str, hours: int) -> HistorySeries | None:
+        return self.series.get((entity_id, hours))
+
+
+class HistorySink(Protocol):
+    """Receives the snapshot whenever a series changed."""
+
+    def on_history(self, snapshot: HistorySnapshot) -> None: ...
+
+
+def _row_time(row: object) -> float | None:
+    if not isinstance(row, Mapping):
+        return None
+    t = _number(row.get("lu"))
+    return t if t is not None else _number(row.get("lc"))
+
+
+def _merge(results: Mapping[HistoryRequest, HistorySeries]) -> HistorySnapshot:
+    return HistorySnapshot({(r.entity_id, r.hours): s for r, s in results.items()})
+
+
+class FakeHistory:
+    """Answers the same requests from a scenario's `history.json` (fake mode, no network).
+
+    `data` maps an entity id to HA-shaped compressed rows `{s, lu}`. Every fetch moves all times
+    by one shift so the newest row of the fixture falls at the injected now, so a scenario never
+    depends on the date, then reads each request through `parse_history`. `run()` fetches once,
+    then every HISTORY_SECONDS on the injected sleep. The sink is told only when a series changed.
+    """
+
+    def __init__(
+        self,
+        data: Mapping[str, Any],
+        sink: HistorySink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._data = data
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._requests: tuple[HistoryRequest, ...] = ()
+        self._published: HistorySnapshot | None = None
+        self.fetches = 0
+
+    def set_requests(self, requests: tuple[HistoryRequest, ...]) -> None:
+        self._requests = tuple(requests)
+
+    def _shifted(self) -> dict[str, list[Any]]:
+        times = [
+            t
+            for rows in self._data.values() if isinstance(rows, (list, tuple))
+            for t in map(_row_time, rows) if t is not None
+        ]
+        shift = self._now().timestamp() - max(times) if times else 0.0
+        out: dict[str, list[Any]] = {}
+        for eid, rows in self._data.items():
+            if not isinstance(rows, (list, tuple)):
+                continue
+            moved: list[Any] = []
+            for row in rows:
+                t = _row_time(row)
+                if t is None or not isinstance(row, Mapping):
+                    continue
+                moved.append({"s": row.get("s"), "lu": t + shift})
+            out[eid] = moved
+        return out
+
+    def fetch(self) -> None:
+        self.fetches += 1
+        data = self._shifted()
+        results: dict[HistoryRequest, HistorySeries] = {}
+        for request in self._requests:
+            series = parse_history(data, request)
+            if series is not None:
+                results[request] = series
+        snapshot = _merge(results)
+        if snapshot != self._published:
+            self._published = snapshot
+            self._sink.on_history(snapshot)
+
+    async def run(self) -> None:
+        while True:
+            self.fetch()
+            await self._sleep(HISTORY_SECONDS)
+
+
+class HistoryFetcher:
+    """Polls `history/history_during_period` over the live connection (M3.10).
+
+    One fetch right after the hand-off on every connection, then every HISTORY_SECONDS and again
+    when `set_requests` changes the set; nothing is sent for an empty set. Requests go one at a
+    time, each under HISTORY_TIMEOUT_SECONDS. A CommandError, a timeout or a malformed result
+    keeps that request's last good series and is retried on the schedule; the code of a
+    CommandError is logged once per code. Only the socket closing ends the session. The sink is
+    told only when a series changed, and a sink that raises is logged by type name only. Entity
+    ids and states are never logged.
+    """
+
+    def __init__(
+        self,
+        sink: HistorySink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeout_factory: Callable[
+            [float], AbstractAsyncContextManager[object]
+        ] = asyncio.timeout,
+    ) -> None:
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._timeout_factory = timeout_factory
+        self._requests: tuple[HistoryRequest, ...] = ()
+        self._results: dict[HistoryRequest, HistorySeries] = {}
+        self._published: HistorySnapshot | None = None
+        self._codes: set[str] = set()
+        self._wake = asyncio.Event()
+        self._connected = False
+
+    def set_requests(self, requests: tuple[HistoryRequest, ...]) -> None:
+        requests = tuple(requests)
+        if requests == self._requests:
+            return
+        self._requests = requests
+        keep = set(requests)
+        self._results = {r: s for r, s in self._results.items() if r in keep}
+        if self._connected:
+            self._wake.set()
+
+    async def on_connected(self, conn: HAConnection) -> None:
+        """Supervisor-side task: fetch, wait for the next time, until the socket closes."""
+        self._connected = True
+        try:
+            while True:
+                self._wake.clear()
+                if self._requests:
+                    try:
+                        await self._fetch_all(conn)
+                    except ConnectionClosed:
+                        return
+                    self._publish()
+                delay = HISTORY_SECONDS if self._requests else None
+                if not await _wait_any(conn, self._sleep, self._wake, delay):
+                    return
+        finally:
+            self._connected = False
+
+    async def _fetch_all(self, conn: HAConnection) -> None:
+        for request in tuple(self._requests):
+            command = history_command(request, self._now())
+            kind = command.pop("type")
+            try:
+                async with self._timeout_factory(HISTORY_TIMEOUT_SECONDS):
+                    result = await conn.send_command(kind, **command)
+            except TimeoutError:
+                _log_once("history request timed out")
+                continue
+            except CommandError as exc:
+                self._log_code(exc.code)
+                continue
+            except ConnectionClosed:
+                raise
+            except HAConnectionError:
+                _log_once("history request failed")
+                continue
+            series = parse_history(result, request)
+            if series is None:
+                continue  # not a map: parse_history logged it, the last series stays
+            self._results[request] = series
+
+    def _log_code(self, code: str) -> None:
+        text = code if _CODE.fullmatch(code) else "unknown"
+        if text not in self._codes and len(self._codes) < MAX_LOGGED_CODES:
+            self._codes.add(text)
+            log.warning("history: history request refused: %s", text)
+
+    def _publish(self) -> None:
+        snapshot = _merge({r: self._results[r] for r in self._requests if r in self._results})
+        if snapshot == self._published or (self._published is None and not snapshot.series):
+            return
+        self._published = snapshot
+        try:
+            self._sink.on_history(snapshot)
+        except Exception as exc:  # must not end the hand-off with every other session
+            log.error("history sink raised %s", type(exc).__name__)

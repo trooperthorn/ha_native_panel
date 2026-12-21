@@ -20,6 +20,7 @@ from hapanel.engine.config import Config
 from hapanel.engine.ha import startup
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.conn import CommandError, HAConnection
+from hapanel.engine.ha.history import HistoryRequest
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import EntitySession
 from hapanel.engine.ha.startup import StartupSequence, TranslationSink
@@ -272,6 +273,77 @@ async def test_the_sequence_without_calendars_sends_exactly_the_same_commands(
     await fake.wait_command(lambda: "render_template" in types(fake))
     assert types(fake) == FETCH_TYPES
     assert not [c for c in fake.commands if c["type"].startswith("calendar/")]
+
+
+def _windrose_dashboard(direction: str, speed: str) -> dict[str, Any]:
+    return {"views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [
+            {"type": "tile", "entity": "light.kitchen"},
+            {"type": "markdown", "content": TEMPLATE},
+            {"type": "custom:windrose-card",
+             "wind_direction_entity": {"entity": direction},
+             "windspeed_entities": [{"entity": speed}]},
+        ]}],
+    }]}
+
+
+class RecordingHistory:
+    def __init__(self) -> None:
+        self.requests: list[tuple[HistoryRequest, ...]] = []
+        self.connected = 0
+
+    def set_requests(self, requests: tuple[HistoryRequest, ...]) -> None:
+        self.requests.append(tuple(requests))
+
+    async def on_connected(self, conn: HAConnection) -> None:
+        self.connected += 1
+        await conn.wait_closed()
+
+
+async def test_the_sequence_without_history_sends_exactly_the_same_commands(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: _windrose_dashboard("sensor.d", "sensor.s")
+    rig = make_rig()
+    await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert types(fake) == FETCH_TYPES
+    assert not [c for c in fake.commands if c["type"].startswith("history/")]
+
+
+async def test_the_sequence_hands_history_only_the_named_ids_and_follows_a_reimport(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    dashboard = {"value": _windrose_dashboard("sensor.d", "sensor.s")}
+    fake.results["lovelace/config"] = lambda _d: dashboard["value"]
+    rig = make_rig()
+    history = RecordingHistory()
+
+    async def no_wait(delay: float) -> None:
+        if delay == startup.RETRY_SECONDS:
+            await asyncio.Event().wait()
+        await asyncio.sleep(0)
+
+    rig.seq = StartupSequence(
+        Config(camera_allowlist=(CAMERA,)), rig.entities, rig.templates, rig.sink,
+        model_path=rig.model_path, state_logger=rig.states.append, sleep=no_wait,
+        history=history,
+    )
+    conn, _task = await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    assert types(fake) == FETCH_TYPES  # the stub sends nothing itself
+    assert history.connected == 1
+    assert history.requests == [
+        (HistoryRequest("sensor.d", 24), HistoryRequest("sensor.s", 24))]
+    dashboard["value"] = _windrose_dashboard("sensor.d2", "sensor.s")
+    (sub,) = [c for c in fake.of_type("subscribe_events") if c["event_type"] == "lovelace_updated"]
+    await fake.push(sub["id"], {"event_type": "lovelace_updated", "data": {"url_path": None}})
+    await conn.ping()
+    await until(lambda: len(history.requests) == 2)
+    assert history.requests[1] == (
+        HistoryRequest("sensor.d2", 24), HistoryRequest("sensor.s", 24))
+    assert history.connected == 1
 
 
 async def test_config_is_logged_without_any_url_or_location(
