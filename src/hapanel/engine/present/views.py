@@ -29,6 +29,14 @@ and the `CardTree` entries and views of those that joined it, parents first. The
 its own field changes ride as a delta. The receiver removes `removed`, adds `views` (each with its
 parent from `tree`), then applies the frame's deltas.
 
+`HorizonView` (M3.10, horizon-view slice) is the degraded horizon card: the sunrise and sunset
+times and the next event as 12 hour text in Home Assistant's zone, a simple day and night arc and
+the sun marker, all from `present.sunarc` out of the `sun.sun` state. The marker stands at the
+state's `last_updated`, never the clock. A missing, unavailable or malformed `sun.sun` gives the
+fixed note `Sun data not available`. Not drawn: moon, dawn, dusk, noon, azimuth, elevation and the
+`elevation` and `refresh_period` options; while the sun is up the sunrise shown is tomorrow's,
+about a minute off today's.
+
 `WeatherView` (M3.5 part 5) is the weather-forecast card, current conditions only: the condition
 icon (the `weather` row of the icon table, the frontend's weather states) with its glyph, the
 translated condition, the `temperature` attribute with its `temperature_unit` (rounded to 0 places
@@ -131,6 +139,7 @@ from hapanel.engine.present.charts import (
     MAX_BARS,
     Bar,
     ChartBox,
+    Polyline,
     StatPoint,
     sane_box,
     series_polylines,
@@ -161,6 +170,7 @@ from hapanel.engine.present.rose import (
     rose_geometry,
 )
 from hapanel.engine.present.rows import build_rows
+from hapanel.engine.present.sunarc import sun_arc, sun_times
 from hapanel.engine.theme import ThemeTokens, card_style, parse_colour
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext, evaluate
@@ -185,6 +195,10 @@ WINDROSE_TYPE: Final = "windrose"
 WINDROSE_NOTE_EMPTY: Final = "No wind history"  # fixed words; HA's text never reaches a view
 WINDROSE_NOTE_CUT: Final = "Some wind history is missing"  # truncated or capped history
 WINDROSE_NOTE_UNSUPPORTED: Final = "Wind data not supported"  # unusable unit or attribute entity
+HORIZON_TYPE: Final = "horizon"
+HORIZON_NOTE_UNAVAILABLE: Final = "Sun data not available"  # fixed words; HA's text never shows
+HORIZON_NOTE_NO_EVENT: Final = "No sunrise or sunset today"  # the polar case, neither event near
+HORIZON_TEXT_HEIGHT: Final = 64.0  # px below the arc for the times and the next event (UNVERIFIED)
 MAX_CALENDAR_ROWS: Final = 60  # rows (day headings and events) per card (default, open to change)
 CALENDAR_ERROR: Final = "Calendar not available"  # fixed words; HA's text never reaches a view
 CALENDAR_CUT: Final = "Some events may be missing"  # a bound or a bad date dropped events
@@ -495,6 +509,24 @@ class WindroseView(CardView):
     legend: tuple[WindroseLegendEntry, ...]  # the Beaufort classes with a petal, ascending
     has_data: bool  # the rose is drawn (an all-calm rose has no arc)
     # "" while the history is unknown, else one of the WINDROSE_NOTE_* words or ""
+    note: str
+
+
+@dataclass(frozen=True, slots=True)
+class HorizonView(CardView):
+    title: str
+    plot: Rect  # the arc box in card pixels; every point and the marker lie inside it
+    sunrise_text: str  # "6:31 AM", or "" without a sunrise within a day
+    sunset_text: str
+    next_text: str  # "Sunset 5:32 PM", the earlier event, or ""
+    horizon: Polyline  # the horizon line, empty without data
+    day: tuple[Polyline, ...]  # above the line, at most two pieces
+    night: tuple[Polyline, ...]  # below the line
+    has_marker: bool
+    marker_x: float  # the sun on the curve, 0 without a marker
+    marker_y: float
+    has_data: bool  # `sun.sun` was usable
+    # "" or one of the HORIZON_NOTE_* words
     note: str
 
 
@@ -1864,4 +1896,53 @@ def windrose_view(
         calm_text=f"Calm {geometry.calm_percent:g}%" if drawn else "",
         legend=tuple(WindroseLegendEntry(f"Bft {k}", beaufort_color(k)) for k in classes),
         has_data=drawn, note=note,
+    )
+
+
+def horizon_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    store: EntityStore,
+    tokens: ThemeTokens,
+    ha_zone: str | None = None,
+) -> HorizonView:
+    """The view of a horizon card from `sun.sun` (M3.10, C56).
+
+    Times are read in `ha_zone` (Home Assistant's, UTC when unknown). Nothing here reads the clock,
+    so the view is the same for any `now`. The arc stays inside the box under the card padding."""
+    title_raw = node.fields.get("title")
+    title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
+    top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if title else 0.0)
+    x, y, w, h = sane_box(ChartBox(
+        GRAPH_PAD, top, max(0.0, rect.width - 2 * GRAPH_PAD),
+        max(0.0, rect.height - top - GRAPH_PAD - HORIZON_TEXT_HEIGHT),
+    ))
+    box = ChartBox(x, y, w, h)
+    style = ViewStyle(
+        tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+    )
+    times = sun_times(store.get("sun.sun"), load_zone(ha_zone) or UTC)
+    if times is None:
+        return HorizonView(
+            path=node.path, type=HORIZON_TYPE, rect=rect, visible=visible, interactive=False,
+            style=style, title=title, plot=Rect(x, y, w, h), sunrise_text="", sunset_text="",
+            next_text="", horizon=Polyline(()), day=(), night=(), has_marker=False,
+            marker_x=0.0, marker_y=0.0, has_data=False, note=HORIZON_NOTE_UNAVAILABLE,
+        )
+    arc = sun_arc(times, box)
+    events = [(label, at) for label, at in (("Sunrise", times.rising), ("Sunset", times.setting))
+              if at is not None]
+    soonest = min(events, key=lambda event: event[1], default=None)
+    marker = arc.marker
+    return HorizonView(
+        path=node.path, type=HORIZON_TYPE, rect=rect, visible=visible, interactive=False,
+        style=style, title=title, plot=Rect(x, y, w, h),
+        sunrise_text=time_text(times.rising) if times.rising is not None else "",
+        sunset_text=time_text(times.setting) if times.setting is not None else "",
+        next_text=f"{soonest[0]} {time_text(soonest[1])}" if soonest is not None else "",
+        horizon=arc.horizon, day=arc.day, night=arc.night, has_marker=marker is not None,
+        marker_x=marker[0] if marker is not None else 0.0,
+        marker_y=marker[1] if marker is not None else 0.0, has_data=True,
+        note="" if events else HORIZON_NOTE_NO_EVENT,
     )

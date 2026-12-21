@@ -181,6 +181,7 @@ from hapanel.engine.present.views import (
     GLANCE_TYPE,
     GRAPH_TYPE,
     HEADING_TYPE,
+    HORIZON_TYPE,
     MARKDOWN_TYPE,
     NO_RECT,
     PICTURE_TYPE,
@@ -207,6 +208,7 @@ from hapanel.engine.present.views import (
     glance_view,
     graph_view,
     heading_view,
+    horizon_view,
     markdown_view,
     picture_view,
     placeholder_view,
@@ -511,8 +513,17 @@ class Presenter:
         return self._tree
 
     def set_time_zone(self, name: str | None) -> None:
-        """Record Home Assistant's `time_zone` (D43); the next tick or view build uses it."""
-        self._time_zone = name if isinstance(name, str) and name else None
+        """Record Home Assistant's `time_zone` (D43); the next tick or view build uses it. A
+        horizon card shows times that change with the zone and `sun.sun` may not change for 20
+        minutes, so a changed zone builds the horizon cards again and emits what differs."""
+        zone = name if isinstance(name, str) and name else None
+        changed = zone != self._time_zone
+        self._time_zone = zone
+        if changed and self._hash is not None:
+            self._refresh(
+                tuple(p for p, n in self._nodes.items() if self._view_type(n) == HORIZON_TYPE),
+                self._hash,
+            )
 
     def _clock_paths(self) -> tuple[str, ...]:
         return tuple(p for p, n in self._nodes.items() if self._view_type(n) == CLOCK_TYPE)
@@ -1319,6 +1330,8 @@ class Presenter:
             return windrose_view(
                 node, rect, visible, self._store, self._tokens, self._history, self._rose_cache
             )
+        if self._view_type(node) == HORIZON_TYPE:
+            return horizon_view(node, rect, visible, self._store, self._tokens, self._time_zone)
         if self._view_type(node) == CALENDAR_TYPE:
             return calendar_view(
                 node, rect, visible, self._tokens, self._calendar, self._time_zone
@@ -1462,6 +1475,7 @@ _DRAWN_TYPES = {
     "energy-usage-graph": ENERGY_TYPE,
     "calendar": CALENDAR_TYPE,
     "custom:windrose-card": WINDROSE_TYPE,
+    "custom:horizon-card": HORIZON_TYPE,
     **dict.fromkeys(sorted(CONTAINER_TYPES), CONTAINER_TYPE),
 }
 

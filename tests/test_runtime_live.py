@@ -11,7 +11,7 @@ import contextlib
 import json
 import logging
 import threading
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,6 +20,7 @@ import pytest
 
 from fakeha import TIMEOUT, TOKEN, FakeHA
 from hapanel import shadow
+from hapanel.engine import clocktext
 from hapanel.engine import runtime as runtime_module
 from hapanel.engine.config import Config
 from hapanel.engine.ha.auth import AuthLatch
@@ -28,9 +29,16 @@ from hapanel.engine.ha.history import energy_day_window
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import CONSOLE_STATE_ENTITY, UiFrame
-from hapanel.engine.present.views import ROW_EVENT, CalendarView, EnergyView, WindroseView
+from hapanel.engine.present.views import (
+    ROW_EVENT,
+    CalendarView,
+    EnergyView,
+    HorizonView,
+    WindroseView,
+)
 from hapanel.engine.runtime import PanelRuntime, PanelRuntimeError, ScrollWindow
 from hapanel.engine.switches import Switches
+from tzfile import chicago
 
 DASHBOARD = {
     "views": [{
@@ -978,6 +986,72 @@ async def test_a_rebuilt_presenter_is_given_the_stored_history_snapshot(
         stored = runtime._history  # noqa: SLF001
         presenter = runtime._new_presenter(Registries())  # noqa: SLF001
         assert presenter._history is stored  # noqa: SLF001
+
+
+# -- sun (M3.10 horizon-view) -----------------------------------------------------------------
+
+HORIZON_DASHBOARD = {
+    "views": [{
+        "path": "home", "type": "sections",
+        "sections": [{"cards": [{"type": "custom:horizon-card", "title": "Sun"}]}],
+    }]
+}
+SUN_UPDATED = datetime(2026, 12, 20, 18, 0, tzinfo=UTC).timestamp()  # noon in the fake's zone
+
+
+def _sun_record(updated: float, rising: str, setting: str) -> dict[str, Any]:
+    record = rec("above_horizon", next_rising=rising, next_setting=setting)
+    record["lu"] = updated
+    return record
+
+
+def _horizons(frames: Frames) -> list[HorizonView]:
+    return [v for f in frames.frames for v in f.views if isinstance(v, HorizonView)]
+
+
+def _horizon_deltas(frames: Frames) -> list[dict[str, Any]]:
+    deltas = [dict(c.changes) for f in frames.frames for c in f.cards]
+    return [d for d in deltas if "next_text" in d]
+
+
+@pytest.fixture
+def chicago_zone(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The fake's zone built in memory, as the host may have no tz database (Windows)."""
+    monkeypatch.setattr(clocktext, "_open_zone", lambda key: chicago())
+    clocktext._zone.cache_clear()  # noqa: SLF001
+    yield
+    clocktext._zone.cache_clear()  # noqa: SLF001
+
+
+@pytest.mark.usefixtures("chicago_zone")
+async def test_a_pushed_sun_event_reaches_the_frame_in_the_ha_zone(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: HORIZON_DASHBOARD
+    async with running(fake, tmp_path, creds, now_at=STAT_NOW) as live:
+        await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+        command = live.fake.of_type("subscribe_entities")[-1]
+        assert "sun.sun" in command["entity_ids"]  # E11: a live horizon card needs it
+        await live.fake.push(command["id"], {"a": {
+            CONSOLE_STATE_ENTITY: rec("normal"),
+            "sun.sun": _sun_record(
+                SUN_UPDATED, "2026-12-21T13:25:00+00:00", "2026-12-20T22:23:00+00:00"
+            ),
+        }})
+        await live.until(lambda: any(v.has_data for v in _horizons(live.frames)))
+        view = next(v for v in _horizons(live.frames) if v.has_data)
+        assert (view.sunrise_text, view.sunset_text) == ("7:25 AM", "4:23 PM")  # America/Chicago
+        assert view.next_text == "Sunset 4:23 PM" and view.has_marker
+        # A later sun.sun event moves only the horizon card's fields.
+        await live.fake.push(command["id"], {"c": {"sun.sun": {"+": {
+            "lu": SUN_UPDATED + 3 * 3600,
+            "a": {"next_setting": "2026-12-21T22:24:00+00:00"},
+            "s": "below_horizon",
+        }}}})
+        await live.until(lambda: bool(_horizon_deltas(live.frames)))
+        changes = _horizon_deltas(live.frames)[-1]
+        assert changes["sunset_text"] == "4:24 PM" and changes["next_text"] == "Sunrise 7:25 AM"
+        assert live.frames.frames[-1].layer.content is Content.FULL
 
 
 # -- calendar (M3.9 calendar-wire) ------------------------------------------------------------

@@ -85,7 +85,7 @@ INSIDE_BY_TYPE = {
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
 # A slice that adds a view type before its component lists it here.
-NO_COMPONENT_YET: dict[str, str] = {}
+NO_COMPONENT_YET: dict[str, str] = {"horizon": "typeText"}
 
 
 def _drain() -> None:

@@ -372,6 +372,24 @@
     }
   },
   {
+    "entity_id": "sun.sun",
+    "state": "above_horizon",
+    "attributes": {
+      "next_rising": "2026-12-02T13:05:00+00:00",
+      "next_setting": "2026-12-01T22:32:00+00:00",
+      "elevation": 12.5,
+      "azimuth": 180.0,
+      "friendly_name": "Sun"
+    },
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T14:00:00+00:00",
+    "context": {
+      "id": "csun_sun",
+      "parent_id": null,
+      "user_id": null
+    }
+  },
+  {
     "entity_id": "sensor.fx_grid_power",
     "state": "300",
     "attributes": {

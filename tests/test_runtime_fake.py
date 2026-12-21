@@ -42,6 +42,7 @@ from hapanel.engine.present.views import (
     CalendarView,
     EnergyView,
     GraphView,
+    HorizonView,
     MarkdownView,
     TileView,
     WindroseView,
@@ -1702,6 +1703,31 @@ def test_a_scenario_without_history_json_leaves_the_windrose_unknown(
     assert runtime._fake_history is None  # noqa: SLF001
     assert _rose_data(sink.frames) == [False]
     assert set(_rose_notes(sink.frames)) == {""}  # unknown, not "No wind history"
+
+
+# --- sun (M3.10 horizon-view) -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "now",
+    [datetime(2026, 12, 20, 13, 5, tzinfo=UTC), datetime(2031, 7, 9, 2, 40, tzinfo=UTC)],
+)
+def test_the_synthetic_scenario_draws_the_arc_and_times_whatever_the_date(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime], now: datetime
+) -> None:
+    scenario = _scenario(tmp_path, [])
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink, now=lambda: now)
+    runtime.start()
+    assert sink.wait_frame(lambda f: any(isinstance(v, HorizonView) for v in f.views))
+    runtime.stop()
+    views = [v for f in sink.frames for v in f.views if isinstance(v, HorizonView)]
+    view = views[0]
+    assert all(v == view for v in views)
+    assert view.has_data and view.note == "" and view.has_marker and view.day and view.night
+    # The fixture's sun.sun, read in UTC (the fake mode has no HA zone): 13:05 and 22:32.
+    assert (view.sunrise_text, view.sunset_text) == ("1:05 PM", "10:32 PM")
+    assert view.next_text == "Sunset 10:32 PM"  # the marker is `last_updated`, not the clock
 
 
 # --- calendar (M3.9 calendar-wire) -----------------------------------------------------------
