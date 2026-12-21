@@ -27,19 +27,23 @@ class Screen:
     def __init__(self, keypad: bool = False) -> None:
         from hapanel.ui.actions import ActionPort
         from hapanel.ui.layer_model import LayerModel
+        from hapanel.ui.power import TouchGate
         from hapanel.ui.view_root import ViewRoot
         from hapanel.ui.viewport import ViewportReporter
 
         self.sent: list[Any] = []
         self.port = ActionPort(keypad)
         self.port.set_send(self.sent.append)
+        self.now = 0.0
+        self.gate = TouchGate(lambda: self.now)
         self.view_root = ViewRoot()
         self.model = LayerModel()
         self.reporter = ViewportReporter(lambda _m: None)
         self.window = Loaded("Main.qml", self.model, {
             "viewRoot": self.view_root, "viewportReporter": self.reporter,
-            "actionPort": self.port,
+            "actionPort": self.port, "power": self.gate,
         })
+        self.window.root.installEventFilter(self.gate)
         self.model.apply(_frame(Content.FULL))
         self.view_root.apply(_tree_frame(_tile_view()))
         self.settle()
@@ -222,15 +226,10 @@ def test_the_override_bar_is_there_only_in_owner_override(screen: Screen) -> Non
 
 def test_a_dark_panel_draws_nothing_and_swallows_the_waking_touch(screen: Screen) -> None:
     from hapanel.engine.runtime import Touched
-    from hapanel.ui.power import TouchGate
 
     told: list[Any] = []
-    now = [0.0]
-    gate = TouchGate(lambda: now[0])
+    gate = screen.gate
     gate.set_send(told.append)
-    screen.window.context["power"] = gate
-    screen.window.engine.rootContext().setContextProperty("power", gate)
-    screen.window.root.installEventFilter(gate)
     tile = screen.window.find("card:p0")
     shown = screen.window.find("screen")
     screen.click(tile, tile.width() - 10, 10)
@@ -252,10 +251,7 @@ def test_a_wake_during_the_contact_still_swallows_all_of_it(screen: Screen) -> N
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
 
-    from hapanel.ui.power import TouchGate
-
-    gate = TouchGate()
-    screen.window.root.installEventFilter(gate)
+    gate = screen.gate
     gate.on_power(False)
     screen.settle()
     tile = screen.window.find("card:p0")
