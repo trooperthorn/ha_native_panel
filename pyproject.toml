@@ -38,7 +38,7 @@ dev = [
     "mypy==2.4.1",
     "types-PyYAML==6.0.12.20261217",  # typeshed stubs for PyYAML 6.0.*
     "annotatedyaml==1.0.2",  # HA 2026.12 pin; test-only, for the loader equivalence test
-    "hypothesis==6.173.3",  # test-only, for the nightly decluttering property test
+    "hypothesis==6.177.1",  # test-only, for the nightly decluttering property test
 ]
 
 [tool.setuptools.packages.find]
