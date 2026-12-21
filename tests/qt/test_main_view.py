@@ -10,6 +10,7 @@ from test_layer_screens import QML_DIR, Loaded, _frame
 
 from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
+from hapanel.engine.present.charts import Bar, BarSegment
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.views import (
     BadgesView,
@@ -18,6 +19,8 @@ from hapanel.engine.present.views import (
     CardView,
     ClockView,
     ContainerView,
+    EnergyLegendEntry,
+    EnergyView,
     EntitiesView,
     GaugeLevel,
     GaugeView,
@@ -70,11 +73,12 @@ INSIDE_BY_TYPE = {
     "picture": "pictureBody",
     "gauge": "gaugeBody",
     "graph": "graphBody",
+    "energy": "energyBody",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
 # A slice that adds a view type before its component lists it here.
-NO_COMPONENT_YET: dict[str, str] = {"energy": "typeText", "calendar": "typeText"}
+NO_COMPONENT_YET: dict[str, str] = {"calendar": "typeText"}
 
 
 def _drain() -> None:
@@ -179,6 +183,30 @@ def _graph_view(
         "Energy <b>t</b>", Rect(20.0, 48.0, 264.0, 124.0), series,
         (GraphTick(172.0, "0 <b>W</b>"), GraphTick(48.0, "9 W")),
         (GraphTick(20.0, "Mon"), GraphTick(284.0, "Tue")), True, True,
+    )  # fmt: skip
+
+
+def _energy_view(has_data: bool = True) -> EnergyView:
+    bars = (
+        (
+            Bar(30.0, 12.0, (
+                BarSegment(60.0, 40.0, "#488fc2"), BarSegment(100.0, 20.0, "#4db6ac"))),
+            Bar(60.0, 12.0, (
+                BarSegment(80.0, 30.0, "#488fc2"), BarSegment(110.0, 10.0, "#8353d1"))),
+        )
+        if has_data
+        else ()
+    )
+    return EnergyView(
+        "en0", "energy", Rect(0.0, 0.0, 300.0, 240.0), True, False,
+        ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
+        "Usage <b>t</b>", Rect(20.0, 48.0, 264.0, 124.0), bars,
+        (EnergyLegendEntry("Grid", "#488fc2"), EnergyLegendEntry("Solar <b>", "#4db6ac"))
+        if has_data
+        else (),
+        (GraphTick(172.0, "0 kWh"), GraphTick(48.0, "2 kWh")) if has_data else (),
+        (GraphTick(20.0, "00"), GraphTick(284.0, "12")) if has_data else (),
+        True, has_data,
     )  # fmt: skip
 
 
@@ -711,7 +739,7 @@ def test_the_main_view_places_every_card_at_its_engine_rectangle_and_ignores_tap
         assert tiles < len(engine_rects)  # the synthetic scenario also has placeholders
         assert {
             "tile", "bubble", "heading", "glance", "entities", "badges", "clock", "weather",
-            "markdown", "container", "placeholder", "picture", "gauge", "graph",
+            "markdown", "container", "placeholder", "picture", "gauge", "graph", "energy",
         } <= seen_types
         assert flick.property("contentHeight") >= bottom
         # Press the first interactive tile: the feedback overlay must show, proving the click
@@ -1550,6 +1578,7 @@ def _dummy_view(key: str) -> CardView:
         "picture": _picture_view,
         "gauge": _gauge_view,
         "graph": _graph_view,
+        "energy": _energy_view,
         "placeholder": _placeholder_view,
     }[key]()
 
@@ -2062,4 +2091,91 @@ def test_a_series_delta_rebuilds_only_this_graph(card: Any) -> None:
     assert len(first.find_all("graphLine")) == 2
     assert len(other.find_all("graphLine")) == 1
     assert first.proxy.apply([("series", _graph_view(_TWO_LINES, ("A", "B")).series)]) == []
+    assert first.messages == [] and other.messages == []
+
+
+# --- Energy-usage graph (M3.9, energy-ui) --------------------------------------------------------
+
+
+def test_an_energy_card_draws_plain_text_has_no_touch_handler_and_one_rectangle_per_segment(
+    card: Any,
+) -> None:
+    energy = card("EnergyUsageGraph.qml", _energy_view())
+    assert energy.messages == []
+    assert not any("Handler" in i.metaObject().className() for i in energy.items())
+    assert len(energy.find_all("energyBar")) == 2
+    assert len(energy.find_all("energySegment")) == 4
+    assert energy.find("energyTitle").property("text") == "Usage <b>t</b>"
+    assert [t.property("text") for t in energy.find_all("yLabel")] == ["0 kWh", "2 kWh"]
+    assert [t.property("text") for t in energy.find_all("xTick")] == ["00", "12"]
+    assert [t.property("text") for t in energy.find_all("legendName")] == ["Grid", "Solar <b>"]
+    assert len(energy.find_all("legendSquare")) == 2
+    assert bool(energy.find("noData").property("visible")) is False
+    for name in ("energyTitle", "yLabel", "xTick", "legendName", "noData"):
+        for text in energy.find_all(name):
+            assert _qml_true(text, "textFormat === Text.PlainText")
+    source = (QML_DIR / "cards" / "EnergyUsageGraph.qml").read_text(encoding="utf-8")
+    assert "PathSvg" not in source and "MouseArea" not in source and "Handler" not in source
+
+
+def test_an_energy_card_without_data_shows_the_fixed_line_and_no_bar(card: Any) -> None:
+    energy = card("EnergyUsageGraph.qml", _energy_view(has_data=False))
+    assert energy.messages == []
+    assert energy.find_all("energyBar") == []
+    assert energy.find_all("yLabel") == [] and energy.find_all("xTick") == []
+    assert bool(energy.find("energyLegend").property("visible")) is False
+    line = energy.find("noData")
+    assert bool(line.property("visible")) is True
+    assert line.property("text") == "No data"
+
+
+def test_energy_segment_rectangles_sit_at_the_engine_rects_in_a_window(card: Any) -> None:
+    from PySide6.QtCore import QPointF
+    from PySide6.QtQuick import QQuickWindow
+
+    view = _energy_view()
+    energy = card("EnergyUsageGraph.qml", view)
+    window = QQuickWindow()
+    try:
+        window.resize(400, 300)
+        energy.item.setParentItem(window.contentItem())
+        window.show()
+        _settle(energy.app)
+        _drain()
+        assert energy.messages == []
+        segments = sorted(
+            energy.find_all("energySegment"),
+            key=lambda s: (s.mapToItem(energy.item, QPointF(0.0, 0.0)).x(), s.property("y")),
+        )
+        wanted = sorted(
+            (bar.x, seg.y, bar.width, seg.height) for bar in view.bars for seg in bar.segments
+        )
+        assert len(segments) == len(wanted)
+        for item, (x, y, width, height) in zip(segments, wanted, strict=True):
+            origin = item.mapToItem(energy.item, QPointF(0.0, 0.0))
+            assert abs(origin.x() - x) <= QUARTER_PX
+            assert abs(origin.y() - y) <= QUARTER_PX
+            assert abs(item.width() - width) <= QUARTER_PX
+            assert abs(item.height() - height) <= QUARTER_PX
+    finally:
+        energy.item.setParentItem(None)
+        window.close()
+        window.deleteLater()
+        _drain()
+
+
+def test_an_energy_bars_delta_fires_only_energy_bars_and_rebuilds_only_this_card(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    from hapanel.ui.proxy import FIELDS
+
+    first = card("EnergyUsageGraph.qml", _energy_view())
+    other = card("EnergyUsageGraph.qml", _energy_view())
+    spies = {names[0]: QSignalSpy(getattr(first.proxy, names[1])) for names in FIELDS.values()}
+    one = (Bar(40.0, 12.0, (BarSegment(70.0, 30.0, "#488fc2"),)),)
+    assert first.proxy.apply([("bars", one)]) == ["energyBars"]
+    assert {name: spy.count() for name, spy in spies.items() if spy.count()} == {"energyBars": 1}
+    assert len(first.find_all("energySegment")) == 1
+    assert len(other.find_all("energySegment")) == 4
+    assert first.proxy.apply([("bars", one)]) == []
     assert first.messages == [] and other.messages == []

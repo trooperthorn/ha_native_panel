@@ -15,9 +15,11 @@ from typing import Any
 from PySide6.QtCore import Property, QObject, QPointF, QRectF, Signal
 
 from hapanel.engine.markdown import MdBlock
+from hapanel.engine.present.charts import Bar
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.views import (
     CardView,
+    EnergyLegendEntry,
     GaugeLevel,
     GraphSeries,
     GraphTick,
@@ -75,6 +77,8 @@ FIELDS: dict[str, tuple[str, str]] = {
     "x_ticks": ("xTicks", "xTicksChanged"),
     "show_legend": ("showLegend", "showLegendChanged"),
     "has_data": ("hasData", "hasDataChanged"),
+    "bars": ("energyBars", "energyBarsChanged"),
+    "legend": ("legendItems", "legendItemsChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -125,6 +129,8 @@ _DEFAULTS: dict[str, Any] = {
     "x_ticks": (),
     "show_legend": True,
     "has_data": False,
+    "bars": (),
+    "legend": (),
 }
 
 
@@ -189,6 +195,22 @@ def _series_map(series: GraphSeries) -> dict[str, Any]:
     }
 
 
+def _bar_map(bar: Bar) -> dict[str, Any]:
+    """One energy bar as the plain map QML reads: its x and width and its stacked segments."""
+    return {
+        "x": bar.x,
+        "width": bar.width,
+        "segments": [
+            {"y": seg.y, "height": seg.height, "color": seg.color} for seg in bar.segments
+        ],
+    }
+
+
+def _legend_map(entry: EnergyLegendEntry) -> dict[str, Any]:
+    """One energy legend entry (a fixed English word and its colour) as a plain map."""
+    return {"name": entry.name, "color": entry.color}
+
+
 def _tick_map(tick: GraphTick) -> dict[str, Any]:
     """One graph label or tick as the plain map QML reads."""
     return {"pos": tick.pos, "text": tick.text}
@@ -215,6 +237,10 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: [_series_map(item) for item in self._values["series"]]
     if field in ("y_labels", "x_ticks"):
         return lambda self: [_tick_map(tick) for tick in self._values[field]]
+    if field == "bars":
+        return lambda self: [_bar_map(bar) for bar in self._values["bars"]]
+    if field == "legend":
+        return lambda self: [_legend_map(entry) for entry in self._values["legend"]]
     if field == "child_paths":
         return lambda self: list(self._values["child_paths"])
     if field == "sub_buttons":
@@ -276,6 +302,8 @@ class CardProxy(QObject):
     xTicksChanged = Signal()  # noqa: N815
     showLegendChanged = Signal()  # noqa: N815
     hasDataChanged = Signal()  # noqa: N815
+    energyBarsChanged = Signal()  # noqa: N815
+    legendItemsChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -363,6 +391,8 @@ class CardProxy(QObject):
     xTicks = Property(list, _getter("x_ticks"), notify=xTicksChanged)  # noqa: N815
     showLegend = Property(bool, _getter("show_legend"), notify=showLegendChanged)  # noqa: N815
     hasData = Property(bool, _getter("has_data"), notify=hasDataChanged)  # noqa: N815
+    energyBars = Property(list, _getter("bars"), notify=energyBarsChanged)  # noqa: N815
+    legendItems = Property(list, _getter("legend"), notify=legendItemsChanged)  # noqa: N815
 
     def _get_still_generation(self) -> int:
         return self._still_generation

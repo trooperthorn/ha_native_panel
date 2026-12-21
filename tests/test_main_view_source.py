@@ -65,6 +65,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "PictureEntity",
         "Gauge",
         "StatisticsGraph",
+        "EnergyUsageGraph",
         "Placeholder",
     ]
     assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
@@ -81,6 +82,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("picture", "picture"),
         ("gauge", "gauge"),
         ("graph", "graph"),
+        ("energy", "energy"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
