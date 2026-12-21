@@ -57,9 +57,9 @@ class ViewRoot(QObject):
     @Slot(int, int)
     def set_still_ready(self, slot: int, generation: int) -> None:
         """The stills provider holds `image://stills/<slot>/<generation>`: tell the picture cards
-        of that slot (a card of another type has no slot)."""
+        of that slot, and the picture-glance cards (a card of another type has no slot)."""
         for proxy in self._proxies.values():
-            if proxy.cardType == "picture" and proxy.stillSlot == slot:
+            if proxy.cardType in ("picture", "picture_glance") and proxy.stillSlot == slot:
                 proxy.set_still_generation(generation)
 
     @Slot(object)

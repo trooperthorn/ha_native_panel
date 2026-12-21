@@ -37,6 +37,7 @@ from hapanel.engine.present.views import (
     HeadingView,
     HorizonView,
     MarkdownView,
+    PictureGlanceView,
     PictureView,
     PlaceholderView,
     RadarView,
@@ -81,6 +82,7 @@ INSIDE_BY_TYPE = {
     "markdown": "markdownBody",
     "container": "containerBody",
     "picture": "pictureBody",
+    "picture_glance": "pictureGlanceBody",
     "gauge": "gaugeBody",
     "graph": "graphBody",
     "energy": "energyBody",
@@ -93,7 +95,7 @@ INSIDE_BY_TYPE = {
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
 # A slice that adds a view type before its component lists it here.
-NO_COMPONENT_YET: dict[str, str] = {"picture_glance": "typeText"}
+NO_COMPONENT_YET: dict[str, str] = {}
 
 
 def _drain() -> None:
@@ -127,6 +129,24 @@ def _picture_view(
         slot=3, generation=generation, has_still=generation > 0, age_text=age_text,
         name="Porch <b>cam</b>", state_text="Idle", show_name=show_name,
         show_state=show_state, allowlisted=True, icon_glyph=chr(0xF0567),
+    )  # fmt: skip
+
+
+def _picture_glance_view(generation: int = 0, count: int = 3, title: str = "Yard <b>x</b>") -> (
+    PictureGlanceView
+):
+    items = tuple(
+        ItemView(
+            "entity", f"E{i}", f"S{i} <i>x</i>", "mdi:x", chr(0xF050F + i),
+            "#44739e", "#f0f0f0", f"#b0b0b{i}", True,
+        )
+        for i in range(count)
+    )  # fmt: skip
+    return PictureGlanceView(
+        path="pg0", type="picture_glance", rect=Rect(10.0, 20.0, 320.0, 180.0), visible=True,
+        interactive=False, style=ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
+        title=title, items=items, slot=4, generation=generation, has_still=generation > 0,
+        icon_glyph=chr(0xF0567),
     )  # fmt: skip
 
 
@@ -671,6 +691,77 @@ def test_a_picture_card_shows_the_camera_icon_until_a_still_is_decoded(card: Any
     assert bool(pic.find("ageText").property("visible")) is False
     assert bool(pic.find("nameText").property("visible")) is False
     assert bool(pic.find("stateText").property("visible")) is False
+
+
+def test_a_picture_glance_has_no_image_until_a_still_is_decoded_and_a_refusal_keeps_it_empty(
+    card: Any,
+) -> None:
+    pic = card("PictureGlance.qml", _picture_glance_view())
+    assert pic.messages == []
+    assert (pic.item.property("x"), pic.item.property("y")) == (10.0, 20.0)
+    assert pic.find("pictureGlanceBody") is not None
+    assert pic.find("stillImage") is None  # the provider is not asked before a decode
+    assert bool(pic.find("emptyGlyph").property("visible")) is True
+    # A refused decode never reaches the proxy: the generation stays 0 and the area stays empty.
+    assert not pic.proxy.set_still_generation(0)
+    pic.app.processEvents()
+    assert pic.find("stillImage") is None
+    assert pic.proxy.set_still_generation(2)
+    pic.app.processEvents()
+    images = pic.find_all("stillImage")
+    assert len(images) == 1
+    assert images[0].property("source").toString() == "image://stills/4/2"
+    assert bool(images[0].property("cache")) is False
+    assert _qml_true(images[0], "fillMode === Image.PreserveAspectCrop")
+    assert bool(pic.find("emptyGlyph").property("visible")) is False
+    assert not pic.proxy.set_still_generation(1)
+    assert pic.messages == []
+    text = (QML_DIR / "cards" / "PictureGlance.qml").read_text(encoding="utf-8")
+    assert "Handler" not in text and "MouseArea" not in text
+
+
+def test_a_picture_glance_draws_three_entities_with_glyph_state_and_colours(card: Any) -> None:
+    from PySide6.QtCore import QPointF
+
+    view = _picture_glance_view()
+    pic = card("PictureGlance.qml", view)
+    _drain()
+    with _Shown(pic):
+        glyphs = pic.find_all("entityGlyph")
+        states = pic.find_all("entityState")
+        assert len(glyphs) == len(states) == 3
+        assert [bool(g.property("visible")) for g in glyphs] == [True, True, True]
+        # Left to right in the view's order.
+        xs = [float(g.mapToItem(pic.item, QPointF(0.0, 0.0)).x()) for g in glyphs]
+        assert xs == sorted(xs)
+    for glyph, state, item in zip(glyphs, states, view.items, strict=True):
+        assert glyph.property("text") == item.icon_glyph
+        assert glyph.property("color").name() == item.icon_color
+        assert state.property("text") == item.state_text
+        assert state.property("color").name() == item.state_color
+        assert _qml_true(glyph, "textFormat === Text.PlainText")
+        assert _qml_true(state, "textFormat === Text.PlainText")
+    title = pic.find("titleText")
+    assert title.property("text") == "Yard <b>x</b>"
+    assert _qml_true(title, "textFormat === Text.PlainText")
+    assert not any("Handler" in i.metaObject().className() for i in pic.items())
+    assert pic.messages == []
+
+
+def test_a_picture_glance_items_delta_fires_only_items_changed(card: Any) -> None:
+    from PySide6.QtTest import QSignalSpy
+
+    pic = card("PictureGlance.qml", _picture_glance_view())
+    spy = QSignalSpy(pic.proxy.itemsChanged)
+    other = QSignalSpy(pic.proxy.titleChanged)
+    new = _picture_glance_view(count=2).items
+    assert pic.proxy.apply([("items", new)]) == ["items"]
+    pic.app.processEvents()
+    assert (spy.count(), other.count()) == (1, 0)
+    assert len(pic.find_all("entityState")) == 2
+    assert pic.proxy.apply([("items", new)]) == []
+    assert spy.count() == 1
+    assert pic.messages == []
 
 
 def test_the_reporter_gates_the_scroll_window_to_a_pixel_and_drops_bad_values() -> None:
@@ -1694,6 +1785,7 @@ def _dummy_view(key: str) -> CardView:
         "markdown": _markdown_view,
         "bubble": _bubble_view,
         "picture": _picture_view,
+        "picture_glance": _picture_glance_view,
         "gauge": _gauge_view,
         "graph": _graph_view,
         "energy": _energy_view,

@@ -74,3 +74,19 @@ def test_the_picture_card_reads_its_image_only_from_the_stills_provider() -> Non
     assert "fillMode: Image.PreserveAspectCrop" in text and "cache: false" in text
     assert "Handler" not in text and "MouseArea" not in text
     assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+
+
+def test_the_picture_glance_card_reads_its_image_only_from_the_stills_provider() -> None:
+    text = (QML_ROOT / "cards" / "PictureGlance.qml").read_text(encoding="ascii")
+    assert text.count("Image {") == 1
+    assert "image://stills/' + root.card.stillSlot + root.slash + root.card.stillGeneration" in text
+    assert "fillMode: Image.PreserveAspectCrop" in text and "cache: false" in text
+    for word in ("Handler", "MouseArea", "Timer", "PathSvg", "TapHandler", "onClicked"):
+        assert word not in text
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+    assert "http" not in text and "file:" not in text
+
+
+def test_a_decoded_still_reaches_the_picture_glance_proxies_too() -> None:
+    root = Path(__file__).resolve().parents[1] / "src" / "hapanel" / "ui" / "view_root.py"
+    assert 'proxy.cardType in ("picture", "picture_glance")' in root.read_text(encoding="utf-8")
