@@ -6,12 +6,18 @@ and `collect_forecasts` name the one weather entity a live radar card needs. Tex
 bounded. Skips log a fixed word once per kind and never a value.
 """
 
+import asyncio
 import logging
 import math
-from collections.abc import Mapping
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from typing import Any, Protocol
 
+from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection, HAConnectionError
+from hapanel.engine.ha.history import _wait_any
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import Dashboard
 from hapanel.engine.layout import is_radar_card, radar_has_strip
@@ -22,12 +28,18 @@ MAX_FORECAST_ENTRIES = 72  # entries kept from one event (default, open to chang
 MAX_CONDITION = 32  # (default, open to change)
 MAX_TIME_LENGTH = 64
 MAX_ID_LENGTH = 255
+MAX_FORECAST_ENTITIES = 4  # weather entities subscribed at once (default, open to change)
+FORECAST_TIMEOUT_SECONDS = 60.0  # per subscribe or unsubscribe (default, open to change)
+RETRY_SECONDS = 300.0  # until a refused or unanswered subscribe is tried again (default)
+FORECAST_RENEW_SECONDS = 10800.0  # a silent subscription is made again (default, open to change)
+MAX_LOGGED_CODES = 16
 FEATURE_DAILY = 1
 FEATURE_HOURLY = 2
 FEATURE_TWICE_DAILY = 4
 _BIDI = dict.fromkeys(
     [0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)]
 )
+_CODE = re.compile(r"[a-z0-9_]{1,64}")
 _LOGGED: set[str] = set()
 
 
@@ -157,3 +169,269 @@ def collect_forecasts(model: Dashboard) -> tuple[str, ...]:
         return ()
     entity = forecast_entity(model)
     return (entity,) if entity else ()
+
+
+@dataclass(frozen=True)
+class EntityForecast:
+    entity_id: str
+    forecast_type: str
+    entries: tuple[ForecastEntry, ...]
+
+
+@dataclass(frozen=True)
+class ForecastSnapshot:
+    """`forecasts` holds the entities that have entries (in the order given to `set_entities`),
+    `errors` those whose last payload was refused or whose subscribe failed, `unsupported` those
+    whose `supported_features` has no forecast bit."""
+
+    forecasts: tuple[EntityForecast, ...] = ()
+    errors: tuple[str, ...] = ()
+    unsupported: tuple[str, ...] = ()
+
+
+class ForecastSink(Protocol):
+    """Receives the forecast snapshot whenever it changes."""
+
+    def on_forecast(self, snapshot: ForecastSnapshot) -> None: ...
+
+
+@dataclass
+class _Sub:
+    sub_id: int
+    kind: str
+    token: int
+    stamp: datetime
+
+
+class ForecastSession:
+    """Holds `weather/subscribe_forecast` subscriptions on the live connection (E19, M3.11).
+
+    Read-only: it sends only `entity_id` and `forecast_type`. Only the entities given to
+    `set_entities` are subscribed, one at a time and each under FORECAST_TIMEOUT_SECONDS.
+    `features(entity_id)` gives the store's supported_features or None while unknown: unknown
+    means wait and send nothing (the hand-off starts before the first entity snapshot), known
+    without a forecast bit means unsupported and nothing is sent. `refresh()` wakes the session
+    when the store learns or changes them. A changed type unsubscribes and subscribes again; while
+    the entity is unavailable (features unknown again) the last known type is kept. A refused or
+    unanswered subscribe is tried again after RETRY_SECONDS (Home Assistant may still be loading
+    the integration). A null or malformed payload keeps the last good entries and marks the entity
+    as an error. A subscription silent for FORECAST_RENEW_SECONDS is dropped and made again,
+    because a reloaded weather integration leaves the old one silent. Only the socket closing ends
+    the task; subscription ids restart per connection. Ids, values and text are never logged.
+    """
+
+    def __init__(
+        self,
+        sink: ForecastSink,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        timeout_factory: Callable[
+            [float], AbstractAsyncContextManager[object]
+        ] = asyncio.timeout,
+        features: Callable[[str], int | None] = lambda _entity: None,
+    ) -> None:
+        self._sink = sink
+        self._now = now
+        self._sleep = sleep
+        self._timeout_factory = timeout_factory
+        self._features = features
+        self._ids: tuple[str, ...] = ()
+        self._types: dict[str, str] = {}
+        self._entries: dict[str, tuple[ForecastEntry, ...]] = {}
+        self._errors: set[str] = set()
+        self._unsupported: set[str] = set()
+        self._subs: dict[str, _Sub] = {}
+        self._live: dict[str, int] = {}  # entity to the token whose payloads are accepted
+        self._retry_at: dict[str, datetime] = {}
+        self._tokens = 0
+        self._published: ForecastSnapshot | None = None
+        self._codes: set[str] = set()
+        self._wake = asyncio.Event()
+        self._connected = False
+
+    def set_entities(self, ids: tuple[str, ...]) -> None:
+        ids = tuple(dict.fromkeys(ids))[:MAX_FORECAST_ENTITIES]
+        if ids == self._ids:
+            return
+        self._ids = ids
+        if self._connected:
+            self._wake.set()
+
+    def refresh(self) -> None:
+        """The store learned or changed supported_features: look again."""
+        self._wake.set()
+
+    async def on_connected(self, conn: HAConnection) -> None:
+        """Supervisor-side task: subscribe and renew until the socket closes."""
+        self._connected = True
+        self._errors = set()  # tried again; the last good entries stay until replaced
+        self._subs = {}
+        self._live = {}
+        self._retry_at = {}
+        try:
+            while True:
+                self._wake.clear()
+                try:
+                    await self._sync(conn)
+                except ConnectionClosed:
+                    return
+                self._publish()
+                if not await _wait_any(conn, self._sleep, self._wake, self._delay()):
+                    return
+        finally:
+            self._connected = False
+
+    def _delay(self) -> float | None:
+        if not self._ids:
+            return None
+        now = self._now()
+        due = [now + timedelta(seconds=FORECAST_RENEW_SECONDS)]
+        due += [t for e, t in self._retry_at.items() if e in self._ids]
+        due += [s.stamp + timedelta(seconds=FORECAST_RENEW_SECONDS) for s in self._subs.values()]
+        return max((min(due) - now).total_seconds(), 0.0)
+
+    async def _sync(self, conn: HAConnection) -> None:
+        wanted = set(self._ids)
+        for entity in sorted(self._subs.keys() - wanted):
+            await self._unsubscribe(conn, entity)
+        for entity in (
+            self._types.keys() | self._entries.keys() | self._errors | self._unsupported
+        ) - wanted:
+            self._forget(entity)
+        for entity in self._ids:
+            await self._sync_one(conn, entity)
+
+    def _forget(self, entity: str) -> None:
+        for table in (self._types, self._entries, self._retry_at):
+            table.pop(entity, None)
+        self._errors.discard(entity)
+        self._unsupported.discard(entity)
+
+    async def _sync_one(self, conn: HAConnection, entity: str) -> None:
+        features = self._features(entity)
+        if features is None:  # unknown or unavailable: keep what is known, send nothing new
+            kind = self._types.get(entity)
+        else:
+            kind = forecast_type(features)
+            if kind is None:
+                self._unsupported.add(entity)
+                self._types.pop(entity, None)
+                self._drop_data(entity)
+                await self._unsubscribe(conn, entity)
+                return
+            self._unsupported.discard(entity)
+        if kind is None:
+            return
+        sub = self._subs.get(entity)
+        if self._types.get(entity) not in (None, kind):
+            self._drop_data(entity)
+            await self._unsubscribe(conn, entity)
+            sub = None
+        self._types[entity] = kind
+        now = self._now()
+        if sub is not None and (now - sub.stamp).total_seconds() >= FORECAST_RENEW_SECONDS:
+            await self._unsubscribe(conn, entity)
+            sub = None
+        if sub is not None:
+            return
+        retry = self._retry_at.get(entity)
+        if retry is not None and now < retry:
+            return
+        await self._subscribe(conn, entity, kind)
+
+    def _drop_data(self, entity: str) -> None:
+        self._entries.pop(entity, None)
+        self._errors.discard(entity)
+        self._retry_at.pop(entity, None)
+
+    async def _subscribe(self, conn: HAConnection, entity: str, kind: str) -> None:
+        self._tokens += 1
+        token = self._tokens
+        self._live[entity] = token
+
+        def on_event(event: Any) -> None:
+            self._receive(entity, token, kind, event)
+
+        try:
+            async with self._timeout_factory(FORECAST_TIMEOUT_SECONDS):
+                sub_id = await conn.subscribe(
+                    "weather/subscribe_forecast", on_event,
+                    entity_id=entity, forecast_type=kind,
+                )
+        except TimeoutError:
+            _log_once("subscribe timed out")
+        except CommandError as exc:
+            self._log_code(exc.code)
+        except ConnectionClosed:
+            raise
+        except HAConnectionError:
+            _log_once("subscribe failed")
+        else:
+            self._subs[entity] = _Sub(sub_id, kind, token, self._now())
+            self._retry_at.pop(entity, None)
+            return
+        self._live.pop(entity, None)
+        self._errors.add(entity)
+        self._retry_at[entity] = self._now() + timedelta(seconds=RETRY_SECONDS)
+
+    async def _unsubscribe(self, conn: HAConnection, entity: str) -> None:
+        self._live.pop(entity, None)
+        sub = self._subs.pop(entity, None)
+        if sub is None:
+            return
+        try:
+            async with self._timeout_factory(FORECAST_TIMEOUT_SECONDS):
+                await conn.unsubscribe(sub.sub_id)
+        except TimeoutError:
+            _log_once("unsubscribe timed out")
+        except CommandError as exc:
+            self._log_code(exc.code)
+        except ConnectionClosed:
+            raise
+        except HAConnectionError:
+            _log_once("unsubscribe failed")
+
+    def _receive(self, entity: str, token: int, kind: str, event: Any) -> None:
+        """One pushed payload; one of a dropped subscription is ignored."""
+        if self._live.get(entity) != token:
+            return
+        sub = self._subs.get(entity)
+        if sub is not None and sub.token == token:
+            sub.stamp = self._now()
+        entries = parse_forecast(event, kind)
+        if entries is None:
+            _log_once("forecast missing")
+            self._errors.add(entity)
+        else:
+            self._entries[entity] = entries
+            self._errors.discard(entity)
+        self._publish()
+
+    def _snapshot(self) -> ForecastSnapshot:
+        forecasts = tuple(
+            EntityForecast(e, self._types[e], self._entries[e])
+            for e in self._ids if e in self._entries and e in self._types
+        )
+        return ForecastSnapshot(
+            forecasts,
+            tuple(e for e in self._ids if e in self._errors),
+            tuple(e for e in self._ids if e in self._unsupported),
+        )
+
+    def _publish(self) -> None:
+        snapshot = self._snapshot()
+        if snapshot == self._published:
+            return
+        if self._published is None and snapshot == ForecastSnapshot():
+            return  # nothing to show and nothing shown before
+        self._published = snapshot
+        try:
+            self._sink.on_forecast(snapshot)
+        except Exception as exc:
+            log.error("forecast sink raised %s", type(exc).__name__)
+
+    def _log_code(self, code: str) -> None:
+        text = code if _CODE.fullmatch(code) else "unknown"
+        if text not in self._codes and len(self._codes) < MAX_LOGGED_CODES:
+            self._codes.add(text)
+            log.warning("forecast: request refused: %s", text)
