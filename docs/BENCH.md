@@ -396,6 +396,10 @@ removing its file or line, then
    radar = ["camera.<state_radar>", "camera.<metro_radar>"]
    ```
 
+   If no radar picture appears, look for `cameras.radar ignored` in
+   `sudo journalctl -u hapanel -b`: a mistake in the `radar` list turns the pictures off and
+   says why. Keep one `[cameras]` section; a second one is not valid TOML and stops the panel.
+
 2. **Actions.** First make the Home Assistant changes H2, H2b and H4 of the plan: they protect
    the console lock from any token, this panel's included. Then create
    `/etc/systemd/system/hapanel.service.d/switches.conf`:
