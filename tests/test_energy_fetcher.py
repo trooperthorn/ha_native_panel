@@ -404,3 +404,17 @@ async def test_a_sink_error_does_not_end_the_task(
     assert "energy sink raised ValueError" in caplog.text
     assert "SECRET-TEXT" not in caplog.text
     assert not rig.tasks[0].done()
+
+
+async def test_the_last_good_answer_stays_put_while_requests_are_refused(rig: Rig) -> None:
+    rig.fetcher.set_enabled(True)
+    assert rig.fetcher.good_at is None
+    await rig.start()
+    await rig.settled(1)
+    first = rig.fetcher.good_at
+    assert first == rig.clock[0].timestamp()
+    rig.fake.reject = lambda d: ("not_found", "x") if d["type"] == STATISTICS_COMMAND else None
+    rig.clock[0] += timedelta(hours=1)
+    rig.gates[-1].set()
+    await rig.settled(2)
+    assert rig.fetcher.good_at == first

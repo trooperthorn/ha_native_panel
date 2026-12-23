@@ -339,7 +339,7 @@ def time_ticks(
     t_range: tuple[float, float], box: ChartBox, tz: str
 ) -> tuple[tuple[float, str], ...]:
     """At most `MAX_TICKS` (x, label) pairs, fewer in a box too narrow for that many labels. Steps
-    under a day give `HH:00` labels, with the weekday at midnight when the span is over a day;
+    under a day give `2 PM` labels, with the weekday at midnight when the span is over a day;
     longer steps give the weekday. Ticks sit on local wall-clock hour or day boundaries of
     zone `tz` (UTC when unknown), computed per tick so a DST change does not shift them. A span
     over `MAX_TICKS` weeks uses a step of whole weeks so the ticks still cover the axis."""
@@ -380,7 +380,8 @@ def time_ticks(
             local = _local(tick, zone)
             midnight = local.hour == 0 and span > 1.5 * _DAY
             by_day = step >= _DAY or midnight
-            label = _WEEKDAYS[local.weekday()] if by_day else f"{local.hour:02d}:00"
+            half = "AM" if local.hour < 12 else "PM"
+            label = _WEEKDAYS[local.weekday()] if by_day else f"{local.hour % 12 or 12} {half}"
             x = _px(bx + _unit((tick - t0) / span) * bw, bx, bx + bw)
             out.append((x, label))
             last = tick

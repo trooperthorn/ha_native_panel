@@ -393,3 +393,17 @@ async def test_fake_history_run_uses_the_900_second_schedule() -> None:
     assert delays == [HISTORY_SECONDS, HISTORY_SECONDS]
     assert fake.fetches == 2
     assert len(sink.snapshots) == 1
+
+
+async def test_the_last_good_answer_stays_put_while_requests_are_refused(rig: Rig) -> None:
+    rig.fetcher.set_requests((DIR, SPD))
+    assert rig.fetcher.good_at is None
+    await rig.start()
+    await rig.settled(1)
+    first = rig.fetcher.good_at
+    assert first == rig.clock[0].timestamp()
+    rig.fake.reject = lambda d: ("not_found", "x") if d["type"] == HISTORY_COMMAND else None
+    rig.clock[0] += timedelta(hours=1)
+    rig.gates[-1].set()
+    await rig.settled(2)
+    assert rig.fetcher.good_at == first

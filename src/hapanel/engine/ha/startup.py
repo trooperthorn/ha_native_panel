@@ -78,7 +78,7 @@ run and both sessions have been handed their sets and started; it stays set acro
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -90,6 +90,7 @@ from hapanel.engine.ha.forecast import collect_forecasts
 from hapanel.engine.ha.history import (
     HistoryRequest,
     StatRequest,
+    card_entities,
     collect_history,
     collect_statistics,
     needs_energy,
@@ -167,11 +168,16 @@ class StatisticsSource(Protocol):
 
     def set_requests(self, requests: tuple[StatRequest, ...]) -> None: ...
 
+    def good_at(self, statistic_ids: Collection[str]) -> float | None: ...
+
     async def on_connected(self, conn: HAConnection) -> None: ...
 
 
 class EnergySource(Protocol):
     """The energy fetcher as the sequence sees it (M3.9; the M2 shadow passes none)."""
+
+    @property
+    def good_at(self) -> float | None: ...
 
     def set_enabled(self, enabled: bool) -> None: ...
 
@@ -182,6 +188,9 @@ class HistorySource(Protocol):
     """The history fetcher as the sequence sees it (M3.10; the M2 shadow passes none)."""
 
     def set_requests(self, requests: tuple[HistoryRequest, ...]) -> None: ...
+
+    @property
+    def good_at(self) -> float | None: ...
 
     async def on_connected(self, conn: HAConnection) -> None: ...
 
@@ -322,6 +331,17 @@ class StartupSequence:
         Never logged. Visibility conditions compare it with a `user` condition.
         """
         return self._user_id
+
+    def good_at(self, node: CardNode) -> float | None:
+        """When the statistics, energy or history behind a card last had a good answer (epoch
+        seconds); None for any other card and before the first answer."""
+        if node.type == "statistics-graph" and self._statistics is not None:
+            return self._statistics.good_at([sid for sid, _name in card_entities(node.fields)])
+        if node.type == "energy-usage-graph" and self._energy is not None:
+            return self._energy.good_at
+        if node.type == "custom:windrose-card" and self._history is not None:
+            return self._history.good_at
+        return None
 
     def template_result(self, node: CardNode) -> TemplateResult | None:
         """The session's result for a markdown card's template; None for any other node.

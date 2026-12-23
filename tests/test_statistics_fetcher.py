@@ -344,3 +344,22 @@ def test_fake_statistics_move_their_newest_entry_to_the_current_hour() -> None:
     hour = datetime(2031, 6, 1, 14, tzinfo=UTC).timestamp()
     assert [(p.t, p.value) for p in points] == [(hour - 3600.0, 1.0), (hour, 2.0)]
     assert data["sensor.a"][1] == {"start": old, "mean": 2.0}  # the fixture is not changed
+
+
+async def test_the_last_good_answer_is_known_per_card_and_stops_at_a_refusal(rig: Rig) -> None:
+    seq = rig.sequence()
+    await rig.start(seq)
+    await rig.settled(1)
+    assert rig.fetcher.good_at(["sensor.power"]) == START.timestamp()
+    assert rig.fetcher.good_at([SENTINEL]) is None
+    rig.fake.reject = lambda d: ("unknown_error", "x") if d["type"] == STATISTICS_COMMAND else None
+    for n in (2, 3):
+        rig.clock[0] += timedelta(hours=1)
+        rig.gates[-1].set()
+        await rig.settled(n)
+    assert rig.fetcher.good_at(["sensor.power"]) == START.timestamp()
+    rig.fake.reject = None
+    rig.gates[-1].set()
+    await rig.settled(4)  # the same series again: nothing published, but confirmed
+    assert len(rig.sink.snapshots) == 1
+    assert rig.fetcher.good_at(["sensor.power"]) == START.timestamp() + 7200

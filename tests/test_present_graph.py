@@ -103,7 +103,7 @@ def test_one_series_golden() -> None:
         GraphTick(180.0, "0"), GraphTick(147.0, "5"), GraphTick(114.0, "10"),
         GraphTick(81.0, "15"), GraphTick(48.0, "20"),
     )
-    assert view.x_ticks and view.x_ticks[0].text.endswith(":00")
+    assert view.x_ticks and view.x_ticks[0].text.endswith(("AM", "PM"))
     assert view.x_ticks and all(60.0 <= t.pos <= 384.0 for t in view.x_ticks)
 
 
@@ -277,3 +277,43 @@ def test_an_absurdly_wide_card_keeps_the_plot_box_bounded() -> None:
     box = view.plot
     for edge in (box.x, box.y, box.x + box.width, box.y + box.height):
         assert math.isfinite(edge) and abs(edge) <= 2 * MAX_BOX_PX
+
+
+@pytest.mark.parametrize(
+    ("units", "card", "suffix"),
+    [(("km/h", "km/h"), {}, " km/h"), (("%", "%"), {}, "%"), (("C", "%"), {}, ""),
+     (("km/h", None), {}, ""), (("C", "%"), {"unit": "x"}, " x"), (("W", "W"), {"unit": 3}, " W")],
+)
+def test_the_value_labels_name_a_shared_unit(units: Any, card: dict[str, Any], suffix: str) -> None:
+    store = EntityStore()
+    ids = ("sensor.a", "sensor.b")
+    for sid, unit in zip(ids, units, strict=True):
+        store._set(EntityState(sid, "1", {"unit_of_measurement": unit} if unit else {}))
+    snapshot = {(sid, "mean"): _series(0.0, 10.0) for sid in ids}
+    node = _node(stat_types="mean", entities=list(ids), **card)
+    view = graph_view(node, RECT, True, store, TOKENS, snapshot, NOW, "UTC")
+    assert view.y_labels[0].text == f"0{suffix}"
+
+
+def test_a_graph_says_how_old_its_data_is_after_two_missed_refreshes() -> None:
+    card = {"type": "statistics-graph", "entities": ["sensor.a"], "stat_types": ["mean"]}
+    energy = {"type": "energy-usage-graph"}
+    raw = {"views": [{"type": "sections", "sections": [
+        {"type": "grid", "cards": [card, energy, {"type": "tile", "entity": "sensor.a"}]}]}]}
+    model, digest = _import(raw, Registries(), {})
+    updates: list[PresenterUpdate] = []
+    good, now = [NOW], [datetime.fromtimestamp(NOW, UTC)]
+    presenter = Presenter(
+        _store(), Registries(), TOKENS, 1000.0, updates.append, now=lambda: now[0],
+        good_at=lambda _node: good[0],
+    )
+    presenter.on_model(model, digest)
+    assert [getattr(v, "note", "") for v in updates[-1].views] == ["", "", ""]
+    now[0] += timedelta(hours=2)
+    assert not presenter.tick_clock()
+    now[0] += timedelta(hours=1)
+    assert presenter.tick_clock()
+    assert [d.changes for d in updates[-1].deltas] == [(("note", "Last update 3 hours ago"),)] * 2
+    good[0] = now[0].timestamp()
+    assert presenter.tick_clock()
+    assert [d.changes for d in updates[-1].deltas] == [(("note", ""),)] * 2

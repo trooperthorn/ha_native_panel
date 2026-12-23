@@ -279,6 +279,7 @@ TEMPLATE_ERROR: Final = "Template error"  # fixed words; the server's text never
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
 TRANSPARENT: Final = "transparent"
+MAX_AXIS_UNIT: Final = 8
 NO_BAR: Final = -1.0  # a tile without a bar gauge
 MAX_FEATURES: Final = 16
 # (time, date) text heights of a digital clock by `clock_size` (hui-clock-card-digital.ts of
@@ -551,6 +552,7 @@ class GraphView(CardView):
     x_ticks: tuple[GraphTick, ...]
     show_legend: bool
     has_data: bool  # at least one polyline
+    note: str = ""  # how old the data is, once a refresh has been missed
 
 
 @dataclass(frozen=True, slots=True)
@@ -569,6 +571,7 @@ class EnergyView(CardView):
     x_ticks: tuple[GraphTick, ...]
     show_legend: bool
     has_data: bool  # at least one bar
+    note: str = ""  # how old the data is, once a refresh has been missed
 
 
 @dataclass(frozen=True, slots=True)
@@ -2013,7 +2016,8 @@ def graph_view(
                 tuple(line.points for line in lines),
             ))
         if any(item.polylines for item in series):
-            y_labels = _y_ticks(labels, span, box)
+            unit = _graph_unit(config, [sid for sid, _name in card_entities(config)], store)
+            y_labels = _y_ticks(labels, span, box, unit)
             x_ticks = tuple(GraphTick(x, text) for x, text in time_ticks(
                 t_range, box, time_zone or "UTC"))
     has_data = any(item.polylines for item in series)
@@ -2025,6 +2029,22 @@ def graph_view(
         title=title, plot=plot, series=tuple(series) if has_data else (),
         y_labels=y_labels, x_ticks=x_ticks, show_legend=legend, has_data=has_data,
     )
+
+
+def _graph_unit(config: Mapping[str, Any], ids: list[str], store: EntityStore) -> str:
+    """The unit after the value labels: the card's `unit`, else the one every entity has; ""
+    when they differ or one is not known."""
+    own = config.get("unit")
+    if isinstance(own, str) and own.strip():
+        units: set[object] = {own}
+    else:
+        states = [store.get(sid) for sid in ids]
+        units = {s.attributes.get("unit_of_measurement") if s else None for s in states}
+    unit = units.pop() if len(units) == 1 else None
+    if not isinstance(unit, str) or not unit.strip():
+        return ""
+    text = clean_text(unit.strip(), MAX_AXIS_UNIT)
+    return text if text in ("%", "\u00b0") else f" {text}"
 
 
 def _hourly_sums(
@@ -2054,6 +2074,7 @@ def energy_view(
     tokens: ThemeTokens,
     snapshot: EnergySnapshot | None,
     time_zone: str | None,
+    now: datetime | None = None,
 ) -> EnergyView:
     """The view of an energy-usage-graph card from today's energy statistics (C56, E18).
 
@@ -2075,7 +2096,7 @@ def energy_view(
     legend: tuple[EnergyLegendEntry, ...] = ()
     y_labels: tuple[GraphTick, ...] = ()
     x_ticks: tuple[GraphTick, ...] = ()
-    if snapshot is not None:
+    if snapshot is not None and (now is None or now < snapshot.day_end):  # not yesterday's bars
         t_range = (snapshot.day_start.timestamp(), snapshot.day_end.timestamp())
         prefs = snapshot.prefs
         sums = {
