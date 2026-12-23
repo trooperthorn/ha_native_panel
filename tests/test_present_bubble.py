@@ -14,6 +14,7 @@ from hapanel.engine.config import Config
 from hapanel.engine.ha.conn import HAConnection
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import Change, EntityState, EntityStore
+from hapanel.engine.importer.cards import validate_card
 from hapanel.engine.importer.model import CardNode, PolicyInputs, build_model
 from hapanel.engine.layer import Content
 from hapanel.engine.layout import (
@@ -32,6 +33,7 @@ from hapanel.engine.present.views import (
 )
 from hapanel.engine.runtime import MeasuredHeight, PanelRuntime, UiInput, Viewport
 from hapanel.engine.theme import ThemeTokens
+from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext
 from test_presenter import _import
 from test_runtime_fake import SCENARIO, ManualClock, Recorder, _scenario, _switches
@@ -119,7 +121,7 @@ def test_a_room_button_has_icon_name_and_no_state_line_by_default() -> None:
         ({"show_icon": False}, "Lamp", "", ""),  # base-card/changes.js:65
         ({"icon": "mdi:home"}, "Lamp", "", "mdi:home"),
         ({"show_state": True}, "Lamp", "On", "mdi:lightbulb"),
-        ({"button_type": "state"}, "Lamp", "On", "mdi:lightbulb"),  # state-content.js:112-117
+        ({"button_type": "state"}, "Lamp", "78%", "mdi:lightbulb"),  # state-content.js:112-117
         ({"button_type": "state", "show_state": False}, "Lamp", "", "mdi:lightbulb"),
         ({"show_last_changed": True}, "Lamp", "On", "mdi:lightbulb"),  # a time is not formatted
     ],
@@ -135,23 +137,56 @@ def test_the_card_fields_follow_the_fork_defaults(
 @pytest.mark.parametrize(
     ("config", "text"),
     [
-        ({"state_content": "brightness"}, "200"),
+        ({"state_content": "brightness"}, "78%"),
         ({"state_content": ["name", "state"]}, "Lamp \u00b7 On"),
         ({"state_content": ["last-changed", "state"]}, "On"),
         ({"show_state": True, "show_attribute": True, "attribute": "brightness"},
-         "On \u00b7 200"),
-        ({"show_attribute": True, "attribute": "brightness"}, "200"),
+         "On \u00b7 78%"),
+        ({"show_attribute": True, "attribute": "brightness"}, "78%"),
         ({"button_type": "state", "attribute": "brightness", "show_attribute": True},
-         "On \u00b7 200"),
+         "On \u00b7 78%"),
         ({"state_content": 5}, ""),
     ],
 )
 def test_state_content_and_attribute_keys_are_read_when_the_model_holds_them(
     config: dict[str, Any], text: str
 ) -> None:
-    # The importer's schema keeps `show_state`, `show_attribute` and `show_last_changed` for a
-    # card but not `state_content` or `attribute`; the view follows the fork for what it is given.
     assert raw_button(config).state_text == text
+
+
+@pytest.mark.parametrize(("entity_id", "state", "attributes", "config", "text"), [
+    ("climate.a", "heat", {"current_temperature": 20.5}, {}, "Heat \u00b7 20.5\u00b0"),
+    ("climate.a", "heat", {"hvac_action": "heating"},
+     {"show_attribute": True, "attribute": "hvac_action"}, "Heat \u00b7 Heating"),
+    ("cover.a", "open", {"current_position": 40}, {}, "Open \u00b7 40%"),
+    ("cover.a", "closed", {"current_position": 0}, {}, "Closed"),
+    ("fan.a", "off", {"percentage": 0}, {}, "Off"),
+    ("light.a", "on", {}, {}, "On"),
+    ("sensor.a", "Idle", {}, {}, "Idle"),
+    ("switch.a", "on", {"status": "Charging"},
+     {"show_state": False, "show_attribute": True, "attribute": "status"}, "Charging"),
+    ("switch.a", "on", {"status": "Charging"}, {"state_content": ["status"]}, "Charging"),
+])
+def test_a_header_reads_as_in_the_browser(
+    entity_id: str, state: str, attributes: dict[str, Any], config: dict[str, Any], text: str
+) -> None:
+    raw = {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#a",
+           "button_type": "state", "entity": entity_id, **config}
+    kept = validate_card(raw)
+    assert not kept.errors and set(kept.unknown_key_paths) == set()
+    store = EntityStore()
+    store._set(EntityState(entity_id, state, attributes))
+    words = {"heat": "Heat", "open": "Open", "closed": "Closed", "off": "Off", "on": "On"}
+    domain = entity_id.partition(".")[0]
+    base = f"component.{domain}.entity_component._"
+    translations = Translations.from_resources(entity_component={
+        **{f"{base}.state.{k}": v for k, v in words.items()},
+        f"{base}.state_attributes.hvac_action.state.heating": "Heating",
+    })
+    assert views._line(
+        kept.fields, entity_id, store, Registries.from_payloads(), translations, "A",
+        card=True, now=None,
+    ) == text
 
 
 def test_off_and_unavailable_use_the_disabled_colours_never_red() -> None:
@@ -263,9 +298,9 @@ def test_a_sub_button_keeps_its_own_entity_state_text_and_content() -> None:
          "attribute": "brightness"},
         {"entity": "light.lamp", "show_last_changed": True},  # a time is not formatted
     ]})
-    assert [s.state_text for s in subs] == ["Unavailable", "Unavailable", "On \u00b7 200", "On"]
+    assert [s.state_text for s in subs] == ["Unavailable", "Unavailable", "On \u00b7 78%", "On"]
     assert raw_button({"sub_button": [{"state_content": "brightness"}]}).sub_buttons[0].state_text \
-        == "200"
+        == "78%"
 
 
 def test_sub_button_visibility_is_evaluated_with_its_own_entity_as_host() -> None:

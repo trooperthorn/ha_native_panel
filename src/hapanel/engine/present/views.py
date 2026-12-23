@@ -97,7 +97,7 @@ slider): icon with glyph, name, state line, the card-mod colours of the tile (D4
 `sub_buttons`, a bounded tuple of `SubButtonView(icon, icon_glyph, state_text, shown)`. Field rules,
 cited to the local fork `ha_card_bubble` src/: name and icon default to shown (components/base-card/
 changes.js:64-65); the state line shows only what `state_content` or the legacy keys `show_state`,
-`show_attribute`, `show_last_changed` name, and a `button_type: state` card shows its state by
+`show_attribute`, `show_last_changed` name, and a `button_type: state` card has its domain's line by
 default (tools/state-content.js:85-143); a sub-button reads its own `entity`, else the card's
 (components/sub-button/utils.js:23-57), shows its icon by default and its `visibility`
 (utils.js:287-289) decides `shown`. Sub-buttons come from a list or the sectioned map `main` then
@@ -182,6 +182,7 @@ from hapanel.engine.present.controls import (
 )
 from hapanel.engine.present.flow import FlowEdge, FlowNode, flow_geometry, read_flow
 from hapanel.engine.present.items import (
+    DEFAULT_CONTENT,
     MAX_ITEMS,
     MAX_NAME,
     ItemView,
@@ -748,8 +749,11 @@ def tile_view(
         text = "Unavailable"
     else:
         style = card_style(store_state, tokens)
+        content = node.fields.get("state_content")
+        if content is None and not is_control_card(node):
+            content = DEFAULT_CONTENT.get(entity_id.partition(".")[0])
         text = state_content_text(
-            store_state, node.fields.get("state_content"), registries, translations,
+            store_state, content, registries, translations,
             entity_name(node.fields.get("name"), store_state, entity_id, registries), now,
         )
     own = is_control_card(node)
@@ -1124,6 +1128,7 @@ def heading_view(
             show_state=not (isinstance(badge, Mapping) and badge.get("show_state") is False),
             show_icon=not (isinstance(badge, Mapping) and badge.get("show_icon") is False),
             now=now,
+            defaults=True,
         )
         for badge in shown
     )
@@ -1203,6 +1208,7 @@ def badges_view(
                 show_state=fields_.get("show_state") is not False,
                 show_icon=fields_.get("show_icon") is not False,
                 now=now,
+                defaults=True,
             )
         )
     return BadgesView(
@@ -1318,10 +1324,10 @@ def _opt(config: Mapping[str, Any], key: str, default: object) -> object:
     return default if value is None else value
 
 
-def _content_keys(config: Mapping[str, Any], *, card: bool) -> list[str]:
+def _content_keys(config: Mapping[str, Any], entity_id: str, *, card: bool) -> list[str]:
     """The state line keys of a card or sub-button config, as tools/state-content.js
     `resolveStateContent` (:134-146): `state_content` wins, else the legacy `show_*` keys, else a
-    `button_type: state` card shows its state (the per-domain defaults are not read: UNVERIFIED).
+    `button_type: state` card shows what Home Assistant does for the domain.
     An empty list is no line."""
     content = config.get("state_content")
     if content is not None:
@@ -1343,7 +1349,9 @@ def _content_keys(config: Mapping[str, Any], *, card: bool) -> list[str]:
         else:  # the times, then the attribute (:108-114)
             out += changed + updated + ([attribute] if shown_attribute else [])
         return out
-    return ["state"] if card and config.get("button_type") == "state" else []
+    if not card or config.get("button_type") != "state":
+        return []
+    return list(DEFAULT_CONTENT.get(entity_id.partition(".")[0], ("state",)))
 
 
 def _line(
@@ -1357,7 +1365,7 @@ def _line(
     card: bool,
     now: datetime | None,
 ) -> str:
-    keys = _content_keys(config, card=card)
+    keys = _content_keys(config, entity_id, card=card)
     if not keys or not entity_id:
         return ""
     state = store.get(entity_id)
