@@ -15,6 +15,7 @@ Rectangle {
     signal control(int index, string label, real value)
     // True while the connection is down and the values shown are the last ones received.
     property bool stale: false
+    readonly property bool stacked: card ? card.isVertical : false  // the icon above the name
 
     objectName: card ? "card:" + card.path : "card"
     x: card ? card.rect.x : 0
@@ -28,7 +29,7 @@ Rectangle {
         id: iconArea
 
         objectName: "iconArea"
-        x: 8
+        x: root.stacked ? (root.width - width) / 2 : 8
         y: 8
         width: 32
         height: 32
@@ -57,11 +58,9 @@ Rectangle {
     }
 
     Column {
-        anchors.left: iconArea.right
-        anchors.leftMargin: 8
-        anchors.right: parent.right
-        anchors.rightMargin: 8
-        anchors.verticalCenter: iconArea.verticalCenter
+        x: root.stacked ? 8 : 48
+        y: iconArea.y + (root.stacked ? iconArea.height + 6 : (iconArea.height - height) / 2)
+        width: root.width - x - 8
         spacing: 2
 
         Text {
@@ -70,6 +69,7 @@ Rectangle {
             text: root.card ? root.card.name : ""
             color: root.card ? root.card.nameColor : "transparent"
             font.pixelSize: 14
+            horizontalAlignment: root.stacked ? Text.AlignHCenter : Text.AlignLeft
             elide: Text.ElideRight
             maximumLineCount: 1
             textFormat: Text.PlainText
@@ -81,6 +81,7 @@ Rectangle {
             text: root.card ? root.card.stateText : ""
             color: root.card ? root.card.stateColor : "transparent"
             font.pixelSize: 12
+            horizontalAlignment: root.stacked ? Text.AlignHCenter : Text.AlignLeft
             elide: Text.ElideRight
             maximumLineCount: 1
             textFormat: Text.PlainText
@@ -103,13 +104,13 @@ Rectangle {
     ControlStrip {
         id: strip
 
-        readonly property bool inline: root.height < 100
+        readonly property bool inline: root.height < 100 && !root.stacked
 
         x: inline ? root.width / 2 : 12
         y: inline ? 7 : root.height - height - 12
         width: root.width - x - 12
         height: implicitHeight
-        maxRows: inline ? 1 : Math.floor((root.height - 56) / (rowHeight + rowGap))
+        maxRows: inline ? 1 : Math.floor((root.height - (root.stacked ? 90 : 56)) / (rowHeight + rowGap))
         visible: rows > 0
         controls: root.card ? root.card.controls : []
         onPicked: (index, label, value) => root.control(index, label, value)

@@ -105,7 +105,7 @@ Rectangle {
                 objectName: "yLabel"
                 x: Math.max(0, root.plotX - root.tickWidth - 4)
                 y: modelData.pos - root.labelHeight / 2
-                width: Math.min(root.tickWidth, root.plotX)
+                width: Math.max(0, Math.min(root.tickWidth, root.plotX - 4))
                 height: root.labelHeight
                 text: modelData.text
                 color: root.card ? root.card.stateColor : "transparent"
@@ -123,9 +123,10 @@ Rectangle {
 
             Text {
                 objectName: "xTick"
-                x: modelData.pos - root.tickWidth / 2
+                // Not left of the plot, where the lowest value stands.
+                x: Math.max(root.plotX, modelData.pos - width / 2)
                 y: root.plotBottom + 2
-                width: root.tickWidth
+                width: Math.min(implicitWidth, root.tickWidth)
                 height: root.labelHeight
                 text: modelData.text
                 color: root.card ? root.card.stateColor : "transparent"
