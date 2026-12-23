@@ -174,6 +174,7 @@ from hapanel.engine.present.charts import (
     y_range,
 )
 from hapanel.engine.present.controls import (
+    ALARM_CARDS,
     ControlView,
     build_controls,
     is_control_card,
@@ -746,7 +747,11 @@ def tile_view(
         icon_glyph=glyph_for(icon, codepoints or {}),
         name=entity_name(node.fields.get("name"), store_state, entity_id),
         state_text=text,
-        controls=tuple(control.view for control in build_controls(node, store_state)),
+        controls=tuple(
+            replace(control.view, glyph=glyph_for(control.view.icon, codepoints or {}))
+            if node.type in ALARM_CARDS else control.view
+            for control in build_controls(node, store_state)
+        ),
         vertical=node.type == TILE_TYPE and node.fields.get("vertical") is True,
         slot=slot,
         has_still=slot != NO_SLOT and generation > 0,
