@@ -408,15 +408,17 @@ def test_the_horizon_card_draws_engine_points_as_plain_text_with_no_touch() -> N
         assert f"card.{name}" in text
 
 
-def test_the_power_flow_card_draws_engine_nodes_as_plain_text_with_no_touch_and_no_motion() -> None:
+def test_the_power_flow_card_draws_plain_text_with_no_touch_and_one_moving_dot() -> None:
     text = _text("cards/PowerFlow.qml")
     assert "Handler" not in text and "MouseArea" not in text and "Timer" not in text
     assert "PathSvg" not in text
-    # No animation of any kind: no animation, behavior, transition or animator type, no dots.
-    assert not re.search(r"Animation|Animator|Behavior|Transition|ParticleSystem|Emitter", text)
+    # The dot is the only thing that moves, and only while it is visible.
+    assert not re.search(r"Animator|Behavior|Transition|ParticleSystem|Emitter", text)
+    assert text.count("ParallelAnimation {") == 1 and text.count("NumberAnimation {") == 2
+    assert text.count("target: dot") == 2 and "running: dot.visible" in text
     for name in (
-        "flowBody", "flowTitle", "flowEdge", "flowNode", "flowCircle", "flowGlyph", "flowName",
-        "flowValue", "flowExtra", "flowNodeFill", "noteText", "staleMark",
+        "flowBody", "flowTitle", "flowEdge", "flowDot", "flowNode", "flowCircle", "flowGlyph",
+        "flowName", "flowValue", "flowExtra", "flowNodeFill", "noteText", "staleMark",
     ):
         assert f'objectName: "{name}"' in text
     assert "property bool stale" in text and "visible: root.stale" in text
@@ -425,7 +427,7 @@ def test_the_power_flow_card_draws_engine_nodes_as_plain_text_with_no_touch_and_
     # No separator joins two values; a production-only node moves its text to the value line.
     assert '" | "' not in text and "modelData.extra" in text
     # Straight stroked edges with no fill; each node is a Rectangle circle.
-    assert text.count("PathPolyline {") == 1 and text.count("path: modelData") == 1
+    assert text.count("PathLine {") == 1
     assert text.count('fillColor: "transparent"') == 1
     assert "radius: node.diameter / 2" in text
     for name in ("flowNodes", "flowEdges", "hasData", "noteText"):

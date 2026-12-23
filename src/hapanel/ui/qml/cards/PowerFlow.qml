@@ -1,11 +1,11 @@
 import QtQuick
 import QtQuick.Shapes
 
-// A static power flow card (degraded): the title, one straight stroked edge from each node to the
-// home node, one circle per node with its glyph, the name, value and second value texts, a note line and a
-// stale mark. `card` is a CardProxy. The engine places every node and edge in card pixels and
-// clamps them inside the card (C56), so nothing is computed from data here. The card is still:
-// nothing moves, there is no flow direction and no dots, and it is inert (no touch handler). An
+// The power flow card: the title, one straight line per flow with a dot that runs along it, one
+// circle per node with its glyph and values, the name beside the circle, a note line and a stale
+// mark. `card` is a CardProxy. The engine places every node and line in card pixels and clamps
+// them inside the card (C56), and says how long a dot takes (0: no dot). The dots are the only
+// thing that moves, and only while the card is visible. The card is inert (no touch handler). An
 // unavailable node arrives with the disabled colours from the engine (never red). All text is
 // plain text. Every pixel value here is UNVERIFIED against a browser dump (M3.13).
 Rectangle {
@@ -16,23 +16,23 @@ Rectangle {
     readonly property real padding: 16
     readonly property real titleHeight: 32
     readonly property real titleFontSize: 14
-    readonly property real nameFontSize: 11
+    readonly property real nameFontSize: 12
+    readonly property real nameHeight: 16  // the engine keeps this much of a node for the name
     readonly property real valueFontSize: 13
-    readonly property real glyphFontSize: 20
+    readonly property real smallFontSize: 11  // two values in one circle
+    readonly property real glyphFontSize: 22
     readonly property real circleBorder: 2
-    readonly property real circleSize: 28
-    readonly property real minTextWidth: 40  // a text column narrower than this is not drawn
-    readonly property real textGap: 6
     readonly property real edgeWidth: 1.5
-    readonly property real edgeOpacity: 0.5
+    readonly property real idleOpacity: 0.3
+    readonly property real dotSize: 8
     readonly property real noteFontSize: 12
     readonly property real staleMargin: 6
     readonly property real staleSize: 8
-    readonly property real compactBelow: circleSize + textGap + minTextWidth
+    readonly property real compactBelow: 56  // a smaller circle has no room for a value
     readonly property color nodeFill: card ? card.background : "transparent"
     readonly property bool hasNodes: card ? card.hasData : false
     // True when any node is too narrow for its texts (many individual devices in a narrow card).
-    readonly property bool squeezed: card ? card.flowNodes.some(n => n.width < compactBelow) : false
+    readonly property bool squeezed: card ? card.flowNodes.some(n => Math.min(n.width, n.height - nameHeight) < compactBelow) : false
     readonly property string shownNote: {
         var note = card ? card.noteText : "";
         if (!squeezed)
@@ -73,18 +73,59 @@ Rectangle {
         Repeater {
             model: root.card ? root.card.flowEdges : []
 
-            Shape {
+            Item {
+                id: edge
+
                 objectName: "flowEdge"
                 anchors.fill: parent
-                opacity: root.edgeOpacity
 
-                ShapePath {
-                    strokeColor: root.card ? root.card.stateColor : "transparent"
-                    strokeWidth: root.edgeWidth
-                    fillColor: "transparent"
+                Shape {
+                    anchors.fill: parent
+                    opacity: modelData.active ? 1 : root.idleOpacity
 
-                    PathPolyline {
-                        path: modelData
+                    ShapePath {
+                        strokeColor: modelData.active ? modelData.color : root.card.stateColor
+                        strokeWidth: root.edgeWidth
+                        fillColor: "transparent"
+                        startX: modelData.x1
+                        startY: modelData.y1
+
+                        PathLine {
+                            x: modelData.x2
+                            y: modelData.y2
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: dot
+
+                    objectName: "flowDot"
+                    width: root.dotSize
+                    height: root.dotSize
+                    radius: root.dotSize / 2
+                    color: modelData.color
+                    visible: modelData.seconds > 0
+
+                    ParallelAnimation {
+                        running: dot.visible
+                        loops: Animation.Infinite
+
+                        NumberAnimation {
+                            target: dot
+                            property: "x"
+                            from: modelData.x1 - root.dotSize / 2
+                            to: modelData.x2 - root.dotSize / 2
+                            duration: modelData.seconds * 1000
+                        }
+
+                        NumberAnimation {
+                            target: dot
+                            property: "y"
+                            from: modelData.y1 - root.dotSize / 2
+                            to: modelData.y2 - root.dotSize / 2
+                            duration: modelData.seconds * 1000
+                        }
                     }
                 }
             }
@@ -96,18 +137,10 @@ Rectangle {
             Item {
                 id: node
 
-                // The circle sits at the left of the node. A node too narrow for it and a readable
-                // text column shows the circle alone, centred, and the card says so in its note.
-                readonly property bool compact: modelData.width < root.compactBelow
-                readonly property real diameter: Math.min(root.circleSize, modelData.width, modelData.height)
-                readonly property real textX: node.diameter + root.textGap
-                readonly property real textWidth: Math.max(0, node.width - node.textX)
-                // A compact unavailable node has no texts to say so: its circle takes the disabled colour.
-                readonly property color circleColor: node.compact && !modelData.available ? modelData.nameColor : modelData.iconColor
-                readonly property real lineHeight: node.height / 3
-                // A map entity with only `production` has no value text: its text takes the value line.
-                readonly property string valueText: modelData.value !== "" ? modelData.value : modelData.extra
-                readonly property string extraText: modelData.value !== "" ? modelData.extra : ""
+                readonly property real diameter: Math.max(0, Math.min(node.width, node.height - root.nameHeight))
+                readonly property bool compact: node.diameter < root.compactBelow
+                readonly property bool nameFirst: modelData.key === "solar"
+                readonly property bool two: modelData.extra !== ""
 
                 objectName: "flowNode"
                 x: modelData.x
@@ -115,80 +148,83 @@ Rectangle {
                 width: modelData.width
                 height: modelData.height
 
-                // The node hides the part of an edge that runs under it, so an edge ends at the node.
-                Rectangle {
-                    objectName: "flowNodeFill"
-                    anchors.fill: parent
-                    color: root.nodeFill
-                }
-
+                // Opaque: the lines run from centre to centre and end at the circle.
                 Rectangle {
                     objectName: "flowCircle"
-                    x: node.compact ? (node.width - node.diameter) / 2 : 0
-                    y: (node.height - node.diameter) / 2
+                    x: (node.width - node.diameter) / 2
+                    y: node.nameFirst ? root.nameHeight : 0
                     width: node.diameter
                     height: node.diameter
                     radius: node.diameter / 2
-                    color: "transparent"
-                    border.color: node.circleColor
+                    color: root.nodeFill
+                    border.color: modelData.color
                     border.width: root.circleBorder
 
-                    Text {
-                        objectName: "flowGlyph"
-                        anchors.fill: parent
-                        text: modelData.glyph
-                        color: node.circleColor
-                        font.family: "Material Design Icons"
-                        font.pixelSize: root.glyphFontSize
-                        horizontalAlignment: Text.AlignHCenter
-                        verticalAlignment: Text.AlignVCenter
-                        maximumLineCount: 1
-                        textFormat: Text.PlainText
+                    Column {
+                        anchors.centerIn: parent
+                        width: parent.width - 4 * root.circleBorder
+
+                        Text {
+                            objectName: "flowGlyph"
+                            width: parent.width
+                            text: modelData.glyph
+                            color: modelData.iconColor
+                            font.family: "Material Design Icons"
+                            font.pixelSize: root.glyphFontSize
+                            horizontalAlignment: Text.AlignHCenter
+                            maximumLineCount: 1
+                            textFormat: Text.PlainText
+                        }
+
+                        Text {
+                            objectName: "flowValue"
+                            width: parent.width
+                            visible: !node.compact
+                            text: modelData.value
+                            color: modelData.valueColor
+                            font.pixelSize: node.two ? root.smallFontSize : root.valueFontSize
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                            maximumLineCount: 1
+                            textFormat: Text.PlainText
+                        }
+
+                        Text {
+                            objectName: "flowExtra"
+                            width: parent.width
+                            visible: !node.compact && node.two
+                            text: modelData.extra
+                            color: modelData.valueColor
+                            font.pixelSize: root.smallFontSize
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                            maximumLineCount: 1
+                            textFormat: Text.PlainText
+                        }
                     }
                 }
 
+                // The name has the card colour behind it, so a line never runs through it.
+                Rectangle {
+                    objectName: "flowNodeFill"
+                    x: (node.width - width) / 2
+                    y: node.nameFirst ? 0 : node.diameter
+                    width: Math.min(node.width, nameText.implicitWidth)
+                    height: node.height - node.diameter
+                    color: root.nodeFill
+                }
+
                 Text {
+                    id: nameText
+
                     objectName: "flowName"
-                    x: node.textX
-                    y: 0
-                    width: node.textWidth
-                    height: node.lineHeight
-                    visible: !node.compact
+                    y: node.nameFirst ? 0 : node.diameter
+                    width: node.width
+                    height: node.height - node.diameter
                     text: modelData.name
                     color: modelData.nameColor
                     font.pixelSize: root.nameFontSize
-                    verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideRight
-                    maximumLineCount: 1
-                    textFormat: Text.PlainText
-                }
-
-                Text {
-                    objectName: "flowValue"
-                    x: node.textX
-                    y: node.lineHeight
-                    width: node.textWidth
-                    height: node.lineHeight
-                    visible: !node.compact
-                    text: node.valueText
-                    color: modelData.valueColor
-                    font.pixelSize: root.valueFontSize
-                    verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideRight
-                    maximumLineCount: 1
-                    textFormat: Text.PlainText
-                }
-
-                Text {
-                    objectName: "flowExtra"
-                    x: node.textX
-                    y: 2 * node.lineHeight
-                    width: node.textWidth
-                    height: node.lineHeight
-                    visible: !node.compact
-                    text: node.extraText
-                    color: modelData.valueColor
-                    font.pixelSize: root.nameFontSize
+                    horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     maximumLineCount: 1

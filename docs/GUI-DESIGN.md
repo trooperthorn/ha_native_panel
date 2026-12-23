@@ -187,7 +187,7 @@ The engine's registry (`hapanel.engine.importer.cards.REGISTRY`) already holds t
 | custom:bubble-card, button | native | Room button: icon, name, state, sub-button icons with their visibility; tap and hold inert | store, visibility |
 | custom:bubble-card, pop-up | native (container) | Not drawn in M3. Its header and contents are M5. It occupies no grid cell (`PopupDef`, not a card of its section) | none |
 | calendar | degraded | Week list without the view switcher | `calendar/event/subscribe` (or a fetch) for the current week |
-| custom:power-flow-card-plus | degraded | Static node diagram with live values, no animated flows | store |
+| custom:power-flow-card-plus | degraded | Node diagram with live values and a moving dot per flow; no grid-battery line, outage or secondary values | store |
 | custom:windrose-card | degraded | Direction and speed bins as a rose, simplified labels | `history/history_during_period`, every 900 s |
 | custom:horizon-card | degraded | Sunrise, sunset, next event, simple arc from `sun.sun` | store (`sun.sun` added to the subscription, see 5) |
 | custom:weatherwise-card | placeholder | Framed card, "Radar not available on this display", plus HA's hourly forecast strip on the metro card (D17) | `weather/subscribe_forecast` |
