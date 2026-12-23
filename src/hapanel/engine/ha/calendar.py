@@ -246,8 +246,8 @@ class CalendarSession:
     boundary every subscription is dropped and the new window subscribed. `set_calendars` while
     connected touches only the difference. A subscription that was silent for RENEW_SECONDS is made
     again; its events stay until the new ones arrive. A CommandError marks that calendar as an
-    error and logs its code once per code; a timeout logs a fixed word once and the next calendar still
-    goes. A calendar without a subscription is tried again after RETRY_SECONDS (Home Assistant may
+    error and logs its code once per code; a timeout logs a fixed word once and the next
+    calendar still goes. A calendar without a subscription is tried again after RETRY_SECONDS (Home Assistant may
     still be loading it after a restart), on the next connection and in the next week. Neither ends
     the session; only the socket closing does. Subscription ids restart on every connection, so
     nothing carries over. Ids, text and values are never logged.
