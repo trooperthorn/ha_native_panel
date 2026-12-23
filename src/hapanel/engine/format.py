@@ -28,6 +28,13 @@ def clean_text(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
+def _grouped(number: str) -> str:
+    """The number with a comma between its thousands; one with an exponent stays as it is."""
+    sign = number[:1] if number[:1] in "+-" else ""
+    whole, point, rest = number[len(sign):].partition(".")
+    return f"{sign}{int(whole):,}{point}{rest}" if whole.isdecimal() and len(whole) > 3 else number
+
+
 def _number(text: str, precision: int | None) -> str | None:
     """The numeric text, or None when text is not a finite number."""
     if len(text) > MAX_TEXT or not _NUMBER.fullmatch(text):
@@ -55,8 +62,14 @@ def measure_text(value: object, unit: object, precision: int | None = None) -> s
         return ""
     if not isinstance(unit, str) or not unit.strip():
         return number
+    return _with_unit(number, unit)
+
+
+def _with_unit(number: str, unit: str) -> str:
     unit = clean_text(unit.strip(), MAX_UNIT)
-    return clean_text(number + ("" if unit in _NO_BLANK_UNITS else " ") + unit, MAX_TEXT)
+    return clean_text(
+        _grouped(number) + ("" if unit in _NO_BLANK_UNITS else " ") + unit, MAX_TEXT
+    )
 
 
 def state_text(
@@ -85,6 +98,6 @@ def state_text(
         return word if word is not None else clean_text(raw, MAX_TEXT)
     unit = state.attributes.get("unit_of_measurement")
     if not isinstance(unit, str) or not unit.strip():
-        return number
-    unit = clean_text(unit.strip(), MAX_UNIT)
-    return clean_text(number + ("" if unit in _NO_BLANK_UNITS else " ") + unit, MAX_TEXT)
+        # Only a measured value is grouped; a bare number may be a year or a code.
+        return _grouped(number) if "state_class" in state.attributes else number
+    return _with_unit(number, unit)

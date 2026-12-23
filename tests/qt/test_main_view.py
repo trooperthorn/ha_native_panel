@@ -3641,6 +3641,106 @@ def test_a_receiver_shows_its_source_and_volume_and_goes_dark(
         assert dark.find_all("digitBar") == [] and not dark.find("sourceText").isVisible()
 
 
+@pytest.mark.parametrize("height", [114.0, 56.0])
+def test_a_tile_draws_its_bar_gauge_in_the_feature_row(card: Any, height: float) -> None:
+    from hapanel.ui.app import load_icon_codepoints, use_text_font
+
+    use_text_font()
+    battery = chr(load_icon_codepoints()["battery-70"])
+    view = dataclasses.replace(
+        _tile_view(glyph=battery), rect=Rect(0.0, 0.0, 300.0, height), name="A long battery name",
+        state_text="72 %", bar_level=0.72, bar_color="#43a047",
+    )
+    tile = card("Tile.qml", view)
+    _drain()
+    assert tile.messages == []
+    shown = _Shown(tile)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/bar-{height:g}.png")
+        track, fill = tile.find("barTrack"), tile.find("barFill")
+        assert track.isVisible()
+        assert fill.width() == pytest.approx(track.width() * 0.72)
+        assert track.y() >= 0 and track.y() + track.height() <= height
+        name = tile.find("nameText")
+        if height < 100:
+            assert name.mapToItem(tile.item, name.boundingRect().bottomRight()).x() <= track.x()
+        else:
+            assert track.y() >= 50
+    plain = card("Tile.qml", _tile_view())
+    with _Shown(plain):
+        assert not plain.find("barTrack").isVisible()
+
+
+def test_the_large_clock_fits_its_two_rows(card: Any) -> None:
+    from hapanel.ui.app import use_text_font
+
+    use_text_font()
+    view = dataclasses.replace(
+        _clock_view(), rect=Rect(0.0, 0.0, 400.0, 114.0), time_size=64.0, date_size=20.0
+    )
+    clock = card("Clock.qml", view)
+    _drain()
+    shown = _Shown(clock)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/clock.png")
+        body = clock.find("clockBody")
+        assert body.height() <= 114.0
+        assert not clock.find("timeText").property("truncated")
+
+
+def test_a_sub_button_is_drawn_in_its_own_colour(card: Any) -> None:
+    view = _bubble_view()
+    subs = tuple(dataclasses.replace(s, color="#ffffff") for s in view.sub_buttons)
+    bubble = card("BubbleButton.qml", dataclasses.replace(view, sub_buttons=subs))
+    assert bubble.find("subGlyph").property("color").name() == "#ffffff"
+    assert bubble.find("subState").property("color").name() == "#ffffff"
+    assert bubble.find("iconGlyph").property("color").name() == "#ffcc00"
+
+
+def test_an_inline_bar_leaves_the_row_below_to_the_control(card: Any) -> None:
+    from hapanel.engine.present.controls import ControlView
+
+    view = dataclasses.replace(
+        _tile_view(), rect=Rect(0.0, 0.0, 400.0, 114.0), bar_level=0.5, bar_color="#43a047",
+        bar_inline=True, controls=(ControlView("button", "Toggle", index=1),),
+    )
+    tile = card("Tile.qml", view)
+    _drain()
+    with _Shown(tile):
+        assert int(tile.find("controlStrip").property("rows")) == 1
+        track = tile.find("barTrack")
+        assert (track.x(), track.y(), track.width()) == (200.0, 7.0, 188.0)
+    below = card("Tile.qml", dataclasses.replace(view, bar_inline=False))
+    _drain()
+    with _Shown(below):
+        assert below.find("barTrack").y() == 60.0
+
+
+def test_a_large_clock_on_half_a_section_keeps_its_whole_time(card: Any) -> None:
+    from hapanel.ui.app import use_text_font
+
+    use_text_font()
+    view = dataclasses.replace(
+        _clock_view(), rect=Rect(0.0, 0.0, 246.0, 114.0), time_text="10:05 PM",
+        time_size=64.0, date_size=20.0,
+    )
+    clock = card("Clock.qml", view)
+    _drain()
+    shown = _Shown(clock)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/clock-half.png")
+        text = clock.find("timeText")
+        assert not text.property("truncated")
+        assert text.property("contentWidth") <= 230
+        assert not clock.find("dateText").property("truncated")
+
+
 def test_the_flow_dots_stop_while_the_panel_is_dark_or_the_card_is_scrolled_away() -> None:
     from PySide6.QtCore import QMetaObject, QUrl
     from PySide6.QtGui import QGuiApplication

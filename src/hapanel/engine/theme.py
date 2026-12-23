@@ -297,6 +297,36 @@ class CardStyle:
     state_text: str  # the tile state line colour
 
 
+# The frontend's named colours (color.globals.ts of frontend 20260826.7).
+_NAMED: Final = {
+    "red": "#f44336", "pink": "#e91e63", "purple": "#926bc7", "deep-purple": "#6e41ab",
+    "indigo": "#3f51b5", "blue": "#2196f3", "light-blue": "#03a9f4", "cyan": "#00bcd4",
+    "teal": "#009688", "green": "#4caf50", "light-green": "#8bc34a", "lime": "#cddc39",
+    "yellow": "#ffeb3b", "amber": "#ffc107", "orange": "#ff9800", "deep-orange": "#ff6f22",
+    "brown": "#795548", "light-grey": "#bdbdbd", "grey": "#9e9e9e", "dark-grey": "#606060",
+    "blue-grey": "#607d8b", "black": "#000000", "white": "#ffffff",
+}
+
+
+def named_colour(value: object, tokens: ThemeTokens) -> str | None:
+    """A card's `color` option: a colour name or an allowlisted colour; None for `state`, `none`
+    and anything else, which leave the card's own rule."""
+    if not isinstance(value, str):
+        return None
+    name = value.strip().lower().replace("_", "-")
+    if name == "primary":
+        return tokens.primary_color
+    if name == "accent":
+        return tokens.accent_color
+    if name == "disabled":
+        return tokens.disabled_text
+    if name == "primary-text":
+        return tokens.primary_text
+    if name == "secondary-text":
+        return tokens.secondary_text
+    return _NAMED.get(name) or parse_colour(value, "") or None
+
+
 def card_style(entity_state: Any, tokens: ThemeTokens) -> CardStyle:
     """The card-mod rule for one entity state (an `EntityState`, a state string or None)."""
     raw = getattr(entity_state, "state", entity_state)

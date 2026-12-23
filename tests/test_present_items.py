@@ -95,7 +95,8 @@ def test_string_and_map_input_agree() -> None:
         ({"entity": "light.lamp"}, "Lamp"),
         ({"entity": "light.lamp", "name": "   "}, "Lamp"),
         ({"entity": "light.lamp", "name": 5}, "Lamp"),
-        ({"entity": "light.lamp", "name": ["x"]}, "Lamp"),
+        ({"entity": "light.lamp", "name": ["x"]}, "x"),
+        ({"entity": "light.lamp", "name": [{"type": "device"}]}, "Lamp"),
         ({"entity": "sensor.temp"}, "sensor.temp"),
         ({"entity": "sensor.temp", "name": None}, "sensor.temp"),
         ({"entity": "light.lamp", "name": "a\x00b\nc"}, "a b c"),
@@ -217,7 +218,7 @@ def test_unsupported_key_is_logged_once_without_values(caplog: pytest.LogCapture
     messages = [r.getMessage() for r in caplog.records]
     assert sorted(messages) == sorted(
         f"items: state_content key kind {k} is not formatted; skipped"
-        for k in ("timestamp", "structure")
+        for k in ("structure",)
     )
     assert "2026" not in " ".join(messages)
 

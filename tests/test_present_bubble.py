@@ -60,6 +60,7 @@ def make_store(**overrides: str) -> EntityStore:
         attrs: dict[str, Any] = {"friendly_name": entity_id.split(".")[1].title()}
         if entity_id == "light.lamp":
             attrs["brightness"] = 200
+            attrs["modes"] = ["a"]
         store._set(EntityState(entity_id, state, attrs))
     return store
 
@@ -408,11 +409,10 @@ def test_a_room_button_in_a_stack_takes_its_height() -> None:
     assert heights[CARD] == 2 * ROW_HEIGHT + 2.0  # a track is at least ROW_HEIGHT tall
 
 
-def test_the_fixed_log_line_for_a_time_key_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+def test_the_fixed_log_line_for_a_bad_key_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.WARNING)
-    button({"entity": "light.lamp", "sub_button": [
-        {"show_last_changed": True}, {"show_last_changed": True}]})
-    assert len([r for r in caplog.records if "timestamp" in r.getMessage()]) == 1
+    raw_button({"sub_button": [{"state_content": ["modes"]}, {"state_content": ["modes"]}]})
+    assert len([r for r in caplog.records if "structure" in r.getMessage()]) == 1
     assert "light.lamp" not in caplog.text
 
 

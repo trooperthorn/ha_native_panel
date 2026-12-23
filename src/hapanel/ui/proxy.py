@@ -103,6 +103,11 @@ FIELDS: dict[str, tuple[str, str]] = {
     "calm_color": ("calmColor", "calmColorChanged"),
     "calm_text_color": ("calmTextColor", "calmTextColorChanged"),
     "speed_bars": ("speedBars", "speedBarsChanged"),
+    "bar_level": ("barLevel", "barLevelChanged"),
+    "bar_color": ("barColor", "barColorChanged"),
+    "bar_inline": ("barInline", "barInlineChanged"),
+    "time_size": ("timeSize", "timeSizeChanged"),
+    "date_size": ("dateSize", "dateSizeChanged"),
     "note": ("noteText", "noteTextChanged"),
     "sunrise_text": ("sunriseText", "sunriseTextChanged"),
     "sunset_text": ("sunsetText", "sunsetTextChanged"),
@@ -195,6 +200,11 @@ _DEFAULTS: dict[str, Any] = {
     "calm_text_color": "transparent",
     "speed_bars": (),
     "note": "",
+    "bar_level": -1.0,
+    "bar_color": "",
+    "bar_inline": False,
+    "time_size": 40.0,
+    "date_size": 14.0,
     "readouts": (),
     "digits": (),
     "text_width": 0.0,
@@ -243,6 +253,7 @@ def _sub_button_map(sub: SubButtonView) -> dict[str, Any]:
         "iconGlyph": sub.icon_glyph,
         "stateText": sub.state_text,
         "shown": sub.shown,
+        "color": sub.color,
     }
 
 
@@ -576,6 +587,11 @@ class CardProxy(QObject):
     roseHoleChanged = Signal()  # noqa: N815
     roseRingsChanged = Signal()  # noqa: N815
     roseSegmentsChanged = Signal()  # noqa: N815
+    barLevelChanged = Signal()  # noqa: N815
+    barColorChanged = Signal()  # noqa: N815
+    barInlineChanged = Signal()  # noqa: N815
+    timeSizeChanged = Signal()  # noqa: N815
+    dateSizeChanged = Signal()  # noqa: N815
     roseLabelsChanged = Signal()  # noqa: N815
     calmTextChanged = Signal()  # noqa: N815
     roseRingLabelsChanged = Signal()  # noqa: N815
@@ -714,6 +730,11 @@ class CardProxy(QObject):
         str, _getter("calm_text_color"), notify=calmTextColorChanged
     )
     speedBars = Property(list, _getter("speed_bars"), notify=speedBarsChanged)  # noqa: N815
+    barLevel = Property(float, _getter("bar_level"), notify=barLevelChanged)  # noqa: N815
+    barColor = Property(str, _getter("bar_color"), notify=barColorChanged)  # noqa: N815
+    barInline = Property(bool, _getter("bar_inline"), notify=barInlineChanged)  # noqa: N815
+    timeSize = Property(float, _getter("time_size"), notify=timeSizeChanged)  # noqa: N815
+    dateSize = Property(float, _getter("date_size"), notify=dateSizeChanged)  # noqa: N815
     noteText = Property(str, _getter("note"), notify=noteTextChanged)  # noqa: N815
     sunriseText = Property(str, _getter("sunrise_text"), notify=sunriseTextChanged)  # noqa: N815
     sunsetText = Property(str, _getter("sunset_text"), notify=sunsetTextChanged)  # noqa: N815

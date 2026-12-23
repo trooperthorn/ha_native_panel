@@ -19,6 +19,10 @@ Rectangle {
     readonly property bool hasPhoto: card ? card.hasStill && card.stillGeneration > 0 : false
     readonly property real iconSize: hasPhoto && stacked ? 48 : 32
     readonly property string slash: "/"
+    readonly property bool hasBar: card ? card.barLevel >= 0 : false
+    readonly property bool compact: height < 100 && !stacked  // one row: a feature beside the name
+    readonly property bool barBeside: hasBar && !stacked && (compact || card.barInline)
+    readonly property bool inlineFeature: barBeside || (compact && strip.rows > 0)
     readonly property bool stacked: card ? card.isVertical : false  // the icon above the name
 
     objectName: card ? "card:" + card.path : "card"
@@ -103,7 +107,7 @@ Rectangle {
     Column {
         x: root.stacked ? 8 : 48
         y: iconArea.y + (root.stacked ? iconArea.height + 6 : (iconArea.height - height) / 2)
-        width: root.width - x - 8
+        width: (root.inlineFeature ? root.width / 2 : root.width) - x - 8
         spacing: 2
 
         Text {
@@ -143,17 +147,47 @@ Rectangle {
         visible: root.stale
     }
 
+    // The bar gauge: a track filled up to the value. It takes no touch of its own.
+    Rectangle {
+        objectName: "barTrack"
+        visible: root.hasBar
+        x: root.barBeside ? root.width / 2 : 12
+        y: root.barBeside ? 7 : root.height - height - 12
+        width: root.width - x - 12
+        height: strip.rowHeight
+        radius: 6
+        color: "transparent"
+        clip: true
+
+        Rectangle {
+            width: parent.width
+            height: parent.height
+            radius: 6
+            opacity: 0.2
+            color: root.card && root.card.barColor !== "" ? root.card.barColor : "transparent"
+        }
+
+        Rectangle {
+            objectName: "barFill"
+            width: root.card ? parent.width * Math.max(0, root.card.barLevel) : 0
+            height: parent.height
+            radius: 6
+            color: root.card && root.card.barColor !== "" ? root.card.barColor : "transparent"
+        }
+    }
+
     // The tile's features. An inline feature sits beside the name, else each row is below it.
     ControlStrip {
         id: strip
 
-        readonly property bool inline: root.height < 100 && !root.stacked
+        readonly property bool inline: root.compact
+        readonly property real barRoom: root.hasBar && !root.barBeside ? rowHeight + rowGap : 0
 
         x: inline ? root.width / 2 : 12
-        y: inline ? 7 : root.height - height - 12
+        y: inline ? 7 : root.height - height - 12 - barRoom
         width: root.width - x - 12
         height: implicitHeight
-        maxRows: inline ? 1 : Math.floor((root.height - (root.stacked ? 90 : 56)) / (rowHeight + rowGap))
+        maxRows: inline ? (root.hasBar ? 0 : 1) : Math.floor((root.height - barRoom - (root.stacked ? 90 : 56)) / (rowHeight + rowGap))
         visible: rows > 0
         controls: root.card ? root.card.controls : []
         onPicked: (index, label, value) => root.control(index, label, value)
@@ -164,7 +198,7 @@ Rectangle {
         // Beside or above the controls: a tap on a control is not a tap on the tile.
         anchors.fill: parent
         anchors.rightMargin: strip.visible && strip.inline ? root.width - strip.x : 0
-        anchors.bottomMargin: strip.visible && !strip.inline ? strip.height + 12 : 0
+        anchors.bottomMargin: strip.visible && !strip.inline ? strip.height + strip.barRoom + 12 : 0
         active: root.card ? root.card.interactive : false
         sourceComponent: Component {
             PressArea {

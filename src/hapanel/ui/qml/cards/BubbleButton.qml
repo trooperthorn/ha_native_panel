@@ -76,7 +76,7 @@ Rectangle {
                         objectName: "subGlyph"
                         visible: text !== ""
                         text: modelData.iconGlyph
-                        color: root.card ? root.card.iconColor : "transparent"
+                        color: modelData.color
                         font.family: "Material Design Icons"
                         font.pixelSize: root.subGlyphSize
                         verticalAlignment: Text.AlignVCenter
@@ -88,7 +88,7 @@ Rectangle {
                         visible: text !== ""
                         width: Math.min(implicitWidth, 80)
                         text: modelData.stateText
-                        color: root.card ? root.card.stateColor : "transparent"
+                        color: modelData.color
                         font.pixelSize: root.subTextSize
                         verticalAlignment: Text.AlignVCenter
                         elide: Text.ElideRight

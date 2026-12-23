@@ -188,6 +188,7 @@ from hapanel.engine.present.controls import (
     is_media_card,
 )
 from hapanel.engine.present.faces import CLIMATE_TYPE, MEDIA_TYPE, climate_view, media_view
+from hapanel.engine.present.items import shows_age
 from hapanel.engine.present.measure import MEASURE_EPSILON, WIDTH_EPSILON
 from hapanel.engine.present.receiver import (
     RECEIVER_TYPE,
@@ -544,6 +545,8 @@ class Presenter:
         self._hash: str | None = None
         self._index = DependencyIndex({})
         self._nodes: dict[str, CardNode] = {}
+        self._aged_nodes: dict[str, CardNode] | None = None  # the nodes `_aged` was made from
+        self._aged: tuple[str, ...] = ()  # cards that show `last_changed` or `last_updated`
         self._rects: dict[str, Rect] = {}
         self._sent: dict[str, CardView] = {}
         self._tree = CardTree((), (), ())
@@ -617,6 +620,17 @@ class Presenter:
     def _radar_paths(self) -> tuple[str, ...]:
         return tuple(p for p, n in self._nodes.items() if self._view_type(n) == RADAR_TYPE)
 
+    def _aged_paths(self) -> tuple[str, ...]:
+        if self._aged_nodes is not self._nodes:
+            self._aged_nodes = self._nodes
+            self._aged = tuple(
+                path for path, node in self._nodes.items()
+                if shows_age(node.fields) or (
+                    node.type == BADGES_TYPE and any(shows_age(b.fields) for b in node.children)
+                )
+            )
+        return self._aged
+
     def clock_period(self) -> int:
         """Seconds between clock ticks: 1 while any clock card shows seconds, else 60."""
         seconds = any(
@@ -632,11 +646,12 @@ class Presenter:
         out. The caller offers the update to the frame throttle."""
         if self._hash is None or self._now is None:
             return False
+        # A card that shows how long ago something changed grows older.
         # The radar strip moves on with the hour, the sun with the clock, the calendar's today with
         # the day.
         paths = (
             self._clock_paths() + self._radar_paths() + self._horizon_paths()
-            + self._calendar_paths()
+            + self._calendar_paths() + self._aged_paths()
         )
         before = {p: self._sent.get(p) for p in paths}
         self._refresh(paths, self._hash)
@@ -1468,6 +1483,7 @@ class Presenter:
                 self._translations,
                 self._codepoints,
                 keep,
+                now=self._now() if self._now is not None else None,
             )
         if self._view_type(node) == PICTURE_GLANCE_TYPE:
             image = picture_glance_image(node)
@@ -1513,7 +1529,7 @@ class Presenter:
         if self._view_type(node) == GRAPH_TYPE:
             return graph_view(
                 node, rect, visible, self._store, self._tokens, self._stats, self._stats_at,
-                self._time_zone,
+                self._time_zone, self._registries,
             )
         if self._view_type(node) == ENERGY_TYPE:
             return energy_view(
@@ -1582,6 +1598,7 @@ class Presenter:
                 self._codepoints,
                 slot=slot,
                 generation=self._stills.get(slot, (0, 0.0))[0],
+                now=self._now() if self._now is not None else None,
             )
         if self._view_type(node) == BUBBLE_TYPE:
             return bubble_button_view(
@@ -1595,6 +1612,7 @@ class Presenter:
                 self._translations,
                 self._codepoints,
                 {k[len(path) + 1 :] for k in keep if k.startswith(f"{path}.")},
+                now=self._now() if self._now is not None else None,
             )
         if self._view_type(node) == HEADING_TYPE:
             return heading_view(
@@ -1608,6 +1626,7 @@ class Presenter:
                 self._translations,
                 self._codepoints,
                 {k[len(path) + 1 :] for k in keep if k.startswith(f"{path}.")},
+                now=self._now() if self._now is not None else None,
             )
         if self._view_type(node) == GLANCE_TYPE:
             return glance_view(
