@@ -396,6 +396,15 @@ removing its file or line, then
    radar = ["camera.<state_radar>", "camera.<metro_radar>"]
    ```
 
+   If an upgrade changed nothing on the screen, Qt may be drawing from its cache. It holds only
+   compiled copies and is made again at the next start:
+
+   ```
+   sudo systemctl stop hapanel
+   sudo rm -rf /var/cache/hapanel/qml
+   sudo systemctl start hapanel
+   ```
+
    If no radar picture appears, look for `cameras.radar ignored` in
    `sudo journalctl -u hapanel -b`: a mistake in the `radar` list turns the pictures off and
    says why. Keep one `[cameras]` section; a second one is not valid TOML and stops the panel.

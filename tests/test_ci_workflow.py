@@ -91,3 +91,12 @@ def test_deb_job_checks_the_installed_files_and_the_new_units() -> None:
     assert "grep -q 'hapanel'" in verify
     # The shadow check stays as it was.
     assert "hapanel-shadow.service" in str(_step("Verify the unit")["run"])
+
+
+def test_each_package_dates_its_files_anew_so_qt_drops_its_cached_qml() -> None:
+    """Debian dates packaged files by the changelog and Qt compares only a QML file's date with
+    its disk cache: with a fixed date an upgraded panel kept drawing the old QML."""
+    text = (Path(__file__).parents[1] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    dated = text.index(r'sed -i "1,/^ -- /s/^\( -- .*>  \).*/\1$(date -uR)/" debian/changelog')
+    assert dated < text.index("dpkg-buildpackage -us -uc -b")
+    assert "-name '*.qml' ! -newermt '1 hour ago'" in text
