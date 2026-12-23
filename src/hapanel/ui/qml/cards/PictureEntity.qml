@@ -7,13 +7,18 @@ import QtQuick
 // and the generation the decoder has finished (`stillGeneration`, 0 until the first one), so its
 // source never names a host or a file; the Loader makes the Image only once there is one, which
 // keeps the provider from being asked for an id it does not hold yet. All text is plain text. The
-// card is inert (no touch handler). In a pop-up the live picture is put into `liveSlot` from
-// Python (`ui/video.py`). Pixel sizes the design does not give are
+// card reports a gesture; the engine then shows the camera alone. In a pop-up the live picture is
+// put into `liveSlot` from Python (`ui/video.py`). Pixel sizes the design does not give are
 // UNVERIFIED.
 Rectangle {
     id: root
 
     property QtObject card: null
+
+    // A press on this card, for the main view (see PressArea.qml).
+    signal pressBegan()
+    signal gesture(string name, real seconds)
+    signal pressEnded()
     // True while the connection is down and the values shown are the last ones received.
     property bool stale: false
     // The separator of the image id, kept as a property so the source stays a plain concatenation.
@@ -145,5 +150,19 @@ Rectangle {
         radius: root.markSize / 2
         color: "#ffcc00"
         visible: root.stale
+    }
+
+    Loader {
+        objectName: "feedbackLoader"
+        anchors.fill: parent
+        active: root.card ? root.card.interactive : false
+        sourceComponent: Component {
+            PressArea {
+                iconRight: 0
+                onBegan: root.pressBegan()
+                onGesture: (name, seconds) => root.gesture(name, seconds)
+                onEnded: root.pressEnded()
+            }
+        }
     }
 }

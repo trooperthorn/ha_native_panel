@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from fakeha import FakeHA
+from hapanel.engine.actions.session import CardAction
 from hapanel.engine.layer import Content
 from hapanel.engine.live_video import (
     VideoAnswer,
@@ -18,6 +19,7 @@ from hapanel.engine.live_video import (
     is_host_candidate,
     usable_answer,
 )
+from hapanel.engine.runtime import CAMERA_SECONDS
 from test_runtime_live import (
     CAMERA,
     CONSOLE_STATE_ENTITY,
@@ -205,3 +207,48 @@ async def test_stills_alone_start_no_stream(
         await harness.until(lambda: bool(views))
         await harness.heartbeat()
         assert orders == []
+
+
+async def _tap_a_camera(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any], *, video: bool,  # noqa: F811
+    entity: str = CAMERA,
+) -> tuple[list[Any], list[Any], list[dict[str, Any]]]:
+    """(surfaces, dialogs, messages sent for the taps) of two taps on a camera of the main view."""
+    surfaces: list[Any] = []
+    dialogs: list[Any] = []
+    fake.results["lovelace/config"] = lambda _d: {"views": [{"type": "sections", "sections": [
+        {"type": "grid", "cards": [{"type": "picture-entity", "entity": entity, "name": "Gate"}]},
+    ]}]}
+    async with running(
+        fake, tmp_path, creds, stills=True, on_video=orders.append, on_popup=surfaces.append,
+        on_dialog=dialogs.append, over={"media_stills": not video},
+    ) as live:
+        await _snapshot(live)
+        await live.until(lambda: any(f.views for f in live.frames.frames))
+        view = next(v for f in live.frames.frames for v in f.views if v.type == "picture")
+        assert view.interactive
+        for _ in range(2):
+            live.runtime.ui_input(CardAction(view.path, "tap", 0.1))
+            await live.until(lambda: bool(surfaces or dialogs))
+        await live.time.advance(CAMERA_SECONDS + 1)
+        return surfaces, dialogs, fake.of_type("call_service")
+
+
+@pytest.mark.parametrize("video", [False, True])
+async def test_a_tap_on_a_camera_shows_it_alone_until_it_times_out(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any], video: bool  # noqa: F811
+) -> None:
+    surfaces, dialogs, calls = await _tap_a_camera(fake, tmp_path, creds, orders, video=video)
+    assert surfaces[0].title == "Gate" and surfaces[0].dismissable
+    assert surfaces[-1] is None and not any(dialogs) and calls == []
+    assert any(isinstance(o, VideoStart) for o in orders) is video
+
+
+async def test_a_camera_outside_the_allowlist_shows_its_information(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any]  # noqa: F811
+) -> None:
+    surfaces, dialogs, calls = await _tap_a_camera(
+        fake, tmp_path, creds, orders, video=True, entity="camera.other"
+    )
+    assert surfaces == [] and orders == [] and calls == []
+    assert dialogs[0].kind == "info"

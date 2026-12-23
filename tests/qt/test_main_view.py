@@ -3786,3 +3786,15 @@ def test_the_flow_dots_stop_while_the_panel_is_dark_or_the_card_is_scrolled_away
     finally:
         engine.deleteLater()
         _drain()
+
+
+def test_a_camera_card_takes_a_press_only_when_it_acts(card: Any) -> None:
+    pic = card("PictureEntity.qml", _picture_view())
+    assert pic.find("pressOverlay") is None
+    live = card("PictureEntity.qml", dataclasses.replace(_picture_view(), interactive=True))
+    assert live.find("pressOverlay") is not None
+    heard: list[tuple[Any, ...]] = []
+    live.item.gesture.connect(lambda *used: heard.append(used))
+    live.find("pressOverlay").gesture.emit("tap", 0.1)
+    assert heard == [("tap", 0.1)]
+    assert pic.messages == [] and live.messages == []

@@ -67,6 +67,19 @@ def _dashboard(view: View, model: Dashboard) -> Dashboard:
     return Dashboard(views=(view,), side_table=model.side_table)
 
 
+def _one_section(
+    name: str, path: str, cards: tuple[CardNode, ...], model: Dashboard
+) -> Dashboard:
+    section = Section(
+        path=f"{path}.section", type="grid", column_span=1, row_span=1, visibility=(),
+        disabled=False, cards=cards,
+    )
+    return _dashboard(View(
+        path=name, node_path=path, type="sections", max_columns=1,
+        dense_section_placement=False, theme=None, badges=(), header=None, sections=(section,),
+    ), model)
+
+
 def _full_width(card: CardNode) -> CardNode:
     """A pop-up stacks its cards, whatever columns a sections grid would give them. A thermostat
     or humidifier is as tall as its dial and controls need, not the grid's five rows."""
@@ -78,6 +91,11 @@ def _full_width(card: CardNode) -> CardNode:
     return dataclasses.replace(card, grid_options=options)
 
 
+def camera_model(card: CardNode, model: Dashboard) -> Dashboard:
+    """One camera card alone, at the full width of the pop-up."""
+    return _one_section(card.path, card.path, (_full_width(card),), model)
+
+
 def popup_model(popup: PopupDef, model: Dashboard) -> Dashboard:
     """The pop-up's header, drawn as the button it is in the browser when it names an entity, and
     its cards, one below the other."""
@@ -85,14 +103,7 @@ def popup_model(popup: PopupDef, model: Dashboard) -> Dashboard:
     if popup.header.fields.get("entity") is not None:
         fields = {**popup.header.fields, "card_type": "button"}
         cards.insert(0, _full_width(dataclasses.replace(popup.header, fields=fields)))
-    section = Section(
-        path=f"{popup.path}.section", type="grid", column_span=1, row_span=1, visibility=(),
-        disabled=False, cards=tuple(cards),
-    )
-    return _dashboard(View(
-        path=popup.hash, node_path=popup.path, type="sections", max_columns=1,
-        dense_section_placement=False, theme=None, badges=(), header=None, sections=(section,),
-    ), model)
+    return _one_section(popup.hash, popup.path, tuple(cards), model)
 
 
 def view_model(view: View, model: Dashboard) -> Dashboard:
