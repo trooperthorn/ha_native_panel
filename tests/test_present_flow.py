@@ -1,4 +1,4 @@
-"""The static power flow card's node values, home balance, geometry and view (M3.10, C56)."""
+"""The power flow card's node values, home balance, geometry and view (M3.10, C56)."""
 
 import math
 from collections.abc import Mapping
@@ -14,7 +14,10 @@ from hapanel.engine.present.charts import ChartBox
 from hapanel.engine.present.flow import (
     MAX_FLOW_INDIVIDUALS,
     MAX_SCANNED_INDIVIDUALS,
+    NAME_HEIGHT,
+    Flow,
     FlowNode,
+    dot_seconds,
     flow_geometry,
     read_flow,
 )
@@ -67,7 +70,7 @@ def _home(fields: Mapping[str, Any], store: EntityStore) -> str:
 # --- node values -----------------------------------------------------------------------------
 
 
-def test_string_entities_show_their_own_state_text_with_unit() -> None:
+def test_one_entity_shows_the_size_and_the_direction() -> None:
     store = _store(g=("300", "W"), s=("1200", "W"), b=("-200", "W"), h=("1100", "W"))
     fields = {
         "grid": {"entity": "sensor.g"}, "solar": {"entity": "sensor.s"},
@@ -75,16 +78,24 @@ def test_string_entities_show_their_own_state_text_with_unit() -> None:
     }
     data = read_flow({"entities": fields}, store, Registries())
     assert [n.key for n in data.nodes] == ["grid", "solar", "battery", "home"]
-    assert [n.value_text for n in data.nodes[:3]] == ["300 W", "1200 W", "-200 W"]  # signed, as is
+    assert [n.value_text for n in data.nodes[:3]] == ["In 300 W", "1.2 kW", "In 200 W"]
     assert [n.name for n in data.nodes] == ["Grid", "Solar", "Battery", "Home"]
     assert all(n.available for n in data.nodes[:3])
 
 
-def test_registry_precision_is_used_and_nothing_is_rescaled() -> None:
+def test_sizes_are_written_in_the_unit_that_fits() -> None:
     store = _store(g=("1234.5678", "W"), s=("2", "kW"))
     regs = Registries(entities={"sensor.g": EntityEntry("sensor.g", display_precision=1)})
-    texts = _texts({"grid": {"entity": "sensor.g"}, "solar": {"entity": "sensor.s"}}, store, regs)
-    assert (texts["grid"], texts["solar"]) == ("1234.6 W", "2 kW")
+    fields = {"grid": {"entity": "sensor.g"}, "solar": {"entity": "sensor.s"}}
+    texts = _texts(fields, store, regs)
+    assert (texts["grid"], texts["solar"]) == ("In 1.2 kW", "2.0 kW")
+    options = {"entities": fields, "kilo_threshold": 1500, "w_decimals": 1, "kilo_decimals": 3}
+    data = read_flow(options, store, regs)
+    assert [n.value_text for n in data.nodes[:2]] == ["In 1234.6 W", "2.000 kW"]
+    odd = {"entities": fields, "kilo_threshold": "x", "kilo_decimals": 1e99, "w_decimals": True}
+    assert [n.value_text for n in read_flow(odd, store, regs).nodes[:2]] == [
+        "In 1.23457 kW", "2.00000 kW"
+    ]
 
 
 def test_a_map_entity_shows_both_texts() -> None:
@@ -94,14 +105,14 @@ def test_a_map_entity_shows_both_texts() -> None:
         store, Registries(),
     )
     grid = data.nodes[0]
-    assert (grid.value_text, grid.extra_text, grid.available) == ("400 W", "100 W", True)
+    assert (grid.value_text, grid.extra_text, grid.available) == ("In 400 W", "Out 100 W", True)
 
 
 def test_a_map_with_one_side_and_a_map_with_none() -> None:
     store = _store(o=("100", "W"))
     one = read_flow({"entities": {"grid": {"entity": {"production": "sensor.o"}}}}, store,
                     Registries())
-    assert (one.nodes[0].value_text, one.nodes[0].extra_text) == ("", "100 W")  # not an import
+    assert (one.nodes[0].value_text, one.nodes[0].extra_text) == ("Out 100 W", "")  # not an import
     none = read_flow({"entities": {"grid": {"entity": {"consumption": 5}}}}, store, Registries())
     assert [(n.key, n.value_text) for n in none.nodes] == [("home", "Unknown")]  # never a sum
 
@@ -149,16 +160,16 @@ BALANCE = [
         {"b": ("-200", "W"), "s": ("1000", "W")}, {"battery": "b", "solar": "s"}, "800 W",
         id="charging"),
     pytest.param(
-        {"b": ("300", "W"), "s": ("1000", "W")}, {"battery": "b", "solar": "s"}, "1300 W",
+        {"b": ("300", "W"), "s": ("1000", "W")}, {"battery": "b", "solar": "s"}, "1.3 kW",
         id="discharging"),
     pytest.param(
-        {"g": ("0.5", "kW"), "s": ("200", "W")}, {"grid": "g", "solar": "s"}, "0.70 kW",
+        {"g": ("0.5", "kW"), "s": ("200", "W")}, {"grid": "g", "solar": "s"}, "700 W",
         id="mixed W and kW"),
     pytest.param(
         {"g": ("1", "MW"), "s": ("500", "kW")}, {"grid": "g", "solar": "s"}, "1.50 MW",
         id="MW and kW"),
     pytest.param(
-        {"g": ("1", "kWh"), "s": ("500", "Wh")}, {"grid": "g", "solar": "s"}, "1.50 kWh",
+        {"g": ("1", "kWh"), "s": ("500", "Wh")}, {"grid": "g", "solar": "s"}, "1.5 kWh",
         id="energy"),
     pytest.param(
         {"g": ("500", "W"), "s": ("5", "kWh")}, {"grid": "g", "solar": "s"}, "Unknown",
@@ -225,7 +236,7 @@ def test_subtract_individual() -> None:
     }
     assert _home(fields, store) == "750 W"
     fields["home"] = {}
-    assert _home(fields, store) == "1000 W"  # not subtracted by default
+    assert _home(fields, store) == "1.0 kW"  # not subtracted by default
 
 
 def test_subtract_individual_clamps_and_needs_every_individual() -> None:
@@ -243,12 +254,12 @@ def test_override_state_shows_the_home_entity() -> None:
               "home": {"entity": "sensor.h", "override_state": True}}
     assert _home(fields, store) == "1.5 kW"
     fields["home"] = {"entity": "sensor.h"}  # without the flag the balance is used
-    assert _home(fields, store) == "1000 W"
+    assert _home(fields, store) == "1.0 kW"
     fields["home"] = {"entity": "sensor.x", "override_state": True}
     data = read_flow({"entities": fields}, store, Registries())
     assert (data.nodes[-1].value_text, data.nodes[-1].available) == ("Unavailable", False)
     fields["home"] = {"override_state": True}  # no entity to show: the balance
-    assert _home(fields, store) == "1000 W"
+    assert _home(fields, store) == "1.0 kW"
 
 
 # --- bounds and malformed options --------------------------------------------------------------
@@ -356,7 +367,7 @@ def test_a_half_available_map_is_drawn_disabled() -> None:
         store, Registries(),
     )
     grid = data.nodes[0]
-    assert (grid.value_text, grid.extra_text, grid.available) == ("Unavailable", "100 W", False)
+    assert (grid.value_text, grid.extra_text, grid.available) == ("Unavailable", "", False)
 
 
 @pytest.mark.parametrize("size", [(335.0, 268.0), (150.0, 100.0), (20.0, 20.0), (468.0, 120.0),
@@ -381,6 +392,12 @@ def _full(individuals: int = 2) -> tuple[FlowNode, ...]:
     return tuple(FlowNode(k, k, "1 W", "", True) for k in keys)
 
 
+def _flows(individuals: int = 2) -> tuple[Flow, ...]:
+    return tuple(Flow(k, "home", "#ffffff", 5.0) for k in ("grid", "solar", "battery")) + tuple(
+        Flow("home", f"individual{i}", "#ffffff", 5.0) for i in range(individuals)
+    )
+
+
 def _overlap(a: FlowNode, b: FlowNode) -> bool:
     return (
         a.x < b.x + b.width and b.x < a.x + a.width
@@ -390,7 +407,7 @@ def _overlap(a: FlowNode, b: FlowNode) -> bool:
 
 @pytest.mark.parametrize("individuals", [0, 1, 2, MAX_FLOW_INDIVIDUALS])
 def test_nodes_are_inside_the_box_and_do_not_overlap(individuals: int) -> None:
-    placed, edges = flow_geometry(_full(individuals), BOX)
+    placed, edges = flow_geometry(_full(individuals), BOX, _flows(individuals))
     for n in placed:
         assert BOX.x <= n.x and n.x + n.width <= BOX.x + BOX.width + 0.01, n.key
         assert BOX.y <= n.y and n.y + n.height <= BOX.y + BOX.height + 0.01, n.key
@@ -400,13 +417,14 @@ def test_nodes_are_inside_the_box_and_do_not_overlap(individuals: int) -> None:
     assert len(edges) == len(placed) - 1  # one edge to home from every other node
 
 
-def test_edges_are_straight_to_the_home_centre_and_inside_the_box() -> None:
-    placed, edges = flow_geometry(_full(2), BOX)
+def test_edges_run_along_the_flow_between_the_circles_and_inside_the_box() -> None:
+    placed, edges = flow_geometry(_full(2), BOX, _flows(2))
     home = next(n for n in placed if n.key == "home")
-    centre = (round(home.x + home.width / 2, 2), round(home.y + home.height / 2, 2))
-    for edge in edges:
-        assert len(edge.points) == 4  # straight: two points
-        assert edge.points[2:] == pytest.approx(centre, abs=0.01)
+    centre = (home.x + home.width / 2, home.y + (home.height - NAME_HEIGHT) / 2)
+    assert len(edges) == 5
+    for index, edge in enumerate(edges):
+        end = edge.points[2:] if index < 3 else edge.points[:2]  # home feeds the devices
+        assert end == pytest.approx(centre, abs=0.01)
         xs, ys = edge.points[0::2], edge.points[1::2]
         assert all(BOX.x <= x <= BOX.x + BOX.width for x in xs)
         assert all(BOX.y <= y <= BOX.y + BOX.height for y in ys)
@@ -423,7 +441,9 @@ def test_geometry_is_finite_and_clamped_for_any_box(box: ChartBox) -> None:
     from hapanel.engine.present.charts import sane_box
 
     bx, by, bw, bh = sane_box(box)
-    placed, edges = flow_geometry(_full(MAX_FLOW_INDIVIDUALS), box)
+    placed, edges = flow_geometry(
+        _full(MAX_FLOW_INDIVIDUALS), box, _flows(MAX_FLOW_INDIVIDUALS)
+    )
     for n in placed:
         for value in (n.x, n.y, n.width, n.height):
             assert math.isfinite(value)
@@ -434,7 +454,7 @@ def test_geometry_is_finite_and_clamped_for_any_box(box: ChartBox) -> None:
 
 
 def test_no_home_node_means_no_edges() -> None:
-    placed, edges = flow_geometry((FlowNode("grid", "g", "1", "", True),), BOX)
+    placed, edges = flow_geometry((FlowNode("grid", "g", "1", "", True),), BOX, _flows(0))
     assert len(placed) == 1 and edges == ()
 
 
@@ -450,7 +470,8 @@ def test_the_view_colours_unavailable_nodes_with_the_disabled_colours() -> None:
     assert by_key["grid"].name_color == TOKENS.secondary_text
     solar = by_key["solar"]
     assert solar.value_color == solar.name_color == TOKENS.disabled_text
-    assert solar.icon_color == TOKENS.state_icon
+    assert solar.icon_color == solar.color == TOKENS.disabled_text
+    assert by_key["grid"].icon_color == by_key["grid"].color == "#488fc2"
     assert by_key["home"].value_color == TOKENS.disabled_text  # Unknown: not red
     assert all(TOKENS.error not in (n.value_color, n.name_color, n.icon_color)
                for n in view.nodes)
@@ -552,7 +573,7 @@ def test_a_flow_card_is_drawn_not_a_placeholder() -> None:
     snap = rig.presenter.snapshot()
     assert snap is not None and snap.tree is not None
     assert snap.tree.types[0] == "flow"
-    assert {n.key: n.value_text for n in rig.view().nodes}["home"] == "1300 W"
+    assert {n.key: n.value_text for n in rig.view().nodes}["home"] == "1.3 kW"
 
 
 def test_the_presenter_gives_its_codepoint_table_to_the_flow_view() -> None:
@@ -571,9 +592,11 @@ def test_a_change_of_one_entity_updates_only_the_flow_card_and_its_changed_field
     rig = _Rig()
     deltas = rig.push(EntityState("sensor.s", "900", {"unit_of_measurement": "W"}))
     assert [d.path for d in deltas] == [FLOW_PATH]
-    assert set(dict(deltas[0].changes)) == {"nodes"}  # edges, plot and note are unchanged
+    assert set(dict(deltas[0].changes)) == {"nodes", "edges"}  # the solar dots slow down
+    deltas = rig.push(EntityState("sensor.s", "901", {"unit_of_measurement": "W"}))
+    assert set(dict(deltas[0].changes)) == {"nodes"}  # too small a step to restart the dots
     nodes = {n.key: n.value_text for n in rig.view().nodes}
-    assert (nodes["solar"], nodes["home"]) == ("900 W", "1000 W")
+    assert (nodes["solar"], nodes["home"]) == ("901 W", "1.0 kW")
 
 
 def test_an_unrelated_change_and_a_repeated_state_send_nothing() -> None:
@@ -586,7 +609,7 @@ def test_an_unrelated_change_and_a_repeated_state_send_nothing() -> None:
 def test_a_rebuilt_presenter_shows_the_stored_values() -> None:
     rig = _Rig()
     rig.presenter.on_model(*_model())
-    assert {n.key: n.value_text for n in rig.view().nodes}["grid"] == "300 W"
+    assert {n.key: n.value_text for n in rig.view().nodes}["grid"] == "In 300 W"
 
 
 # --- the synthetic scenario ----------------------------------------------------------------------
@@ -612,8 +635,8 @@ def test_the_scenarios_flow_card_has_values_and_nodes_that_do_not_overlap() -> N
     (view,) = [v for v in snap.views if isinstance(v, FlowView)]
     texts = {n.key: (n.name, n.value_text) for n in view.nodes}
     assert texts == {
-        "grid": ("Grid", "300 W"), "solar": ("Solar", "1200 W"),
-        "battery": ("Battery", "-200 W"), "home": ("Home", "1100 W"),  # 1300 less 150 and 50
+        "grid": ("Grid", "In 300 W"), "solar": ("Solar", "1.2 kW"),
+        "battery": ("Battery", "In 200 W"), "home": ("Home", "1.1 kW"),  # 1300 less 150 and 50
         "individual0": ("Device A", "150 W"), "individual1": ("Fixture flow device b", "50 W"),
     }
     for i, a in enumerate(view.nodes):
@@ -639,15 +662,100 @@ def test_an_unreadable_individual_is_said() -> None:
     assert data.cut and [n.key for n in data.nodes] == ["grid", "home", "individual0"]
 
 
-def test_invert_state_makes_the_home_balance_unknown() -> None:
-    store = _store(g=("300", "W"), a=("100", "W"), h=("7", "W"))
-    fields: dict[str, Any] = {"grid": {"entity": "sensor.g", "invert_state": True}}
-    assert _texts(fields, store) == {"grid": "300 W", "home": "Unknown"}
-    own = {"home": {"entity": "sensor.h", "override_state": True}}
-    assert _home(fields | own, store) == "7 W"
-    device: dict[str, Any] = {
-        "grid": {"entity": "sensor.g"},
-        "individual": [{"entity": "sensor.a", "invert_state": True}],
+# --- the card's own rules (v0.6.1) ----------------------------------------------------------------
+
+
+def _flow_sizes(fields: Mapping[str, Any], store: EntityStore) -> dict[tuple[str, str], float]:
+    flows = read_flow({"entities": fields}, store, Registries()).flows
+    return {(f.source, f.target): f.amount for f in flows}
+
+
+def test_invert_state_swaps_the_direction() -> None:
+    store = _store(g=("300", "W"), s=("-900", "W"))
+    fields: dict[str, Any] = {
+        "grid": {"entity": "sensor.g", "invert_state": True},
+        "solar": {"entity": "sensor.s", "invert_state": True},
     }
-    assert _home(device, store) == "300 W"
-    assert _home(device | {"home": {"subtract_individual": True}}, store) == "Unknown"
+    assert _texts(fields, store) == {"grid": "Out 300 W", "solar": "900 W", "home": "600 W"}
+
+
+def test_a_negative_solar_reading_counts_as_zero() -> None:
+    store = _store(i=("10", "kWh"), o=("4", "kWh"), s=("-20", "kWh"))
+    fields: dict[str, Any] = {
+        "grid": {"entity": {"consumption": "sensor.i", "production": "sensor.o"}},
+        "solar": {"entity": "sensor.s"},
+    }
+    assert _texts(fields, store) == {"grid": "In 10.0 kWh", "solar": "0 Wh", "home": "6.0 kWh"}
+    fields["solar"]["invert_state"] = True
+    assert _texts(fields, store)["solar"] == "20.0 kWh"
+    assert _home(fields, store) == "26.0 kWh"
+
+
+def test_exported_solar_is_a_flow_of_its_own() -> None:
+    store = _store(g=("-900", "W"), s=("1000", "W"))
+    fields = {"grid": {"entity": "sensor.g"}, "solar": {"entity": "sensor.s"}}
+    assert _flow_sizes(fields, store) == {
+        ("grid", "home"): 0.0, ("solar", "home"): 100.0, ("solar", "grid"): 900.0,
+    }
+    by_key = {n.key: n for n in read_flow({"entities": fields}, store, Registries()).nodes}
+    assert (by_key["grid"].color, by_key["home"].color) == ("#8353d1", "#ff9800")
+
+
+@pytest.mark.parametrize("grid", [-800.0, 0.0, 700.0])
+@pytest.mark.parametrize("solar", [0.0, 500.0])
+@pytest.mark.parametrize("battery", [-600.0, 0.0, 400.0])
+def test_the_flows_never_give_more_than_the_sources(
+    grid: float, solar: float, battery: float
+) -> None:
+    store = _store(g=(str(grid), "W"), s=(str(solar), "W"), b=(str(battery), "W"))
+    fields = {"grid": {"entity": "sensor.g"}, "solar": {"entity": "sensor.s"},
+              "battery": {"entity": "sensor.b"}}
+    sizes = _flow_sizes(fields, store)
+    for key, have in (("grid", grid), ("solar", solar), ("battery", battery)):
+        assert sum(v for (source, _), v in sizes.items() if source == key) <= max(have, 0.0)
+    home = sum(v for (_, sink), v in sizes.items() if sink == "home")
+    assert home == pytest.approx(max(grid + solar + battery, 0.0))
+
+
+def test_an_idle_device_is_left_out_unless_the_card_asks_for_it() -> None:
+    store = _store(g=("300", "W"), a=("0.0", "W"), b=("-40", "W"), c=("3", "W"))
+    fields = {"grid": {"entity": "sensor.g"}, "individual": [
+        {"entity": "sensor.a"}, {"entity": "sensor.b"},
+        {"entity": "sensor.c", "display_zero_tolerance": 5},
+    ]}
+    data = read_flow({"entities": fields}, store, Registries())
+    assert [(n.name, n.value_text) for n in data.nodes[2:]] == [("Friendly b", "40 W")]
+    assert not data.cut
+    fields["individual"][0]["display_zero"] = True  # type: ignore[index]
+    assert list(_texts(fields, store)) == ["grid", "home", "individual0", "individual1"]
+
+
+def test_configured_colours_and_icons_are_read_and_bad_ones_are_not() -> None:
+    store = _store(g=("300", "W"), s=("5", "W"), a=("9", "W"))
+    fields = {
+        "grid": {"entity": "sensor.g", "color": {"consumption": "#112233"}, "icon": "mdi:x"},
+        "solar": {"entity": "sensor.s", "color": [255, 0, 300]},
+        "individual": [{"entity": "sensor.a", "color": [1, 2, 3], "icon": ["mdi:y"]}],
+    }
+    nodes = {n.key: n for n in read_flow({"entities": fields}, store, Registries()).nodes}
+    assert (nodes["grid"].color, nodes["grid"].icon) == ("#112233", "mdi:x")
+    assert nodes["solar"].color == "#ff9800"
+    assert (nodes["individual0"].color, nodes["individual0"].icon) == ("#010203", "")
+
+
+def test_the_dots_are_faster_with_more_power_and_can_be_turned_off() -> None:
+    assert dot_seconds(0.01, 175.0, {}) == 6.0
+    assert dot_seconds(1000.0, 175.0, {}) == 3.5  # 3.38 in the README, in steps of 0.25
+    assert dot_seconds(2000.0, 175.0, {}) == dot_seconds(9e9, 175.0, {}) == 0.75
+    assert dot_seconds(0.0, 175.0, {}) == dot_seconds(500.0, 0.0, {}) == 0.0
+    assert dot_seconds(500.0, 175.0, {"disable_dots": True}) == 0.0
+    for value in (0, -5, 1e300, math.nan, "x"):
+        for key in ("min_flow_rate", "max_flow_rate", "min_expected_power", "max_expected_power"):
+            assert 0.5 <= dot_seconds(500.0, 175.0, {key: value}) <= 30.0
+
+
+def test_unknown_values_stop_the_dots() -> None:
+    store = _store(g=("300", "W"), s=("unavailable", "W"))
+    node = _node({"grid": {"entity": "sensor.g"}, "solar": {"entity": "sensor.s"}})
+    view = flow_view(node, Rect(0, 0, 400, 340), True, store, Registries(), TOKENS)
+    assert [(e.active, e.seconds) for e in view.edges] == [(False, 0.0), (False, 0.0)]

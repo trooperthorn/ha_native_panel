@@ -37,11 +37,11 @@ fixed note `Sun data not available`. Not drawn: moon, dawn, dusk, noon, azimuth,
 `elevation` and `refresh_period` options; while the sun is up the sunrise shown is tomorrow's,
 about a minute off today's.
 
-`FlowView` (M3.10, flow-view slice) is the degraded power flow card: a static node diagram (grid,
-solar, battery, home and up to 8 individual devices) with each node's own state text, a computed
-home balance (`present.flow`) and straight edges to the home node. No animated flows, no direction,
-no state of charge. An unavailable node uses the disabled colours (D40). Note `Some devices are not
-shown` when the individual list was cut by a bound.
+`FlowView` (M3.10, flow-view slice) is the power flow card: grid, solar, battery, home and up to 8
+individual devices with their sizes, a computed home balance (`present.flow`) and one straight line
+per flow, along its direction, with the pace of its dot. No state of charge. An unavailable node
+uses the disabled colours (D40). Note `Some devices are not shown` when the individual list was cut
+by a bound.
 
 `WeatherView` (M3.5 part 5) is the weather-forecast card, current conditions only: the condition
 icon (the `weather` row of the icon table, the frontend's weather states) with its glyph, the
@@ -169,7 +169,7 @@ from hapanel.engine.present.controls import (
     is_control_card,
     row_controls,
 )
-from hapanel.engine.present.flow import FlowNode, flow_geometry, read_flow
+from hapanel.engine.present.flow import FlowEdge, FlowNode, flow_geometry, read_flow
 from hapanel.engine.present.items import (
     MAX_ITEMS,
     MAX_NAME,
@@ -243,7 +243,7 @@ HORIZON_NOTE_UNAVAILABLE: Final = "Sun data not available"  # fixed words; HA's 
 HORIZON_NOTE_NO_EVENT: Final = "No sunrise or sunset today"  # the polar case, neither event near
 HORIZON_TEXT_HEIGHT: Final = 64.0  # px below the arc for the times and the next event (UNVERIFIED)
 FLOW_TYPE: Final = "flow"
-FLOW_ICONS: Final = {  # the glyph of each node kind; the entity's own icon is not read
+FLOW_ICONS: Final = {  # the glyph of each node kind without a usable icon of its own
     "grid": "mdi:transmission-tower", "solar": "mdi:solar-power", "battery": "mdi:battery",
     "home": "mdi:home", "individual": "mdi:power-plug",
 }
@@ -612,7 +612,7 @@ class FlowView(CardView):
     title: str
     plot: Rect  # the node area in card pixels; every node and edge lies inside it
     nodes: tuple[FlowNode, ...]  # placed, with their colours; () without usable entities
-    edges: tuple[Polyline, ...]  # straight, node centre to home centre; no direction, no motion
+    edges: tuple[FlowEdge, ...]  # straight, circle centre to circle centre, along the flow
     has_data: bool  # at least one node
     # "" or one of the FLOW_NOTE_* words
     note: str
@@ -2286,11 +2286,11 @@ def flow_view(
     tokens: ThemeTokens,
     codepoints: Mapping[str, int] | None = None,
 ) -> FlowView:
-    """The view of a static power flow card (M3.10, C56): node values from the store.
+    """The view of a power flow card (M3.10, C56): node values and flows from the store.
 
     Nothing here reads the clock. Every node and edge stays inside the plot box under the padding.
     A node whose entity is unavailable, unknown or missing, and a home value that cannot be
-    summed, use the disabled text colour and the state icon colour, never red (D40)."""
+    summed, use the disabled text colour, never red (D40)."""
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if title else 0.0)
@@ -2302,14 +2302,16 @@ def flow_view(
         tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
     )
     data = read_flow(node.fields, store, registries)
-    placed, edges = flow_geometry(data.nodes, ChartBox(x, y, w, h))
+    placed, edges = flow_geometry(data.nodes, ChartBox(x, y, w, h), data.flows, node.fields)
     coloured = tuple(
         replace(
             n,
             name_color=tokens.secondary_text if n.available else tokens.disabled_text,
             value_color=tokens.primary_text if n.available else tokens.disabled_text,
-            icon_color=tokens.state_icon,
-            icon_glyph=glyph_for(FLOW_ICONS[n.key.rstrip("0123456789")], codepoints or {}),
+            icon_color=n.color if n.available else tokens.disabled_text,
+            color=n.color if n.available else tokens.disabled_text,
+            icon_glyph=glyph_for(n.icon, codepoints or {})
+            or glyph_for(FLOW_ICONS[n.key.rstrip("0123456789")], codepoints or {}),
         )
         for n in placed
     )

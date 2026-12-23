@@ -1,6 +1,7 @@
 """The main view: Tile, Heading, Glance, Entities, Container, Placeholder; engine geometry."""
 
 import dataclasses
+import os
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -12,7 +13,7 @@ from test_layer_screens import QML_DIR, Loaded, _frame
 from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
 from hapanel.engine.present.charts import Bar, BarSegment, Polyline
-from hapanel.engine.present.flow import FlowNode
+from hapanel.engine.present.flow import FlowEdge, FlowNode
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.rose import RoseLabel, RoseRing, RoseSegment
 from hapanel.engine.present.views import (
@@ -286,9 +287,10 @@ def _flow_node(
     key: str, name: str, value: str, x: float, y: float, available: bool = True, extra: str = ""
 ) -> FlowNode:
     return FlowNode(
-        key, name, value, extra, available, x, y, 112.0, 48.0,
+        key, name, value, extra, available, x, y, 90.0, 88.0,
         "#b0b0b0" if available else "#6f6f6f", "#f0f0f0" if available else "#6f6f6f",
-        "#44739e", "\U000F0001",
+        "#ff9800" if available else "#6f6f6f", "\U000F0001",
+        "#ff9800" if available else "#6f6f6f",
     )
 
 
@@ -297,17 +299,19 @@ def _flow_view(
 ) -> FlowView:
     if nodes is None:
         nodes = (
-            _flow_node("grid", "Grid", "300 W", 16.0, 76.0),
-            _flow_node("solar", "Solar <b>x</b>", "Unavailable", 94.0, 40.0, False),
-            _flow_node("home", "Home", "1100 W", 94.0, 76.0, True, "5 W"),
+            _flow_node("grid", "Grid", "300 W", 16.0, 136.0),
+            _flow_node("solar", "Solar <b>x</b>", "Unavailable", 106.0, 40.0, False),
+            _flow_node("home", "Home", "1100 W", 106.0, 136.0, True, "5 W"),
         )
     edges = tuple(
-        Polyline((n.x + 56.0, n.y + 24.0, 150.0, 100.0)) for n in nodes if n.key != "home"
+        FlowEdge((n.x + 45.0, n.y + 36.0, 151.0, 172.0), "#ff9800", n.available,
+                 2.0 if n.available else 0.0)
+        for n in nodes if n.key != "home"
     )
     return FlowView(
-        "fl0", "flow", Rect(0.0, 0.0, 300.0, 200.0), True, False,
+        "fl0", "flow", Rect(0.0, 0.0, 300.0, 240.0), True, False,
         ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0"),
-        title, Rect(16.0, 40.0, 268.0, 144.0), nodes, edges, bool(nodes), note,
+        title, Rect(16.0, 40.0, 268.0, 184.0), nodes, edges, bool(nodes), note,
     )  # fmt: skip
 
 
@@ -2966,21 +2970,35 @@ def test_the_flow_node_positions_equal_the_views_when_shown(card: Any) -> None:
         edges = flow.find_all("flowEdge")
         assert len(edges) == len(view.edges)
         for item, line in zip(edges, view.edges, strict=True):
-            count = _gauge_path_property(item, "data[0].pathElements[0].path.length")
-            assert int(count) == len(line.points) // 2
-            for i in range(len(line.points) // 2):
-                path = f"data[0].pathElements[0].path[{i}]"
-                assert _gauge_path_property(item, path + ".x") == pytest.approx(line.points[2 * i])
-                assert _gauge_path_property(item, path + ".y") == pytest.approx(
-                    line.points[2 * i + 1]
-                )
+            path = "children[0].data[0]."
+            names = ("startX", "startY", "pathElements[0].x", "pathElements[0].y")
+            got = [_gauge_path_property(item, path + name) for name in names]
+            assert got == pytest.approx(list(line.points))
+
+
+def test_a_dot_runs_along_an_active_flow_and_an_idle_one_has_none(card: Any) -> None:
+    from PySide6.QtTest import QTest
+
+    flow = card("PowerFlow.qml", _flow_view())
+    _drain()
+    with _Shown(flow):
+        dot, idle = flow.find_all("flowDot")
+        assert bool(dot.property("visible")) is True and bool(idle.property("visible")) is False
+        before = float(dot.property("x"))
+        for _ in range(50):
+            QTest.qWait(20)
+            if float(dot.property("x")) != before:
+                break
+        assert float(dot.property("x")) != before
+        assert 57.0 <= float(dot.property("x")) <= 147.0
+        flow.item.setProperty("visible", False)
+        assert bool(dot.property("visible")) is False
 
 
 def test_the_flow_texts_have_room_and_are_not_cut_when_shown(card: Any) -> None:
-    # Short texts: the hostile name and "Unavailable" are wider than the 78 px column in some fonts.
     nodes = (
-        _flow_node("grid", "Grid", "300 W", 16.0, 76.0),
-        _flow_node("home", "Home", "1100 W", 94.0, 76.0, True, "5 W"),
+        _flow_node("grid", "Grid", "In 300 W", 16.0, 76.0),
+        _flow_node("home", "Home", "Out 16.2 kWh", 126.0, 76.0, True, "In 13.5 kWh"),
     )
     flow = card("PowerFlow.qml", _flow_view(nodes))
     _drain()
@@ -2993,12 +3011,55 @@ def test_the_flow_texts_have_room_and_are_not_cut_when_shown(card: Any) -> None:
         assert flow.find("noteText").property("text") == ""
 
 
-def test_a_production_only_node_shows_its_text_on_the_value_line(card: Any) -> None:
-    node = _flow_node("grid", "Grid", "", 16.0, 76.0, True, "5 W")
-    flow = card("PowerFlow.qml", _flow_view((node,)))
+@pytest.mark.parametrize("name", ["live", "today"])
+def test_a_real_sized_flow_card_cuts_no_value(card: Any, name: str) -> None:
+    """The whole path from states to pixels. HAPANEL_SHOTS names a folder for the picture."""
+    from hapanel.engine.ha.registries import Registries
+    from hapanel.engine.ha.store import EntityState, EntityStore
+    from hapanel.engine.importer.cards import CardClass
+    from hapanel.engine.importer.model import CardNode, GridOptions
+    from hapanel.engine.present.views import flow_view
+    from hapanel.engine.theme import ThemeTokens
+    from hapanel.ui.app import load_icon_codepoints, use_text_font
+
+    states = {
+        "live": {"grid": ("-9876.5", "W"), "solar": ("12345", "W"), "car": ("1234", "W")},
+        "today": {"in": ("23.456", "kWh"), "out": ("45.678", "kWh"), "solar": ("67.89", "kWh"),
+                  "car": ("3.4", "kWh"), "oven": ("0.5", "kWh")},
+    }[name]
+    store = EntityStore()
+    for key, (value, unit) in states.items():
+        store._set(EntityState(f"sensor.{key}", value, {"unit_of_measurement": unit}))
+    grid: Any = "sensor.grid" if name == "live" else {
+        "consumption": "sensor.in", "production": "sensor.out",
+    }
+    devices = [{"entity": f"sensor.{key}", "name": key} for key in ("car", "oven")]
+    node = CardNode(
+        path="c", type="custom:power-flow-card-plus", grid_options=GridOptions(),
+        fields={"entities": {
+            "grid": {"entity": grid}, "solar": {"entity": "sensor.solar"},
+            "individual": devices[:1] if name == "live" else devices,
+        }},
+        children=(), entity_refs=(), candidate_sets=(), actions=(), visibility=(), disabled=False,
+        card_class=CardClass.DEGRADED, reason="",
+    )
+    codepoints = load_icon_codepoints()
+    use_text_font()
+    view = flow_view(
+        node, Rect(0.0, 0.0, 374.0, 340.0), True, store, Registries(), ThemeTokens(), codepoints
+    )
+    flow = card("PowerFlow.qml", view)
     _drain()
-    assert [i.property("text") for i in flow.find_all("flowValue")] == ["5 W"]
-    assert [i.property("text") for i in flow.find_all("flowExtra")] == [""]
+    shown = _Shown(flow)
+    with shown:
+        for label in ("flowName", "flowValue", "flowExtra"):
+            for item in flow.find_all(label):
+                assert not (item.property("visible") and item.property("truncated")), (
+                    item.property("text")
+                )
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/flow-{name}.png")
 
 
 def test_narrow_flow_nodes_show_circles_only_and_the_card_says_so(card: Any) -> None:
@@ -3006,7 +3067,7 @@ def test_narrow_flow_nodes_show_circles_only_and_the_card_says_so(card: Any) -> 
         n = _flow_node(key, "Lamp", "5 W", x, 120.0)
         return FlowNode(
             n.key, n.name, n.value_text, n.extra_text, n.available, n.x, n.y, 30.0, n.height,
-            n.name_color, n.value_color, n.icon_color, n.icon_glyph,
+            n.name_color, n.value_color, n.icon_color, n.icon_glyph, n.color,
         )
 
     pair = (narrow("individual0", 16.0), narrow("individual1", 60.0))
@@ -3022,7 +3083,7 @@ def test_a_narrow_flow_card_puts_the_fixed_words_before_the_engine_note(card: An
     n = _flow_node("individual0", "Lamp", "5 W", 16.0, 120.0)
     tiny = FlowNode(
         n.key, n.name, n.value_text, n.extra_text, False, n.x, n.y, 30.0, n.height,
-        "#6f6f6f", "#6f6f6f", n.icon_color, n.icon_glyph,
+        "#6f6f6f", "#6f6f6f", "#6f6f6f", n.icon_glyph, "#6f6f6f",
     )  # fmt: skip
     flow = card("PowerFlow.qml", _flow_view((tiny,), "Only 8 devices"))
     _drain()
@@ -3040,11 +3101,11 @@ def test_an_unavailable_flow_node_uses_the_disabled_colours(card: Any) -> None:
     ]
     assert colours == [("#b0b0b0", "#f0f0f0"), ("#6f6f6f", "#6f6f6f"), ("#b0b0b0", "#f0f0f0")]
     assert "#ff" not in {c[0][:3] for c in colours}  # never red
-    # The unavailable node's circle and glyph use the icon colour, never red either.
+    # The unavailable node's circle and glyph are disabled too, never red.
     circle = flow.find_all("flowCircle")[1]
     glyph = flow.find_all("flowGlyph")[1]
-    assert _gauge_path_property(circle, "border.color.toString()") == "#44739e"
-    assert glyph.property("color").name() == "#44739e"
+    assert _gauge_path_property(circle, "border.color.toString()") == "#6f6f6f"
+    assert glyph.property("color").name() == "#6f6f6f"
     assert flow.find_all("flowExtra")[1].property("color").name() == "#6f6f6f"
 
 
