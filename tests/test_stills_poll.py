@@ -14,6 +14,7 @@ from hapanel.engine.ha.stills import (
     IMAGE_REFRESH_SECONDS,
     IMAGE_RETRY_SECONDS,
     MAX_STILL_BYTES,
+    RADAR_REFRESH_SECONDS,
     STILL_REFRESH_SECONDS,
     STILL_REUSE_SECONDS,
     FakeStills,
@@ -34,6 +35,7 @@ from hapanel.engine.present.views import CardTree
 from test_stills_fetcher import GOOD, PNG, jpeg
 
 A, B, C = "camera.a", "camera.b", "camera.c"
+RADAR = "camera.radar"
 
 
 class Clock:
@@ -57,7 +59,7 @@ class Rig:
         self.on_fetch = None  # an optional hook that runs inside a fetch
         self.poller = StillsPoller(
             self._fetch, lambda: tuple(self.wanted), lambda: self.open,
-            lambda *event: self.events.append(event), self.clock,
+            lambda *event: self.events.append(event), self.clock, slow=(RADAR,),
         )
 
     async def _fetch(self, entity: str) -> bytes | None:
@@ -605,3 +607,18 @@ async def test_a_fake_refusal_is_logged_once_per_kind(
         assert await fake.fetch(B) is None
     messages = [r.getMessage() for r in caplog.records]
     assert sorted(messages) == ["stills: fake not_allowed", "stills: fake not_jpeg"]
+
+
+async def test_a_held_radar_picture_is_fetched_slowly_a_missing_one_is_not() -> None:
+    rig = Rig()
+    rig.wanted = [(0, RADAR)]
+    rig.results[RADAR] = None
+    for _ in range(11):
+        await rig.tick()
+    times = [at for at, _ in rig.fetches]
+    assert [b - a for a, b in zip(times, times[1:], strict=False)] == [10.0]
+    rig.results[RADAR] = GOOD
+    for _ in range(int(RADAR_REFRESH_SECONDS) + 10):
+        await rig.tick()
+    times = [at for at, _ in rig.fetches]
+    assert times[-1] - times[-2] == RADAR_REFRESH_SECONDS

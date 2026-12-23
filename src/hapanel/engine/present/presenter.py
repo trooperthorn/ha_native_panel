@@ -163,6 +163,7 @@ from hapanel.engine.layout import (
     CONTAINER_TYPES,
     MAX_CONTAINER_CHILDREN,
     MAX_CONTAINER_DEPTH,
+    RADAR_PICTURE_ASPECT,
     Placement,
     content_height,
     control_card_height,
@@ -479,10 +480,13 @@ class Presenter:
         time_zone: str | None = None,
         template_lookup: Callable[[CardNode], TemplateResult | None] | None = None,
         camera_allowlist: Iterable[str] = (),
+        radar_cameras: Iterable[str] = (),
         first_slot: int = 0,
     ) -> None:
         self._first_slot = first_slot  # so that two presenters never share a still slot
         self._cameras = frozenset(camera_allowlist)
+        self._radar_cameras = tuple(radar_cameras)
+        self._radars: dict[str, str] = {}  # radar card path -> its camera, set with each model
         self._slots: dict[str, int] = {}  # picture card path -> slot, per model hash
         self._stills: dict[int, tuple[int, float]] = {}  # slot -> (generation, age seconds)
         self._now = now
@@ -628,7 +632,16 @@ class Presenter:
             return control_card_height(len(rows))
         if rows is not None:
             return rows_height(drawn.fields.get("title"), rows)
-        return content_height(drawn, width, self._measured_for(drawn.path, width))
+        height = content_height(drawn, width, self._measured_for(drawn.path, width))
+        if drawn.path in self._radars:
+            height += width * RADAR_PICTURE_ASPECT
+        return height
+
+    def _pair_radars(self, model: Dashboard) -> dict[str, str]:
+        """The camera whose picture each radar card shows: the first radar card of the dashboard
+        takes the first one of `[cameras] radar`, and so on; a card past the list has none."""
+        paths = [node.path for node in model.live_nodes() if is_radar_card(node)]
+        return dict(zip(paths, self._radar_cameras, strict=False))
 
     def _measured_for(self, path: str, width: float) -> float | None:
         entry = self._measured.get(path)
@@ -706,11 +719,12 @@ class Presenter:
             self._measured = {}
         self._dirty = False
         old_forecast_id, self._forecast_id = self._forecast_id, forecast_entity(model)
+        old_radars, self._radars = self._radars, self._pair_radars(model)
         try:
             index, nodes, view_model, rects, tree, hidden, keep, kinds, live = self._load(model)
             views = tuple(self._view(nodes[path], rects, keep) for path in nodes)
         except Exception:
-            self._forecast_id = old_forecast_id
+            self._forecast_id, self._radars = old_forecast_id, old_radars
             self._measured, self._dirty = old_measured, old_dirty
             self._slots, self._stills = old_slots, old_stills
             raise
@@ -736,16 +750,16 @@ class Presenter:
         if structure is None:
             return False
         old = (self._model, self._index, self._view_model, self._live, self._nodes, self._tree)
-        old_forecast_id = self._forecast_id
+        old_forecast_id, old_radars = self._forecast_id, self._radars
         self._model, self._index = model, DependencyIndex.build(model)
-        self._forecast_id = forecast_entity(model)
+        self._forecast_id, self._radars = forecast_entity(model), self._pair_radars(model)
         self._view_model, self._live, self._nodes, self._tree = view, live, nodes, tree
         try:
             self._reevaluate(tuple(self._nodes), model_hash, structure)
         except Exception:
             (self._model, self._index, self._view_model, self._live, self._nodes,
              self._tree) = old
-            self._forecast_id = old_forecast_id
+            self._forecast_id, self._radars = old_forecast_id, old_radars
             raise
         return True
 
@@ -1007,7 +1021,8 @@ class Presenter:
         return {
             self._slots[path]: node
             for path, node in self._nodes.items()
-            if path in self._slots and self._view_type(node) in (PICTURE_TYPE, PICTURE_GLANCE_TYPE)
+            if path in self._slots
+            and self._view_type(node) in (PICTURE_TYPE, PICTURE_GLANCE_TYPE, RADAR_TYPE)
         }
 
     def set_still(self, slot: int, generation: int, age_seconds: float) -> bool:
@@ -1059,7 +1074,7 @@ class Presenter:
                 if source is not None and len(images) < MAX_IMAGE_SLOTS:
                     images.append((slot, source))
                 continue
-            entity = node.fields.get("entity")
+            entity = self._radars.get(node.path) or node.fields.get("entity")
             if (
                 isinstance(entity, str)
                 and entity in self._cameras
@@ -1433,11 +1448,14 @@ class Presenter:
             )
         if self._view_type(node) == RADAR_TYPE:
             entity = self._forecast_id
+            slot = self._slot_of(path) if path in self._radars else NO_SLOT
+            generation, age = self._stills.get(slot, (0, 0.0))
             return radar_view(
                 node, rect, visible, self._tokens, entity,
                 self._store.get(entity) if entity is not None else None,
                 self._forecast, self._now() if self._now is not None else None,
-                self._time_zone, self._codepoints,
+                self._time_zone, self._codepoints, slot=slot, generation=generation,
+                age=age,
             )
         if self._view_type(node) == CONTAINER_TYPE:
             return container_view(

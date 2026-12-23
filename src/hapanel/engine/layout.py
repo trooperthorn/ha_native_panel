@@ -717,6 +717,7 @@ def is_picture_glance(node: CardNode) -> bool:
     return node.type == "picture-glance" and node.card_class is not CardClass.PLACEHOLDER
 
 
+RADAR_PICTURE_ASPECT = 5 / 6  # height over width of a radar picture (UNVERIFIED)
 RADAR_TYPE = "custom:weatherwise-card"
 RADAR_GAP = "radar not available on this display"  # the registry gap text of the radar card
 

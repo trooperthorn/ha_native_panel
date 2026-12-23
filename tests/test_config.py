@@ -38,6 +38,7 @@ browser_id = "wall_panel"
 
 [cameras]
 allowlist = ["camera.front_door", "Camera.Garage"]
+radar = ["Camera.Garage"]
 
 [audio]
 cameras = ["Camera.Front_Door"]
@@ -69,6 +70,7 @@ def test_valid_round_trip(tmp_path: Path) -> None:
         limited_after_seconds=120,
         browser_id="wall_panel",
         camera_allowlist=("camera.front_door", "camera.garage"),
+        radar_cameras=("camera.garage",),
         sound_cameras=("camera.front_door",),
         audio_device="default:CARD=vc4hdmi0,DEV=0",
         action_remap=(("lock.unlock", "input_button.unlock_front"),),
@@ -111,6 +113,7 @@ def test_empty_file_gives_defaults(tmp_path: Path) -> None:
         ('[cameras]\nallowlist = ["light.kitchen"]', "cameras.allowlist"),
         ('[cameras]\nallowlist = ["bad id"]', "cameras.allowlist"),
         ('[audio]\ncameras = ["camera.not_listed"]', "audio.cameras"),
+        ('[cameras]\nradar = ["camera.not_listed"]', "cameras.radar"),
         ('[audio]\ncameras = ["light.kitchen"]', "audio.cameras"),
         ('[audio]\ndevice = "default ! filesink"', "audio.device"),
         ('[audio]\ndevice = 0', "audio.device"),

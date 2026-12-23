@@ -3172,3 +3172,32 @@ def test_a_radar_card_shows_the_stale_mark_only_while_stale(card: Any) -> None:
     radar.item.setProperty("stale", False)
     assert bool(radar.find("staleMark").property("visible")) is False
     assert radar.find_all("pressOverlay") == []
+
+
+def test_a_radar_picture_fills_what_the_texts_leave(card: Any) -> None:
+    import dataclasses
+
+    from PySide6.QtGui import QColor, QImage
+
+    from hapanel.ui.stills import StillsProvider
+
+    view = dataclasses.replace(
+        _radar_view(), rect=Rect(0.0, 0.0, 374.0, 520.0), message="", slot=4, generation=2
+    )
+    radar = card("Radar.qml", view)
+    _drain()
+    assert radar.messages == [] and radar.find("radarImage") is None
+    provider = StillsProvider()
+    still = QImage(48, 40, QImage.Format.Format_RGB32)
+    still.fill(QColor("#336699"))
+    provider.put(4, 2, still)
+    radar.engine.addImageProvider("stills", provider)
+    assert radar.proxy.set_still_generation(2)
+    _drain()
+    image = radar.find("radarImage")
+    assert image.property("source").toString() == "image://stills/4/2"
+    assert _qml_true(image, "status === Image.Ready")
+    assert image.property("height") > 300
+    bottom = radar.find("forecastStrip")
+    assert bottom.y() + bottom.height() <= radar.item.property("height")
+    assert radar.messages == []

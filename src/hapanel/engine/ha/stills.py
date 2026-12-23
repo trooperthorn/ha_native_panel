@@ -53,6 +53,9 @@ MAX_JPEG_MARKERS = 256
 # age is handed to another card of the same camera instead of being fetched again.
 STILL_REFRESH_SECONDS = 10.0
 STILL_REUSE_SECONDS = 2.0
+# Default, open to change: a held radar picture is fetched again this often (new radar data comes
+# every few minutes).
+RADAR_REFRESH_SECONDS = 120.0
 STILL_TICK_SECONDS = 1.0
 # Default, open to change: a held uploaded image is fetched again this often, a failed one
 # is retried after the retry age.
@@ -521,9 +524,11 @@ class StillsPoller:
         on_still: OnStill,
         clock: Callable[[], float],
         sleep: Sleep = asyncio.sleep,
+        slow: Iterable[str] = (),
     ) -> None:
         self._fetch = fetch
         self._wanted = wanted
+        self._slow = frozenset(slow)  # the radar cameras
         self._gate = gate
         self._on_still = on_still
         self._clock = clock
@@ -583,15 +588,17 @@ class StillsPoller:
         for slot, entity in wanted:
             if slot not in self._held:
                 self._reuse(slot, entity, now)
+        held_sources = {held.entity for held in self._held.values()}
         for _slot, entity in wanted:
             if image_path(entity) is not None:
                 continue
+            slow = entity in self._slow and entity in held_sources
+            refresh = RADAR_REFRESH_SECONDS if slow else STILL_REFRESH_SECONDS
             last = self._attempts.get(entity)
-            if last is None or now - last >= STILL_REFRESH_SECONDS:
+            if last is None or now - last >= refresh:
                 self._attempts[entity] = now
                 await self._fetch_one(entity)
                 return  # one request per tick
-        held_sources = {held.entity for held in self._held.values()}
         for _slot, source in wanted:  # no camera is due: an image may use this tick
             if image_path(source) is not None and self._image_due(source, now, held_sources):
                 self._attempts[source] = now

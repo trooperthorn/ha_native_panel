@@ -1,13 +1,12 @@
 import QtQuick
 
-// The weatherwise card, drawn as a placeholder frame: the optional title, the fixed message
-// (`card.radarMessage`, "Radar not available on this display"), the label of the forecast kind,
-// a row of forecast slots (time, condition glyph, temperature, low, chance of precipitation)
-// and a fixed note line. The card has no radar and no entity of its own: the engine builds every
-// text, the strip comes only with a metro view, and a card without a strip shows the frame, the
-// title and the message alone. Every Text is Text.PlainText and one line, and all but the icon
-// glyph are elided: Home Assistant text never meets a markup parser. The card is inert (no touch handler) and
-// loads no picture. `card` is a CardProxy; `forecastSlots` is a list of plain maps. Every pixel
+// The weatherwise card: the optional title, the radar picture of the card's camera (from the
+// `stills` image provider, as in PictureEntity.qml) or, without one, a fixed message,
+// the label of the forecast kind, a row of forecast slots (time, condition glyph, temperature, low,
+// chance of precipitation) and a fixed note line. The engine builds every text, and the strip comes
+// only with a metro view. Every Text is Text.PlainText and one line, and all but the icon glyph are
+// elided: Home Assistant text never meets a markup parser. The card is inert (no touch handler).
+// `card` is a CardProxy; `forecastSlots` is a list of plain maps. Every pixel
 // value here is UNVERIFIED against a browser dump (M3.13).
 Rectangle {
     id: root
@@ -35,6 +34,13 @@ Rectangle {
     readonly property real markSize: 6
     readonly property real markMargin: 2
     readonly property color markColor: "#ffcc00"
+    readonly property string slash: "/"
+    readonly property bool hasSlot: card ? card.stillSlot >= 0 : false
+    readonly property bool hasImage: hasSlot && card.stillGeneration > 0
+    // The picture takes what the texts leave.
+    readonly property real textHeight: (titleText.visible ? titleHeight : 0)
+        + (messageText.visible ? messageHeight : 0) + (labelText.visible ? labelHeight : 0)
+        + stripArea.height + (noteLine.visible ? noteHeight : 0)
     readonly property var slots: card ? card.forecastSlots : []
     readonly property real slotWidth: slots.length > 0 ? stripArea.width / slots.length : 0
     readonly property real stripHeight: timeHeight + glyphHeight + tempHeight + 2 * detailHeight
@@ -67,6 +73,8 @@ Rectangle {
             width: Math.max(0, parent.width - 2 * root.padding)
 
             Text {
+                id: titleText
+
                 objectName: "radarTitle"
                 width: parent.width
                 height: root.titleHeight
@@ -82,6 +90,8 @@ Rectangle {
             }
 
             Text {
+                id: messageText
+
                 objectName: "radarMessage"
                 width: parent.width
                 height: root.messageHeight
@@ -95,7 +105,26 @@ Rectangle {
                 textFormat: Text.PlainText
             }
 
+            Loader {
+                objectName: "radarLoader"
+                width: parent.width
+                height: root.hasImage ? Math.max(0, root.height - 2 * root.markMargin - root.padding - root.textHeight) : 0
+                active: root.hasImage
+                sourceComponent: Component {
+                    Image {
+                        objectName: "radarImage"
+                        source: 'image://stills/' + root.card.stillSlot + root.slash + root.card.stillGeneration
+                        fillMode: Image.PreserveAspectCrop
+                        cache: false
+                        smooth: true
+                        clip: true
+                    }
+                }
+            }
+
             Text {
+                id: labelText
+
                 objectName: "stripLabel"
                 width: parent.width
                 height: root.labelHeight
@@ -208,6 +237,8 @@ Rectangle {
             }
 
             Text {
+                id: noteLine
+
                 objectName: "noteText"
                 width: parent.width
                 height: root.noteHeight

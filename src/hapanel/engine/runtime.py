@@ -570,6 +570,7 @@ class PanelRuntime:
             time_zone=self._ha_time_zone(),
             template_lookup=self._template_lookup(),
             camera_allowlist=self._config.camera_allowlist,
+            radar_cameras=self._config.radar_cameras,
             first_slot=first_slot,
         )
         if self._statistics is not None:  # a rebuilt presenter keeps the series already fetched
@@ -1362,7 +1363,8 @@ class PanelRuntime:
 
     def _new_poller(self, fetch: Callable[[str], Awaitable[bytes | None]]) -> StillsPoller:
         poller = StillsPoller(
-            fetch, self._wanted_stills, self._stills_open, self._on_still, self._clock, self._sleep
+            fetch, self._wanted_stills, self._stills_open, self._on_still, self._clock, self._sleep,
+            slow=self._config.radar_cameras,
         )
         self._poller = poller
         return poller

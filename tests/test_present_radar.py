@@ -11,18 +11,21 @@ from hapanel.engine import clocktext
 from hapanel.engine.ha.forecast import EntityForecast, ForecastEntry, ForecastSnapshot
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import Change, ChangeKind, EntityState, EntityStore
-from hapanel.engine.layout import RADAR_HEIGHT, ROW_HEIGHT, content_height
+from hapanel.engine.layout import RADAR_HEIGHT, RADAR_PICTURE_ASPECT, ROW_HEIGHT, content_height
 from hapanel.engine.present import views
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.views import (
     RADAR_DEFAULT_COUNT,
     RADAR_MAX_COUNT,
     RADAR_MESSAGE,
+    RADAR_MESSAGE_OLD,
+    RADAR_MESSAGE_WAITING,
     RADAR_MIN_SLOT_WIDTH,
     RADAR_NOTE_NO_ENTITY,
     RADAR_NOTE_UNAVAILABLE,
     RADAR_NOTE_UNSUPPORTED,
     RADAR_NOTE_WAITING,
+    RADAR_OLD_SECONDS,
     RADAR_PAD,
     ForecastSlot,
     PlaceholderView,
@@ -95,7 +98,7 @@ class Rig:
     def __init__(
         self, cards: tuple[dict[str, Any], ...] = (WEATHER, RADAR),
         state: EntityState | None = None, wall: Wall | None = None, zone: str | None = "UTC",
-        width: float = 4000.0,
+        width: float = 4000.0, radar_cameras: tuple[str, ...] = (),
     ) -> None:
         raw = {"views": [{"type": "sections", "max_columns": 1,
                           "sections": [{"type": "grid", "cards": list(cards)}]}]}
@@ -107,7 +110,8 @@ class Rig:
         self.updates: list[PresenterUpdate] = []
         self.presenter = Presenter(
             self.store, Registries(), TOKENS, width, self.updates.append, now=self.wall,
-            time_zone=zone, codepoints=CODEPOINTS,
+            time_zone=zone, codepoints=CODEPOINTS, camera_allowlist=radar_cameras,
+            radar_cameras=radar_cameras,
         )
         self.presenter.on_model(self.model, self.digest)
 
@@ -432,3 +436,51 @@ def test_a_missing_entity_says_so_and_a_card_without_a_strip_keeps_normal_colour
         assert view.style.background == TOKENS.card_background
         assert view.style.name_color == TOKENS.primary_text
         assert view.note == "" and view.slots == ()
+
+
+# --- the radar picture (`[cameras] radar`) --------------------------------------------------------
+
+STATE = {**RADAR, "view": "state", "title": "State"}
+METRO = {**RADAR, "view": "metro", "title": "Metro"}
+
+
+def _radars(rig: Rig) -> dict[str, RadarView]:
+    snapshot = rig.presenter.snapshot()
+    assert snapshot is not None
+    return {v.title: v for v in snapshot.views if isinstance(v, RadarView)}
+
+
+def test_each_radar_card_shows_the_camera_at_its_place_in_the_list() -> None:
+    rig = Rig((STATE, WEATHER, METRO), _state(), radar_cameras=("camera.wide", "camera.near"))
+    views = _radars(rig)
+    wanted = dict(rig.presenter.wanted_stills(0.0, 1e6))
+    assert wanted[views["State"].slot] == "camera.wide"
+    assert wanted[views["Metro"].slot] == "camera.near"
+    assert {v.message for v in views.values()} == {RADAR_MESSAGE_WAITING}
+
+    assert rig.presenter.set_still(views["Metro"].slot, 7, 1.0)
+    views = _radars(rig)
+    assert (views["Metro"].generation, views["Metro"].message) == (7, "")
+    assert (views["State"].generation, views["State"].message) == (0, RADAR_MESSAGE_WAITING)
+
+
+def test_a_radar_picture_that_stops_coming_says_it_is_out_of_date() -> None:
+    rig = Rig((METRO,), radar_cameras=("camera.near",))
+    slot = rig.view().slot
+    rig.presenter.set_still(slot, 1, RADAR_OLD_SECONDS)
+    assert rig.view().message == ""
+    rig.presenter.set_still(slot, 1, RADAR_OLD_SECONDS + 1)
+    assert rig.view().message == RADAR_MESSAGE_OLD
+    rig.presenter.set_still(slot, 2, 0.0)
+    assert rig.view().message == ""
+
+
+def test_a_radar_card_with_a_camera_is_taller_and_one_without_keeps_its_height() -> None:
+    plain = _radars(Rig((STATE, METRO), width=500.0))
+    rig = Rig((STATE, METRO), width=500.0, radar_cameras=("camera.wide",))
+    drawn = _radars(rig)
+    grown = drawn["State"].rect.height - plain["State"].rect.height
+    assert grown == pytest.approx(drawn["State"].rect.width * RADAR_PICTURE_ASPECT, abs=0.01)
+    assert drawn["Metro"].rect.height == plain["Metro"].rect.height
+    assert (drawn["Metro"].slot, drawn["Metro"].message) == (views.NO_SLOT, RADAR_MESSAGE)
+    assert [e for _s, e in rig.presenter.wanted_stills(0.0, 1e6)] == ["camera.wide"]
