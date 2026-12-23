@@ -16,6 +16,7 @@ from hapanel.engine.present.charts import Bar, BarSegment, Polyline
 from hapanel.engine.present.faces import ClimateView, MediaView
 from hapanel.engine.present.flow import FlowEdge, FlowNode
 from hapanel.engine.present.items import ItemView
+from hapanel.engine.present.receiver import DigitBar, Readout, ReceiverView
 from hapanel.engine.present.remote import RemoteKey, RemoteView
 from hapanel.engine.present.rose import (
     RoseBar,
@@ -103,6 +104,7 @@ INSIDE_BY_TYPE = {
     "climate": "valueText",
     "media": "mediaBadge",
     "remote": "remoteKey",
+    "receiver": "digitBar",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
@@ -1885,6 +1887,11 @@ def _dummy_view(key: str) -> CardView:
             "md0", "media", Rect(0.0, 0.0, 300.0, 92.0), True, False, _FACE_STYLE,
             "", "", "Den", "", "Off", "", "#44739e",
         ),
+        "receiver": lambda: ReceiverView(
+            "rx0", "receiver", Rect(0.0, 0.0, 300.0, 160.0), True, False, _FACE_STYLE,
+            "", "HDMI1", "STRAIGHT", 180.0, (Readout("MODE", "STRAIGHT", 16.0, 14.0, 80.0),),
+            (DigitBar(250.0, 60.0, 5.0, 20.0, True),),
+        ),
         "remote": lambda: RemoteView(
             "rm0", "remote", Rect(0.0, 0.0, 300.0, 120.0), True, False, _FACE_STYLE,
             "TV", "", "View only", (RemoteKey("key", 12.0, 48.0, 52.0, 52.0, "", "Power"),),
@@ -3597,3 +3604,38 @@ def test_an_alarm_card_shows_each_arm_mode_with_its_icon_and_word(card: Any) -> 
         words = [t for t in tile.find_all("controlText") if t.property("visible")]
         assert [t.property("text") for t in words] == ["Arm home", "Arm away", "Arm night"]
         assert not any(t.property("truncated") for t in words)
+
+
+@pytest.mark.parametrize(
+    ("width", "mode"),
+    [(536.0, "Surround Decoder"), (400.0, "Surround Decoder"), (300.0, "Straight")],
+)
+def test_a_receiver_shows_its_source_and_volume_and_goes_dark(
+    card: Any, width: float, mode: str
+) -> None:
+    from hapanel.ui.app import use_text_font
+    from test_present_receiver import drawn
+
+    use_text_font()
+    view = drawn(width=width, sound_mode=mode)
+    panel = card("Receiver.qml", view)
+    _drain()
+    assert panel.messages == []
+    shown = _Shown(panel)
+    folder = os.environ.get("HAPANEL_SHOTS")
+    with shown:
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/receiver-{width:g}.png")
+        assert panel.find("sourceText").property("text") == "HDMI <b>1</b>"
+        assert not panel.find("offText").isVisible()
+        assert len(panel.find_all("digitBar")) == len(view.digits)
+        for name in ("sourceText", "modeText", "readoutValue"):
+            for text in panel.find_all(name):
+                assert not text.property("truncated"), text.property("text")
+    dark = card("Receiver.qml", drawn("off", width=width))
+    _drain()
+    with _Shown(dark) as _:
+        if folder:
+            assert dark.item.window().grabWindow().save(f"{folder}/receiver-off-{width:g}.png")
+        assert dark.find("offText").property("text") == "MAIN OFF"
+        assert dark.find_all("digitBar") == [] and not dark.find("sourceText").isVisible()

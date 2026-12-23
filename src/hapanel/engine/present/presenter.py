@@ -189,6 +189,12 @@ from hapanel.engine.present.controls import (
 )
 from hapanel.engine.present.faces import CLIMATE_TYPE, MEDIA_TYPE, climate_view, media_view
 from hapanel.engine.present.measure import MEASURE_EPSILON, WIDTH_EPSILON
+from hapanel.engine.present.receiver import (
+    RECEIVER_TYPE,
+    receiver_entities,
+    receiver_height,
+    receiver_view,
+)
 from hapanel.engine.present.remote import (
     REMOTE_TYPE,
     remote_height,
@@ -682,6 +688,8 @@ class Presenter:
         remote = remote_layout(drawn)
         if remote is not None:
             return remote_height(remote, width)
+        if receiver_entities(drawn) is not None:
+            return receiver_height(width)
         height = content_height(drawn, width, self._measured_for(drawn.path, width))
         if drawn.path in self._radars:
             height += width * RADAR_PICTURE_ASPECT
@@ -1418,6 +1426,8 @@ class Presenter:
             return RADAR_TYPE
         if remote_layout(node) is not None:
             return REMOTE_TYPE
+        if receiver_entities(node) is not None:
+            return RECEIVER_TYPE
         if node.card_class is CardClass.PLACEHOLDER:
             return PLACEHOLDER_TYPE
         if is_climate_card(node):
@@ -1538,6 +1548,9 @@ class Presenter:
             return container_view(
                 node, rect, visible, self._tokens, tuple(child.path for child in node.children)
             )
+        players = receiver_entities(node)
+        if players is not None:
+            return receiver_view(node, players, rect, visible, self._store)
         remote = remote_layout(node)
         if remote is not None:
             return remote_view(

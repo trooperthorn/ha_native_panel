@@ -75,6 +75,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "Climate",
         "Media",
         "Remote",
+        "Receiver",
         "Placeholder",
     ]
     assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
@@ -101,6 +102,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("climate", "climate"),
         ("media", "media"),
         ("remote", "remote"),
+        ("receiver", "receiver"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
