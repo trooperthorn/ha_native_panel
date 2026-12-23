@@ -1,7 +1,8 @@
 """config.toml loader, Home Assistant address resolution and the credential token read.
 
 PLAN.md 3.2 (config, ha.conn rows), D12, D32. Validation fails closed: every bad key is
-collected and one ConfigError names them all, by key name only. A value is never echoed,
+collected and one ConfigError names them all, by key name only (a bad `cameras.radar` list is
+only dropped, with a warning). A value is never echoed,
 because a url may carry userinfo and a table may hold entity ids that live only in the
 operator's own file. The config has no token key: the token comes from
 $CREDENTIALS_DIRECTORY/hapanel-ha-token (read_token).
@@ -129,7 +130,6 @@ def load_config(path: Path) -> Config:
     take("offline", "limited_after_seconds", _check_offline, "limited_after_seconds")
     take("bridge", "browser_id", _check_name, "browser_id")
     take("cameras", "allowlist", _check_cameras, "camera_allowlist")
-    take("cameras", "radar", _check_cameras, "radar_cameras")
     take("audio", "cameras", _check_cameras, "sound_cameras")
     take("audio", "device", _check_device, "audio_device")
     take("actions", "remap", _check_remap, "action_remap")
@@ -139,11 +139,13 @@ def load_config(path: Path) -> Config:
 
     if not set(out.get("sound_cameras", ())) <= set(out.get("camera_allowlist", ())):
         bad.append("audio.cameras (each must be in cameras.allowlist)")
-    if not set(out.get("radar_cameras", ())) <= set(out.get("camera_allowlist", ())):
-        bad.append("cameras.radar (each must be in cameras.allowlist)")
 
     if bad:
         raise ConfigError(f"invalid config {path.name}: " + ", ".join(bad))
+    if "radar" in table("cameras"):
+        out["radar_cameras"] = _radar(
+            table("cameras")["radar"], out.get("camera_allowlist", ()), path.name
+        )
     return Config(**out)
 
 
@@ -237,6 +239,21 @@ def _check_entities(value: Any) -> tuple[str, ...]:
 
 def _check_cameras(value: Any) -> tuple[str, ...]:
     return _entity_list(value, "camera")
+
+
+def _radar(value: Any, allowed: tuple[str, ...], name: str) -> tuple[str, ...]:
+    """The radar cameras, or none with one warning: a mistake here costs the radar pictures, not
+    the panel. The list is dropped whole, since a gap would move pictures to the wrong card."""
+    try:
+        cameras = _check_cameras(value)
+    except (ValueError, TypeError):
+        problem = "not a list of camera entities"
+    else:
+        if set(cameras) <= set(allowed):
+            return cameras
+        problem = "each must be in cameras.allowlist"
+    log.warning("config %s: cameras.radar ignored, no radar pictures (%s)", name, problem)
+    return ()
 
 
 def _check_remap(value: Any) -> tuple[tuple[str, str], ...]:

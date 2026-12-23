@@ -113,7 +113,6 @@ def test_empty_file_gives_defaults(tmp_path: Path) -> None:
         ('[cameras]\nallowlist = ["light.kitchen"]', "cameras.allowlist"),
         ('[cameras]\nallowlist = ["bad id"]', "cameras.allowlist"),
         ('[audio]\ncameras = ["camera.not_listed"]', "audio.cameras"),
-        ('[cameras]\nradar = ["camera.not_listed"]', "cameras.radar"),
         ('[audio]\ncameras = ["light.kitchen"]', "audio.cameras"),
         ('[audio]\ndevice = "default ! filesink"', "audio.device"),
         ('[audio]\ndevice = 0', "audio.device"),
@@ -339,3 +338,22 @@ def test_idle_off_and_keypad_default_to_never_and_off(tmp_path: Path) -> None:
 def test_bad_idle_off_and_keypad_values(tmp_path: Path, text: str) -> None:
     with pytest.raises(ConfigError):
         load_config(write(tmp_path, text))
+
+
+@pytest.mark.parametrize(
+    "radar", ['["camera.a", "camera.secret_name"]', '"camera.a"', '["light.secret_name"]', "7"]
+)
+def test_a_bad_radar_list_is_dropped_whole_and_logged_by_key_only(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, radar: str
+) -> None:
+    # Whole: dropping one entry would move the others onto the wrong card.
+    cfg = load_config(write(tmp_path, f'[cameras]\nallowlist = ["camera.a"]\nradar = {radar}'))
+    assert cfg.radar_cameras == () and cfg.camera_allowlist == ("camera.a",)
+    (record,) = caplog.records
+    assert record.levelname == "WARNING" and "cameras.radar" in record.getMessage()
+    assert "secret_name" not in caplog.text
+
+
+def test_a_bad_allowlist_still_fails_with_a_radar_list(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match=r"cameras\.allowlist"):
+        load_config(write(tmp_path, '[cameras]\nallowlist = "x"\nradar = ["camera.a"]'))
