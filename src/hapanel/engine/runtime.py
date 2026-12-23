@@ -182,7 +182,7 @@ from hapanel.engine.config import (
 )
 from hapanel.engine.fake import FakeSource, Scenario, read_scenario
 from hapanel.engine.format import clean_text
-from hapanel.engine.ha.auth import BANNER_DAYS, AuthLatch, days_until_expiry
+from hapanel.engine.ha.auth import BANNER_DAYS, AuthLatch, token_expiry
 from hapanel.engine.ha.calendar import (
     CalendarSession,
     CalendarSnapshot,
@@ -527,8 +527,8 @@ class PanelRuntime:
         self._last_fresh: float | None = None
         self._pump: asyncio.Future[None] | None = None
         self._clock_task: asyncio.Future[None] | None = None
-        self._token_checked: date | None = None  # the day the token's end was last looked at
-        self._token_days: int | None = None
+        self._token_logged: date | None = None  # the day the token's end was last logged
+        self._token_expiry = token_expiry(live.token) if live is not None else None
         self._sent_notices: tuple[int | None, bool] = (None, False)
         self._clock_seconds = CLOCK_PERIOD  # the period the running ticker sleeps on
         # Stills (loop thread). `_window` is the logical scroll window; None until reported.
@@ -1229,16 +1229,22 @@ class PanelRuntime:
             self._evaluate()
 
     def _notices(self) -> tuple[int | None, bool]:
-        """What the status lines say: the days until the token expires, from `BANNER_DAYS` before
-        the end (checked and logged once a day), and whether the dashboard shown is an old one."""
-        today = self._now().date()
-        if self._live is not None and self._token_checked != today:
-            self._token_checked = today
-            days = days_until_expiry(self._live.token, self._now())
-            self._token_days = days if days is not None and days <= BANNER_DAYS else None
-            if self._token_days is not None:
-                log.warning("the Home Assistant token expires in %d days", max(self._token_days, 0))
-        return self._token_days, self._sequence is not None and self._sequence.import_failed
+        """What the status lines say: the calendar days until the token expires, from
+        `BANNER_DAYS` before the end (logged once a day) and -1 once it has, and whether the
+        dashboard shown is an old one."""
+        now, expiry, days = self._now(), self._token_expiry, None
+        if expiry is not None:
+            today = now.astimezone().date()
+            left = -1 if expiry <= now else (expiry.astimezone().date() - today).days
+            if left <= BANNER_DAYS:
+                days = left
+                if self._token_logged != today:
+                    self._token_logged = today
+                    if left < 0:
+                        log.warning("the Home Assistant token has expired")
+                    else:
+                        log.warning("the Home Assistant token expires in %d days", left)
+        return days, self._sequence is not None and self._sequence.import_failed
 
     def _on_input(self, message: UiMessage) -> None:
         if isinstance(message, VideoOffer | VideoCandidate | VideoState):

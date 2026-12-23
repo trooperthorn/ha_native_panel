@@ -373,6 +373,7 @@ def test_the_locked_screen_says_when_home_assistant_is_out_of_reach(
     (1, True, ["Home Assistant token expires in 1 day",
                "Dashboard not loaded, this layout may be old"]),
     (0, False, ["Home Assistant token expires today"]),
+    (-1, False, ["Home Assistant token has expired"]),
 ])
 def test_the_main_view_shows_its_notices_on_a_ground(
     loaded: Any, days: int | None, failed: bool, lines: list[str]

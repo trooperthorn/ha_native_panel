@@ -76,7 +76,9 @@ def token_text(days: int | None) -> str:
     """The token line; "" while the end is far away or unknown."""
     if days is None:
         return ""
-    if days <= 0:
+    if days < 0:
+        return "Home Assistant token has expired"
+    if days == 0:
         return "Home Assistant token expires today"
     return f"Home Assistant token expires in {days} day{'' if days == 1 else 's'}"
 

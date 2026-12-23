@@ -1674,8 +1674,9 @@ async def test_the_end_of_the_token_is_sent_when_near_and_logged_once_a_day(
     fake: FakeHA, tmp_path: Path, creds: Path, days: int | None, shown: int | None,
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    monkeypatch.setattr(runtime_module, "days_until_expiry", lambda _token, _now: days)
-    start = datetime(2026, 12, 20, 23, 58, tzinfo=UTC)
+    start = datetime(2026, 12, 20, 23, 58).astimezone()  # the day is the panel's own
+    end = None if days is None else start + timedelta(days=days)
+    monkeypatch.setattr(runtime_module, "token_expiry", lambda _token: end)
     lines = f"the Home Assistant token expires in {days} days"
 
     def logged() -> int:
@@ -1686,11 +1687,27 @@ async def test_the_end_of_the_token_is_sent_when_near_and_logged_once_a_day(
         await live.until(lambda: live.frames.has(lambda f: f.layer.content is Content.FULL))
         assert {f.layer.token_days for f in live.frames.frames} == {shown}
         assert logged() == (1 if shown else 0)
+        lines = lines.replace(f" {days} ", f" {(days or 0) - 1} ")
         await live.push_snapshot()
         await live.time.advance(180.0)  # past midnight
         await live.push_snapshot("owner_override")
         await live.until(
             lambda: live.frames.has(lambda f: f.layer.console_text == "owner_override")
         )
-        assert logged() == (2 if shown else 0)
+        assert logged() == (1 if days is not None and days <= 31 else 0)
     assert TOKEN not in caplog.text
+
+
+@pytest.mark.parametrize(("hours", "shown"), [(4, 0), (14, 1), (-1, -1), (-120, -1)])
+async def test_the_end_of_the_token_counts_calendar_days_until_it_has_passed(
+    fake: FakeHA, tmp_path: Path, creds: Path, hours: int, shown: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = datetime(2026, 12, 20, 18, 0).astimezone()
+    monkeypatch.setattr(
+        runtime_module, "token_expiry", lambda _token: start + timedelta(hours=hours)
+    )
+    async with running(fake, tmp_path, creds, now_at=start) as live:
+        await live.push_snapshot()
+        await live.until(lambda: live.frames.has(lambda f: f.layer.content is Content.FULL))
+        assert {f.layer.token_days for f in live.frames.frames} == {shown}

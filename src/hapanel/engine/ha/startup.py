@@ -370,7 +370,6 @@ class StartupSequence:
         self._pending = set()
         self._wake = asyncio.Event()
         self._raw = None
-        self._dashboard_failed = False
         changed = asyncio.Event()
 
         def on_config_updated(_event: Any) -> None:
