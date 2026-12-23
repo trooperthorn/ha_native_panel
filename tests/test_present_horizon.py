@@ -11,7 +11,7 @@ from hapanel.engine import clocktext
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import Change, ChangeKind, EntityState, EntityStore
 from hapanel.engine.importer.model import CardNode
-from hapanel.engine.layout import HORIZON_HEIGHT, content_height
+from hapanel.engine.layout import content_height
 from hapanel.engine.present.charts import ChartBox, Polyline, sane_box
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.sunarc import (
@@ -499,9 +499,9 @@ def test_a_new_ha_zone_rebuilds_the_horizon_and_the_same_zone_does_not() -> None
     assert rig.updates == []
 
 
-def test_a_horizon_card_is_a_fixed_height_when_rows_are_auto() -> None:
+def test_a_horizon_card_ignores_a_measured_height_when_rows_are_auto() -> None:
     node = _node(grid_options={"rows": "auto"})
-    assert content_height(node, 320.0, 999.0) == HORIZON_HEIGHT
+    assert content_height(node, 320.0, 999.0) == content_height(node, 320.0) < 300
 
 
 def test_a_stale_event_is_not_available_rather_than_a_polar_day() -> None:

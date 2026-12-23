@@ -289,8 +289,10 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
         windspeed_entities=LIST,
     ),
     # UNVERIFIED: rejuvenate/lovelace-horizon-card README at v1.5.3; keys title, moon,
-    # refresh_period, elevation.
-    "custom:horizon-card": _schema(title=STR, moon=BOOL, refresh_period=NUM, elevation=NUM),
+    # refresh_period, elevation, fields (a map of names, or false for none).
+    "custom:horizon-card": _schema(
+        title=STR, moon=BOOL, refresh_period=NUM, elevation=NUM, fields=FieldSpec((dict, bool)),
+    ),
     # UNVERIFIED: kalkih/mini-media-player README at v1.17.0 (resource URL,
     # dashboard-inventory.md section 5); keys entity, name (string or list), icon, artwork,
     # source, sound_mode, volume_step, min_volume, max_volume, group, toggle_power,

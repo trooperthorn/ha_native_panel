@@ -176,6 +176,7 @@ from hapanel.engine.layout import (
     place_sections,
     rows_height,
 )
+from hapanel.engine.present.astro import Place
 from hapanel.engine.present.charts import StatPoint
 from hapanel.engine.present.controls import control_rows, is_control_card
 from hapanel.engine.present.measure import MEASURE_EPSILON, WIDTH_EPSILON
@@ -478,6 +479,7 @@ class Presenter:
         codepoints: Mapping[str, int] | None = None,
         now: Callable[[], datetime] | None = None,
         time_zone: str | None = None,
+        place: Place | None = None,
         template_lookup: Callable[[CardNode], TemplateResult | None] | None = None,
         camera_allowlist: Iterable[str] = (),
         radar_cameras: Iterable[str] = (),
@@ -492,6 +494,7 @@ class Presenter:
         self._now = now
         self._template_lookup = template_lookup
         self._time_zone = time_zone
+        self._home = place  # Home Assistant's location, for the horizon card only
         self._stats: Mapping[tuple[str, str], tuple[StatPoint, ...]] = {}  # fetched series
         self._stats_at: float | None = None  # epoch seconds of the fetch that made them
         self._energy: EnergySnapshot | None = None  # today's energy prefs and statistics
@@ -563,6 +566,21 @@ class Presenter:
             self._time_zone = before
             raise
 
+    def set_place(self, place: Place | None) -> None:
+        """Record Home Assistant's location; a change builds the horizon cards again. A raise
+        restores the previous one."""
+        before, self._home = self._home, place
+        if place == before or self._hash is None:
+            return
+        try:
+            self._refresh(self._horizon_paths(), self._hash)
+        except Exception:
+            self._home = before
+            raise
+
+    def _horizon_paths(self) -> tuple[str, ...]:
+        return tuple(p for p, n in self._nodes.items() if self._view_type(n) == HORIZON_TYPE)
+
     def _clock_paths(self) -> tuple[str, ...]:
         return tuple(p for p, n in self._nodes.items() if self._view_type(n) == CLOCK_TYPE)
 
@@ -580,15 +598,19 @@ class Presenter:
         return 1 if seconds else 60
 
     def tick_clock(self) -> bool:
-        """Build every clock and radar card again from `now`; emit a delta for each whose text
-        changed (a radar strip drops the entries that have ended).
+        """Build every clock, radar and horizon card again from `now`; emit a delta for each that
+        changed (a radar strip drops the entries that have ended, the sun moves on).
 
         Nothing is emitted when no text changed (or before a model); returns True if a delta went
         out. The caller offers the update to the frame throttle."""
         if self._hash is None or self._now is None:
             return False
-        # The radar strip moves on with the hour, the calendar's today with the day.
-        paths = self._clock_paths() + self._radar_paths() + self._calendar_paths()
+        # The radar strip moves on with the hour, the sun with the clock, the calendar's today with
+        # the day.
+        paths = (
+            self._clock_paths() + self._radar_paths() + self._horizon_paths()
+            + self._calendar_paths()
+        )
         before = {p: self._sent.get(p) for p in paths}
         self._refresh(paths, self._hash)
         return any(self._sent.get(p) is not before[p] for p in paths)
@@ -1441,7 +1463,10 @@ class Presenter:
                 node, rect, visible, self._store, self._tokens, self._history, self._rose_cache
             )
         if self._view_type(node) == HORIZON_TYPE:
-            return horizon_view(node, rect, visible, self._store, self._tokens, self._time_zone)
+            return horizon_view(
+                node, rect, visible, self._store, self._tokens, self._time_zone,
+                self._now() if self._now is not None else None, self._home, self._codepoints,
+            )
         if self._view_type(node) == FLOW_TYPE:
             return flow_view(
                 node, rect, visible, self._store, self._registries, self._tokens, self._codepoints

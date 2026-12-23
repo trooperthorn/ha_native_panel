@@ -20,6 +20,7 @@ from hapanel.engine.present.controls import ControlView
 from hapanel.engine.present.flow import FlowEdge, FlowNode
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.rose import RoseBar, RoseLabel, RoseRing, RoseSegment
+from hapanel.engine.present.sky import SkyCell, SkyDisc, SkyShape
 from hapanel.engine.present.views import (
     CalendarRow,
     CardView,
@@ -109,6 +110,10 @@ FIELDS: dict[str, tuple[str, str]] = {
     "has_marker": ("hasMarker", "hasMarkerChanged"),
     "marker_x": ("sunX", "sunXChanged"),
     "marker_y": ("sunY", "sunYChanged"),
+    "sky_shapes": ("skyShapes", "skyShapesChanged"),
+    "sky_discs": ("skyDiscs", "skyDiscsChanged"),
+    "sky_lit": ("skyLit", "skyLitChanged"),
+    "sky_cells": ("skyCells", "skyCellsChanged"),
     "nodes": ("flowNodes", "flowNodesChanged"),
     "edges": ("flowEdges", "flowEdgesChanged"),
     "message": ("radarMessage", "radarMessageChanged"),
@@ -191,6 +196,10 @@ _DEFAULTS: dict[str, Any] = {
     "has_marker": False,
     "marker_x": 0.0,
     "marker_y": 0.0,
+    "sky_shapes": (),
+    "sky_discs": (),
+    "sky_lit": (),
+    "sky_cells": (),
     "nodes": (),
     "edges": (),
     "message": "",
@@ -372,6 +381,30 @@ def _flow_edge_map(edge: FlowEdge) -> dict[str, Any]:
     }
 
 
+def _sky_shape_map(shape: SkyShape) -> dict[str, Any]:
+    """One line or filled area of the horizon card, in card pixels."""
+    return {
+        "points": _points(shape.points), "fill": shape.fill or "transparent",
+        "stroke": shape.stroke or "transparent",
+    }
+
+
+def _sky_disc_map(disc: SkyDisc) -> dict[str, Any]:
+    """The sun or the moon's disc."""
+    return {
+        "x": disc.x, "y": disc.y, "radius": disc.radius, "color": disc.color,
+        "border": disc.border or "transparent",
+    }
+
+
+def _sky_cell_map(cell: SkyCell) -> dict[str, Any]:
+    """One label (or glyph) with its one or two values."""
+    return {
+        "x": cell.x, "y": cell.y, "width": cell.width, "height": cell.height,
+        "label": cell.label, "value": cell.value, "second": cell.second, "glyph": cell.icon,
+    }
+
+
 def _tick_map(tick: GraphTick) -> dict[str, Any]:
     """One graph label or tick as the plain map QML reads."""
     return {"pos": tick.pos, "text": tick.text}
@@ -420,6 +453,12 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         )
     if field in ("day", "night"):
         return lambda self: [_points(line) for line in self._values[field]]
+    if field in ("sky_shapes", "sky_lit"):
+        return lambda self: [_sky_shape_map(shape) for shape in self._values[field]]
+    if field == "sky_discs":
+        return lambda self: [_sky_disc_map(disc) for disc in self._values["sky_discs"]]
+    if field == "sky_cells":
+        return lambda self: [_sky_cell_map(cell) for cell in self._values["sky_cells"]]
     if field == "nodes":
         return lambda self: [_flow_node_map(node) for node in self._values["nodes"]]
     if field == "edges":
@@ -516,6 +555,10 @@ class CardProxy(QObject):
     hasMarkerChanged = Signal()  # noqa: N815
     sunXChanged = Signal()  # noqa: N815
     sunYChanged = Signal()  # noqa: N815
+    skyShapesChanged = Signal()  # noqa: N815
+    skyDiscsChanged = Signal()  # noqa: N815
+    skyLitChanged = Signal()  # noqa: N815
+    skyCellsChanged = Signal()  # noqa: N815
     flowNodesChanged = Signal()  # noqa: N815
     flowEdgesChanged = Signal()  # noqa: N815
     radarMessageChanged = Signal()  # noqa: N815
@@ -639,6 +682,10 @@ class CardProxy(QObject):
     hasMarker = Property(bool, _getter("has_marker"), notify=hasMarkerChanged)  # noqa: N815
     sunX = Property(float, _getter("marker_x"), notify=sunXChanged)  # noqa: N815
     sunY = Property(float, _getter("marker_y"), notify=sunYChanged)  # noqa: N815
+    skyShapes = Property(list, _getter("sky_shapes"), notify=skyShapesChanged)  # noqa: N815
+    skyDiscs = Property(list, _getter("sky_discs"), notify=skyDiscsChanged)  # noqa: N815
+    skyLit = Property(list, _getter("sky_lit"), notify=skyLitChanged)  # noqa: N815
+    skyCells = Property(list, _getter("sky_cells"), notify=skyCellsChanged)  # noqa: N815
     flowNodes = Property(list, _getter("nodes"), notify=flowNodesChanged)  # noqa: N815
     flowEdges = Property(list, _getter("edges"), notify=flowEdgesChanged)  # noqa: N815
     radarMessage = Property(str, _getter("message"), notify=radarMessageChanged)  # noqa: N815

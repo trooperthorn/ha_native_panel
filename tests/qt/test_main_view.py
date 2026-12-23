@@ -3313,3 +3313,50 @@ def test_a_radar_picture_fills_what_the_texts_leave(card: Any) -> None:
     with shown:
         if folder:
             assert shown.window.grabWindow().save(f"{folder}/radar.png")
+
+
+@pytest.mark.parametrize(("name", "hour"), [("day", 16.5), ("evening", 25.0)])
+def test_the_full_horizon_card_draws_the_sky_and_cuts_no_text(
+    card: Any, name: str, hour: float
+) -> None:
+    import datetime as dt
+
+    from hapanel.engine.layout import HORIZON_PADDING
+    from hapanel.engine.present.astro import Place
+    from hapanel.engine.present.charts import ChartBox
+    from hapanel.engine.present.sky import sky, sky_height
+
+    zone = dt.timezone(dt.timedelta(hours=-6))
+    now = dt.datetime(2026, 12, 15, tzinfo=dt.UTC) + dt.timedelta(hours=hour)
+    fields = dict.fromkeys(
+        ("azimuth", "elevation", "moonrise", "moonset", "moon_phase"), True
+    )
+    box = ChartBox(HORIZON_PADDING, HORIZON_PADDING, 374.0 - 2 * HORIZON_PADDING, 400.0)
+    drawn = sky(now, Place(40.0, -100.0), zone, box, fields)
+    cells = tuple(
+        dataclasses.replace(c, icon=chr(0xF0F67)) if c.icon else c for c in drawn.cells
+    )
+    view = dataclasses.replace(
+        _horizon_view(title=""), rect=Rect(0.0, 0.0, 374.0, 16.0 + sky_height(fields, box.width)),
+        sunrise_text="", sunset_text="", next_text="", horizon=Polyline(()), day=(), night=(),
+        has_marker=False, sky_shapes=drawn.shapes, sky_discs=drawn.discs, sky_lit=drawn.lit,
+        sky_cells=cells,
+    )
+    horizon = card("Horizon.qml", view)
+    _drain()
+    assert horizon.messages == []
+    shown = _Shown(horizon)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/horizon-{name}.png")
+        assert len(horizon.find_all("skyShape")) == len(drawn.shapes)
+        assert len(horizon.find_all("skyDisc")) == 2 and len(horizon.find_all("skyLit")) == 1
+        assert len(horizon.find_all("skyCell")) == len(cells) == 10
+        for label in ("skyLabel", "skyValue", "skySecond"):
+            for item in horizon.find_all(label):
+                assert not (item.property("visible") and item.property("truncated")), (
+                    item.property("text")
+                )
+        for item, cell in zip(horizon.find_all("skyCell"), cells, strict=True):
+            assert item.property("height") <= cell.height

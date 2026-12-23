@@ -398,14 +398,17 @@ def test_the_horizon_card_draws_engine_points_as_plain_text_with_no_touch() -> N
     for name in (
         "horizonBody", "horizonTitle", "horizonLine", "dayArc", "nightArc", "sunMarker",
         "noteText", "sunriseText", "sunsetText", "nextText", "staleMark",
+        "skyShape", "skyDisc", "skyLit", "skyCell", "skyGlyph", "skyLabel", "skyValue", "skySecond",
     ):
         assert f'objectName: "{name}"' in text
     assert "property bool stale" in text and "visible: root.stale" in text
     assert text.count("Text {") == text.count("textFormat: Text.PlainText")
     assert text.count("Text {") == text.count("maximumLineCount: 1")
-    # Stroked polylines with no fill; the marker is a circle made of a Rectangle.
-    assert text.count("PathPolyline {") == 3 and text.count("path: modelData") == 3
-    assert text.count("ShapePath {") == 3 and text.count('fillColor: "transparent"') == 3
+    # The simple card: stroked polylines with no fill; the marker is a circle made of a Rectangle.
+    # The full card adds two shapes whose fill the engine gives.
+    assert text.count("PathPolyline {") == 5 and text.count("path: modelData.points") == 2
+    assert text.count("ShapePath {") == 5 and text.count("fillColor: modelData.fill") == 2
+    assert text.count("ShapePath {") == 5 and text.count('fillColor: "transparent"') == 3
     assert "radius: root.markerSize / 2" in text
     for name in ("arcHorizon", "arcDay", "arcNight", "sunX", "sunY", "hasMarker", "noteText"):
         assert f"card.{name}" in text
