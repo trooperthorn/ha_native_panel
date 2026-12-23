@@ -34,6 +34,7 @@ class ViewRoot(QObject):
         self._proxies: dict[str, CardProxy] = {}
         self._parents: dict[str, str] = {}
         self._hash: str | None = None
+        self._ready: dict[int, int] = {}  # slot -> newest generation the provider was given
 
     @property
     def proxies(self) -> dict[str, CardProxy]:
@@ -60,9 +61,17 @@ class ViewRoot(QObject):
     def set_still_ready(self, slot: int, generation: int) -> None:
         """The stills provider holds `image://stills/<slot>/<generation>`: tell the picture cards
         of that slot, and the other cards that show a still."""
+        self._ready[slot] = max(generation, self._ready.get(slot, 0))
         for proxy in self._proxies.values():
             if proxy.cardType in STILL_TYPES and proxy.stillSlot == slot:
                 proxy.set_still_generation(generation)
+
+    def _show_photo(self, proxy: CardProxy) -> None:
+        """A tile that comes (back) to a slot: its photo may be decoded already, and an uploaded
+        image is not sent again for a long time. A tile's slot belongs to one photo; the slot of a
+        camera card does not, and its next picture is seconds away."""
+        if proxy.cardType == "tile":
+            proxy.set_still_generation(self._ready.get(proxy.stillSlot, 0))
 
     @Slot(object)
     def apply(self, frame: object) -> None:
@@ -93,6 +102,7 @@ class ViewRoot(QObject):
                     continue
                 self._proxies[path] = CardProxy(view, self, parent)
                 self._parents[path] = parent
+                self._show_photo(self._proxies[path])
                 added.append(path)
             if notify:
                 self.subtreeChanged.emit(sub.root, gone, added)
@@ -100,8 +110,8 @@ class ViewRoot(QObject):
     def _apply_deltas(self, frame: UiFrame) -> None:
         for delta in frame.cards:
             proxy = self._proxies.get(delta.path)
-            if proxy is not None:
-                proxy.apply(delta.changes)
+            if proxy is not None and "stillSlot" in proxy.apply(delta.changes):
+                self._show_photo(proxy)
 
     def clear(self) -> None:
         """Destroy every proxy. Does nothing, and emits nothing, when there are none."""
@@ -115,6 +125,7 @@ class ViewRoot(QObject):
         old = list(self._proxies.values())
         self._proxies = {}
         self._parents = {}
+        self._ready = {}  # a tree numbers the slots again
         for proxy in old:
             proxy.deleteLater()
 

@@ -3562,9 +3562,10 @@ def test_a_person_tile_shows_its_photo_round_in_place_of_the_icon(card: Any) -> 
         assert image.pixelColor(39, 9).name() == "#242424"  # its corner is the card's colour
         state = tile.find("stateText")
         assert state.mapToItem(tile.item, 0, 0).y() + state.height() <= 114
-    tile.proxy.apply((("has_still", False),))
-    _drain()
-    assert tile.find("stillImage") is None and tile.find("iconGlyph").property("visible")
+        tile.proxy.apply((("slot", 5),))  # another photo: never this one until it is decoded
+        assert tile.proxy.stillGeneration == 0
+        _drain()
+        assert tile.find("stillImage") is None and tile.find("iconGlyph").property("visible")
 
 
 def test_an_alarm_card_shows_each_arm_mode_with_its_icon_and_word(card: Any) -> None:

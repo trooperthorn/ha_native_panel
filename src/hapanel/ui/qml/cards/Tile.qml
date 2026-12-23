@@ -84,7 +84,8 @@ Rectangle {
                     mipmap: true
                 }
 
-                // A ring in the card's colour covers the corners, so the photo is round.
+                // A ring in the card's colour covers the corners, so the photo is round. On a
+                // translucent card colour the corners show through.
                 Rectangle {
                     objectName: "photoRing"
                     anchors.centerIn: parent
