@@ -3786,3 +3786,34 @@ def test_the_flow_dots_stop_while_the_panel_is_dark_or_the_card_is_scrolled_away
     finally:
         engine.deleteLater()
         _drain()
+
+
+def test_badges_that_do_not_fit_wrap_below_the_heading(card: Any) -> None:
+    from hapanel.ui.app import use_text_font
+
+    use_text_font()
+    many = tuple(_badge(f"Sensor {i} open", chr(0xF050F)) for i in range(7))
+    view = dataclasses.replace(_heading_view(many, "Room"), rect=Rect(0.0, 0.0, 400.0, 140.0))
+    heading = card("Heading.qml", view)
+    _drain()
+    assert heading.messages == []
+    shown = _Shown(heading)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/heading.png")
+        assert heading.item.property("wraps") is True
+        badges = heading.find_all("lineBadge")
+        assert len(badges) == 7
+        assert all(b.x() >= 0 and b.x() + b.width() <= 384 for b in badges)
+        assert len({b.y() for b in badges}) > 1
+        last = heading.find("badgeLines")
+        wanted = float(heading.item.property("wanted"))
+        assert last.y() + last.height() <= wanted <= 140
+        assert heading.find("headingText").property("truncated") is False
+        # Fewer badges fit beside the text again.
+        heading.proxy.apply([("items", many[:1])])
+        _drain()
+        assert heading.item.property("wraps") is False
+        assert heading.item.property("wanted") == 32.0
+        assert heading.find_all("lineBadge") == []
