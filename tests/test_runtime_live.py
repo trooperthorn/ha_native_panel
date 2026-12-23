@@ -1120,7 +1120,7 @@ async def test_flow_node_values_follow_pushed_events_without_a_new_command(
         await live.until(lambda: any(v.has_data for v in _flows(live.frames)))
         view = next(v for v in _flows(live.frames) if v.has_data)
         assert {n.key: n.value_text for n in view.nodes} == {
-            "grid": "300 W", "solar": "1.2 kW", "home": "1400 W",  # in the grid's unit
+            "grid": "In 300 W", "solar": "1.2 kW", "home": "1.4 kW",
             "individual0": "100 W",
         }
         sent = len(live.fake.commands)
@@ -1130,7 +1130,8 @@ async def test_flow_node_values_follow_pushed_events_without_a_new_command(
         ))
         changes = [dict(c.changes) for f in live.frames.frames for c in f.cards
                    if "nodes" in dict(c.changes)][-1]
-        assert set(changes) == {"nodes"}
+        assert set(changes) == {"nodes", "edges"}
+        assert not any(e.seconds for e in changes["edges"][:2])  # the dots stop
         nodes = {n.key: n for n in changes["nodes"]}
         assert nodes["grid"].value_text == "Unavailable" and not nodes["grid"].available
         assert nodes["home"].value_text == "Unknown"  # never a partial sum

@@ -17,7 +17,7 @@ from PySide6.QtCore import Property, QObject, QPointF, QRectF, Signal
 from hapanel.engine.markdown import MdBlock
 from hapanel.engine.present.charts import Bar, Polyline
 from hapanel.engine.present.controls import ControlView
-from hapanel.engine.present.flow import FlowNode
+from hapanel.engine.present.flow import FlowEdge, FlowNode
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.rose import RoseLabel, RoseRing, RoseSegment
 from hapanel.engine.present.views import (
@@ -336,7 +336,16 @@ def _flow_node_map(node: FlowNode) -> dict[str, Any]:
         "key": node.key, "name": node.name, "value": node.value_text, "extra": node.extra_text,
         "available": node.available, "x": node.x, "y": node.y, "width": node.width,
         "height": node.height, "nameColor": node.name_color, "valueColor": node.value_color,
-        "iconColor": node.icon_color, "glyph": node.icon_glyph,
+        "iconColor": node.icon_color, "glyph": node.icon_glyph, "color": node.color,
+    }
+
+
+def _flow_edge_map(edge: FlowEdge) -> dict[str, Any]:
+    """One power flow line: its two ends in card pixels, along the flow, and the dot's pace."""
+    x1, y1, x2, y2 = edge.points
+    return {
+        "x1": x1, "y1": y1, "x2": x2, "y2": y2, "color": edge.color, "active": edge.active,
+        "seconds": edge.seconds,
     }
 
 
@@ -387,7 +396,7 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
     if field == "nodes":
         return lambda self: [_flow_node_map(node) for node in self._values["nodes"]]
     if field == "edges":
-        return lambda self: [_points(line) for line in self._values["edges"]]
+        return lambda self: [_flow_edge_map(edge) for edge in self._values["edges"]]
     if field == "slots":
         return lambda self: [_forecast_slot_map(slot) for slot in self._values["slots"]]
     if field == "child_paths":

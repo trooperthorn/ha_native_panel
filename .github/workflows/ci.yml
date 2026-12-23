@@ -80,7 +80,15 @@ jobs:
       - name: Qt tests
         run: |
           set -eu
-          "$RUNNER_TEMP/venv/bin/python" -m pytest -q -p no:cacheprovider tests/qt -rs
+          mkdir -p shots
+          HAPANEL_SHOTS="$PWD/shots" "$RUNNER_TEMP/venv/bin/python" -m pytest -q -p no:cacheprovider tests/qt -rs
+      - name: Keep the pictures of the cards (synthetic data)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qt-shots
+          path: shots
+          retention-days: 7
 
   deb:
     # The .deb is built on arm64 in a trixie container, the release target (PLAN.md 12.5, D37).

@@ -1765,11 +1765,11 @@ def test_the_synthetic_scenario_shows_node_values_and_a_pushed_event_updates_the
     runtime.stop()
     (first,) = [v for f in sink.frames for v in f.views if isinstance(v, FlowView)]
     assert {n.key: n.value_text for n in first.nodes} == {
-        "grid": "300 W", "solar": "1200 W", "battery": "-200 W", "home": "1100 W",
+        "grid": "In 300 W", "solar": "1.2 kW", "battery": "In 200 W", "home": "1.1 kW",
         "individual0": "150 W", "individual1": "50 W",
     }
     changes = [dict(c.changes) for f in sink.frames for c in f.cards if "nodes" in dict(c.changes)]
-    assert len(changes) == 1 and set(changes[0]) == {"nodes"}  # only the changed field
+    assert len(changes) == 1 and set(changes[0]) == {"nodes", "edges"}  # only what changed
     nodes = {n.key: n.value_text for n in changes[0]["nodes"]}
     assert (nodes["solar"], nodes["home"]) == ("900 W", "800 W")
 
