@@ -1,7 +1,9 @@
 import QtQuick
 import QtQuick.Shapes
 
-// A horizon card (degraded): the title, the horizon line, the day curve above it and the night
+// A horizon card. The full card is drawn from `skyShapes`, `skyDiscs`, `skyLit` and `skyCells`: the
+// engine's lines and filled areas, the sun and the moon's disc, the moon's lit part and the texts.
+// Without Home Assistant's location it is the simple card: the title, the horizon line, the day curve above it and the night
 // curve below it, the sun marker, the sunrise and sunset texts, the next event and a note line.
 // `card` is a CardProxy. The engine computes every point and the marker in card pixels and clamps
 // them inside `card.plot` (C56), so the polylines go to PathPolyline as they are: stroked, no
@@ -26,6 +28,9 @@ Rectangle {
     readonly property real markerSize: 12
     readonly property real staleMargin: 6
     readonly property real staleSize: 8
+    readonly property real cellTextSize: 16
+    readonly property real cellGlyphSize: 22
+    readonly property real cellLabelHeight: 20
     readonly property bool noted: card ? card.noteText !== "" : false
     readonly property real boxX: card ? card.plot.x : 0
     readonly property real boxY: card ? card.plot.y : 0
@@ -131,6 +136,125 @@ Rectangle {
             radius: root.markerSize / 2
             color: root.card ? root.card.iconColor : "transparent"
             visible: root.card ? (root.card.hasMarker && !root.noted) : false
+        }
+
+        Repeater {
+            model: root.card ? root.card.skyShapes : []
+
+            Shape {
+                objectName: "skyShape"
+                anchors.fill: parent
+
+                ShapePath {
+                    strokeColor: modelData.stroke
+                    strokeWidth: root.horizonWidth
+                    fillColor: modelData.fill
+
+                    PathPolyline {
+                        path: modelData.points
+                    }
+                }
+            }
+        }
+
+        Repeater {
+            model: root.card ? root.card.skyDiscs : []
+
+            Rectangle {
+                objectName: "skyDisc"
+                x: modelData.x - modelData.radius
+                y: modelData.y - modelData.radius
+                width: 2 * modelData.radius
+                height: 2 * modelData.radius
+                radius: modelData.radius
+                color: modelData.color
+                border.color: modelData.border
+                border.width: root.horizonWidth
+            }
+        }
+
+        Repeater {
+            model: root.card ? root.card.skyLit : []
+
+            Shape {
+                objectName: "skyLit"
+                anchors.fill: parent
+
+                ShapePath {
+                    strokeColor: modelData.stroke
+                    fillColor: modelData.fill
+
+                    PathPolyline {
+                        path: modelData.points
+                    }
+                }
+            }
+        }
+
+        Repeater {
+            model: root.card ? root.card.skyCells : []
+
+            Column {
+                objectName: "skyCell"
+                x: modelData.x
+                y: modelData.y
+                width: modelData.width
+
+                Text {
+                    objectName: "skyGlyph"
+                    width: parent.width
+                    height: root.cellLabelHeight
+                    visible: text !== ""
+                    text: modelData.glyph
+                    color: root.card ? root.card.nameColor : "transparent"
+                    font.family: "Material Design Icons"
+                    font.pixelSize: root.cellGlyphSize
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                }
+
+                Text {
+                    objectName: "skyLabel"
+                    width: parent.width
+                    height: root.cellLabelHeight
+                    visible: modelData.glyph === ""
+                    text: modelData.label
+                    color: root.card ? root.card.stateColor : "transparent"
+                    font.pixelSize: root.textFontSize
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                }
+
+                Text {
+                    objectName: "skyValue"
+                    width: parent.width
+                    text: modelData.value
+                    color: root.card ? root.card.nameColor : "transparent"
+                    font.pixelSize: root.cellTextSize
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                }
+
+                Text {
+                    objectName: "skySecond"
+                    width: parent.width
+                    visible: text !== ""
+                    text: modelData.second
+                    color: root.card ? root.card.nameColor : "transparent"
+                    font.pixelSize: root.cellTextSize
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                }
+            }
         }
 
         Text {
