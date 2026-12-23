@@ -78,6 +78,12 @@ CONTROL_CARDS = frozenset({
     "thermostat", "humidifier", "alarm-panel", "custom:alarmo-card", "custom:mini-media-player",
 })
 ALARM_CARDS = frozenset({"alarm-panel", "custom:alarmo-card"})
+_PRESSED = frozenset({"button", "input_button", "scene"})
+_ARM_FEATURES = {  # Home Assistant's AlarmControlPanelEntityFeature; 8 is TRIGGER
+    "alarm_control_panel.alarm_arm_home": 1, "alarm_control_panel.alarm_arm_away": 2,
+    "alarm_control_panel.alarm_arm_night": 4, "alarm_control_panel.alarm_arm_custom_bypass": 16,
+    "alarm_control_panel.alarm_arm_vacation": 32,
+}
 _ROW_VERBS = {"script": "Run", "scene": "Activate"}
 _PATH = re.compile(r"controls\[\d+\]")
 
@@ -224,7 +230,10 @@ def row_controls(node: CardNode, store: EntityStore) -> Mapping[str, tuple[Contr
     for index, spec in enumerate(control_specs(node)):
         entity_id = spec.entity_id
         state = store.get(entity_id) if entity_id is not None else None
-        if entity_id is None or state is None or state.state in ("unavailable", "unknown"):
+        if entity_id is None or state is None or state.state == "unavailable":
+            continue
+        # A button or scene never used has no state yet, and is there to be used.
+        if state.state == "unknown" and entity_id.partition(".")[0] not in _PRESSED:
             continue
         if (entity_id, spec.services) in seen:
             continue
@@ -254,6 +263,16 @@ def card_controls(node: CardNode, store: EntityStore) -> Mapping[int, Control]:
     return dict(enumerate(build_controls(node, state)))
 
 
+def _can_arm(spec: ActionSpec, state: EntityState) -> bool:
+    """False for an arm mode the alarm does not list among its features. An alarm that lists no
+    arm mode at all keeps them all: Home Assistant then decides."""
+    features = state.attributes.get("supported_features")
+    if not isinstance(features, int) or not features & sum(_ARM_FEATURES.values()):
+        return True
+    bit = _ARM_FEATURES.get(spec.services[0]) if spec.services else None
+    return bit is None or bool(features & bit)
+
+
 def build_controls(node: CardNode, state: EntityState | None) -> tuple[Control, ...]:
     """The controls of `node` for its own entity, placed; empty without a usable state."""
     if state is None or state.state == "unavailable":
@@ -269,7 +288,7 @@ def build_controls(node: CardNode, state: EntityState | None) -> tuple[Control, 
         made = _of_spec(spec, state)
         if node.type in ALARM_CARDS:  # as Home Assistant: arm only from disarmed
             disarm = spec.services == ("alarm_control_panel.alarm_disarm",)
-            if disarm == (state.state == "disarmed"):
+            if disarm == (state.state == "disarmed") or not _can_arm(spec, state):
                 continue
         if not made:
             continue

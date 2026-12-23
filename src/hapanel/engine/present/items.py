@@ -70,6 +70,7 @@ class ItemView:
     state_color: str
     active: bool
     controls: tuple[ControlView, ...] = ()  # an entities row's own
+    secondary: str = ""  # the second line of an entities row (`secondary_info`)
 
 
 def _own_name(name: str | None, device: str | None) -> str | None:
@@ -162,12 +163,13 @@ def shows_age(value: object, depth: int = 0) -> bool:
     if isinstance(value, Mapping):
         if any(value.get(flag) is True for flag in _TIME_FLAGS):
             return True
-        content = value.get("state_content")
-        keys = [content] if isinstance(content, str) else content
-        if isinstance(keys, list | tuple) and any(
-            isinstance(key, str) and key.strip() in _TIME_KEYS for key in keys
-        ):
-            return True
+        for option in ("state_content", "secondary_info"):
+            content = value.get(option)
+            keys = [content] if isinstance(content, str) else content
+            if isinstance(keys, list | tuple) and any(
+                isinstance(key, str) and key.strip() in _TIME_KEYS for key in keys
+            ):
+                return True
         return any(
             shows_age(item, depth + 1) for item in value.values()
             if isinstance(item, Mapping | list | tuple)
@@ -197,9 +199,11 @@ def state_content_text(
     translations: Translations | None = None,
     name: str | None = None,
     now: datetime | None = None,
+    fallback: str | None = None,
 ) -> str:
-    """The state line for a `state_content` string or list; the state text when nothing formats.
-    `last_changed` and `last_updated` need `now` and are left out without it."""
+    """The state line for a `state_content` string or list; `fallback`, or the state text without
+    one, when nothing formats. `last_changed` and `last_updated` need `now` and are left out
+    without it."""
     entry = registries.entities.get(state.entity_id)
     plain = state_text(state, entry, translations)
     if isinstance(state_content, str):
@@ -215,6 +219,8 @@ def state_content_text(
             continue
         if key == "state":
             parts.append(plain)
+        elif key == "entity-id":
+            parts.append(state.entity_id)
         elif key == "name":
             parts.append(name if name is not None else entity_name(None, state, state.entity_id))
         elif key in _TIME_KEYS:
@@ -229,7 +235,9 @@ def state_content_text(
             text = _attribute_text(value)
             if text is not None:
                 parts.append(text)
-    return clean_text(SEPARATOR.join(parts), MAX_TEXT) if parts else plain
+    if parts:
+        return clean_text(SEPARATOR.join(parts), MAX_TEXT)
+    return plain if fallback is None else fallback
 
 
 def _field(config: object, key: str) -> object:
