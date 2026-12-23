@@ -19,6 +19,7 @@ from hapanel.engine.present.charts import Bar, Polyline
 from hapanel.engine.present.controls import ControlView
 from hapanel.engine.present.flow import FlowEdge, FlowNode
 from hapanel.engine.present.items import ItemView
+from hapanel.engine.present.receiver import DigitBar, Readout
 from hapanel.engine.present.remote import RemoteKey
 from hapanel.engine.present.rose import RoseBar, RoseLabel, RoseRing, RoseSegment
 from hapanel.engine.present.sky import SkyCell, SkyDisc, SkyShape
@@ -117,6 +118,9 @@ FIELDS: dict[str, tuple[str, str]] = {
     "sky_lit": ("skyLit", "skyLitChanged"),
     "sky_cells": ("skyCells", "skyCellsChanged"),
     "keys": ("remoteKeys", "remoteKeysChanged"),
+    "readouts": ("receiverReadouts", "receiverReadoutsChanged"),
+    "digits": ("receiverDigits", "receiverDigitsChanged"),
+    "text_width": ("textWidth", "textWidthChanged"),
     "nodes": ("flowNodes", "flowNodesChanged"),
     "edges": ("flowEdges", "flowEdgesChanged"),
     "message": ("radarMessage", "radarMessageChanged"),
@@ -191,6 +195,9 @@ _DEFAULTS: dict[str, Any] = {
     "calm_text_color": "transparent",
     "speed_bars": (),
     "note": "",
+    "readouts": (),
+    "digits": (),
+    "text_width": 0.0,
     "sunrise_text": "",
     "sunset_text": "",
     "next_text": "",
@@ -410,6 +417,16 @@ def _sky_cell_map(cell: SkyCell) -> dict[str, Any]:
     }
 
 
+def _readout_map(item: Readout) -> dict[str, Any]:
+    return {
+        "label": item.label, "value": item.value, "x": item.x, "y": item.y, "width": item.width,
+    }  # fmt: skip
+
+
+def _digit_map(bar: DigitBar) -> dict[str, Any]:
+    return {"x": bar.x, "y": bar.y, "width": bar.width, "height": bar.height, "lit": bar.lit}
+
+
 def _remote_key_map(key: RemoteKey) -> dict[str, Any]:
     """One key, pad or slider of a remote, in card pixels."""
     return {
@@ -472,6 +489,10 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: [_sky_disc_map(disc) for disc in self._values["sky_discs"]]
     if field == "keys":
         return lambda self: [_remote_key_map(key) for key in self._values["keys"]]
+    if field == "readouts":
+        return lambda self: [_readout_map(item) for item in self._values["readouts"]]
+    if field == "digits":
+        return lambda self: [_digit_map(bar) for bar in self._values["digits"]]
     if field == "sky_cells":
         return lambda self: [_sky_cell_map(cell) for cell in self._values["sky_cells"]]
     if field == "nodes":
@@ -576,6 +597,9 @@ class CardProxy(QObject):
     skyLitChanged = Signal()  # noqa: N815
     skyCellsChanged = Signal()  # noqa: N815
     remoteKeysChanged = Signal()  # noqa: N815
+    receiverReadoutsChanged = Signal()  # noqa: N815
+    receiverDigitsChanged = Signal()  # noqa: N815
+    textWidthChanged = Signal()  # noqa: N815
     flowNodesChanged = Signal()  # noqa: N815
     flowEdgesChanged = Signal()  # noqa: N815
     radarMessageChanged = Signal()  # noqa: N815
@@ -705,6 +729,13 @@ class CardProxy(QObject):
     skyLit = Property(list, _getter("sky_lit"), notify=skyLitChanged)  # noqa: N815
     skyCells = Property(list, _getter("sky_cells"), notify=skyCellsChanged)  # noqa: N815
     remoteKeys = Property(list, _getter("keys"), notify=remoteKeysChanged)  # noqa: N815
+    receiverReadouts = Property(  # noqa: N815
+        list, _getter("readouts"), notify=receiverReadoutsChanged
+    )
+    receiverDigits = Property(  # noqa: N815
+        list, _getter("digits"), notify=receiverDigitsChanged
+    )
+    textWidth = Property(float, _getter("text_width"), notify=textWidthChanged)  # noqa: N815
     flowNodes = Property(list, _getter("nodes"), notify=flowNodesChanged)  # noqa: N815
     flowEdges = Property(list, _getter("edges"), notify=flowEdgesChanged)  # noqa: N815
     radarMessage = Property(str, _getter("message"), notify=radarMessageChanged)  # noqa: N815
