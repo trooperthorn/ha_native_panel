@@ -2095,6 +2095,25 @@ def test_a_centred_block_with_a_line_break_is_still_centred(card: Any) -> None:
     assert float(md.find("mdFlow").property("x")) > 0.0
 
 
+def test_a_line_break_starts_a_new_line_and_two_leave_an_empty_one(card: Any) -> None:
+    from hapanel.engine.markdown import MdBlock, MdWord
+
+    words = ("ab", "\n", "cd", "\n", "\n", "ef")
+    block = MdBlock("p", "left", 0, "", tuple(MdWord(word) for word in words))
+    md = card("Markdown.qml", _markdown_view())
+    md.proxy.apply([("blocks", (block,))])
+    _drain()
+    with _Shown(md):
+        md.find("mdFlow").ensurePolished()
+        _drain()
+        drawn = [w for w in md.find_all("mdWord") if w.property("text") != ""]
+        assert [w.x() for w in drawn] == [0.0, 0.0, 0.0]
+        first, second, third = (w.y() for w in drawn)
+        line = drawn[0].height()
+        assert abs(second - first - line) < 1.0
+        assert abs(third - second - 2 * line) < 1.0
+
+
 # --- the measured-height loop (M3.6 slice md-height-report) ------------------------------------
 
 
@@ -2724,6 +2743,7 @@ def test_the_windrose_calm_text_is_not_truncated_and_the_legend_stays_inside_whe
         calm = rose.find("calmText")
         assert calm.property("text") == "Calm 12.5%"
         assert bool(calm.property("truncated")) is False
+        assert calm.x() < 16 and calm.y() < 48  # in the corner, off the petals
         assert float(calm.property("contentWidth")) <= float(calm.property("width"))
         entries = rose.find_all("legendEntry")
         assert len(entries) == 11

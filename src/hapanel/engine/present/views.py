@@ -156,6 +156,7 @@ from hapanel.engine.present.charts import (
     ChartBox,
     Polyline,
     StatPoint,
+    nice_axis,
     sane_box,
     series_polylines,
     stacked_bars,
@@ -277,7 +278,6 @@ GRAPH_TITLE_HEIGHT: Final = 32.0  # the title line, when the card has a title
 GRAPH_Y_LABEL_WIDTH: Final = 44.0  # room left of the axis box for the y labels
 GRAPH_X_LABEL_HEIGHT: Final = 20.0  # room below the axis box for the time ticks
 GRAPH_LEGEND_HEIGHT: Final = 24.0  # one legend row below the time ticks
-GRAPH_Y_LABELS: Final = 3  # y axis labels: bottom, middle, top
 # The frontend's chart colours --color-1 to --color-12 (hass_frontend 20260930.5, in order).
 GRAPH_PALETTE: Final = (
     "#4269d0", "#f4bd4a", "#ff725c", "#6cc5b0", "#a463f2", "#ff8ab7",
@@ -1801,8 +1801,14 @@ def gauge_view(
     )  # fmt: skip
 
 
-def _axis_text(value: float) -> str:
-    return format(value, ".4g")
+def _y_ticks(
+    labels: tuple[tuple[float, str], ...], span: tuple[float, float], box: ChartBox, unit: str = ""
+) -> tuple[GraphTick, ...]:
+    low, high = span
+    return tuple(
+        GraphTick(round(box.y + box.height * (1 - (value - low) / (high - low)), 2), text + unit)
+        for value, text in labels
+    )
 
 
 def _graph_box(width: float, height: float, has_title: bool, legend: bool) -> ChartBox:
@@ -1865,6 +1871,10 @@ def graph_view(
             _finite(config.get("max_y_axis")),
             config.get("fit_y_data") is True,
         )
+        span, labels = nice_axis(
+            span, _finite(config.get("min_y_axis")) is None,
+            _finite(config.get("max_y_axis")) is None,
+        )
         for index, (name, points) in enumerate(picked):
             lines = series_polylines(points, t_range, span, box)
             series.append(GraphSeries(
@@ -1872,14 +1882,7 @@ def graph_view(
                 tuple(line.points for line in lines),
             ))
         if any(item.polylines for item in series):
-            steps = GRAPH_Y_LABELS - 1
-            y_labels = tuple(
-                GraphTick(
-                    round(box.y + box.height * (1 - i / steps), 2),
-                    _axis_text(span[0] + (span[1] - span[0]) * i / steps),
-                )
-                for i in range(GRAPH_Y_LABELS)
-            )
+            y_labels = _y_ticks(labels, span, box)
             x_ticks = tuple(GraphTick(x, text) for x, text in time_ticks(
                 t_range, box, time_zone or "UTC"))
     has_data = any(item.polylines for item in series)
@@ -1969,7 +1972,7 @@ def energy_view(
             buckets.append((t, tuple((values[n], c) for n, _word, c in ENERGY_CATEGORIES)))
             extremes.append(sum(v for v in values.values() if v > 0))
             extremes.append(sum(v for v in values.values() if v < 0))
-        span = y_range(extremes, include_zero=True)
+        span, labels = nice_axis(y_range(extremes, include_zero=True))
         bars = stacked_bars(buckets, t_range, span, box)
         if bars:
             drawn = {seg.color for bar in bars for seg in bar.segments}
@@ -1978,14 +1981,7 @@ def energy_view(
                 for _name, word, color in ENERGY_CATEGORIES
                 if color in drawn
             )
-            steps = GRAPH_Y_LABELS - 1
-            y_labels = tuple(
-                GraphTick(
-                    round(box.y + box.height * (1 - i / steps), 2),
-                    _axis_text(span[0] + (span[1] - span[0]) * i / steps) + " kWh",
-                )
-                for i in range(GRAPH_Y_LABELS)
-            )
+            y_labels = _y_ticks(labels, span, box, " kWh")
             x_ticks = tuple(GraphTick(x, text) for x, text in time_ticks(
                 t_range, box, time_zone or "UTC"))
     return EnergyView(

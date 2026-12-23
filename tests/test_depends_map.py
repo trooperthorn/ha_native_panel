@@ -46,7 +46,7 @@ DECLARED_NOT_IMPORTED: dict[str, str] = {
 
 # Not import-driven: the labwc session, the Wayland platform plugin and the text font.
 SESSION_DEPENDS: frozenset[str] = frozenset(
-    {"qt6-wayland", "fonts-roboto", "labwc", "wlr-randr", "wlopm"}
+    {"qt6-wayland", "fonts-roboto", "fonts-noto-color-emoji", "labwc", "wlr-randr", "wlopm"}
 )
 
 TEMPLATE_DEPENDS: frozenset[str] = frozenset({"${misc:Depends}", "${python3:Depends}"})

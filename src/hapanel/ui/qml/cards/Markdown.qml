@@ -132,6 +132,8 @@ Rectangle {
 
                             Text {
                                 readonly property bool isBreak: modelData.text === "\n"
+                                readonly property bool emptyLine: isBreak && index > 0
+                                    && blockItem.block.words.slice(index - 1, index).some(w => w.text === "\n")
                                 readonly property bool hasSpace: !isBreak
                                     && modelData.text.length > 1 && / $/.test(modelData.text)
 
@@ -145,9 +147,10 @@ Rectangle {
                                 onXChanged: noteRight()
                                 onWidthChanged: noteRight()
                                 Component.onCompleted: noteRight()
-                                // A break is an empty line-wide item of no height.
+                                // A break is a line-wide item, almost flat: a Flow skips an item of no
+                                // height. A break after a break is an empty line.
                                 width: isBreak ? flow.width : implicitWidth
-                                height: isBreak ? 0 : implicitHeight
+                                height: isBreak && !emptyLine ? 0.01 : implicitHeight
                                 text: isBreak ? "" : (hasSpace
                                     ? modelData.text.slice(0, modelData.text.length - 1)
                                     : modelData.text)

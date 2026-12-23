@@ -15,6 +15,9 @@ from zoneinfo import ZoneInfo
 MAX_ABS_VALUE = 1e12  # a value beyond this is clamped to it (default, open to change)
 MAX_CHART_POINTS = 1024  # points per series after downsampling (default, open to change)
 MAX_POLYLINES = 64  # polylines per series; the most recent are kept (default, open to change)
+TICK_PX = 36.0  # the least room for one time label (UNVERIFIED)
+Y_STEPS = 4  # the y axis aims for this many steps, and never has more labels than MAX_Y_LABELS
+MAX_Y_LABELS = 12
 MAX_TICKS = 8  # time labels per axis (default, open to change)
 Y_PAD = 1.0  # half-width given to a degenerate y range (default, open to change)
 COORD_DECIMALS = 2  # coordinates are rounded to 0.01 px (default, open to change)
@@ -124,6 +127,37 @@ def y_range(
     if cfg_hi is not None and cfg_lo is None and lo >= hi:
         lo = hi - 2 * Y_PAD
     return _widen(lo, hi)
+
+
+def _axis_text(value: float, decimals: int) -> str:
+    for size, letter in ((1e9, "B"), (1e6, "M")):
+        if abs(value) >= size:
+            return f"{value / size:g}{letter}"
+    return f"{value + 0.0:,.{decimals}f}"  # + 0.0: never "-0"
+
+
+def nice_axis(
+    span: tuple[float, float], grow_lo: bool = True, grow_hi: bool = True
+) -> tuple[tuple[float, float], tuple[tuple[float, str], ...]]:
+    """The y span widened to round numbers and its labels, as (value, text) from the bottom up.
+    An end the card configured is not moved (`grow_lo` or `grow_hi` false)."""
+    lo, hi = span
+    raw = (hi - lo) / Y_STEPS
+    if raw <= 1e-9 * max(1.0, abs(lo), abs(hi)):  # too fine for round steps
+        return span, ((lo, format(lo, ".4g")), (hi, format(hi, ".4g")))
+    size = 10.0 ** math.floor(math.log10(raw))
+    step = next(m * size for m in (1, 2, 5, 10) if raw <= m * size * (1 + 1e-9))
+    if grow_lo:
+        lo = math.floor(lo / step + 1e-9) * step
+    if grow_hi:
+        hi = math.ceil(hi / step - 1e-9) * step
+    decimals = max(0, -math.floor(math.log10(step) + 1e-9))
+    first, last = math.ceil(lo / step - 1e-9), math.floor(hi / step + 1e-9)
+    labels = tuple(
+        (i * step, _axis_text(round(i * step, decimals), decimals))
+        for i in range(first, min(last + 1, first + MAX_Y_LABELS))
+    )
+    return (lo, hi), labels
 
 
 def _unit(ratio: float) -> float:
@@ -304,8 +338,9 @@ def _wall_ts(naive: datetime, zone: tzinfo) -> float:
 def time_ticks(
     t_range: tuple[float, float], box: ChartBox, tz: str
 ) -> tuple[tuple[float, str], ...]:
-    """At most `MAX_TICKS` (x, label) pairs. Steps under a day (spans up to 4 days) give `HH:00`
-    labels; longer spans give the weekday. Ticks sit on local wall-clock hour or day boundaries of
+    """At most `MAX_TICKS` (x, label) pairs, fewer in a box too narrow for that many labels. Steps
+    under a day give `HH:00` labels, with the weekday at midnight when the span is over a day;
+    longer steps give the weekday. Ticks sit on local wall-clock hour or day boundaries of
     zone `tz` (UTC when unknown), computed per tick so a DST change does not shift them. A span
     over `MAX_TICKS` weeks uses a step of whole weeks so the ticks still cover the axis."""
     rt0, rt1 = _num(t_range[0]), _num(t_range[1])
@@ -316,9 +351,10 @@ def time_ticks(
         return ()
     bx, _by, bw, _bh = sane_box(box)
     span = t1 - t0
+    most = max(1, min(MAX_TICKS, int(bw / TICK_PX)))
     step = next(
-        (s for s in _TICK_STEPS if span / s <= MAX_TICKS),
-        math.ceil(span / MAX_TICKS / _TICK_STEPS[-1]) * _TICK_STEPS[-1],
+        (s for s in _TICK_STEPS if span / s <= most),
+        math.ceil(span / most / _TICK_STEPS[-1]) * _TICK_STEPS[-1],
     )
     zone = _zone(tz)
     out: list[tuple[float, str]] = []
@@ -342,7 +378,9 @@ def time_ticks(
             if tick > t1:
                 break
             local = _local(tick, zone)
-            label = f"{local.hour:02d}:00" if step < _DAY else _WEEKDAYS[local.weekday()]
+            midnight = local.hour == 0 and span > 1.5 * _DAY
+            by_day = step >= _DAY or midnight
+            label = _WEEKDAYS[local.weekday()] if by_day else f"{local.hour:02d}:00"
             x = _px(bx + _unit((tick - t0) / span) * bw, bx, bx + bw)
             out.append((x, label))
             last = tick
