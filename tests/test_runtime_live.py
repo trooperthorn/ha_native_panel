@@ -1617,3 +1617,53 @@ async def test_the_default_never_goes_dark(fake: FakeHA, tmp_path: Path, creds: 
         await live.until(lambda: Content.FULL in live.frames.contents())
         await live.time.advance(3600)
         assert power == []
+
+
+# -- long unattended running --------------------------------------------------------------
+
+
+async def test_a_refused_admin_token_is_journaled_once(
+    fake: FakeHA, tmp_path: Path, creds: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake.is_admin = True
+    async with running(fake, tmp_path, creds) as live:
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.content is Content.ADMIN_REFUSED)
+        )
+        for _ in range(30):
+            await live.time.advance(1.0)
+    assert sum("journal admin_refused" in r.getMessage() for r in caplog.records) == 1
+
+
+async def test_a_changed_display_precision_reaches_the_screen_without_a_new_tree(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    sensor = "sensor.example_power"
+    precision = [0]
+    fake.results["lovelace/config"] = lambda _d: {
+        "views": [{"path": "home", "type": "sections",
+                   "sections": [{"cards": [{"type": "tile", "entity": sensor}]}]}]
+    }
+    fake.results["config/entity_registry/list"] = lambda _d: [
+        {"entity_id": sensor, "options": {"sensor": {"display_precision": precision[0]}}}
+    ]
+    async with running(fake, tmp_path, creds) as live:
+        await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+        sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+        await live.fake.push(sub_id, {"a": {
+            CONSOLE_STATE_ENTITY: rec("normal"),
+            sensor: rec("12.345", unit_of_measurement="W"),
+        }})
+        await live.until(lambda: live.frames.has(lambda f: f.tree is not None))
+        full = next(f for f in live.frames.frames if f.tree is not None)
+        assert [v.state_text for v in full.views] == ["12 W"]
+        trees = sum(f.tree is not None for f in live.frames.frames)
+        precision[0] = 2
+        (command,) = [c for c in live.fake.of_type("subscribe_events")
+                      if c["event_type"] == "entity_registry_updated"]
+        await live.fake.push(command["id"], {"event_type": "entity_registry_updated", "data": {}})
+        await live.advance_until(lambda: any(
+            dict(d.changes).get("state_text") == "12.35 W"
+            for f in live.frames.frames for d in f.cards
+        ))
+        assert sum(f.tree is not None for f in live.frames.frames) == trees

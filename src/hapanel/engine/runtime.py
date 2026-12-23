@@ -539,6 +539,7 @@ class PanelRuntime:
         self._fake_forecast: FakeForecast | None = None
         self._fetcher: StillsFetcher | None = None
         self._pending_stills: dict[int, StillDelta] = {}
+        self._journaled: str | None = None  # the event of the last evaluation, written once
         self._logged_kinds: set[str] = set()
         self._reloads: set[asyncio.Future[None]] = set()
         # Live-path state (loop thread).
@@ -861,7 +862,7 @@ class PanelRuntime:
             self._config, entities, TemplateSession(self._on_template_update), hooks,
             model_path=live.state_dir / MODEL_FILE, state_logger=self._on_live_state,
             sleep=self._sleep, theme_sink=hooks, translation_sink=hooks,
-            section_visibility=True, implicit_entities=True,
+            registry_sink=_RegistryHook(self), section_visibility=True, implicit_entities=True,
             statistics=StatisticsFetcher(_StatsSink(self), self._now, self._sleep),
             energy=EnergyFetcher(
                 _EnergySink(self), self._now, self._sleep, time_zone=self._ha_time_zone
@@ -1574,6 +1575,22 @@ class PanelRuntime:
         self._present_model()
         self._evaluate()
 
+    def _on_live_registries(self, model: Dashboard, model_hash: str) -> None:
+        """The same dashboard after a registry edit: only the fields that differ are sent, so the
+        scroll position and an open pop-up stay."""
+        sequence, presenter = self._sequence, self._presenter
+        registries = sequence.registries if sequence is not None else None
+        if registries is None or presenter is None or model_hash != self._model_hash:
+            return
+        self._model = model
+        if registries != self._presenter_registries:
+            self._presenter_registries = registries
+            presenter.set_registries(registries)
+            self._popup.feed(lambda shown: shown.set_registries(registries))
+            self._popup.refresh()
+        self._present_model()
+        self._evaluate()
+
     def _on_live_theme(self, tokens: ThemeTokens) -> None:
         self._tokens = tokens
         if self._adopt_presenter():
@@ -1712,8 +1729,9 @@ class PanelRuntime:
                 limited_after_seconds=self._config.limited_after_seconds,
             )
         )
-        if result.journal is not None:
+        if result.journal is not None and result.journal != self._journaled:
             log.warning("journal %s", result.journal)
+        self._journaled = result.journal
         self._layer_content = result.content
         if result.content is not Content.FULL:
             self._popup.close()
@@ -1860,6 +1878,16 @@ def _log_source_end(task: asyncio.Future[None]) -> None:
     error = task.exception()
     if error is not None:
         log.error("the fake source failed: %s", type(error).__name__)
+
+
+class _RegistryHook:
+    """The startup sequence's registry sink."""
+
+    def __init__(self, runtime: PanelRuntime) -> None:
+        self._runtime = runtime
+
+    def on_model(self, model: Dashboard, model_hash: str) -> None:
+        self._runtime._on_live_registries(model, model_hash)  # noqa: SLF001
 
 
 class _LiveHooks:

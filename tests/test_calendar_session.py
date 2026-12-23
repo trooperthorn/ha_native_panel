@@ -511,3 +511,27 @@ async def test_a_calendar_removed_while_disconnected_loses_its_events(rig: Rig) 
     rig.session.set_calendars(("calendar.home", "calendar.work"))
     await rig.settled(3)
     assert all(name != "calendar.home" for name, _events in rig.sink.snapshots[-1].events)
+
+
+async def test_a_silent_subscription_is_renewed_and_keeps_its_events_meanwhile(rig: Rig) -> None:
+    rig.session.set_calendars(("calendar.home", "calendar.work"))
+    await rig.start()
+    await rig.settled(1)
+    await rig.push(0, {"events": [event("Before")]})
+    await rig.heard(2)
+    rig.clock[0] += timedelta(seconds=cal.RENEW_SECONDS - 60)
+    await rig.push(1, {"events": [event("Work")]})  # this one still speaks
+    await rig.heard(3)
+    rig.gates[-1].set()
+    await rig.settled(2)
+    assert len(rig.subscribes()) == 2
+    rig.clock[0] += timedelta(seconds=61)
+    rig.gates[-1].set()
+    await rig.settled(3)
+    assert [c["entity_id"] for c in rig.subscribes()[2:]] == ["calendar.home"]
+    assert len(rig.fake.of_type("unsubscribe_events")) == 1
+    assert rig.sink.snapshots[-1].events[0][1][0].summary == "Before"
+    assert rig.sink.snapshots[-1].errors == ()
+    await rig.push(2, {"events": [event("After")]})
+    await rig.heard(4)
+    assert rig.sink.snapshots[-1].events[0][1][0].summary == "After"

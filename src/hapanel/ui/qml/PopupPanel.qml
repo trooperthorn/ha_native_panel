@@ -8,6 +8,7 @@ Item {
 
     property QtObject port: null
     property bool dataStale: false
+    property bool lit: true
     readonly property real displayScale: port ? port.reporter.displayScale : 1
 
     objectName: "popupPanel"
@@ -103,6 +104,7 @@ Item {
             reporter: root.port ? root.port.reporter : null
             actions: root.port ? root.port.gestures : null
             dataStale: root.dataStale
+            lit: root.lit
         }
     }
 }

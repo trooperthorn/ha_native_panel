@@ -622,3 +622,78 @@ async def test_a_held_radar_picture_is_fetched_slowly_a_missing_one_is_not() -> 
         await rig.tick()
     times = [at for at, _ in rig.fetches]
     assert times[-1] - times[-2] == RADAR_REFRESH_SECONDS
+
+
+# -- long unattended running ------------------------------------------------------------------
+
+
+async def _run(rig: Rig, ticks: int, hanging: tuple[str, ...] = ()) -> None:
+    """Tick for a while; a hanging camera costs the whole five second timeout."""
+    async def fetch(entity: str) -> bytes | None:
+        rig.fetches.append((rig.clock.now, entity))
+        rig.clock.now += 5.0 if entity in hanging else 0.2
+        return None if entity in hanging else GOOD
+
+    rig.poller._fetch = fetch  # noqa: SLF001
+    for _ in range(ticks):
+        rig.clock.now += 1.0
+        await rig.poller.tick()
+
+
+@pytest.mark.parametrize("hanging", [("camera.a", "camera.b"), ("camera.b", "camera.c")])
+async def test_cameras_that_time_out_do_not_starve_the_others(hanging: tuple[str, ...]) -> None:
+    rig = Rig()
+    image = "/api/image/serve/" + "a" * 32 + "/original"
+    rig.wanted = [(0, A), (1, B), (2, C), (3, "camera.d"), (4, image)]
+    await _run(rig, 600, hanging)
+    for camera in {A, B, C, "camera.d"} - set(hanging):
+        times = _by(rig, camera)
+        gaps = [b - a for a, b in zip(times, times[1:], strict=False)]
+        assert len(times) > 30 and max(gaps) < 25, camera
+    assert _by(rig, image)
+    for camera in hanging:  # still tried, but rarely
+        assert 5 <= len(_by(rig, camera)) <= 20
+
+
+async def test_a_camera_that_answers_again_is_polled_at_the_normal_rate() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await _run(rig, 120, (A,))
+    rig.fetches.clear()
+    await _run(rig, 120)
+    times = _by(rig, A)
+    assert max(b - a for a, b in zip(times, times[1:], strict=False)) < 12
+
+
+@pytest.mark.parametrize("away", ["dark", "scrolled"])
+async def test_an_old_picture_shows_its_true_age_until_a_new_one_arrives(away: str) -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await _run(rig, 1)
+    generation = rig.events[-1][1]
+    taken = rig.clock.now
+    if away == "dark":
+        rig.open = False
+        rig.poller.forget()
+    else:
+        rig.wanted = []
+    await rig.poller.tick()
+    rig.events.clear()
+    rig.clock.now += 8 * 3600
+    rig.open, rig.wanted = True, [(0, A)]
+    await _run(rig, 3, (A,))
+    slot, shown, data, age = rig.events[-1]
+    assert (slot, shown, data) == (0, generation, None)
+    assert age >= 8 * 3600 and age <= rig.clock.now - taken
+    await _run(rig, 70)
+    assert rig.events[-1][1] > generation and rig.events[-1][3] < 60
+
+
+async def test_a_slot_given_to_another_camera_does_not_age_the_old_picture() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await _run(rig, 1)
+    rig.wanted = [(0, B)]
+    rig.events.clear()
+    await _run(rig, 3, (B,))
+    assert rig.events == []

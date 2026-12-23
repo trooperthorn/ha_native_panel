@@ -252,6 +252,7 @@ class StartupSequence:
         retry_interval: float = RETRY_SECONDS,
         theme_sink: ThemeSink | None = None,
         translation_sink: TranslationSink | None = None,
+        registry_sink: ModelSink | None = None,
         section_visibility: bool = False,
         implicit_entities: bool = False,
         statistics: StatisticsSource | None = None,
@@ -283,6 +284,8 @@ class StartupSequence:
         self._retry_interval = retry_interval
         self._theme_sink = theme_sink
         self._translation_sink = translation_sink
+        self._registry_sink = registry_sink
+        self._published_registries: Registries | None = None
         self._translations: Translations | None = None
         self._section_visibility = section_visibility
         self._implicit_entities = implicit_entities
@@ -398,8 +401,8 @@ class StartupSequence:
         if self._raw is not None:
             self._import(self._raw, self._registries, self._states)
         model = self._last_good
-        if model is not None and self._published_hash != self._last_hash:
-            self._publish(model)
+        if model is not None:
+            self._publish_changed(model)
         await self._hand_off(conn, model, changed)
 
     def _note(self, key: str) -> None:
@@ -573,10 +576,20 @@ class StartupSequence:
     def _save_pending(self) -> bool:
         return self._last_good is not None and self._last_hash != self._saved_hash
 
-    def _publish(self, model: Dashboard) -> None:
+    def _publish_changed(self, model: Dashboard) -> None:
+        """A new model goes to the sink. The same model with other registries goes to the registry
+        sink: a name, an icon or a display precision is not part of the hash."""
+        registries_changed = self._registries != self._published_registries
+        self._published_registries = self._registries
+        if self._published_hash != self._last_hash:
+            self._publish(model, self._sink)
+        elif registries_changed and self._registry_sink is not None:
+            self._publish(model, self._registry_sink)
+
+    def _publish(self, model: Dashboard, sink: ModelSink) -> None:
         self._published_hash = self._last_hash
         try:
-            self._sink.on_model(model, self._last_hash or "")
+            sink.on_model(model, self._last_hash or "")
         except Exception as exc:
             log.error("model sink raised %s", type(exc).__name__)
 
@@ -713,8 +726,7 @@ class StartupSequence:
         model = self._last_good
         if model is None:
             return
-        if self._published_hash != self._last_hash:
-            self._publish(model)
+        self._publish_changed(model)
         ids = subscription_ids(
             model, self._config, section_visibility=self._section_visibility,
             implicit_entities=self._implicit_entities,

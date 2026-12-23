@@ -33,6 +33,7 @@ Window {
                     enabled: !actionPort.modal && !popupPort.shown
                     reconnectText: layerModel.reconnectText
                     dataStale: layerModel.stale
+                    lit: !power.dark
                 }
             }
         }
@@ -62,6 +63,7 @@ Window {
                     port: popupPort
                     enabled: !actionPort.modal
                     dataStale: layerModel.stale
+                    lit: !power.dark
                 }
             }
         }
