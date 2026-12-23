@@ -378,6 +378,7 @@ class TileView(CardView):
     name: str
     state_text: str
     controls: tuple[ControlView, ...] = ()  # its features, drawn by the tile
+    vertical: bool = False  # the icon above the centred name
 
 
 @dataclass(frozen=True, slots=True)
@@ -741,6 +742,7 @@ def tile_view(
         name=entity_name(node.fields.get("name"), store_state, entity_id),
         state_text=text,
         controls=tuple(control.view for control in build_controls(node, store_state)),
+        vertical=node.type == TILE_TYPE and node.fields.get("vertical") is True,
     )
 
 

@@ -21,6 +21,7 @@ Rectangle {
     readonly property real valueFontSize: 13
     readonly property real smallFontSize: 11  // two values in one circle
     readonly property real glyphFontSize: 22
+    readonly property real smallGlyphFontSize: 18  // above two values
     readonly property real circleBorder: 2
     readonly property real edgeWidth: 1.5
     readonly property real idleOpacity: 0.3
@@ -162,7 +163,7 @@ Rectangle {
 
                     Column {
                         anchors.centerIn: parent
-                        width: parent.width - 4 * root.circleBorder
+                        width: parent.width - 8 * root.circleBorder  // the circle is narrower at the values
 
                         Text {
                             objectName: "flowGlyph"
@@ -170,7 +171,7 @@ Rectangle {
                             text: modelData.glyph
                             color: modelData.iconColor
                             font.family: "Material Design Icons"
-                            font.pixelSize: root.glyphFontSize
+                            font.pixelSize: node.two ? root.smallGlyphFontSize : root.glyphFontSize
                             horizontalAlignment: Text.AlignHCenter
                             maximumLineCount: 1
                             textFormat: Text.PlainText
@@ -183,6 +184,8 @@ Rectangle {
                             text: modelData.value
                             color: modelData.valueColor
                             font.pixelSize: node.two ? root.smallFontSize : root.valueFontSize
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 8
                             horizontalAlignment: Text.AlignHCenter
                             elide: Text.ElideRight
                             maximumLineCount: 1
@@ -196,6 +199,8 @@ Rectangle {
                             text: modelData.extra
                             color: modelData.valueColor
                             font.pixelSize: root.smallFontSize
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 8
                             horizontalAlignment: Text.AlignHCenter
                             elide: Text.ElideRight
                             maximumLineCount: 1

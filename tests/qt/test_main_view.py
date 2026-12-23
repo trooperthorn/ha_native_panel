@@ -3513,3 +3513,20 @@ def test_a_remote_draws_every_key_inside_the_card_with_a_glyph_or_a_word(card: A
         for key in keys:
             assert key.x() >= 0 and key.x() + key.width() <= 400
             assert key.y() + key.height() <= view.rect.height
+
+
+def test_a_vertical_tile_centres_its_icon_above_its_name(card: Any) -> None:
+    view = replace(_tile_view(), rect=Rect(0.0, 0.0, 124.0, 114.0), vertical=True)
+    tile = card("Tile.qml", view)
+    _drain()
+    assert tile.messages == []
+    shown = _Shown(tile)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/tile-vertical.png")
+        icon, name, state = (tile.find(n) for n in ("iconArea", "nameText", "stateText"))
+        assert icon.x() + icon.width() / 2 == 62
+        assert name.mapToItem(tile.item, 0, 0).y() >= icon.y() + icon.height()
+        assert state.mapToItem(tile.item, 0, 0).y() + state.height() <= 114
+        assert _qml_true(name, "horizontalAlignment === Text.AlignHCenter")
