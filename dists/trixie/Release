@@ -1,28 +1,28 @@
 Architectures: arm64 amd64
 Codename: trixie
 Components: main
-Date: Wed, 23 Dec 2026 15:14:02 +0000
+Date: Wed, 23 Dec 2026 15:22:52 +0000
 Description: hapanel builds from main
 Label: hapanel
 Origin: hapanel
 Suite: trixie
 MD5Sum:
- d39a843fbb72b2cbcea4f01ec2a222d5            16412 main/binary-amd64/Packages
- 38d62ebddb1440c13d674fff58969833             2755 main/binary-amd64/Packages.gz
- d39a843fbb72b2cbcea4f01ec2a222d5            16412 main/binary-arm64/Packages
- 38d62ebddb1440c13d674fff58969833             2755 main/binary-arm64/Packages.gz
+ 10c9a92356eb2f6bdf8d95434871ca7c            16614 main/binary-amd64/Packages
+ 120b2980b920458b9afbba7e2c798e3e             2759 main/binary-amd64/Packages.gz
+ 10c9a92356eb2f6bdf8d95434871ca7c            16614 main/binary-arm64/Packages
+ 120b2980b920458b9afbba7e2c798e3e             2759 main/binary-arm64/Packages.gz
 SHA1:
- f8844bf32c91f23d147018bfb1a4d6098349efef            16412 main/binary-amd64/Packages
- 8e9123a918ff03ec7f1ae8b7635f1d27a1828968             2755 main/binary-amd64/Packages.gz
- f8844bf32c91f23d147018bfb1a4d6098349efef            16412 main/binary-arm64/Packages
- 8e9123a918ff03ec7f1ae8b7635f1d27a1828968             2755 main/binary-arm64/Packages.gz
+ 25d0dd6c133b0e17541c7f0a8194465cc6a7e308            16614 main/binary-amd64/Packages
+ eb4b1e5a76d864497ad3765d42f8e0935791ed9b             2759 main/binary-amd64/Packages.gz
+ 25d0dd6c133b0e17541c7f0a8194465cc6a7e308            16614 main/binary-arm64/Packages
+ eb4b1e5a76d864497ad3765d42f8e0935791ed9b             2759 main/binary-arm64/Packages.gz
 SHA256:
- 744df3a686cc98f2406fa257463478ffe7585aa3b5b3b9c573d239918e4a0d48            16412 main/binary-amd64/Packages
- 53b749bfc8255d587130645b8117fac5091177d2933a46d80cab29718e8bbafe             2755 main/binary-amd64/Packages.gz
- 744df3a686cc98f2406fa257463478ffe7585aa3b5b3b9c573d239918e4a0d48            16412 main/binary-arm64/Packages
- 53b749bfc8255d587130645b8117fac5091177d2933a46d80cab29718e8bbafe             2755 main/binary-arm64/Packages.gz
+ 062e3bd780655678e7ae20a747ad850c797a0d3651f5520ad3ebb3837e7c9ea0            16614 main/binary-amd64/Packages
+ f89ded92ff1dc2e218f332f99619ff6746353d9728535a133fbd94b3fb79a83c             2759 main/binary-amd64/Packages.gz
+ 062e3bd780655678e7ae20a747ad850c797a0d3651f5520ad3ebb3837e7c9ea0            16614 main/binary-arm64/Packages
+ f89ded92ff1dc2e218f332f99619ff6746353d9728535a133fbd94b3fb79a83c             2759 main/binary-arm64/Packages.gz
 SHA512:
- e94f56ac798d3b06cea91fe06fa13a9e611ab7718382c9652a87199f6326ae4de072157ae246806412e3cc97a0b77dff8a60b5abb87402493837e50a5ef303b0            16412 main/binary-amd64/Packages
- 036977c5754c3eacdf39825824c6f4faaae5b61d3bbc59b63b4f76df431a5e477b0e831293c644252c3a2aacac5eed9d4b4785d35afc8de0fdde16f34b7efe96             2755 main/binary-amd64/Packages.gz
- e94f56ac798d3b06cea91fe06fa13a9e611ab7718382c9652a87199f6326ae4de072157ae246806412e3cc97a0b77dff8a60b5abb87402493837e50a5ef303b0            16412 main/binary-arm64/Packages
- 036977c5754c3eacdf39825824c6f4faaae5b61d3bbc59b63b4f76df431a5e477b0e831293c644252c3a2aacac5eed9d4b4785d35afc8de0fdde16f34b7efe96             2755 main/binary-arm64/Packages.gz
+ 28fc67314cac6dc3275627d2951dcfb6d41e4cc3fec842af32e852722d591df904c2697ff8532b8e79c3ddc0eb703ff4df25e2b927478f6c55c1fc1654d09ae7            16614 main/binary-amd64/Packages
+ 431de356707e445b1ac588adb1523afab84f6ec9a087da589b21f5cb6828ecb9441f40f8246599d25fdfe1277bb4c1cb7146e6824a6925228b93b4fc13437c51             2759 main/binary-amd64/Packages.gz
+ 28fc67314cac6dc3275627d2951dcfb6d41e4cc3fec842af32e852722d591df904c2697ff8532b8e79c3ddc0eb703ff4df25e2b927478f6c55c1fc1654d09ae7            16614 main/binary-arm64/Packages
+ 431de356707e445b1ac588adb1523afab84f6ec9a087da589b21f5cb6828ecb9441f40f8246599d25fdfe1277bb4c1cb7146e6824a6925228b93b4fc13437c51             2759 main/binary-arm64/Packages.gz
