@@ -48,11 +48,11 @@ def test_the_reader_is_told_the_format_and_never_guesses() -> None:
         assert isinstance(call.args[0], ast.Constant) and call.args[0].value is False
     assert "setAllocationLimit" in by_name
     assert "QImageReader" in by_name
-    # The format given to the reader is the fixed jpeg constant.
-    constants = [
-        n for n in ast.walk(tree) if isinstance(n, ast.Constant) and n.value == b"jpeg"
-    ]
-    assert constants
+    # The formats given to the reader are the two fixed constants.
+    constants = {
+        n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and type(n.value) is bytes
+    }
+    assert {b"jpeg", b"png"} <= constants
 
 
 def test_the_provider_does_no_network_access() -> None:

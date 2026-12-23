@@ -288,3 +288,24 @@ def test_a_picture_glance_gets_a_decoded_generation_and_a_refused_decode_never_r
     decoder.on_frame(_glance_frame(stills=(StillDelta(5, 3, _png(app), 0.0),)))
     _deliver(app, decoder)
     assert proxy.property("stillGeneration") == 2
+
+
+def test_an_upload_may_be_a_png_and_a_camera_still_may_not(app: Any) -> None:
+    from PySide6.QtCore import QSize
+
+    from hapanel.ui.stills import MAX_SIDE, PNG_SIGNATURE, decode_upload
+
+    image = decode_upload(_png(app))
+    assert image is not None and (image.width(), image.height()) == (8, 6)
+    assert decode_upload(_jpeg(app)) is not None
+    assert decode_upload(_encode(app, "PNG", MAX_SIDE + 1, 1)) is None
+    for bad in (PNG_SIGNATURE, PNG_SIGNATURE + _jpeg(app), b"GIF89a", _png(app)[:20], None):
+        assert decode_upload(bad) is None
+
+    decoder = _decoder(Clock())
+    assert decoder.submit(1, 1, _png(app), upload=True)
+    assert decoder.submit(2, 1, _png(app))
+    _deliver(app, decoder)
+    provider = decoder._provider
+    assert not provider.requestImage("1/1", QSize(), QSize()).isNull()
+    assert provider.requestImage("2/1", QSize(), QSize()).isNull()

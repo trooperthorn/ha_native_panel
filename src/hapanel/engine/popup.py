@@ -213,10 +213,12 @@ class PopupSurface:
         """Place the cards again with the next frame, once for all sizes until then."""
         self._schedule()
 
-    def on_still(self, slot: int, generation: int, data: bytes | None, age: float) -> None:
+    def on_still(
+        self, slot: int, generation: int, data: bytes | None, age: float, upload: bool = False
+    ) -> None:
         self.feed(lambda presenter: presenter.set_still(slot, generation, age))
         if self._presenter is not None and data is not None:
-            self._stills[slot] = StillDelta(slot, generation, data, age)
+            self._stills[slot] = StillDelta(slot, generation, data, age, upload)
             self._schedule()
 
     async def _expire(self, surface_id: int, seconds: float) -> None:

@@ -1325,8 +1325,9 @@ class PanelRuntime:
         )
 
     def _on_still(self, slot: int, generation: int, data: bytes | None, age: float) -> None:
+        upload = self._poller is not None and self._poller.uploaded(slot)
         if slot >= FIRST_SLOT:
-            self._popup.on_still(slot, generation, data, age)
+            self._popup.on_still(slot, generation, data, age, upload)
             return
         presenter = self._presenter
         if presenter is None:
@@ -1341,7 +1342,7 @@ class PanelRuntime:
             )
             data = None  # the resync's tree frame carries the held stills instead
         if data is not None:
-            self._pending_stills[slot] = StillDelta(slot, generation, data, age)
+            self._pending_stills[slot] = StillDelta(slot, generation, data, age, upload)
         if self._outbox is not None or self._pending_stills:
             self._evaluate()
 
@@ -1366,7 +1367,9 @@ class PanelRuntime:
                     type(error).__name__,
                 )
                 return
-            self._pending_stills[slot] = StillDelta(slot, generation, data, age)
+            self._pending_stills[slot] = StillDelta(
+                slot, generation, data, age, poller.uploaded(slot)
+            )
 
     def _new_poller(self, fetch: Callable[[str], Awaitable[bytes | None]]) -> StillsPoller:
         poller = StillsPoller(
