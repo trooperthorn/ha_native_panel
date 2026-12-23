@@ -224,17 +224,26 @@ def _toggle_active(store: EntityStore, entity_id: str) -> bool | None:
     return None
 
 
+# entity-secondary-info-config.ts SUBSTITUTIONS: the older words for a second line.
+_SECONDARY: Final = {
+    "position": "current_position", "tilt-position": "current_tilt_position",
+    "area": "area_name", "none": "",
+}
+
+
 def _secondary(
     config: object, name: str, store: EntityStore, registries: Registries,
     translations: Translations | None, now: datetime | None,
 ) -> str:
     """The second line of a row, as hui-generic-entity-row: its `secondary_info` is read like a
-    `state_content`; "" when there is none or it names nothing."""
+    `state_content`, so one that names nothing shows the state; "" when there is none."""
     wanted = config.get("secondary_info") if isinstance(config, Mapping) else None
     state = store.get(_entity_id(config))
-    if state is None or not isinstance(wanted, str | list | tuple) or not wanted:
+    if isinstance(wanted, str):
+        wanted = _SECONDARY.get(wanted, wanted)
+    if state is None or not isinstance(wanted, str | list | tuple) or wanted == "":
         return ""
-    return state_content_text(state, wanted, registries, translations, name, now, "")
+    return state_content_text(state, wanted, registries, translations, name, now)
 
 
 def _entity_row(
@@ -247,7 +256,7 @@ def _entity_row(
     controls: RowControls,
     now: datetime | None,
 ) -> ItemView:
-    item = entity_item(config, store, registries, tokens, translations, codepoints)
+    item = entity_item(config, store, registries, tokens, translations, codepoints, now=now)
     own = controls.get(_entity_id(config), ())
     item = replace(
         item,
@@ -255,10 +264,10 @@ def _entity_row(
         secondary=_secondary(config, item.name, store, registries, translations, now),
     )
     state = store.get(_entity_id(config))
-    if _entity_id(config).partition(".")[0] in PRESS_DOMAINS and (
+    if own and _entity_id(config).partition(".")[0] in PRESS_DOMAINS and (
         state is not None and state.state != "unavailable"
     ):
-        item = replace(item, state_text="")  # when it was last pressed, as a raw time
+        item = replace(item, state_text="")  # its key stands there
     active = _toggle_active(store, _entity_id(config))
     if active is None:
         return item
@@ -294,7 +303,10 @@ def _row(
         return _unsupported(tokens)
     if kind == "attribute":
         if is_entity_id(_entity_id(config)):
-            return _attribute_row(config, store, registries, tokens, codepoints)
+            item = _attribute_row(config, store, registries, tokens, codepoints)
+            return replace(item, secondary=_secondary(
+                config, item.name, store, registries, translations, now
+            ))
         return _unsupported(tokens)
     if kind == "divider":
         return _plain(KIND_DIVIDER, "", tokens)

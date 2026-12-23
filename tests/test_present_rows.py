@@ -3,7 +3,7 @@
 import logging
 import math
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -458,10 +458,59 @@ def _second(info: object) -> str:
 @pytest.mark.parametrize(("info", "text"), [
     ("last-changed", "2 hours ago"), ("last_changed", "2 hours ago"), ("entity-id", "light.lamp"),
     ("brightness", "200"), (["name", "last-changed"], "Mine \u00b7 2 hours ago"),
-    ("not_there", ""), ("", ""), ([], ""), (5, ""), (None, ""), ({"entity": "light.x"}, ""),
+    ("not_there", "On"), ([], "On"), ("none", ""), ("", ""), (5, ""), (None, ""),
+    ({"entity": "light.x"}, ""),
 ])
 def test_secondary_info_is_a_second_line(info: object, text: str) -> None:
     assert _second(info) == text
+
+
+USED = (NOW - timedelta(hours=3)).isoformat()
+
+
+@pytest.mark.parametrize(("entity_id", "state", "attributes", "info", "text"), [
+    ("automation.a", "on", {"last_triggered": USED}, "last-triggered", "3 hours ago"),
+    ("automation.a", "on", {"last_triggered": USED}, "last_triggered", "3 hours ago"),
+    ("automation.a", "on", {"last_triggered": None}, "last_triggered", "On"),
+    ("scene.s", USED, {}, "state", "3 hours ago"),
+    ("scene.s", "unknown", {}, "state", "Unknown"),
+    ("cover.c", "open", {"current_position": 40}, "position", "40"),
+    ("cover.c", "open", {"current_tilt_position": 30}, "tilt-position", "30"),
+    ("light.off", "off", {}, "brightness", "Off"),
+    ("light.off", "off", {}, "area", "Den"),
+])
+def test_the_older_words_and_times_of_a_second_line(
+    entity_id: str, state: str, attributes: dict[str, Any], info: str, text: str
+) -> None:
+    store = EntityStore()
+    store._set(EntityState(entity_id, state, attributes))
+    registries = Registries.from_payloads(
+        entities=[{"entity_id": entity_id, "platform": "x", "area_id": "den"}],
+        areas=[{"area_id": "den", "name": "Den"}],
+    )
+    config = {"entity": entity_id, "secondary_info": info}
+    (row,) = build_rows([config], store, registries, TOKENS, CTX, now=NOW)
+    assert row.secondary == text
+
+
+def test_an_attribute_row_has_a_second_line_too() -> None:
+    store = EntityStore()
+    store._set(EntityState("sensor.x", "1", {"q": 5}, last_changed=NOW.timestamp() - 7200))
+    config = {
+        "type": "attribute", "entity": "sensor.x", "attribute": "q",
+        "secondary_info": "last-changed",
+    }
+    (row,) = build_rows([config], store, Registries.from_payloads(), TOKENS, CTX, now=NOW)
+    assert (row.state_text, row.secondary) == ("5", "2 hours ago")
+
+
+def test_a_scene_row_without_a_key_shows_when_it_was_used() -> None:
+    store = EntityStore()
+    store._set(EntityState("scene.s", USED, {}))
+    (row,) = build_rows(["scene.s"], store, Registries.from_payloads(), TOKENS, CTX, now=NOW)
+    assert row.state_text == "3 hours ago"
+    assert shows_age({"entities": ["scene.s"]}) and shows_age({"entity": "scene.s"})
+    assert not shows_age({"entities": ["light.s"], "title": "Scenes. Button."})
 
 
 def test_an_age_in_the_second_line_follows_the_clock() -> None:

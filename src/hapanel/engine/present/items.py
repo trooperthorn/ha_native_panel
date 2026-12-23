@@ -52,7 +52,16 @@ _AGES: Final = (
     ("year", 31557600), ("month", 2629800), ("week", 604800), ("day", 86400), ("hour", 3600),
     ("minute", 60),
 )
-_TIME_KEYS: Final = frozenset({"last_changed", "last_updated", "last-changed", "last-updated"})
+_TIME_KEYS: Final = frozenset({
+    "last_changed", "last_updated", "last-changed", "last-updated",
+    "last_triggered", "last-triggered",
+})
+# const.ts TIMESTAMP_STATE_DOMAINS: the state is the time of the last use, shown as its age.
+_TIME_DOMAINS: Final = frozenset({
+    "ai_task", "button", "conversation", "event", "image", "infrared", "input_button", "notify",
+    "radio_frequency", "scene", "stt", "tag", "tts", "wake_word", "datetime",
+})
+_PLACE_KEYS: Final = {"device_name": "device", "area_name": "area", "floor_name": "floor"}
 _TIME_FLAGS: Final = ("show_last_changed", "show_last_updated")
 _MAX_SCAN_DEPTH: Final = 6
 _logged: set[str] = set()
@@ -156,12 +165,17 @@ def age_text(seconds: float) -> str:
 
 
 def shows_age(value: object, depth: int = 0) -> bool:
-    """True when a card config shows `last_changed` or `last_updated` anywhere, so that the card
-    must be drawn again as time passes."""
+    """True when a card config shows the age of something anywhere (`last_changed` and the like,
+    or an entity whose state is a time), so that the card must be drawn again as time passes."""
     if depth > _MAX_SCAN_DEPTH:
         return False
+    if isinstance(value, str):
+        return value.partition(".")[0] in _TIME_DOMAINS and "." in value
     if isinstance(value, Mapping):
         if any(value.get(flag) is True for flag in _TIME_FLAGS):
+            return True
+        entity = value.get("entity")
+        if isinstance(entity, str) and shows_age(entity, depth):
             return True
         for option in ("state_content", "secondary_info"):
             content = value.get(option)
@@ -177,6 +191,17 @@ def shows_age(value: object, depth: int = 0) -> bool:
     if isinstance(value, list | tuple):
         return any(shows_age(item, depth + 1) for item in value)
     return False
+
+
+def _since(value: object, now: datetime | None) -> str | None:
+    """The age of an ISO time such as "2026-12-23T10:11:12+00:00"; None for any other value."""
+    if now is None or not isinstance(value, str):
+        return None
+    try:
+        then = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return age_text((now - then).total_seconds()) if then.tzinfo is not None else None
 
 
 def _attribute_text(value: object) -> str | None:
@@ -199,13 +224,13 @@ def state_content_text(
     translations: Translations | None = None,
     name: str | None = None,
     now: datetime | None = None,
-    fallback: str | None = None,
 ) -> str:
-    """The state line for a `state_content` string or list; `fallback`, or the state text without
-    one, when nothing formats. `last_changed` and `last_updated` need `now` and are left out
-    without it."""
+    """The state line for a `state_content` string or list; the state text when nothing formats.
+    A time needs `now`: `last_changed` and the like are left out without it."""
     entry = registries.entities.get(state.entity_id)
     plain = state_text(state, entry, translations)
+    if state.entity_id.partition(".")[0] in _TIME_DOMAINS:
+        plain = _since(state.state, now) or plain
     if isinstance(state_content, str):
         keys: Sequence[object] = (state_content,)
     elif isinstance(state_content, list | tuple):
@@ -223,6 +248,16 @@ def state_content_text(
             parts.append(state.entity_id)
         elif key == "name":
             parts.append(name if name is not None else entity_name(None, state, state.entity_id))
+        elif key in _PLACE_KEYS:
+            place = _name_part(
+                {"type": _PLACE_KEYS[key]}, state.entity_id, registries, None, False
+            )
+            if place:
+                parts.append(place)
+        elif key.endswith("triggered") and key in _TIME_KEYS:
+            triggered = _since(state.attributes.get("last_triggered"), now)
+            if triggered is not None:
+                parts.append(triggered)
         elif key in _TIME_KEYS:
             stamp = state.last_changed if key.endswith("changed") else state.last_updated
             if now is not None and stamp > 0:
@@ -237,7 +272,7 @@ def state_content_text(
                 parts.append(text)
     if parts:
         return clean_text(SEPARATOR.join(parts), MAX_TEXT)
-    return plain if fallback is None else fallback
+    return plain
 
 
 def _field(config: object, key: str) -> object:
@@ -269,10 +304,7 @@ def entity_item(
     else:
         style = card_style(state, tokens)
         content = _field(config, "state_content")
-        if content is None:
-            text = state_text(state, entry, translations)
-        else:
-            text = state_content_text(state, content, registries, translations, name, now)
+        text = state_content_text(state, content, registries, translations, name, now)
     configured = _field(config, "icon")
     icon = icon_for(configured if isinstance(configured, str) else None, state, entry, entity_id)
     active = state is not None and state.state not in _INACTIVE
