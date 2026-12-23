@@ -30,6 +30,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from hapanel.engine.ha.history import rose_speeds
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import CardNode, GridOptions, Section, View
 from hapanel.engine.present.sky import sky_height
@@ -592,7 +593,8 @@ BADGES_HEIGHT = 56.0
 GAUGE_HEIGHT = 112.0  # UNVERIFIED against a browser dump: a gauge card's fixed height
 GRAPH_HEIGHT = 240.0  # UNVERIFIED against a browser dump: a statistics-graph card's fixed height
 ENERGY_HEIGHT = 300.0  # UNVERIFIED against a browser dump: an energy-usage-graph card's height
-ROSE_HEIGHT = 300.0  # UNVERIFIED against a browser dump: a windrose card's fixed height
+ROSE_TITLE_HEIGHT = 32.0
+ROSE_BAR_HEIGHT = 54.0  # one speed bar with its name and numbers (UNVERIFIED)
 FLOW_HEIGHT = 370.0  # UNVERIFIED against a browser dump: a power flow card's fixed height
 HORIZON_PADDING = 8.0  # around the horizon card's texts and graph (UNVERIFIED)
 HORIZON_TITLE_HEIGHT = 32.0
@@ -754,7 +756,8 @@ def content_height(
 
     Structural cards have fixed heights and ignore `measured`: a gauge (`GAUGE_HEIGHT`), a
     statistics-graph (`GRAPH_HEIGHT`), an energy-usage-graph (`ENERGY_HEIGHT`), a windrose
-    (`ROSE_HEIGHT`), a horizon (`present.sky.sky_height`), a power flow (`FLOW_HEIGHT`), a tile, a
+    (its width and its bars), a horizon (`present.sky.sky_height`), a power flow (`FLOW_HEIGHT`),
+    a tile, a
     placeholder (a card of class PLACEHOLDER; a radar card with a strip is `RADAR_HEIGHT`, one
     without it `ROW_HEIGHT`), a heading, a bubble room button (`_bubble_height`)
     and a glance. A glance's height comes from its title, its column count, its entity count and
@@ -808,7 +811,11 @@ def content_height(
     if node.type == "energy-usage-graph":
         return ENERGY_HEIGHT
     if node.type == "custom:windrose-card":
-        return ROSE_HEIGHT
+        # The fork's drawing scales with the card: a square rose and the bars below it.
+        title = node.fields.get("title")
+        above = ROSE_TITLE_HEIGHT if isinstance(title, str) and title.strip() else 0.0
+        bars = len(rose_speeds(node.fields)) * ROSE_BAR_HEIGHT
+        return _r(width + above + bars)
     if node.type == "custom:horizon-card":
         title = node.fields.get("title")
         above = HORIZON_TITLE_HEIGHT if isinstance(title, str) and title.strip() else 0.0

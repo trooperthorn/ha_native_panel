@@ -91,7 +91,8 @@ def _view(snapshot: CalendarSnapshot | None, **fields: Any) -> CalendarView:
 
 
 def _day(text: str) -> CalendarRow:
-    return CalendarRow("day", text, "", "", "")
+    weekday, _, date_part = text.partition(", ")
+    return CalendarRow("day", weekday, date_part, "", "")
 
 
 C0, C1 = GRAPH_PALETTE[0], GRAPH_PALETTE[1]
@@ -127,20 +128,20 @@ def test_a_dst_week_golden() -> None:
         _day("Sunday, March 14"),
         CalendarRow("event", "Overnight", "Until 3:30 AM", "Lab", C1),
         _day("Monday, March 15"),
-        CalendarRow("event", "Holiday", "", "", C0),
+        CalendarRow("event", "Holiday", "All day", "", C0),
         CalendarRow("event", "Standup", "9:00 AM - 9:30 AM", "", C0),
         CalendarRow("event", "Late show", "10:00 PM", "", C0),
         _day("Tuesday, March 16"),
         CalendarRow("event", "Late show", "Until 1:30 AM", "", C0),
         CalendarRow("event", "Retreat", "8:00 PM", "", C1),
         _day("Wednesday, March 17"),
-        CalendarRow("event", "Conference", "", "", C0),
-        CalendarRow("event", "Retreat", "", "", C1),
+        CalendarRow("event", "Conference", "All day", "", C0),
+        CalendarRow("event", "Retreat", "All day", "", C1),
         _day("Thursday, March 18"),
-        CalendarRow("event", "Conference", "", "", C0),
+        CalendarRow("event", "Conference", "All day", "", C0),
         CalendarRow("event", "Retreat", "Until 10:00 AM", "", C1),
         _day("Friday, March 19"),
-        CalendarRow("event", "Conference", "", "", C0),
+        CalendarRow("event", "Conference", "All day", "", C0),
     )
 
 
@@ -160,7 +161,7 @@ def test_events_outside_the_window_are_clipped_to_it() -> None:
         _all_day("Before", "2027-03-01", "2027-03-14"),
         _all_day("After", "2027-03-21", "2027-03-22"),
     )))
-    days = [r.text for r in view.rows if r.kind == "day"]
+    days = [f"{r.text}, {r.time_text}" for r in view.rows if r.kind == "day"]
     assert days[0] == "Sunday, March 14" and days[-1] == "Saturday, March 20"
     assert len(days) == 7
     assert {r.text for r in view.rows if r.kind == "event"} == {"Long"}
@@ -407,18 +408,29 @@ def test_the_same_snapshot_twice_emits_nothing() -> None:
     assert rig.updates == []
 
 
-def test_an_idle_panel_never_reads_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_clock_marks_today_and_the_past_and_moves_on_at_midnight_only() -> None:
     rig = _Rig()
+    now = datetime(2027, 3, 17, 4, 50, tzinfo=UTC)  # Tuesday 11:50 PM CDT
+    rig.presenter._now = lambda: now  # noqa: SLF001
     rig.presenter.set_calendar(WEEK)
+
+    def marks() -> dict[str, str]:
+        snap = rig.presenter.snapshot()
+        assert snap is not None
+        (view,) = [v for v in snap.views if isinstance(v, CalendarView)]
+        assert all(r.when for r in view.rows if r.kind == "event" and r.text == "Standup")
+        return {r.time_text: f"{r.text} {r.when}".strip() for r in view.rows if r.kind == "day"}
+
+    assert marks() == {
+        "March 14": "Sunday past", "March 15": "Monday past", "March 16": "Today today",
+        "March 17": "Wednesday", "March 18": "Thursday", "March 19": "Friday",
+    }
     rig.updates.clear()
-
-    def forbidden() -> datetime:
-        raise AssertionError("the calendar view read the clock")
-
-    rig.presenter._now = forbidden  # noqa: SLF001
-    rig.presenter.relayout()
-    rig.presenter.set_calendar(WEEK)
-    assert rig.updates == []
+    now += timedelta(minutes=5)
+    assert rig.presenter.tick_clock() is False and rig.updates == []
+    now += timedelta(minutes=6)
+    assert rig.presenter.tick_clock() is True
+    assert marks()["March 16"] == "Tuesday past" and marks()["March 17"] == "Today today"
 
 
 def test_a_new_snapshot_emits_only_calendar_fields() -> None:

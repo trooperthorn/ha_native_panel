@@ -221,12 +221,12 @@ def test_petal_length_proportional_to_share():
     # North: 3 calls at class 4; east: 1 call at class 4 (total 4 samples).
     b = _bins([(0, 6), (0, 6), (0, 6), (90, 6)])
     g = rose_geometry(b, BOX)
-    north = [s for s in g.segments if math.isclose(s.start, -99.0)]
-    east = [s for s in g.segments if math.isclose(s.start, -9.0)]
+    north = [s for s in g.segments if math.isclose(s.start, -97.75)]
+    east = [s for s in g.segments if math.isclose(s.start, -7.75)]
     assert len(north) == 1 and len(east) == 1
     len_n = north[0].width
     len_e = east[0].width
-    assert len_n == pytest.approx(3 * len_e, abs=0.03)
+    assert len_n == pytest.approx(3 * len_e, abs=0.08)  # both ends on a 0.02 px grid
     assert north[0].radius - north[0].width / 2 == pytest.approx(g.hole, abs=0.03)
 
 
@@ -314,3 +314,40 @@ def test_huge_counts_in_bins_stay_finite():
 def test_a_direction_and_compensation_that_overflow_together_are_not_counted():
     bins = bin_wind([(1.0, "1e308"), (2.0, "10")], [(0.0, "5")], "m/s", 1.7e308)
     assert bins is not None and bins.total == 1
+
+
+def test_each_ring_has_its_percentage_to_the_south_east():
+    g = rose_geometry(_bins([(0, 6), (0, 6), (90, 6), (180, 6)]), BOX)
+    assert [lab.text for lab in g.ring_labels] == ["10%", "20%", "30%", "40%", "50%"]
+    for lab, ring in zip(g.ring_labels, g.rings, strict=True):
+        assert math.hypot(lab.x - g.cx, lab.y - g.cy) == pytest.approx(ring.radius, abs=0.02)
+        assert lab.x > g.cx and lab.y > g.cy
+
+
+@pytest.mark.parametrize("scale", ["windspeed_relative", "absolute", "percentage_relative", "x"])
+@pytest.mark.parametrize("full", [True, False])
+def test_a_speed_bar_fills_its_width_in_every_scale(scale, full):
+    bins = _bins([(0, 0.1), (0, 6), (90, 6), (90, 12)])
+    bar = rose.rose_bar(bins, "Wind", 10.0, 20.0, 340.0, full, scale)
+    assert len(bar.cells) == (13 if full else 7)  # 12 m/s is class 6
+    assert [c.label for c in bar.cells] == [str(k) for k in range(len(bar.cells))]
+    at = 10.0
+    for cell in bar.cells:
+        assert cell.x == pytest.approx(at, abs=0.02) and cell.width > 0
+        at = cell.x + cell.width
+    assert at == pytest.approx(350.0, abs=0.05)
+
+
+def test_speed_bar_percentages_and_an_empty_bar():
+    bins = _bins([(0, 0.1), (0, 6), (90, 6), (90, 12)])
+    bar = rose.rose_bar(bins, "", 0.0, 0.0, 340.0, False, "percentage_relative")
+    assert [c.percent for c in bar.cells] == ["25%", "", "", "", "50%", "", "25%"]
+    narrow = rose.rose_bar(bins, "", 0.0, 0.0, 340.0)
+    assert narrow.cells[0].percent == ""  # class 0 is a few pixels wide by its range of speeds
+    empty = rose.rose_bar(empty_bins(), "", 0.0, 0.0, 340.0, False)
+    assert len(empty.cells) == 13 and not any(c.percent for c in empty.cells)
+
+
+def test_the_text_on_a_class_colour_is_the_readable_one():
+    assert rose.text_color_on(beaufort_color(0)) == "#ffffff"  # blue
+    assert rose.text_color_on(beaufort_color(9)) == "#000000"  # yellow

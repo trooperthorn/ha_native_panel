@@ -1,7 +1,8 @@
 import QtQuick
 
 // A calendar week list card: the optional title, then the engine's rows of `card.calendarRows`
-// (a day heading, or an event with a colour bar, its summary, its time and its location), the
+// (a day heading with the weekday left and the date right, today's highlighted, or an event with
+// its time, a colour dot, its summary and its location; past days are dimmed), the
 // fixed error line (drawn right under the title, before the rows, so a clipped card never hides
 // it) and the fixed empty text. Every Text is Text.PlainText, one line and elided:
 // Home Assistant text never meets a markup parser and no link is ever loaded. The card is inert
@@ -19,9 +20,16 @@ Rectangle {
     // Pixel values the design does not give (UNVERIFIED against a browser dump).
     readonly property real sidePadding: 12
     readonly property real topPadding: 8
-    readonly property real rowSpacing: 4
-    readonly property real barWidth: 4
-    readonly property real barGap: 8
+    readonly property real rowSpacing: 6
+    readonly property real dayHeight: 28
+    readonly property real bandPadding: 8
+    readonly property real bandRadius: 6
+    readonly property real bandOpacity: 0.12
+    readonly property real todayOpacity: 0.45
+    readonly property real pastOpacity: 0.5
+    readonly property real timeWidth: 124  // fits "10:00 AM - 11:30 AM"
+    readonly property real dotSize: 10
+    readonly property real dotGap: 8
     readonly property real titleSize: 16
     readonly property real dayTextSize: 14
     readonly property real eventTextSize: 14
@@ -88,59 +96,94 @@ Rectangle {
 
                 property var row: modelData
                 readonly property bool isDay: row.kind === "day"
+                readonly property bool isToday: row.when === "today"
 
                 objectName: isDay ? "calendarDay" : "calendarEvent"
                 width: body.width
-                height: isDay ? dayText.implicitHeight : eventColumn.implicitHeight
+                height: isDay ? root.dayHeight : eventColumn.implicitHeight
+                opacity: row.when === "past" ? root.pastOpacity : 1
+
+                Rectangle {
+                    objectName: "dayBand"
+                    visible: rowItem.isDay
+                    anchors.fill: parent
+                    radius: root.bandRadius
+                    color: root.card ? (rowItem.isToday ? root.card.iconColor : root.card.stateColor) : "transparent"
+                    opacity: rowItem.isToday ? root.todayOpacity : root.bandOpacity
+                }
 
                 Text {
-                    id: dayText
-
                     objectName: "dayText"
                     visible: rowItem.isDay
-                    width: parent.width
+                    x: root.bandPadding
+                    width: Math.max(0, parent.width - dayDate.width - 3 * root.bandPadding)
+                    height: root.dayHeight
                     text: rowItem.isDay ? rowItem.row.text : ""
                     color: root.card ? root.card.nameColor : "transparent"
                     font.pixelSize: root.dayTextSize
                     font.bold: true
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                }
+
+                Text {
+                    id: dayDate
+
+                    objectName: "dayDate"
+                    visible: rowItem.isDay
+                    x: parent.width - width - root.bandPadding
+                    height: root.dayHeight
+                    text: rowItem.isDay ? rowItem.row.timeText : ""
+                    color: root.card ? root.card.nameColor : "transparent"
+                    font.pixelSize: root.dayTextSize
+                    verticalAlignment: Text.AlignVCenter
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                }
+
+                Text {
+                    objectName: "eventTime"
+                    visible: !rowItem.isDay
+                    x: root.bandPadding
+                    width: root.timeWidth
+                    height: eventText.height
+                    text: rowItem.isDay ? "" : rowItem.row.timeText
+                    color: root.card ? root.card.stateColor : "transparent"
+                    font.pixelSize: root.detailTextSize
+                    verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
                     maximumLineCount: 1
                     textFormat: Text.PlainText
                 }
 
                 Rectangle {
-                    objectName: "colorBar"
+                    objectName: "colorDot"
                     visible: !rowItem.isDay
-                    width: root.barWidth
-                    height: parent.height
+                    x: root.bandPadding + root.timeWidth + root.dotGap
+                    y: (eventText.height - height) / 2
+                    width: root.dotSize
+                    height: root.dotSize
+                    radius: root.dotSize / 2
                     color: rowItem.isDay ? "transparent" : rowItem.row.color
                 }
 
                 Column {
                     id: eventColumn
 
-                    x: root.barWidth + root.barGap
+                    x: root.bandPadding + root.timeWidth + 2 * root.dotGap + root.dotSize
                     width: Math.max(0, parent.width - x)
                     visible: !rowItem.isDay
 
                     Text {
+                        id: eventText
+
                         objectName: "eventText"
                         width: parent.width
                         text: rowItem.isDay ? "" : rowItem.row.text
                         color: root.card ? root.card.nameColor : "transparent"
                         font.pixelSize: root.eventTextSize
-                        elide: Text.ElideRight
-                        maximumLineCount: 1
-                        textFormat: Text.PlainText
-                    }
-
-                    Text {
-                        objectName: "eventTime"
-                        width: parent.width
-                        visible: text !== ""
-                        text: rowItem.isDay ? "" : rowItem.row.timeText
-                        color: root.card ? root.card.stateColor : "transparent"
-                        font.pixelSize: root.detailTextSize
                         elide: Text.ElideRight
                         maximumLineCount: 1
                         textFormat: Text.PlainText

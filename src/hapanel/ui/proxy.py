@@ -19,7 +19,7 @@ from hapanel.engine.present.charts import Bar, Polyline
 from hapanel.engine.present.controls import ControlView
 from hapanel.engine.present.flow import FlowEdge, FlowNode
 from hapanel.engine.present.items import ItemView
-from hapanel.engine.present.rose import RoseLabel, RoseRing, RoseSegment
+from hapanel.engine.present.rose import RoseBar, RoseLabel, RoseRing, RoseSegment
 from hapanel.engine.present.sky import SkyCell, SkyDisc, SkyShape
 from hapanel.engine.present.views import (
     CalendarRow,
@@ -96,6 +96,10 @@ FIELDS: dict[str, tuple[str, str]] = {
     "segments": ("roseSegments", "roseSegmentsChanged"),
     "labels": ("roseLabels", "roseLabelsChanged"),
     "calm_text": ("calmText", "calmTextChanged"),
+    "ring_labels": ("roseRingLabels", "roseRingLabelsChanged"),
+    "calm_color": ("calmColor", "calmColorChanged"),
+    "calm_text_color": ("calmTextColor", "calmTextColorChanged"),
+    "speed_bars": ("speedBars", "speedBarsChanged"),
     "note": ("noteText", "noteTextChanged"),
     "sunrise_text": ("sunriseText", "sunriseTextChanged"),
     "sunset_text": ("sunsetText", "sunsetTextChanged"),
@@ -178,6 +182,10 @@ _DEFAULTS: dict[str, Any] = {
     "segments": (),
     "labels": (),
     "calm_text": "",
+    "ring_labels": (),
+    "calm_color": "transparent",
+    "calm_text_color": "transparent",
+    "speed_bars": (),
     "note": "",
     "sunrise_text": "",
     "sunset_text": "",
@@ -296,6 +304,7 @@ def _calendar_row_map(row: CalendarRow) -> dict[str, Any]:
         "timeText": row.time_text,
         "location": row.location,
         "color": row.color,
+        "when": row.when,
     }
 
 
@@ -314,6 +323,20 @@ def _rose_segment_map(seg: RoseSegment) -> dict[str, Any]:
         "start": seg.start,
         "sweep": seg.sweep,
         "color": seg.color,
+    }
+
+
+def _rose_bar_map(bar: RoseBar) -> dict[str, Any]:
+    """One windrose speed bar with its Beaufort classes."""
+    return {
+        "name": bar.name, "unit": bar.unit, "x": bar.x, "y": bar.y, "width": bar.width,
+        "cells": [
+            {
+                "x": cell.x, "width": cell.width, "color": cell.color,
+                "textColor": cell.text_color, "label": cell.label, "percent": cell.percent,
+            }
+            for cell in bar.cells
+        ],
     }
 
 
@@ -420,6 +443,10 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: [_rose_segment_map(seg) for seg in self._values["segments"]]
     if field == "labels":
         return lambda self: [_rose_label_map(label) for label in self._values["labels"]]
+    if field == "ring_labels":
+        return lambda self: [_rose_label_map(label) for label in self._values["ring_labels"]]
+    if field == "speed_bars":
+        return lambda self: [_rose_bar_map(bar) for bar in self._values["speed_bars"]]
     if field == "horizon":
         return lambda self: (
             [_points(self._values["horizon"])] if self._values["horizon"].points else []
@@ -514,6 +541,10 @@ class CardProxy(QObject):
     roseSegmentsChanged = Signal()  # noqa: N815
     roseLabelsChanged = Signal()  # noqa: N815
     calmTextChanged = Signal()  # noqa: N815
+    roseRingLabelsChanged = Signal()  # noqa: N815
+    calmColorChanged = Signal()  # noqa: N815
+    calmTextColorChanged = Signal()  # noqa: N815
+    speedBarsChanged = Signal()  # noqa: N815
     noteTextChanged = Signal()  # noqa: N815
     sunriseTextChanged = Signal()  # noqa: N815
     sunsetTextChanged = Signal()  # noqa: N815
@@ -633,6 +664,14 @@ class CardProxy(QObject):
     roseSegments = Property(list, _getter("segments"), notify=roseSegmentsChanged)  # noqa: N815
     roseLabels = Property(list, _getter("labels"), notify=roseLabelsChanged)  # noqa: N815
     calmText = Property(str, _getter("calm_text"), notify=calmTextChanged)  # noqa: N815
+    roseRingLabels = Property(  # noqa: N815
+        list, _getter("ring_labels"), notify=roseRingLabelsChanged
+    )
+    calmColor = Property(str, _getter("calm_color"), notify=calmColorChanged)  # noqa: N815
+    calmTextColor = Property(  # noqa: N815
+        str, _getter("calm_text_color"), notify=calmTextColorChanged
+    )
+    speedBars = Property(list, _getter("speed_bars"), notify=speedBarsChanged)  # noqa: N815
     noteText = Property(str, _getter("note"), notify=noteTextChanged)  # noqa: N815
     sunriseText = Property(str, _getter("sunrise_text"), notify=sunriseTextChanged)  # noqa: N815
     sunsetText = Property(str, _getter("sunset_text"), notify=sunsetTextChanged)  # noqa: N815

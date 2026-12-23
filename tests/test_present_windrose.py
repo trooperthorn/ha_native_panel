@@ -9,14 +9,13 @@ from hapanel.engine.ha.history import HistoryPoint, HistorySeries, HistorySnapsh
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import Change, ChangeKind, EntityState, EntityStore
 from hapanel.engine.importer.model import CardNode
-from hapanel.engine.layout import ROSE_HEIGHT, content_height
+from hapanel.engine.layout import ROSE_BAR_HEIGHT, content_height
 from hapanel.engine.present import presenter as presenter_module
 from hapanel.engine.present import views as views_module
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.rose import MAX_ROSE_SAMPLES, beaufort_color, rose_geometry
 from hapanel.engine.present.views import (
     Rect,
-    WindroseLegendEntry,
     WindroseView,
     windrose_view,
 )
@@ -99,13 +98,13 @@ def test_bins_labels_and_legend_golden() -> None:
     assert [s.color for s in view.segments] == [
         beaufort_color(2), beaufort_color(2), beaufort_color(4)
     ]
-    assert [s.start for s in view.segments] == [-99.0, -9.0, -9.0]
-    assert view.calm_text == "Calm 25%"
+    assert [s.start for s in view.segments] == [-97.75, -7.75, -7.75]
+    assert view.calm_text == "25%"
     assert [label.text for label in view.labels] == ["N", "E", "S", "W"]
-    assert view.legend == (
-        WindroseLegendEntry("Bft 2", beaufort_color(2)),
-        WindroseLegendEntry("Bft 4", beaufort_color(4)),
-    )
+    assert view.calm_color == beaufort_color(0) and view.calm_text_color == "#ffffff"
+    (bar,) = view.speed_bars
+    assert bar.name == "Wind" and bar.unit == "Beaufort" and len(bar.cells) == 13
+    assert [c.label for c in bar.cells if c.percent] == ["4"]  # the only one wide enough
     assert view.rings and view.radius > view.hole > 0
     # The geometry is the engine's, inside the box under the card padding.
     assert view.segments == rose_geometry(
@@ -113,7 +112,7 @@ def test_bins_labels_and_legend_golden() -> None:
             [(10.0, "0"), (20.0, "90"), (30.0, "90"), (40.0, "180")],
             [(0.0, "2.0"), (25.0, "6"), (35.0, "0.1")], "m/s",
         ),  # type: ignore[arg-type]
-        views_module.ChartBox(16.0, 16.0, 368.0, 244.0),
+        views_module.ChartBox(16.0, 16.0, 368.0, 268.0 - ROSE_BAR_HEIGHT),
     ).segments
 
 
@@ -138,20 +137,20 @@ def test_every_coordinate_is_finite_and_inside_the_card() -> None:
 
 def test_a_tiny_card_has_no_rose_and_no_text_of_a_rose() -> None:
     view = _view(_snap(), rect=Rect(0.0, 0.0, 20.0, 20.0))
-    assert not view.has_data and view.segments == () and view.legend == ()
+    assert not view.has_data and view.segments == () and view.speed_bars == ()
     assert view.calm_text == ""
 
 
 def test_all_calm_is_a_rose_with_no_petal() -> None:
     view = _view(_snap(speed=_series([(0.0, "0")])))
-    assert view.has_data and view.segments == () and view.legend == ()
-    assert view.calm_text == "Calm 100%"
+    assert view.has_data and view.segments == () and len(view.speed_bars) == 1
+    assert view.calm_text == "100%"
 
 
 def test_speed_unit_is_read_from_the_speed_sensor() -> None:
     kmh = _view(_snap(), _store("km/h"))
     ms = _view(_snap(), _store("m/s"))
-    assert kmh.legend != ms.legend  # 6 km/h is class 2, not class 4
+    assert kmh.segments != ms.segments  # 6 km/h is class 2, not class 4
 
 
 def test_title_is_cleaned_plain_text() -> None:
@@ -177,7 +176,7 @@ def test_note_is_empty_while_the_history_is_unknown() -> None:
     ):
         view = _view(snapshot)
         assert view.note == "" and not view.has_data and view.segments == ()
-        assert view.calm_text == "" and view.legend == ()
+        assert view.calm_text == "" and view.speed_bars == ()
 
 
 def test_note_says_no_wind_history_when_known_empty() -> None:
@@ -343,7 +342,8 @@ def test_a_new_snapshot_emits_only_the_fields_that_changed() -> None:
     assert deltas
     for delta in deltas:
         names = {name for name, _ in delta.changes}
-        assert names <= {"cx", "cy", "radius", "hole", "rings", "segments", "calm_text", "legend"}
+        assert names <= {"cx", "cy", "radius", "hole", "rings", "segments", "calm_text",
+                         "speed_bars", "ring_labels"}
         assert "segments" in names or "rings" in names or "calm_text" in names
 
 
@@ -384,7 +384,7 @@ def test_a_unit_change_bins_again(monkeypatch: pytest.MonkeyPatch) -> None:
     assert set(rig.paths()) >= {ROSE_PATH, "views[0].sections[0].cards[2].cards[0]"}
     again = rig.presenter.snapshot()
     assert again is not None and isinstance(again.views[0], WindroseView)
-    assert again.views[0].legend != _view(_snap()).legend
+    assert again.views[0].segments != _view(_snap()).segments
 
 
 def test_a_new_snapshot_bins_again_once_per_card(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -480,6 +480,51 @@ def test_the_cache_is_dropped_for_paths_a_new_model_no_longer_has() -> None:
     assert rig.presenter._rose_cache == {}  # noqa: SLF001
 
 
-def test_an_auto_row_windrose_is_a_fixed_height() -> None:
+def test_an_auto_row_windrose_is_as_high_as_wide_plus_its_bars() -> None:
     node = _node()
-    assert content_height(node, 320.0, 999.0) == ROSE_HEIGHT  # the measurement is ignored
+    assert content_height(node, 320.0, 999.0) == 320.0 + ROSE_BAR_HEIGHT  # not measured
+    two = _node(title="Wind", windspeed_entities=[{"entity": "sensor.a"}, {"entity": "sensor.b"}])
+    assert content_height(two, 320.0) == 320.0 + 32.0 + 2 * ROSE_BAR_HEIGHT
+
+
+GUST = _series([(0.0, "9"), (25.0, "15")])
+
+
+def _gusty(gust: HistorySeries | None = GUST) -> tuple[HistorySnapshot, EntityStore]:
+    store = _store()
+    store._set(EntityState("sensor.gust", "9", {"unit_of_measurement": "m/s"}))
+    series = {("sensor.dir", 24): DIRECTION, ("sensor.spd", 24): SPEED}
+    if gust is not None:
+        series[("sensor.gust", 24)] = gust
+    return HistorySnapshot(series), store
+
+
+SPEEDS = [
+    {"entity": "sensor.spd", "name": "Speed", "windspeed_bar_full": False},
+    {"entity": "sensor.gust", "name": "Gust", "bar_render_scale": "absolute"},
+]
+
+
+def test_each_speed_sensor_has_its_own_bar_below_the_rose() -> None:
+    snapshot, store = _gusty()
+    view = _view(snapshot, store, Rect(0.0, 0.0, 400.0, 500.0), windspeed_entities=SPEEDS)
+    speed, gust = view.speed_bars
+    assert (speed.name, gust.name) == ("Speed", "Gust")
+    assert len(speed.cells) == 5 and len(gust.cells) == 13  # speeds reach class 4
+    assert [c.label for c in gust.cells if c.percent] == ["5", "7"]
+    assert view.cy + view.radius < speed.y and gust.y == speed.y + ROSE_BAR_HEIGHT
+    assert gust.y + ROSE_BAR_HEIGHT <= 500.0 - 16.0
+    # The rose is the first sensor's alone.
+    assert view.segments and {s.color for s in view.segments} == {
+        beaufort_color(2), beaufort_color(4)
+    }
+
+
+def test_a_missing_second_sensor_or_a_short_card_drops_its_bar_only() -> None:
+    snapshot, store = _gusty(None)
+    tall = Rect(0.0, 0.0, 400.0, 500.0)
+    assert [b.name for b in _view(
+        snapshot, store, tall, windspeed_entities=SPEEDS).speed_bars] == ["Speed"]
+    snapshot, store = _gusty()
+    short = _view(snapshot, store, Rect(0.0, 0.0, 400.0, 248.0), windspeed_entities=SPEEDS)
+    assert [b.name for b in short.speed_bars] == ["Speed"] and short.radius > 40

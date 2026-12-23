@@ -584,6 +584,9 @@ class Presenter:
     def _clock_paths(self) -> tuple[str, ...]:
         return tuple(p for p, n in self._nodes.items() if self._view_type(n) == CLOCK_TYPE)
 
+    def _calendar_paths(self) -> tuple[str, ...]:
+        return tuple(p for p, n in self._nodes.items() if self._view_type(n) == CALENDAR_TYPE)
+
     def _radar_paths(self) -> tuple[str, ...]:
         return tuple(p for p, n in self._nodes.items() if self._view_type(n) == RADAR_TYPE)
 
@@ -602,7 +605,12 @@ class Presenter:
         out. The caller offers the update to the frame throttle."""
         if self._hash is None or self._now is None:
             return False
-        paths = self._clock_paths() + self._radar_paths() + self._horizon_paths()
+        # The radar strip moves on with the hour, the sun with the clock, the calendar's today with
+        # the day.
+        paths = (
+            self._clock_paths() + self._radar_paths() + self._horizon_paths()
+            + self._calendar_paths()
+        )
         before = {p: self._sent.get(p) for p in paths}
         self._refresh(paths, self._hash)
         return any(self._sent.get(p) is not before[p] for p in paths)
@@ -1002,7 +1010,7 @@ class Presenter:
         self._calendar = snapshot
         if self._hash is None:
             return False
-        paths = tuple(p for p, n in self._nodes.items() if self._view_type(n) == CALENDAR_TYPE)
+        paths = self._calendar_paths()
         sent = {p: self._sent.get(p) for p in paths}
         try:
             self._refresh(paths, self._hash)
@@ -1465,7 +1473,8 @@ class Presenter:
             )
         if self._view_type(node) == CALENDAR_TYPE:
             return calendar_view(
-                node, rect, visible, self._tokens, self._calendar, self._time_zone
+                node, rect, visible, self._tokens, self._calendar, self._time_zone,
+                self._now() if self._now is not None else None,
             )
         if self._view_type(node) == RADAR_TYPE:
             entity = self._forecast_id

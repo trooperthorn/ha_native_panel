@@ -25,9 +25,11 @@ BEAUFORT_CLASSES = 13  # classes 0 to 12; class 0 is calm
 MAX_ROSE_SAMPLES = 40000  # newest samples kept per series (default, open to change)
 MAX_RINGS = 6  # rings drawn (the fork's calculateCirclePercentages gives at most 6)
 MAX_SEGMENTS = DIRECTIONS * (BEAUFORT_CLASSES - 1)  # 192
-ROSE_LABEL_PAD = 16.0  # px reserved for the N E S W labels (UNVERIFIED)
-ROSE_HOLE = 0.15  # the calm centre's share of the rose radius (UNVERIFIED)
-ROSE_PETAL_DEG = 18.0  # angular width of a petal, of 22.5 available (UNVERIFIED)
+ROSE_LABEL_PAD = 20.0  # px reserved for the N E S W labels (UNVERIFIED)
+ROSE_HOLE = 0.16  # the calm centre's share of the rose radius (UNVERIFIED)
+ROSE_PETAL_DEG = 15.5  # angular width of a petal, of 22.5 available (the fork's calcLeaveArc)
+ROSE_BAR_UNIT = "Beaufort"
+ROSE_BAR_DIGIT = 8.0  # px a character of a bar's percentage needs (UNVERIFIED)
 ROSE_EDGE = 0.01  # px kept between the outermost arc and the box edge
 _STEP = 10.0**-COORD_DECIMALS
 _SPEED_BOUND = 1e12  # a speed beyond this is class 12 in any unit
@@ -208,6 +210,79 @@ class RoseGeometry:
     rings: tuple[RoseRing, ...] = ()
     labels: tuple[RoseLabel, ...] = ()
     segments: tuple[RoseSegment, ...] = ()
+    ring_labels: tuple[RoseLabel, ...] = ()  # each ring's percentage, to the south east
+
+
+@dataclass(frozen=True)
+class RoseBarCell:
+    """One Beaufort class of a speed bar."""
+
+    x: float
+    width: float
+    color: str
+    text_color: str
+    label: str  # the class number
+    percent: str  # `38%`, "" when the class has no sample or the text does not fit
+
+
+@dataclass(frozen=True)
+class RoseBar:
+    name: str
+    unit: str
+    x: float
+    y: float
+    width: float
+    cells: tuple[RoseBarCell, ...]
+
+
+def text_color_on(color: str) -> str:
+    """Black or white, whichever is easier to read on `color` (`#rrggbb`): WCAG luminance."""
+    parts = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    r, g, b = (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in parts)
+    return "#000000" if 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 else "#ffffff"
+
+
+def rose_bar(
+    bins: RoseBins, name: str, x: float, y: float, width: float, full: bool = True,
+    scale: str = "windspeed_relative",
+) -> RoseBar:
+    """The speed bar of `bins`: every Beaufort class (or, without `full`, up to the highest one
+    seen) with its share of the samples. `scale` is the fork's `bar_render_scale`: a class is as
+    wide as its range of speeds (the default), as its share, or as every other (`absolute`)."""
+    shares = [
+        100.0 * sum(row[k] for row in bins.counts) / bins.total if bins.total > 0 else 0.0
+        for k in range(BEAUFORT_CLASSES)
+    ]
+    count = BEAUFORT_CLASSES
+    if not full and any(shares):
+        count = 1 + max(k for k, share in enumerate(shares) if share > 0)
+    shares = shares[:count]
+    if scale == "absolute":
+        widths = [width / count] * count
+    elif scale == "percentage_relative":
+        least = width / 20  # a class without samples
+        rest = width - least * sum(share == 0 for share in shares)
+        widths = [rest * share / 100 if share > 0 else least for share in shares]
+    else:
+        limits = (0.0, *_BEAUFORT_MS)
+        # Class 12 has no upper limit, so it takes an even share.
+        last = width / count if count == BEAUFORT_CLASSES else 0.0
+        top = limits[min(count, BEAUFORT_CLASSES - 1)]
+        widths = [
+            (limits[k + 1] - limits[k]) * (width - last) / top if k + 1 < len(limits) else last
+            for k in range(count)
+        ]
+    cells: list[RoseBarCell] = []
+    at = x
+    for k, (share, wide) in enumerate(zip(shares, widths, strict=True)):
+        color = beaufort_color(k)
+        text = f"{round(share)}%" if share > 0 else ""
+        fits = len(text) * ROSE_BAR_DIGIT <= wide
+        cells.append(RoseBarCell(
+            _r2(at), _r2(wide), color, text_color_on(color), str(k), text if fits else ""
+        ))
+        at += wide
+    return RoseBar(name, ROSE_BAR_UNIT, _r2(x), _r2(y), _r2(width), tuple(cells))
 
 
 def circle_percentages(max_direction_percent: float) -> tuple[int, int]:
@@ -287,6 +362,14 @@ def rose_geometry(bins: RoseBins, box: ChartBox) -> RoseGeometry:
         )
         for text, dx, dy in marks
     )
+    ring_labels = tuple(
+        RoseLabel(
+            f"{ring.percent:g}%",
+            _r2(cx + ring.radius * math.sqrt(0.5)), _r2(cy + ring.radius * math.sqrt(0.5)),
+        )
+        for ring in rings
+    )
     return RoseGeometry(
-        cx, cy, outer, hole, round(bins.calm / total * 100.0, 1), rings, labels, tuple(segments)
+        cx, cy, outer, hole, round(bins.calm / total * 100.0, 1), rings, labels, tuple(segments),
+        ring_labels,
     )

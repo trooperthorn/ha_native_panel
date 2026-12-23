@@ -9,6 +9,7 @@ import shutil
 import struct
 import threading
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1822,18 +1823,16 @@ def test_the_synthetic_calendar_draws_events_whatever_the_date_and_only_the_date
         "Fixture long break", "Fixture long break",
     ]
     assert events[1].location == "Room <1>"  # markup stays literal text
-    assert events[0].time_text == "" and events[1].time_text != ""
+    assert events[0].time_text == "All day" and events[1].time_text != ""
     assert len([r for r in december if r.kind == ROW_DAY]) == 5
-    # The same rows a month later; only the day headings (the dates) differ.
-    assert [r for r in december if r.kind == ROW_EVENT] == [
-        r for r in february if r.kind == ROW_EVENT
+    # The same rows a month later; only the dates and what is today or past differ.
+    assert [replace(r, when="") for r in december if r.kind == ROW_EVENT] == [
+        replace(r, when="") for r in february if r.kind == ROW_EVENT
     ]
-    headings = [r.text for r in december if r.kind == ROW_DAY]
-    later = [r.text for r in february if r.kind == ROW_DAY]
-    assert headings != later
-    assert [h.split(",")[0] for h in headings] == [h.split(",")[0] for h in later]
-    assert headings[0] == "Sunday, December 20"
-    assert later[0] == "Sunday, January 17"
+    headings = [(r.text, r.time_text) for r in december if r.kind == ROW_DAY]
+    later = [(r.text, r.time_text) for r in february if r.kind == ROW_DAY]
+    assert headings[0] == ("Sunday", "December 20")
+    assert later[0] == ("Sunday", "January 17")
 
 
 def test_a_scenario_without_calendar_json_shows_the_calendar_as_empty(

@@ -113,7 +113,7 @@ import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, fields, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from hapanel.engine.clocktext import date_text, load_zone, local_time, resolve_zone, time_text
 from hapanel.engine.format import MAX_TEXT, clean_text, measure_text, state_text
@@ -139,6 +139,7 @@ from hapanel.engine.ha.history import (
     card_entities,
     history_hours,
     rose_entities,
+    rose_speeds,
     split_hour,
     stat_params,
 )
@@ -152,6 +153,7 @@ from hapanel.engine.importer.model import CardNode
 from hapanel.engine.layout import (
     HORIZON_PADDING,
     HORIZON_TITLE_HEIGHT,
+    ROSE_BAR_HEIGHT,
     glance_columns,
     glance_elements,
     radar_has_strip,
@@ -188,8 +190,8 @@ from hapanel.engine.present.items import (
     visible_items,
 )
 from hapanel.engine.present.rose import (
-    BEAUFORT_CLASSES,
     MAX_ROSE_SAMPLES,
+    RoseBar,
     RoseBins,
     RoseLabel,
     RoseRing,
@@ -198,7 +200,9 @@ from hapanel.engine.present.rose import (
     bin_wind,
     empty_bins,
     known_unit,
+    rose_bar,
     rose_geometry,
+    text_color_on,
 )
 from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.sky import SkyCell, SkyDisc, SkyShape, sky
@@ -265,6 +269,8 @@ MAX_CALENDAR_ROWS: Final = 60  # rows (day headings and events) per card (defaul
 CALENDAR_ERROR: Final = "Calendar not available"  # fixed words; HA's text never reaches a view
 CALENDAR_CUT: Final = "Some events may be missing"  # a bound or a bad date dropped events
 CALENDAR_EMPTY: Final = "No events"
+CALENDAR_ALL_DAY: Final = "All day"
+CALENDAR_TODAY: Final = "Today"
 CALENDAR_NO_TITLE: Final = "No title"  # an event whose summary is empty
 ROW_DAY: Final = "day"
 ROW_EVENT: Final = "event"
@@ -289,6 +295,7 @@ GRAPH_PAD: Final = 16.0  # padding left, right, top and bottom of the plot area
 GRAPH_TITLE_HEIGHT: Final = 32.0  # the title line, when the card has a title
 GRAPH_Y_LABEL_WIDTH: Final = 44.0  # room left of the axis box for the y labels
 GRAPH_X_LABEL_HEIGHT: Final = 20.0  # room below the axis box for the time ticks
+ROSE_LEAST: Final = 120.0  # px of height a rose keeps before a speed bar is drawn
 GRAPH_LEGEND_HEIGHT: Final = 24.0  # one legend row below the time ticks
 # The frontend's chart colours --color-1 to --color-12 (hass_frontend 20260930.5, in order).
 GRAPH_PALETTE: Final = (
@@ -543,10 +550,11 @@ class EnergyView(CardView):
 @dataclass(frozen=True, slots=True)
 class CalendarRow:
     kind: str  # `day` (a heading) or `event`
-    text: str  # the day label or the event summary, plain text
-    time_text: str  # "" for a heading and for an all-day event
+    text: str  # the weekday (or `Today`), or the event summary, plain text
+    time_text: str  # the date for a heading (`March 15`), the time or `All day` for an event
     location: str  # "" when none
     color: str  # `#rrggbb` from `GRAPH_PALETTE` for an event, "" for a heading
+    when: str = ""  # `today`, `past` or "" (a later day, or no clock)
 
 
 @dataclass(frozen=True, slots=True)
@@ -581,12 +589,6 @@ class RadarView(CardView):
 
 
 @dataclass(frozen=True, slots=True)
-class WindroseLegendEntry:
-    name: str  # a fixed word and the class number, `Bft 4`
-    color: str  # `#rrggbb`
-
-
-@dataclass(frozen=True, slots=True)
 class WindroseView(CardView):
     title: str
     cx: float  # centre of the rose in card pixels
@@ -596,8 +598,11 @@ class WindroseView(CardView):
     rings: tuple[RoseRing, ...]
     segments: tuple[RoseSegment, ...]  # thick arcs, at most 192
     labels: tuple[RoseLabel, ...]  # N E S W
-    calm_text: str  # `Calm 12.5%` when the rose has data, else ""
-    legend: tuple[WindroseLegendEntry, ...]  # the Beaufort classes with a petal, ascending
+    ring_labels: tuple[RoseLabel, ...]  # each ring's percentage
+    calm_text: str  # the calm share in the centre, `12%`, when the rose has data, else ""
+    calm_color: str  # the centre's `#rrggbb`, class 0
+    calm_text_color: str
+    speed_bars: tuple[RoseBar, ...]  # one per speed entity with data, below the rose
     has_data: bool  # the rose is drawn (an all-calm rose has no arc)
     # "" while the history is unknown, else one of the WINDROSE_NOTE_* words or ""
     note: str
@@ -2058,13 +2063,14 @@ def calendar_view(
     tokens: ThemeTokens,
     snapshot: CalendarSnapshot | None,
     time_zone: str | None,
+    now: datetime | None = None,
 ) -> CalendarView:
     """The view of a calendar card: the week list of its own calendars' events (E19, M3.9).
 
     Events are grouped by local day inside the snapshot's window (days without events get no
     heading); all-day events come first, then timed ones by start, then by summary (a timed
     event continuing from an earlier day is timed, so it follows the all-day events). A multi-day
-    event appears on each day it covers inside the window: all-day and middle days show no time,
+    event appears on each day it covers inside the window: all-day and middle days show `All day`,
     the first day shows the start (and the end when it is the same day), the last day shows
     "Until <end>". Day labels are fixed English names and times 12 hour, as the clock card. At most
     `MAX_CALENDAR_ROWS` rows; a heading is added only with room for its first event. The colour is
@@ -2072,8 +2078,9 @@ def calendar_view(
     registry's calendar colour option is ignored (a stated gap). A calendar of the card that
     reported an error sets the fixed `CALENDAR_ERROR`; otherwise events dropped by a bound or for
     a date that cannot be held, or a card listing more entries than are read, set the fixed
-    `CALENDAR_CUT`, so a cut list never passes for a whole one. The clock is never read, so the view
-    changes only with the snapshot. The card is inert; every text is cleaned again."""
+    `CALENDAR_CUT`, so a cut list never passes for a whole one. `now` only marks each row's day as
+    today or past, so the view changes with the snapshot and at local midnight. The card is
+    inert; every text is cleaned again."""
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     zone = load_zone(time_zone) or UTC
@@ -2105,7 +2112,7 @@ def calendar_view(
                 day = max(first, first_day)
                 while day <= min(last, last_day):
                     if all_day or local_start is None or local_end is None:
-                        text = ""
+                        text = CALENDAR_ALL_DAY
                     elif day == first and day == last:
                         text = f"{time_text(local_start)} - {time_text(local_end)}"
                     elif day == first:
@@ -2113,24 +2120,26 @@ def calendar_view(
                     elif day == last:
                         text = f"Until {time_text(local_end)}"
                     else:
-                        text = ""
+                        text = CALENDAR_ALL_DAY
                     key = (not all_day, start, summary, index)
                     days.setdefault(day, []).append(
                         (key, CalendarRow(ROW_EVENT, summary, text, location, color))
                     )
                     day += timedelta(days=1)
+        today = now.astimezone(zone).date() if now is not None else None
         for day in sorted(days):
+            when = "" if today is None or day > today else "today" if day == today else "past"
             if len(rows) + 2 > MAX_CALENDAR_ROWS:
                 cut = True
                 break
-            rows.append(
-                CalendarRow(ROW_DAY, date_text(datetime.combine(day, time())), "", "", "")
-            )
+            weekday, _, date_part = date_text(datetime.combine(day, time())).partition(", ")
+            name = CALENDAR_TODAY if when == "today" else weekday
+            rows.append(CalendarRow(ROW_DAY, name, date_part, "", "", when))
             for _key, row in sorted(days[day], key=lambda pair: pair[0]):
                 if len(rows) >= MAX_CALENDAR_ROWS:
                     cut = True
                     break
-                rows.append(row)
+                rows.append(replace(row, when=when))
         if cut and not error:
             error = CALENDAR_CUT
     return CalendarView(
@@ -2210,30 +2219,59 @@ def windrose_view(
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if title else 0.0)
+    # A short card keeps its rose and drops the last bars.
+    room = rect.height - top - GRAPH_PAD - ROSE_LEAST
+    speeds = rose_speeds(node.fields)[:max(0, int(room // ROSE_BAR_HEIGHT))]
+    bars_height = len(speeds) * ROSE_BAR_HEIGHT
     box = ChartBox(*sane_box(ChartBox(
         GRAPH_PAD, top, max(0.0, rect.width - 2 * GRAPH_PAD),
-        max(0.0, rect.height - top - GRAPH_PAD - GRAPH_LEGEND_HEIGHT),
+        max(0.0, rect.height - top - GRAPH_PAD - bars_height),
     )))
     bins: RoseBins | None = None
+    speed_bars: list[RoseBar] = []
     note = ""
     inputs = _rose_inputs(node, store, snapshot)
     if isinstance(inputs, str):
         note = inputs
     else:
         direction, speed, unit, comp, direction_id, speed_id, hours, cut = inputs
-        key = (snapshot, unit, comp, direction_id, speed_id, hours)
-        hit = cache.get(node.path) if cache is not None else None
-        if hit is not None and hit[0] is key[0] and hit[1:6] == key[1:]:
-            bins = hit[6]
-        else:
-            bins = bin_wind(
+
+        def binned(slot: str, series: HistorySeries, unit: str | None, sid: str) -> RoseBins | None:
+            key = (snapshot, unit, comp, direction_id, sid, hours)
+            hit = cache.get(slot) if cache is not None else None
+            if hit is not None and hit[0] is key[0] and hit[1:6] == key[1:]:
+                return cast("RoseBins | None", hit[6])
+            made = bin_wind(
                 [(p.t, p.state) for p in direction.points],
-                [(p.t, p.state) for p in speed.points],
-                unit,
-                comp,
+                [(p.t, p.state) for p in series.points], unit, comp,
             )
             if cache is not None:
-                cache[node.path] = (*key, bins)
+                cache[slot] = (*key, made)
+            return made
+
+        bins = binned(node.path, speed, unit, speed_id)
+        for entity_id, config in speeds:
+            state = store.get(entity_id)
+            attributes = state.attributes if state is not None else {}
+            series = speed if entity_id == speed_id else (
+                _history_series(snapshot, entity_id, hours) if snapshot is not None else None
+            )
+            found = bins if entity_id == speed_id else None
+            if series is not None and entity_id != speed_id:
+                other = attributes.get("unit_of_measurement")
+                found = binned(
+                    f"{node.path}#{entity_id}", series,
+                    other if isinstance(other, str) else None, entity_id,
+                )
+            if found is None or found.total == 0:
+                continue
+            name = config.get("name") or attributes.get("friendly_name")
+            speed_bars.append(rose_bar(
+                found, clean_text(name, MAX_NAME) if isinstance(name, str) else "",
+                box.x, box.y + box.height + len(speed_bars) * ROSE_BAR_HEIGHT, box.width,
+                config.get("windspeed_bar_full") is not False,
+                str(config.get("bar_render_scale") or ""),
+            ))
         if cut or direction.truncated or speed.truncated or max(
             len(direction.points), len(speed.points)
         ) > MAX_ROSE_SAMPLES:
@@ -2242,10 +2280,7 @@ def windrose_view(
             note = WINDROSE_NOTE_EMPTY
     geometry = rose_geometry(bins if bins is not None else empty_bins(), box)
     drawn = geometry.radius > 0
-    classes = sorted({
-        k for row in (bins.counts if drawn and bins is not None else ())
-        for k in range(1, BEAUFORT_CLASSES) if row[k] > 0
-    })
+    calm = beaufort_color(0)
     return WindroseView(
         path=node.path, type=WINDROSE_TYPE, rect=rect, visible=visible, interactive=False,
         style=ViewStyle(
@@ -2253,8 +2288,10 @@ def windrose_view(
         ),
         title=title, cx=geometry.cx, cy=geometry.cy, radius=geometry.radius, hole=geometry.hole,
         rings=geometry.rings, segments=geometry.segments, labels=geometry.labels,
-        calm_text=f"Calm {geometry.calm_percent:g}%" if drawn else "",
-        legend=tuple(WindroseLegendEntry(f"Bft {k}", beaufort_color(k)) for k in classes),
+        ring_labels=geometry.ring_labels,
+        calm_text=f"{round(geometry.calm_percent)}%" if drawn else "",
+        calm_color=calm, calm_text_color=text_color_on(calm),
+        speed_bars=tuple(speed_bars) if drawn else (),
         has_data=drawn, note=note,
     )
 
