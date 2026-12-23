@@ -3607,7 +3607,8 @@ def test_an_alarm_card_shows_each_arm_mode_with_its_icon_and_word(card: Any) -> 
 
 
 @pytest.mark.parametrize(
-    ("width", "mode"), [(536.0, "Surround Decoder"), (400.0, "Surround Decoder"), (300.0, "Straight")]
+    ("width", "mode"),
+    [(536.0, "Surround Decoder"), (400.0, "Surround Decoder"), (300.0, "Straight")],
 )
 def test_a_receiver_shows_its_source_and_volume_and_goes_dark(
     card: Any, width: float, mode: str
