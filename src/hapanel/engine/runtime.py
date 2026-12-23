@@ -1101,7 +1101,7 @@ class PanelRuntime:
         for node in model.live_nodes():
             entity = node.fields.get("entity")
             if node.type == "picture-entity" and entity in self._config.camera_allowlist:
-                video.start(str(entity), node.path)
+                video.start(str(entity), node.path, entity in self._config.sound_cameras)
                 return
 
     def _on_card_input(self, message: CardAction | CardControl) -> None:

@@ -9,13 +9,13 @@ What the panel does:
 | Area | What works | Off until you turn it on |
 |---|---|---|
 | Dashboard | The Lovelace dashboard, imported and laid out by the engine; lock, limited and no-data screens; reconnects | |
-| Cameras | Still pictures of the cameras in `[cameras] allowlist` | Live video in pop-ups (`HAPANEL_MEDIA=on`) |
+| Cameras | Still pictures of the cameras in `[cameras] allowlist` | Live video in pop-ups (`HAPANEL_MEDIA=on`), with sound for the cameras in `[audio] cameras` |
 | Control | Taps, holds, sliders, options, pop-ups and other views | Service calls (`HAPANEL_READONLY=0` and `HAPANEL_ACTIONS=on`) |
 | Security | Confirmation dialogs, an allowlist of calls, a panel PIN | The PIN (`hapanel-set-pin`), the alarm keypad (`[actions] keypad`) |
 | Display | Blanking with a wake-only first touch | `[display] idle_off_seconds` |
 | Pushed pop-ups | Browser Mod commands from Home Assistant | `HAPANEL_BRIDGE=on` with `[bridge] browser_id` |
 
-Not built: doorbell sound (Listen) and two-way audio (Talk). The rain radar is a fixed notice with a forecast.
+Not built: two-way audio (Talk). The rain radar is a fixed notice with a forecast.
 
 Install, tests on the Pi, turning features on and rollback are in [docs/BENCH.md](docs/BENCH.md).
 

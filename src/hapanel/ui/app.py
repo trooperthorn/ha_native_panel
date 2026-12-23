@@ -192,7 +192,9 @@ def run(
         timer.watch(root)
         root.installEventFilter(gate)
         if switches.fake is None and not switches.media_off and not switches.media_stills:
-            video.prepare(lambda report: make_receiver(report, engine, root))
+            video.prepare(
+                lambda report: make_receiver(report, engine, root, device=config.audio_device)
+            )
     if wants_full_screen(QGuiApplication.platformName()) and isinstance(root, QWindow):
         root.showFullScreen()
     restore_signals = install_stop_handlers(app)

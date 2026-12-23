@@ -26,6 +26,11 @@ SENDER = (
     "! application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000 "
     "! webrtcbin name=send bundle-policy=max-bundle"
 )
+SENDER_SOUND = (
+    " audiotestsrc is-live=true ! audioconvert ! audioresample ! opusenc ! rtpopuspay pt=97 "
+    "! application/x-rtp,media=audio,encoding-name=OPUS,payload=97,clock-rate=48000,"
+    "encoding-params=(string)2 ! send."
+)
 
 
 @pytest.fixture
@@ -47,18 +52,22 @@ def _until(done: Callable[[], bool], what: str, step: Callable[[], object]) -> N
 
 
 class Sender:
-    """What go2rtc is to the panel: it answers an offer with a live H.264 picture."""
+    """What go2rtc is to the panel: it answers an offer with a live H.264 picture, and
+    with sound when the offer asks for it."""
 
     def __init__(self, gst: Any, offer: str, to_panel: Callable[[str, int, str], None]) -> None:
         self.gst, self.sdp, self.rtc = gst
         self.to_panel = to_panel
-        self.pipe = self.gst.parse_launch(SENDER)
+        self.pipe = self.gst.parse_launch(SENDER + (SENDER_SOUND if "m=audio" in offer else ""))
         self.webrtc = self.pipe.get_by_name("send")
         self.webrtc.connect("on-ice-candidate", lambda _w, n, c: to_panel("candidate", n, c))
         self.pipe.set_state(self.gst.State.PLAYING)
         # webrtcbin rejects the offered video while its own input has no format yet.
-        pad = self.webrtc.sinkpads[0]
-        _until(lambda: pad.get_current_caps() is not None, "the sender's format", lambda: None)
+        pads = self.webrtc.sinkpads
+        _until(
+            lambda: all(pad.get_current_caps() is not None for pad in pads),
+            "the sender's format", lambda: None,
+        )
         _result, message = self.sdp.SDPMessage.new_from_text(offer)
         kind = self.rtc.WebRTCSDPType.OFFER
         self.webrtc.emit(
@@ -82,21 +91,23 @@ class Sender:
 
 
 class Bench:
-    def __init__(self, gst: Any) -> None:
+    def __init__(self, gst: Any, **speaker: str) -> None:
         self.gst = gst
         self.reports: list[VideoReport] = []
         self.from_sender: list[tuple[str, int, str]] = []
         self.receiver = module.Receiver(
-            self.reports.append, decoder="avdec_h264", output=("fakesink",)
+            self.reports.append, decoder="avdec_h264", output=("fakesink",),
+            **(speaker or {"speaker": "fakesink"}),
         )
         self.senders: list[Sender] = []
 
-    def play(self, stream: int) -> None:
-        self.receiver.start(stream)
+    def play(self, stream: int, sound: bool = False, offered: bool | None = None) -> None:
+        self.receiver.start(stream, sound)
         offers = lambda: [r for r in self.reports if isinstance(r, VideoOffer)]  # noqa: E731
         _until(lambda: bool(offers()) and offers()[-1].id == stream, "offer", self.receiver.poll)
         sdp = offers()[-1].sdp
-        assert "H264/90000" in sdp and "a=recvonly" in sdp and "m=audio" not in sdp
+        assert "H264/90000" in sdp and "a=recvonly" in sdp
+        assert ("m=audio" in sdp) is (sound if offered is None else offered)
         self.from_sender.clear()
         sender = Sender(self.gst, sdp, lambda *got: self.from_sender.append(got))
         self.senders.append(sender)
@@ -212,6 +223,70 @@ def test_an_end_of_stream_stops_before_the_decoder(bench: Bench) -> None:
     assert gst.EventType.EOS not in seen
 
 
+def _heard(bench: Bench) -> list[int]:
+    """Counts the sound buffers that reach the speaker of the stream that plays now."""
+    gst = bench.gst[0]
+    heard: list[int] = []
+
+    def watch(_pad: Any, info: Any) -> Any:
+        heard.append(info.get_buffer().get_size())
+        return gst.PadProbeReturn.OK
+
+    speaker = bench.receiver._sound.get_by_name("speaker")  # noqa: SLF001
+    speaker.get_static_pad("sink").add_probe(gst.PadProbeType.BUFFER, watch)
+    return heard
+
+
+def test_sound_plays_with_the_picture_and_ends_with_the_stream(bench: Bench) -> None:
+    bench.play(1, sound=True)
+    heard = _heard(bench)
+    _until(lambda: len(heard) > 10, "sound", bench.receiver.poll)
+    bench.receiver.stop()
+    count = len(heard)
+    time.sleep(0.2)
+    assert len(heard) == count
+    bench.senders[0].close()
+    bench.play(2)  # the next one is silent again
+    assert bench.receiver._sound is None  # noqa: SLF001
+    bench.receiver.stop()
+    bench.senders[1].close()
+    bench.play(3, sound=True)
+    heard = _heard(bench)
+    _until(lambda: len(heard) > 10, "sound again", bench.receiver.poll)
+    assert not bench.receiver.broken
+
+
+def test_a_fault_of_the_speaker_only_silences_the_stream(bench: Bench) -> None:
+    from gi.repository import GLib
+
+    gst = bench.gst[0]
+    bench.play(1, sound=True)
+    heard = _heard(bench)
+    _until(lambda: len(heard) > 10, "sound", bench.receiver.poll)
+    speaker = bench.receiver._sound.get_by_name("speaker")  # noqa: SLF001
+    error = GLib.Error.new_literal(gst.ResourceError.quark(), "unplugged", 1)
+    speaker.post_message(gst.Message.new_error(speaker, error, "unplugged"))
+    bench.receiver.poll()
+    count, seen = len(heard), bench.receiver._last  # noqa: SLF001
+    _until(
+        lambda: bench.receiver._last > seen + 1.0,  # noqa: SLF001
+        "pictures after the fault", bench.receiver.poll,
+    )
+    assert len(heard) == count
+    assert VideoState(1, False) not in bench.reports and not bench.receiver.broken
+
+
+@pytest.mark.parametrize(
+    "speaker", [{"device": "hapanel-no-such-device"}, {"speaker": "no-such-element"}]
+)
+def test_without_a_speaker_the_picture_plays_alone(gst: Any, speaker: dict[str, str]) -> None:
+    bench = Bench(gst, **speaker)
+    try:
+        bench.play(1, sound=True, offered=False)
+    finally:
+        bench.close()
+
+
 def test_a_missing_element_is_named(gst: Any) -> None:
     with pytest.raises(module.VideoUnavailable, match="no-such-decoder"):
         module.Receiver(lambda _m: None, decoder="no-such-decoder")
@@ -225,8 +300,8 @@ class FakeReceiver:
         self.calls: list[Any] = []
         self.broken = False
 
-    def start(self, stream: int) -> None:
-        self.calls.append(("start", stream))
+    def start(self, stream: int, sound: bool) -> None:
+        self.calls.append(("start", stream, sound))
 
     def answer(self, stream: int, sdp: str) -> None:
         self.calls.append(("answer", stream, sdp))
@@ -280,13 +355,13 @@ def test_the_live_picture_covers_the_still_only_once_it_exists(screen: Any) -> N
     item.setVisible(False)
     port.set_send(sent.append)
     port.prepare(lambda _report: (receiver, item))
-    port.on_order(VideoStart(3, path))
+    port.on_order(VideoStart(3, path, sound=True))
     port.on_order(VideoAnswer(3, "sdp"))
     screen.settle()
     slot = find_slot(root, path)
     assert slot is not None and item.parentItem() is slot and not item.isVisible()
     assert item.width() == slot.width() > 0
-    assert receiver.calls == [("start", 3), ("answer", 3, "sdp")]
+    assert receiver.calls == [("start", 3, True), ("answer", 3, "sdp")]
     port.report(VideoState(2, True))  # of an earlier stream
     screen.settle()
     assert not item.isVisible()

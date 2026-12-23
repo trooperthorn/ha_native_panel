@@ -8,3 +8,6 @@
 [Service]
 Environment=HAPANEL_MEDIA=on
 DeviceAllow=char-video4linux rw
+# For sound ([audio] cameras in config.toml), also remove the # from these two lines:
+#DeviceAllow=char-alsa rw
+#SupplementaryGroups=audio

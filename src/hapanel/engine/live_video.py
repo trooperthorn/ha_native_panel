@@ -39,6 +39,7 @@ class VideoStart:
 
     id: int
     path: str
+    sound: bool = False  # ask for its sound too
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,12 +139,12 @@ class LiveVideo:
     def active(self) -> bool:
         return bool(self._entity)
 
-    def start(self, entity_id: str, path: str) -> None:
+    def start(self, entity_id: str, path: str, sound: bool = False) -> None:
         self.stop()
         self._id += 1
         self._entity, self._began = entity_id, self._clock()
         log.info("live video: starting")
-        self._order(VideoStart(self._id, path))
+        self._order(VideoStart(self._id, path, sound))
         self._limit = self._run(self._give_up(self._id))
 
     def stop(self, failed: bool = False) -> None:

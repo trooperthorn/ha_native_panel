@@ -1,11 +1,16 @@
 """The WebRTC receiver of the live camera pop-up (M5.4, PLAN.md 8.4).
 
     webrtcbin (one per stream) ! rtph264depay ! h264parse ! v4l2h264dec ! glupload ! qml6glsink
+                               ! rtpopusdepay ! opusdec ! ... ! alsasink   (only with sound)
 
 `Receiver` owns one pipeline for the life of the process. Only `webrtcbin` is made and removed per
 stream; the decoder stays, and no end of stream ever reaches it, because repeated start and stop
 of the Pi's decoder is where its known faults are. All methods run on the GUI thread. GStreamer
 calls the pad and promise callbacks on its own threads, so `report` must be thread-safe.
+
+A stream started with sound also gets a sound branch, made and removed with its `webrtcbin`. Sound
+never costs the picture: a speaker that is missing or busy leaves it out of the offer, and a fault
+in the branch later only makes the stream silent. The speaker on the Pi is UNVERIFIED.
 
 Everything is imported in `load`, so a machine without GStreamer or its Python bindings only loses
 live video. The decoder and the sink are parameters: the tests use software ones. The hardware
@@ -28,6 +33,17 @@ from hapanel.engine.live_video import (
 log = logging.getLogger(__name__)
 
 H264_CAPS = "application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000"
+OPUS_CAPS = (
+    "application/x-rtp,media=audio,encoding-name=OPUS,payload=97,clock-rate=48000,"
+    "encoding-params=(string)2"
+)
+# The queue drops the oldest sound when the speaker is slower than the sender, so it never lags.
+SOUND = (
+    "rtpopusdepay ! opusdec ! audioconvert ! audioresample "
+    "! queue leaky=downstream max-size-time=200000000 max-size-buffers=0 max-size-bytes=0 "
+    "! {} name=speaker sync=false async=false"
+)
+SPEAKER = "alsasink"
 DECODER = "v4l2h264dec"
 OUTPUT = ("glupload", "qml6glsink")
 STALL_SECONDS = 5.0  # a stream that shows nothing new for this long has failed
@@ -55,13 +71,16 @@ def load() -> Any:
 class Receiver:
     def __init__(
         self, report: Callable[[VideoReport], object], *, decoder: str = DECODER,
-        output: Sequence[str] = OUTPUT,
+        output: Sequence[str] = OUTPUT, speaker: str = SPEAKER, device: str = "default",
     ) -> None:
         self._gst, self._sdp, self._rtc = load()
         gst = self._gst
         self._report = report
         self._id = 0  # 0: no stream
         self._webrtc: Any = None
+        self._speaker, self._device = speaker, device
+        self._sound: Any = None  # the sound branch of this stream
+        self._silent = False  # the branch failed: its sound is dropped
         self._shown = False
         self._since = 0  # pictures older than this belong to an earlier stream
         self._last = 0.0
@@ -90,7 +109,26 @@ class Receiver:
             raise VideoUnavailable(name)
         return element
 
-    def start(self, stream: int) -> None:
+    def _make_sound(self) -> Any:
+        """The sound branch with its speaker open, or None."""
+        from gi.repository import GLib
+
+        try:
+            sound = self._gst.parse_bin_from_description(SOUND.format(self._speaker), True)
+        except GLib.Error as error:
+            log.warning("live video: no sound: %s", error.message)
+            return None
+        speaker = sound.get_by_name("speaker")
+        if self._speaker == SPEAKER:
+            speaker.set_property("device", self._device)
+            speaker.set_property("provide-clock", False)  # the pictures keep the pipeline's clock
+        if speaker.set_state(self._gst.State.READY) == self._gst.StateChangeReturn.FAILURE:
+            speaker.set_state(self._gst.State.NULL)
+            log.warning("live video: no sound: the speaker did not open")
+            return None
+        return sound
+
+    def start(self, stream: int, sound: bool = False) -> None:
         self.stop()
         if self.broken:
             self._report(VideoState(stream, False))
@@ -105,6 +143,13 @@ class Receiver:
             "add-transceiver", self._rtc.WebRTCRTPTransceiverDirection.RECVONLY,
             gst.Caps.from_string(H264_CAPS),
         )
+        self._silent = False
+        self._sound = self._make_sound() if sound else None
+        if self._sound is not None:
+            webrtc.emit(
+                "add-transceiver", self._rtc.WebRTCRTPTransceiverDirection.RECVONLY,
+                gst.Caps.from_string(OPUS_CAPS),
+            )
         webrtc.connect("on-negotiation-needed", self._on_negotiation, stream)
         webrtc.connect("on-ice-candidate", self._on_candidate, stream)
         webrtc.connect("pad-added", self._on_pad)
@@ -112,6 +157,9 @@ class Receiver:
         if self._pipe.set_state(gst.State.PLAYING) == gst.StateChangeReturn.FAILURE:
             self._fail("the video pipeline did not start")
             return
+        if self._sound is not None:  # only now, so that it cannot keep the pipeline from starting
+            self._pipe.add(self._sound)
+            self._sound.sync_state_with_parent()
         webrtc.sync_state_with_parent()
 
     def answer(self, stream: int, sdp: str) -> None:
@@ -141,6 +189,10 @@ class Receiver:
         if peer is not None:
             peer.unlink(self._entry)
         self._pipe.remove(webrtc)
+        sound, self._sound = self._sound, None
+        if sound is not None:
+            sound.set_state(self._gst.State.NULL)
+            self._pipe.remove(sound)
         self.poll()  # what this stream still had to say must not count against the next one
 
     def _now(self) -> int:
@@ -153,11 +205,20 @@ class Receiver:
         self._pipe.set_state(self._gst.State.NULL)
 
     def poll(self) -> None:
-        """Read the bus. An error of the stream ends it; one of the decoder ends live video."""
+        """Read the bus. An error of the stream ends it, one of its sound only silences it, and one
+        of the decoder ends live video."""
         bus = self._pipe.get_bus()
         while (message := bus.pop_filtered(self._gst.MessageType.ERROR)) is not None:
             error, _debug = message.parse_error()
             source = message.src
+            sound = self._sound
+            if sound is not None and (source == sound or source.has_as_ancestor(sound)):
+                if not self._silent:
+                    log.warning("live video: the sound failed: %s", error.domain)
+                self._silent = True
+                sound.set_locked_state(True)  # it stays off while the pipeline runs
+                sound.set_state(self._gst.State.NULL)
+                continue
             if any(source == part or source.has_as_ancestor(part) for part in self._lasting):
                 self._fail(f"{source.get_name()} failed: {error.domain}")
                 return
@@ -210,10 +271,20 @@ class Receiver:
             self._report(VideoCandidate(stream, line, candidate))
 
     def _on_pad(self, webrtc: Any, pad: Any) -> None:
-        if webrtc is not self._webrtc or self._entry.is_linked():
+        if webrtc is not self._webrtc or pad.direction != self._gst.PadDirection.SRC:
             return
-        if pad.direction == self._gst.PadDirection.SRC:
+        kind = pad.get_property("transceiver").get_property("kind")
+        if kind == self._rtc.WebRTCKind.AUDIO:
+            sound = self._sound
+            if sound is not None and not sound.sinkpads[0].is_linked():
+                pad.add_probe(self._gst.PadProbeType.BUFFER, self._on_sound)
+                pad.link(sound.sinkpads[0])
+                log.info("live video: with sound")
+        elif not self._entry.is_linked():
             pad.link(self._entry)
+
+    def _on_sound(self, _pad: Any, _info: Any) -> Any:
+        return self._gst.PadProbeReturn.DROP if self._silent else self._gst.PadProbeReturn.OK
 
     def _on_connection(self, webrtc: Any, _spec: Any, stream: int) -> None:
         state = webrtc.get_property("connection-state")
