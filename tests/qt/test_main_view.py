@@ -3813,6 +3813,7 @@ def test_badges_that_do_not_fit_wrap_below_the_heading(card: Any) -> None:
         assert heading.find("headingText").property("truncated") is False
         # Fewer badges fit beside the text again.
         heading.proxy.apply([("items", many[:1])])
+        _settle(heading.app)
         _drain()
         assert heading.item.property("wraps") is False
         assert heading.item.property("wanted") == 32.0
