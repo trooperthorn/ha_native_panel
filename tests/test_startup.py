@@ -1025,3 +1025,21 @@ async def test_a_dashboard_that_cannot_be_read_or_imported_is_reported_until_the
     fake.results["lovelace/config"] = good
     await fake.push(event["id"], {"event_type": "lovelace_updated", "data": {"url_path": None}})
     await until(lambda: not rig.seq.import_failed)
+
+
+async def test_an_old_dashboard_stays_reported_while_home_assistant_starts(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    rig = make_rig()
+    await rig.start()
+    await until(lambda: rig.seq.startup_complete.is_set())
+    fake.reject = lambda data: ("error", "x") if data["type"] == "lovelace/config" else None
+    await fake.drop()
+    await rig.start()
+    await until(lambda: rig.seq.import_failed)
+    fake.results["get_config"] = lambda _d: {**CONFIG_RESULT, "state": "STARTING"}
+    asked = len(fake.of_type("get_config"))
+    await fake.drop()
+    await rig.start()
+    await fake.wait_command(lambda: len(fake.of_type("get_config")) > asked)
+    assert rig.seq.import_failed
