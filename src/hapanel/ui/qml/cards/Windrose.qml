@@ -2,11 +2,11 @@ import QtQuick
 import QtQuick.Shapes
 
 // A windrose card (degraded): the title, ring circles, one stroked arc per engine segment, the
-// N E S W labels, the calm text in the centre, a legend of coloured squares with fixed English
+// N E S W labels, the calm text in the top left corner, a legend of coloured squares with fixed English
 // words, a note line and a stale mark. `card` is a CardProxy. The engine computes every centre,
 // radius, angle, width and label place in card pixels and clamps them inside the card (C56), so
 // nothing is computed from data here. Each arc is a stroked PathAngleArc with a flat cap and no
-// fill. The calm text sits in a box wider than the hole so it is never cut. The legend wraps onto
+// fill. The legend wraps onto
 // further lines (growing upward) instead of being clipped. The card is inert: no touch handler.
 // All text is plain text. Every pixel value here is
 // UNVERIFIED against a browser dump (M3.13).
@@ -26,7 +26,7 @@ Rectangle {
     readonly property real legendGap: 12
     readonly property real legendEntrySpacing: 4
     readonly property real ringOpacity: 0.4
-    readonly property real calmWidth: 96  // wide enough for the calm text; the hole is far smaller
+    readonly property real calmWidth: 96
     readonly property real staleMargin: 6
     readonly property real staleSize: 8
     readonly property real ringWidth: 1
@@ -129,15 +129,14 @@ Rectangle {
 
         Text {
             objectName: "calmText"
-            x: root.centerX - root.calmWidth / 2
-            y: root.centerY - root.labelSize / 2
+            x: root.padding / 2
+            y: root.padding / 2 + (root.card && root.card.title !== "" ? root.titleHeight : 0)
             width: root.calmWidth
             height: root.labelSize
             visible: text !== ""
             text: root.card ? root.card.calmText : ""
             color: root.card ? root.card.stateColor : "transparent"
             font.pixelSize: root.labelFontSize
-            horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
             maximumLineCount: 1

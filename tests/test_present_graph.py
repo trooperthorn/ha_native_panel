@@ -99,7 +99,10 @@ def test_one_series_golden() -> None:
         pytest.approx(60 + 324 * 2 / 24, abs=0.01), pytest.approx(48 + 132 / 2, abs=0.01),
         pytest.approx(60 + 324 * 3 / 24, abs=0.01), 48.0,
     )
-    assert view.y_labels == (GraphTick(180.0, "0"), GraphTick(114.0, "10"), GraphTick(48.0, "20"))
+    assert view.y_labels == (
+        GraphTick(180.0, "0"), GraphTick(147.0, "5"), GraphTick(114.0, "10"),
+        GraphTick(81.0, "15"), GraphTick(48.0, "20"),
+    )
     assert view.x_ticks and view.x_ticks[0].text.endswith(":00")
     assert view.x_ticks and all(60.0 <= t.pos <= 384.0 for t in view.x_ticks)
 
@@ -114,8 +117,8 @@ def test_two_series_get_the_palette_in_order_and_names_follow_the_entity_rule() 
     assert [s.name for s in view.series] == ["Alpha", "Beta cfg", "sensor.c"]
     assert [s.color for s in view.series] == list(GRAPH_PALETTE[:3])
     assert _inside(view)
-    # both series share one y axis: 1 .. 6
-    assert view.y_labels[0].text == "1" and view.y_labels[-1].text == "6"
+    # both series share one y axis: 1 .. 6, widened to round steps
+    assert view.y_labels[0].text == "0" and view.y_labels[-1].text == "6"
 
 
 def test_several_stat_types_add_the_type_to_the_name() -> None:

@@ -24,6 +24,7 @@ ALLOWED_DEPENDS = {
     "qml6-module-qtquick-layouts",
     "qt6-wayland",
     "fonts-roboto",
+    "fonts-noto-color-emoji",
     "labwc",
     "wlr-randr",
     "wlopm",

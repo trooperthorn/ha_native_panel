@@ -16,6 +16,7 @@ from hapanel.engine.present.charts import (
     MAX_TICKS,
     ChartBox,
     StatPoint,
+    nice_axis,
     series_polylines,
     time_ticks,
     y_range,
@@ -252,6 +253,49 @@ def test_hour_ticks_survive_dst_spring_forward(chicago) -> None:
     ticks = time_ticks((start, start + 12 * 3600.0), BOX, "x")
     labels = [t for _, t in ticks]
     assert labels == ["00:00", "03:00", "04:00", "06:00", "08:00", "10:00", "12:00"]
+
+
+def test_a_narrow_chart_has_room_for_every_time_label() -> None:
+    for width in (40.0, 60.0, 110.0, 150.0):
+        xs = [x for x, _ in time_ticks((0.0, 86400.0), ChartBox(0.0, 0.0, width, 100.0), "UTC")]
+        assert xs and all(b - a >= charts.TICK_PX for a, b in zip(xs, xs[1:], strict=False))
+
+
+def test_midnight_names_the_day_when_the_chart_shows_several() -> None:
+    labels = [t for _, t in time_ticks((0.0, 3 * 86400.0), BOX, "UTC")]
+    assert labels == ["Thu", "12:00", "Fri", "12:00", "Sat", "12:00", "Sun"]
+
+
+@pytest.mark.parametrize(
+    ("span", "ends", "texts"),
+    [
+        ((-14.77, 10300.0), (-5000.0, 15000.0), ["-5,000", "0", "5,000", "10,000", "15,000"]),
+        ((49.92, 94.58), (40.0, 100.0), ["40", "60", "80", "100"]),
+        ((-8.92, 1.654), (-10.0, 5.0), ["-10", "-5", "0", "5"]),
+        ((0.0, 1.0), (0.0, 1.0), ["0.0", "0.5", "1.0"]),
+        ((0.0, 4e6), (0.0, 4e6), ["0", "1M", "2M", "3M", "4M"]),
+    ],
+)
+def test_the_y_axis_has_round_labels(span, ends, texts) -> None:
+    got, labels = nice_axis(span)
+    assert got == pytest.approx(ends)
+    assert [text for _value, text in labels] == texts
+
+
+def test_a_configured_end_of_the_y_axis_stays() -> None:
+    (lo, hi), labels = nice_axis((3.0, 97.0), grow_lo=False, grow_hi=False)
+    assert (lo, hi) == (3.0, 97.0)
+    assert [text for _value, text in labels] == ["50"]
+
+
+@pytest.mark.parametrize(
+    "span", [(0.0, 5e-324), (1e12 - 1e-4, 1e12), (-1e12, 1e12), (0.0, 1e-8), (-1.0, 1.0)]
+)
+def test_the_y_axis_is_bounded_for_any_span(span) -> None:
+    (lo, hi), labels = nice_axis(span)
+    assert lo <= span[0] < span[1] <= hi
+    assert 1 <= len(labels) <= charts.MAX_Y_LABELS
+    assert all(math.isfinite(value) and "-0" != text for value, text in labels)
 
 
 def test_long_spans_cover_the_axis() -> None:

@@ -1,6 +1,6 @@
 import QtQuick
 
-// An energy-usage-graph card: the title, the plot frame, one stacked bar per hour drawn as plain
+// An energy-usage-graph card: the title, grid lines, one stacked bar per hour drawn as plain
 // Rectangles, plain text y labels and time ticks, and a legend of coloured squares and fixed
 // English words. `card` is a CardProxy. Every bar and segment rectangle comes from the engine in
 // card pixels and lies inside `card.plot` (C56), so nothing is computed from data here. With no
@@ -18,6 +18,7 @@ Rectangle {
     readonly property real legendHeight: 24
     readonly property real legendSquare: 10
     readonly property real legendGap: 12
+    readonly property real gridOpacity: 0.2
     readonly property real labelFontSize: 11
     readonly property real titleFontSize: 14
     readonly property real plotX: card ? card.plot.x : 0
@@ -54,16 +55,18 @@ Rectangle {
             textFormat: Text.PlainText
         }
 
-        Rectangle {
-            objectName: "plotFrame"
-            x: root.card ? root.card.plot.x : 0
-            y: root.card ? root.card.plot.y : 0
-            width: root.card ? root.card.plot.width : 0
-            height: root.card ? root.card.plot.height : 0
-            color: "transparent"
-            border.width: 1
-            border.color: root.card ? root.card.stateColor : "transparent"
-            opacity: 0.4
+        Repeater {
+            model: root.hasData && root.card ? root.card.yLabels : []
+
+            Rectangle {
+                objectName: "gridLine"
+                x: root.plotX
+                y: modelData.pos
+                width: root.card ? root.card.plot.width : 0
+                height: 1
+                color: root.card ? root.card.stateColor : "transparent"
+                opacity: root.gridOpacity
+            }
         }
 
         // One delegate per hour; its segments are stacked rectangles at the engine's y and height.

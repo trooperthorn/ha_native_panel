@@ -98,7 +98,8 @@ def test_grid_only_golden() -> None:
     (top,) = second.segments
     assert (top.y, top.height) == (48.0, 192.0)
     assert view.y_labels == (
-        GraphTick(240.0, "0 kWh"), GraphTick(144.0, "2 kWh"), GraphTick(48.0, "4 kWh")
+        GraphTick(240.0, "0 kWh"), GraphTick(192.0, "1 kWh"), GraphTick(144.0, "2 kWh"),
+        GraphTick(96.0, "3 kWh"), GraphTick(48.0, "4 kWh"),
     )
     assert view.x_ticks and view.x_ticks[0].text == "00:00"
     assert all(60.0 <= t.pos <= 384.0 for t in view.x_ticks)
@@ -117,14 +118,15 @@ def test_solar_with_export_golden() -> None:
     assert [s.color for s in bar.segments] == [
         ENERGY_COLOR_TO_BATTERY, ENERGY_COLOR_TO_GRID, ENERGY_COLOR_USED_SOLAR
     ]
-    # y span -1.5 .. 1.5 over 224 px (no title): 224 / 3 = 74.67 px per kWh, zero at 16 + 112
+    # y span -1.5 .. 1.5, widened to -2 .. 2, over 224 px (no title): 56 px per kWh,
+    # zero at 16 + 112
     battery, export, solar = bar.segments
     assert battery.y == pytest.approx(128.0, abs=0.01)
-    assert battery.height == pytest.approx(37.33, abs=0.02)  # 0.5 kWh below zero
-    assert export.y == pytest.approx(165.33, abs=0.02)  # the export stacks below the charge
-    assert export.height == pytest.approx(74.67, abs=0.02)
-    assert solar.y == pytest.approx(16.0, abs=0.01)  # 1.5 kWh used from solar, above zero
-    assert solar.height == pytest.approx(112.0, abs=0.02)
+    assert battery.height == pytest.approx(28.0, abs=0.02)  # 0.5 kWh below zero
+    assert export.y == pytest.approx(156.0, abs=0.02)  # the export stacks below the charge
+    assert export.height == pytest.approx(56.0, abs=0.02)
+    assert solar.y == pytest.approx(44.0, abs=0.01)  # 1.5 kWh used from solar, above zero
+    assert solar.height == pytest.approx(84.0, abs=0.02)
 
 
 def test_a_battery_hour_stacks_battery_then_grid_above_zero() -> None:

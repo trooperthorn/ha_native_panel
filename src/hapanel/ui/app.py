@@ -28,7 +28,7 @@ from pathlib import Path
 from types import FrameType
 
 from PySide6.QtCore import QObject, QTimer, QUrl
-from PySide6.QtGui import QFontDatabase, QGuiApplication, QWindow
+from PySide6.QtGui import QFont, QFontDatabase, QGuiApplication, QWindow
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtQml import QQmlApplicationEngine, QQmlNetworkAccessManagerFactory
 from PySide6.QtQuick import QQuickItem, QQuickWindow
@@ -52,6 +52,7 @@ from hapanel.ui.view_root import ViewRoot
 from hapanel.ui.viewport import ViewportReporter
 
 log = logging.getLogger(__name__)
+TEXT_FONT = "Roboto"  # Home Assistant's own (Q4); from the fonts-roboto package
 LOAD_FAILED = "the main QML did not load"
 FONT_FAILED = "the icon font did not load; tiles keep the plain square"
 UI_DIR = Path(__file__).resolve().parent
@@ -111,6 +112,14 @@ class RefusingNamFactory(QQmlNetworkAccessManagerFactory):
         return RefusingNam(parent)
 
 
+def use_text_font() -> None:
+    """Draw all text in `TEXT_FONT`; without it the system's font stays, and one line says so."""
+    if TEXT_FONT in QFontDatabase.families():
+        QGuiApplication.setFont(QFont(TEXT_FONT))
+    else:
+        log.warning("the text font %s is not installed", TEXT_FONT)
+
+
 def load_icon_codepoints(font_path: Path = MDI_FONT_PATH) -> Mapping[str, int]:
     """Register the vendored icon font; its name to codepoint table, or {} when it did not load.
 
@@ -138,6 +147,7 @@ def run(
     """
     configure_environment()
     app = QGuiApplication.instance() or QGuiApplication([sys.argv[0], *argv])
+    use_text_font()
     codepoints = load_icon_codepoints()
     bridge = UiBridge()
     stats = GuiStats()

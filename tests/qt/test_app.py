@@ -37,6 +37,21 @@ def test_nam_factory_refuses_an_http_request() -> None:
     assert reply.error() == QNetworkReply.NetworkError.ProtocolUnknownError
 
 
+def test_all_text_is_drawn_in_roboto() -> None:
+    from PySide6.QtGui import QFont, QFontInfo, QGuiApplication
+
+    from hapanel.ui.app import use_text_font
+
+    app = QGuiApplication.instance() or QGuiApplication([])
+    before = app.font()
+    try:
+        use_text_font()
+        assert app.font().family() == "Roboto"
+        assert QFontInfo(QFont()).family() == "Roboto"
+    finally:
+        app.setFont(before)
+
+
 def test_active_controls_style_is_basic() -> None:
     result = subprocess.run(  # noqa: S603
         [sys.executable, str(PROBE)], capture_output=True, text=True, timeout=120, check=False

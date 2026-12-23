@@ -20,6 +20,7 @@ Rectangle {
     readonly property real legendSquare: 10
     readonly property real legendGap: 12
     readonly property real lineWidth: 2
+    readonly property real gridOpacity: 0.2
     readonly property real labelFontSize: 11
     readonly property real titleFontSize: 14
     readonly property real plotX: card ? card.plot.x : 0
@@ -54,6 +55,20 @@ Rectangle {
             elide: Text.ElideRight
             maximumLineCount: 1
             textFormat: Text.PlainText
+        }
+
+        Repeater {
+            model: root.hasData && root.card ? root.card.yLabels : []
+
+            Rectangle {
+                objectName: "gridLine"
+                x: root.plotX
+                y: modelData.pos
+                width: root.card ? root.card.plot.width : 0
+                height: 1
+                color: root.card ? root.card.stateColor : "transparent"
+                opacity: root.gridOpacity
+            }
         }
 
         // One delegate per series, one Shape per polyline of the series.
