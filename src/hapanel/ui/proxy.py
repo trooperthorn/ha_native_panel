@@ -68,6 +68,7 @@ FIELDS: dict[str, tuple[str, str]] = {
     "slot": ("stillSlot", "stillSlotChanged"),
     "generation": ("engineGeneration", "engineGenerationChanged"),
     "has_still": ("hasStill", "hasStillChanged"),
+    "vertical": ("isVertical", "isVerticalChanged"),
     "age_text": ("ageText", "ageTextChanged"),
     "show_name": ("showName", "showNameChanged"),
     "show_state": ("showState", "showStateChanged"),
@@ -155,6 +156,7 @@ _DEFAULTS: dict[str, Any] = {
     "slot": 0,
     "generation": 0,
     "has_still": False,
+    "vertical": False,
     "age_text": "",
     "show_name": True,
     "show_state": True,
@@ -524,6 +526,7 @@ class CardProxy(QObject):
     stillSlotChanged = Signal()  # noqa: N815
     engineGenerationChanged = Signal()  # noqa: N815
     hasStillChanged = Signal()  # noqa: N815
+    isVerticalChanged = Signal()  # noqa: N815
     ageTextChanged = Signal()  # noqa: N815
     showNameChanged = Signal()  # noqa: N815
     showStateChanged = Signal()  # noqa: N815
@@ -649,6 +652,7 @@ class CardProxy(QObject):
         int, _getter("generation"), notify=engineGenerationChanged
     )
     hasStill = Property(bool, _getter("has_still"), notify=hasStillChanged)  # noqa: N815
+    isVertical = Property(bool, _getter("vertical"), notify=isVerticalChanged)  # noqa: N815
     ageText = Property(str, _getter("age_text"), notify=ageTextChanged)  # noqa: N815
     showName = Property(bool, _getter("show_name"), notify=showNameChanged)  # noqa: N815
     showState = Property(bool, _getter("show_state"), notify=showStateChanged)  # noqa: N815

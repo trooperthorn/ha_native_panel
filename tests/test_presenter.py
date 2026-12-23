@@ -130,6 +130,7 @@ def test_tile_golden_on(rig: Rig) -> None:
         "name": "Light alpha",
         "state_text": "On",
         "controls": (),
+        "vertical": False,
     }
     assert (view.path, view.type) == (ALPHA, "tile")
 
@@ -176,6 +177,7 @@ def test_tile_golden_numeric_with_unit(rig: Rig) -> None:
         "name": "fx_beta_temperature",
         "state_text": "21 C",
         "controls": (),
+        "vertical": False,
     }
     assert view.rect == next(v.rect for v in rig.full.views if v.path == TEMPERATURE)
 
@@ -1756,3 +1758,16 @@ def test_a_new_hash_is_still_a_full_update_with_no_subtrees() -> None:
     rig = _stack_rig()
     rig.presenter.on_model(rig.model, "another-hash")
     assert rig.updates[-1].tree is not None and rig.updates[-1].subtrees == ()
+
+
+def test_only_a_vertical_tile_is_vertical() -> None:
+    from hapanel.engine.present.views import Rect, tile_view
+    from test_card_controls import any_card
+
+    def vertical(**config: object) -> bool:
+        node = any_card({"type": "tile", "entity": "person.a", **config})
+        return tile_view(
+            node, Rect(0, 0, 120, 114), True, None, Registries(), ThemeTokens()
+        ).vertical
+
+    assert vertical(vertical=True) and not vertical() and not vertical(vertical=False)

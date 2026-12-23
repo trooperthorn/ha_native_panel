@@ -29,6 +29,8 @@ ROSE_LABEL_PAD = 20.0  # px reserved for the N E S W labels (UNVERIFIED)
 ROSE_HOLE = 0.16  # the calm centre's share of the rose radius (UNVERIFIED)
 ROSE_PETAL_DEG = 15.5  # angular width of a petal, of 22.5 available (the fork's calcLeaveArc)
 ROSE_BAR_UNIT = "Beaufort"
+ROSE_BAR_NUMBER = 6.5  # px a digit of a class number needs (UNVERIFIED)
+ROSE_RING_LABEL_GAP = 15.0  # px of radius between two labelled rings (UNVERIFIED)
 ROSE_BAR_DIGIT = 8.0  # px a character of a bar's percentage needs (UNVERIFIED)
 ROSE_EDGE = 0.01  # px kept between the outermost arc and the box edge
 _STEP = 10.0**-COORD_DECIMALS
@@ -274,12 +276,17 @@ def rose_bar(
         ]
     cells: list[RoseBarCell] = []
     at = x
+    clear = -math.inf  # where the last class number ends; one that would touch it is left out
     for k, (share, wide) in enumerate(zip(shares, widths, strict=True)):
         color = beaufort_color(k)
         text = f"{round(share)}%" if share > 0 else ""
         fits = len(text) * ROSE_BAR_DIGIT <= wide
+        half = len(str(k)) * ROSE_BAR_NUMBER / 2
+        number = str(k) if at + wide / 2 - half >= clear else ""
+        if number:
+            clear = at + wide / 2 + half
         cells.append(RoseBarCell(
-            _r2(at), _r2(wide), color, text_color_on(color), str(k), text if fits else ""
+            _r2(at), _r2(wide), color, text_color_on(color), number, text if fits else ""
         ))
         at += wide
     return RoseBar(name, ROSE_BAR_UNIT, _r2(x), _r2(y), _r2(width), tuple(cells))
@@ -362,12 +369,14 @@ def rose_geometry(bins: RoseBins, box: ChartBox) -> RoseGeometry:
         )
         for text, dx, dy in marks
     )
+    # The outer ring keeps its label, and only as many others as have room.
+    every = math.ceil(ROSE_RING_LABEL_GAP * n_rings / span)
     ring_labels = tuple(
         RoseLabel(
             f"{ring.percent:g}%",
             _r2(cx + ring.radius * math.sqrt(0.5)), _r2(cy + ring.radius * math.sqrt(0.5)),
         )
-        for ring in rings
+        for i, ring in enumerate(rings, start=1) if (n_rings - i) % every == 0
     )
     return RoseGeometry(
         cx, cy, outer, hole, round(bins.calm / total * 100.0, 1), rings, labels, tuple(segments),

@@ -20,6 +20,7 @@ from hapanel.engine.present.rose import (
     circle_percentages,
     direction_index,
     empty_bins,
+    rose_bar,
     rose_geometry,
 )
 
@@ -351,3 +352,26 @@ def test_speed_bar_percentages_and_an_empty_bar():
 def test_the_text_on_a_class_colour_is_the_readable_one():
     assert rose.text_color_on(beaufort_color(0)) == "#ffffff"  # blue
     assert rose.text_color_on(beaufort_color(9)) == "#000000"  # yellow
+
+
+@pytest.mark.parametrize("side", [120.0, 160.0, 200.0, 342.0])
+def test_ring_labels_do_not_touch_and_the_outer_ring_has_one(side: float) -> None:
+    samples = [(float(i), str((i * i * 7) % 360 if i % 3 else 300 + i % 40)) for i in range(300)]
+    bins = bin_wind(samples, [(float(i), "5") for i in range(300)], "m/s")
+    assert bins is not None
+    g = rose_geometry(bins, ChartBox(0.0, 0.0, side, side))
+    assert g.ring_labels[-1].text == f"{g.rings[-1].percent:g}%"
+    ys = [label.y for label in g.ring_labels]
+    assert all(b - a >= 10 for a, b in zip(ys, ys[1:], strict=False))
+
+
+def test_a_narrow_bar_leaves_out_the_class_numbers_that_would_touch() -> None:
+    bins = bin_wind([(0.0, "10")], [(0.0, "5")], "m/s")
+    assert bins is not None
+    narrow = rose_bar(bins, "Wind", 0.0, 0.0, 160.0)
+    wide = rose_bar(bins, "Wind", 0.0, 0.0, 600.0)
+    assert [c.label for c in wide.cells] == [str(k) for k in range(13)]
+    shown = [(c.x + c.width / 2, len(c.label)) for c in narrow.cells if c.label]
+    assert len(shown) < 13
+    for (a, n), (b, m) in zip(shown, shown[1:], strict=False):
+        assert b - a >= 6.4 * (n + m) / 2
