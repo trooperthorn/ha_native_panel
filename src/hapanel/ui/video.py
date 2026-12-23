@@ -71,13 +71,13 @@ def _capsule(address: int) -> Any:
 
 def make_receiver(
     report: Callable[[VideoReport], object], engine: QQmlEngine, window: QQuickWindow,
-    decoder: str = DECODER,
+    decoder: str = DECODER, device: str = "default",
 ) -> tuple[Receiver, QQuickItem]:
     """The receiver and the item it draws in. Raises `VideoUnavailable`."""
     import shiboken6
 
     # Before the component: making the sink registers the QML type of the item.
-    receiver = Receiver(report, decoder=decoder)
+    receiver = Receiver(report, decoder=decoder, device=device)
     component = QQmlComponent(engine)
     component.setData(ITEM_QML, QUrl())
     item = component.create()
@@ -154,7 +154,7 @@ class VideoPort(QObject):
             self._stream, self._playing = order, False
             self._place()
             self._timer.start()
-            self._receiver.start(order.id)
+            self._receiver.start(order.id, order.sound)
         elif isinstance(order, VideoStop):
             self._stop()
             if order.failed:

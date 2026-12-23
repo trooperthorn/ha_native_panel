@@ -264,11 +264,12 @@ def build(
     frames: Frames, *, limit: int | None = LIMIT, stills: bool = False,
     now: Callable[[], datetime] | None = None, over: dict[str, Any] | None = None,
     on_dialog: Callable[[Any], None] | None = None, idle: int | None = None,
-    browser_id: str | None = None, **hooks: Any,
+    browser_id: str | None = None, sound: bool = False, **hooks: Any,
 ) -> PanelRuntime:
     config = Config(
         limited_after_seconds=limit, idle_off_seconds=idle, browser_id=browser_id,
         camera_allowlist=(CAMERA,) if stills else (),
+        sound_cameras=(CAMERA,) if sound else (),
     )
     media = {"media_off": False, "media_stills": True} if stills else {}
     media.update(over or {})

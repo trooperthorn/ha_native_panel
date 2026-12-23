@@ -413,12 +413,31 @@ removing its file or line, then
    ```
 
 6. **Live video.** Install the suggested packages, then turn it on:
-   `sudo apt install gstreamer1.0-gl gstreamer1.0-nice gstreamer1.0-plugins-bad gstreamer1.0-plugins-good gstreamer1.0-qt6 python3-gi gir1.2-gst-plugins-bad-1.0`,
+   `sudo apt install gstreamer1.0-gl gstreamer1.0-nice gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-qt6 python3-gi gir1.2-gst-plugins-bad-1.0`,
    then `sudo cp /etc/hapanel/panel-live-video.conf.example /etc/systemd/system/hapanel.service.d/live-video.conf`.
    Open a camera pop-up. The journal shows `live video: starting`, `connected` and
    `first picture after N s`. "Live video unavailable" means that the still stayed; the journal
    says why. While it plays, watch go2rtc and ffmpeg on the Home Assistant host. If together they
    stay above 15 percent of one core, remove the drop-in. Open at most one test pop-up a minute.
+7. **Doorbell sound (Listen).** Do this after live video works, and set the speaker's volume low
+   first. Install the tools with `sudo apt install gstreamer1.0-alsa alsa-utils`. Run
+   `sudo aplay -L` and pick the speaker's name; for HDMI it is usually
+   `default:CARD=vc4hdmi0` or `default:CARD=vc4hdmi1`. Test it with
+   `sudo speaker-test -D default:CARD=vc4hdmi0 -c 2 -t wav -l 1`. Then add, with a camera that is
+   in `[cameras] allowlist` too:
+
+   ```
+   [audio]
+   cameras = ["camera.<doorbell>"]
+   device = "default:CARD=vc4hdmi0"
+   ```
+
+   Remove the `#` from the two sound lines in
+   `/etc/systemd/system/hapanel.service.d/live-video.conf` (a copy made before this feature does
+   not have them: copy the example again). Open the camera's pop-up: the journal shows
+   `live video: with sound`, and closing the pop-up ends the sound. `no sound:` or
+   `the sound failed` says what is wrong; the picture stays either way. Sound makes Home Assistant
+   run an extra ffmpeg, so watch its load again as in step 6.
 
 The alarm keypad on the locked screen is `keypad = true` in the `[actions]` table. The code then
 crosses the network in clear text until Home Assistant is reached over TLS (H10), so it is off.

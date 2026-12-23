@@ -34,6 +34,7 @@ SCALE_MAX = 4.0
 IDLE_OFF_MIN = 30
 _TLS_PIN = re.compile(r"sha256:[0-9a-f]{64}")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}")
+_ALSA_DEVICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/=,+-]{0,127}")
 _SCHEMA: dict[str, frozenset[str]] = {
     "ha": frozenset({"url", "tls_pin"}),
     "display": frozenset({"output", "rotation", "scale", "idle_off_seconds"}),
@@ -41,6 +42,7 @@ _SCHEMA: dict[str, frozenset[str]] = {
     "offline": frozenset({"limited_after_seconds"}),
     "bridge": frozenset({"browser_id"}),
     "cameras": frozenset({"allowlist"}),
+    "audio": frozenset({"cameras", "device"}),
     "actions": frozenset({"remap", "confirm", "pin", "keypad"}),
 }
 
@@ -67,6 +69,8 @@ class Config:
     limited_after_seconds: int | None = DEFAULT_LIMITED_AFTER_SECONDS  # None means never
     browser_id: str | None = None
     camera_allowlist: tuple[str, ...] = ()
+    sound_cameras: tuple[str, ...] = ()  # their live picture comes with sound; allowlisted too
+    audio_device: str = "default"  # the ALSA name of the speaker
     # Shape only in M1: H9 is pending, so nothing applies the table. (key, input_button target).
     action_remap: tuple[tuple[str, str], ...] = ()
     confirm_entities: tuple[str, ...] = ()
@@ -123,10 +127,15 @@ def load_config(path: Path) -> Config:
     take("offline", "limited_after_seconds", _check_offline, "limited_after_seconds")
     take("bridge", "browser_id", _check_name, "browser_id")
     take("cameras", "allowlist", _check_cameras, "camera_allowlist")
+    take("audio", "cameras", _check_cameras, "sound_cameras")
+    take("audio", "device", _check_device, "audio_device")
     take("actions", "remap", _check_remap, "action_remap")
     take("actions", "confirm", _check_entities, "confirm_entities")
     take("actions", "pin", _check_entities, "pin_entities")
     take("actions", "keypad", _check_flag, "keypad")
+
+    if not set(out.get("sound_cameras", ())) <= set(out.get("camera_allowlist", ())):
+        bad.append("audio.cameras (each must be in cameras.allowlist)")
 
     if bad:
         raise ConfigError(f"invalid config {path.name}: " + ", ".join(bad))
@@ -147,6 +156,12 @@ def _check_pin(value: Any) -> str:
 
 def _check_name(value: Any) -> str:
     if not isinstance(value, str) or not _NAME.fullmatch(value):
+        raise ValueError
+    return value
+
+
+def _check_device(value: Any) -> str:
+    if not isinstance(value, str) or not _ALSA_DEVICE.fullmatch(value):
         raise ValueError
     return value
 

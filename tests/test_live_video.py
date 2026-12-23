@@ -102,6 +102,22 @@ async def _offer(live: Live, stream: int) -> int:
     return int(sent["id"])
 
 
+@pytest.mark.parametrize("sound", [False, True])
+async def test_only_a_camera_listed_for_sound_is_asked_for_it(
+    fake: FakeHA, tmp_path: Path, creds: Path, sound: bool  # noqa: F811
+) -> None:
+    orders: list[Any] = []
+    async with running(
+        fake, tmp_path, creds, stills=True, browser_id="panel", sound=sound,
+        on_video=orders.append,
+        over={"readonly": False, "bridge_off": False, "media_stills": False},
+    ) as live:
+        await _snapshot(live)
+        await live.until(lambda: Content.FULL in live.frames.contents())
+        await fake.wait_command(lambda: bool(fake.of_type("browser_mod/connect")))
+        assert (await _open(live, orders)).sound is sound
+
+
 async def test_a_camera_popup_negotiates_and_closes_its_stream(
     live: Live, orders: list[Any]
 ) -> None:
