@@ -1007,3 +1007,21 @@ async def test_template_result_follows_the_session_and_hides_the_user_name(
     assert done is not None and not done.stale
     assert "Panel User" not in repr(rig.seq)
     assert "Panel User" not in caplog.text
+
+
+async def test_a_dashboard_that_cannot_be_read_or_imported_is_reported_until_the_next_good_one(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    rig = make_rig()
+    await rig.start()
+    await until(lambda: rig.seq.startup_complete.is_set())
+    assert not rig.seq.import_failed
+    good = fake.results["lovelace/config"]
+    fake.results["lovelace/config"] = lambda _d: {"views": "nonsense"}
+    event = next(d for d in fake.of_type("subscribe_events")
+                 if d["event_type"] == "lovelace_updated")
+    await fake.push(event["id"], {"event_type": "lovelace_updated", "data": {"url_path": None}})
+    await until(lambda: rig.seq.import_failed)
+    fake.results["lovelace/config"] = good
+    await fake.push(event["id"], {"event_type": "lovelace_updated", "data": {"url_path": None}})
+    await until(lambda: not rig.seq.import_failed)

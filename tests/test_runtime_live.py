@@ -1667,3 +1667,30 @@ async def test_a_changed_display_precision_reaches_the_screen_without_a_new_tree
             for f in live.frames.frames for d in f.cards
         ))
         assert sum(f.tree is not None for f in live.frames.frames) == trees
+
+
+@pytest.mark.parametrize(("days", "shown"), [(21, 21), (30, 30), (31, None), (None, None)])
+async def test_the_end_of_the_token_is_sent_when_near_and_logged_once_a_day(
+    fake: FakeHA, tmp_path: Path, creds: Path, days: int | None, shown: int | None,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(runtime_module, "days_until_expiry", lambda _token, _now: days)
+    start = datetime(2026, 12, 20, 23, 58, tzinfo=UTC)
+    lines = f"the Home Assistant token expires in {days} days"
+
+    def logged() -> int:
+        return [r.getMessage() for r in caplog.records].count(lines)
+
+    async with running(fake, tmp_path, creds, now_at=start) as live:
+        await live.push_snapshot()
+        await live.until(lambda: live.frames.has(lambda f: f.layer.content is Content.FULL))
+        assert {f.layer.token_days for f in live.frames.frames} == {shown}
+        assert logged() == (1 if shown else 0)
+        await live.push_snapshot()
+        await live.time.advance(180.0)  # past midnight
+        await live.push_snapshot("owner_override")
+        await live.until(
+            lambda: live.frames.has(lambda f: f.layer.console_text == "owner_override")
+        )
+        assert logged() == (2 if shown else 0)
+    assert TOKEN not in caplog.text

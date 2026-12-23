@@ -301,6 +301,7 @@ class StartupSequence:
         self._states: Mapping[str, Any] = {}
         self._raw: Any = None
         self._dashboard_failed = False
+        self._import_failed = False
         self._ids: frozenset[str] = frozenset()
         self._spec_keys: frozenset[str] = frozenset()
         self.startup_complete = asyncio.Event()
@@ -553,6 +554,7 @@ class StartupSequence:
         for issue in result.errors:
             log.warning("import issue: %s %s", issue.code, issue.path)
         model = result.model
+        self._import_failed = model is None
         if model is None:
             log.warning("import failed; keeping the last good model")
             return
@@ -572,6 +574,11 @@ class StartupSequence:
         else:
             self._saved_hash = model_hash
             self._model_unreadable = False
+
+    @property
+    def import_failed(self) -> bool:
+        """True while the newest dashboard could not be read or imported, so an older one shows."""
+        return self._dashboard_failed or self._import_failed
 
     def _save_pending(self) -> bool:
         return self._last_good is not None and self._last_hash != self._saved_hash

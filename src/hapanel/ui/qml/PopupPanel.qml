@@ -8,6 +8,7 @@ Item {
 
     property QtObject port: null
     property bool dataStale: false
+    property string reconnectText: ""
     property bool lit: true
     readonly property real displayScale: port ? port.reporter.displayScale : 1
 
@@ -104,6 +105,7 @@ Item {
             reporter: root.port ? root.port.reporter : null
             actions: root.port ? root.port.gestures : null
             dataStale: root.dataStale
+            reconnectText: root.reconnectText
             lit: root.lit
         }
     }

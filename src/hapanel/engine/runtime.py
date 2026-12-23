@@ -143,7 +143,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -182,7 +182,7 @@ from hapanel.engine.config import (
 )
 from hapanel.engine.fake import FakeSource, Scenario, read_scenario
 from hapanel.engine.format import clean_text
-from hapanel.engine.ha.auth import AuthLatch
+from hapanel.engine.ha.auth import BANNER_DAYS, AuthLatch, days_until_expiry
 from hapanel.engine.ha.calendar import (
     CalendarSession,
     CalendarSnapshot,
@@ -527,6 +527,9 @@ class PanelRuntime:
         self._last_fresh: float | None = None
         self._pump: asyncio.Future[None] | None = None
         self._clock_task: asyncio.Future[None] | None = None
+        self._token_checked: date | None = None  # the day the token's end was last looked at
+        self._token_days: int | None = None
+        self._sent_notices: tuple[int | None, bool] = (None, False)
         self._clock_seconds = CLOCK_PERIOD  # the period the running ticker sleeps on
         # Stills (loop thread). `_window` is the logical scroll window; None until reported.
         self._stills_allowed = switches.stills_allowed
@@ -1222,8 +1225,20 @@ class PanelRuntime:
         except Exception as error:
             self._gui_has_tree = False
             log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
-        if self._outbox is not None:
+        if self._outbox is not None or self._sent_notices != self._notices():
             self._evaluate()
+
+    def _notices(self) -> tuple[int | None, bool]:
+        """What the status lines say: the days until the token expires, from `BANNER_DAYS` before
+        the end (checked and logged once a day), and whether the dashboard shown is an old one."""
+        today = self._now().date()
+        if self._live is not None and self._token_checked != today:
+            self._token_checked = today
+            days = days_until_expiry(self._live.token, self._now())
+            self._token_days = days if days is not None and days <= BANNER_DAYS else None
+            if self._token_days is not None:
+                log.warning("the Home Assistant token expires in %d days", max(self._token_days, 0))
+        return self._token_days, self._sequence is not None and self._sequence.import_failed
 
     def _on_input(self, message: UiMessage) -> None:
         if isinstance(message, VideoOffer | VideoCandidate | VideoState):
@@ -1762,9 +1777,12 @@ class PanelRuntime:
             self._poller.tree_sent()
         stills = tuple(self._pending_stills[slot] for slot in sorted(self._pending_stills))
         self._pending_stills = {}
+        self._sent_notices = self._notices()
         try:
             self._throttle.offer(
-                layer_view(result, self._conn, self._store, self._last_fresh),
+                layer_view(
+                    result, self._conn, self._store, self._last_fresh, *self._sent_notices
+                ),
                 conn_view(self._conn, stale, self._last_fresh),
                 self._model_hash,
                 update.tree if update is not None else None,

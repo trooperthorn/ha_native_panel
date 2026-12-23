@@ -9,6 +9,7 @@ Rectangle {
     property bool threatTest: false
     property bool keypad: false
     property string notice: ""
+    property string note: ""  // why the screen may be locked for want of Home Assistant
 
     signal codeEntered(string code)
 
@@ -44,6 +45,16 @@ Rectangle {
             text: root.keypad ? "Enter your code to disarm." : "Unlock at the alarm keypad."
             color: "#cccccc"
             font.pixelSize: 40
+            textFormat: Text.PlainText
+        }
+
+        Text {
+            objectName: "lockedNote"
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: text !== ""
+            text: root.note
+            color: "#999999"
+            font.pixelSize: 28
             textFormat: Text.PlainText
         }
 

@@ -1,6 +1,6 @@
 """The root QML and the layer screens: loading, fixed text, and switching one Loader at a time."""
 
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -319,4 +319,77 @@ def test_the_reconnect_line_shows_and_hides_on_a_scripted_timeline(loaded: Any) 
         assert bool(line.property("visible")) is shown
         assert line.property("text") == text
         assert bool(view.property("dataStale")) is frame.conn.stale
+    assert window.messages == []
+
+
+def test_the_override_bar_counts_down(loaded: Any) -> None:
+    from hapanel.ui.layer_model import LayerModel, override_text
+
+    now = [datetime(2026, 12, 14, 14, 0, tzinfo=UTC)]
+    model = LayerModel(lambda: now[0])
+    window = loaded("Main.qml", model, main_context())
+    layer = LayerView(
+        Content.FULL, False, True, "owner_override", False, None, "connected", None,
+        override_until=now[0].timestamp() + 754,
+    )
+    model.apply(UiFrame(1, 0.0, layer, ConnView("connected", False, None)))
+    bar = window.find("overrideLoader").property("item")
+    assert window.find("overrideText", bar).property("text") == "Owner override, 12:34 left"
+    now[0] += timedelta(seconds=10)
+    model.refresh_clock()
+    assert window.find("overrideText", bar).property("text") == "Owner override, 12:24 left"
+    assert override_text(3725.0, 0.0) == "Owner override, 1:02:05 left"
+    assert override_text(5.0, 9.0) == override_text(None, 0.0) == "Owner override"
+    assert window.messages == []
+
+
+@pytest.mark.parametrize(("conn", "stale", "console", "last_fresh", "note"), [
+    ("connected", False, "away_locked", 3370.0, ""),
+    ("connected", False, "unknown", 3370.0, "Console state unknown"),
+    ("connected", False, "unavailable", 3370.0, "Console state unknown"),
+    ("connected", True, "away_locked", None, "Home Assistant: connected"),
+    ("connecting", True, "unknown", None, "Home Assistant: connecting"),
+    ("reconnecting", True, "away_locked", 1000.0, "Home Assistant: reconnecting since 14:02"),
+])
+def test_the_locked_screen_says_when_home_assistant_is_out_of_reach(
+    loaded: Any, conn: str, stale: bool, console: str, last_fresh: float | None, note: str
+) -> None:
+    from hapanel.ui.layer_model import LayerModel
+
+    model = LayerModel(lambda: datetime(2026, 12, 14, 14, 41, 30), monotonic=lambda: 3370.0)
+    window = loaded("Main.qml", model)
+    layer = LayerView(
+        Content.LOCKED, False, False, console, False, "unknown", conn, last_fresh
+    )
+    model.apply(UiFrame(1, 0.0, layer, ConnView(conn, stale, last_fresh)))
+    assert _text(window, "lockedLoader", "lockedNote") == note
+    assert _text(window, "lockedLoader", "unlockLine") == "Unlock at the alarm keypad."
+    assert window.messages == []
+
+
+@pytest.mark.parametrize(("days", "failed", "lines"), [
+    (None, False, []),
+    (21, False, ["Home Assistant token expires in 21 days"]),
+    (1, True, ["Home Assistant token expires in 1 day",
+               "Dashboard not loaded, this layout may be old"]),
+    (0, False, ["Home Assistant token expires today"]),
+])
+def test_the_main_view_shows_its_notices_on_a_ground(
+    loaded: Any, days: int | None, failed: bool, lines: list[str]
+) -> None:
+    from hapanel.ui.layer_model import LayerModel
+
+    model = LayerModel()
+    window = loaded("Main.qml", model, main_context())
+    layer = LayerView(
+        Content.FULL, False, False, "normal", False, None, "connected", None,
+        token_days=days, import_failed=failed,
+    )
+    model.apply(UiFrame(1, 0.0, layer, ConnView("connected", False, None)))
+    view = window.find("mainLoader").property("item")
+    assert model.property("notices") == lines
+    box = window.find("statusBox", view)
+    assert bool(box.property("visible")) is bool(lines)
+    # One line is 14 px text; the ground grows with each (4 px above and below).
+    assert box.property("height") >= 8 + 14 * len(lines)
     assert window.messages == []

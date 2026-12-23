@@ -28,6 +28,7 @@ for any other layer, as cards are.
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Protocol
 
 from hapanel.engine.ha.store import EntityStore
@@ -44,6 +45,8 @@ from hapanel.engine.theme import ThemeTokens
 
 CONSOLE_STATE_ENTITY = "input_select.console_state"
 THREAT_TEST_ENTITY = "input_boolean.console_threat_test"
+
+OVERRIDE_TIMER_ENTITY = "timer.console_override"
 
 CONSOLE_UNKNOWN = "unknown"
 CONSOLE_TEXTS = frozenset(
@@ -64,6 +67,9 @@ class LayerView:
     locked_kind: str | None  # "away", "threat" or "unknown" while LOCKED, else None
     conn_state: str  # ConnState.value, for the LIMITED screen's "connecting" text
     last_fresh: float | None  # engine monotonic time of the last fresh data
+    override_until: float | None = None  # epoch seconds of the end of a running owner override
+    token_days: int | None = None  # days until the token expires, once that is near
+    import_failed: bool = False  # the dashboard on screen is an older one
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,8 +114,23 @@ def normalise_console_text(value: str | None) -> str:
     return value if value in CONSOLE_TEXTS else CONSOLE_UNKNOWN
 
 
+def override_end(store: EntityStore) -> float | None:
+    """When the owner override ends (epoch seconds), from the timer's `finishes_at`; None when
+    the timer does not run or gives no usable time."""
+    timer = store.get(OVERRIDE_TIMER_ENTITY)
+    raw = timer.attributes.get("finishes_at") if timer is not None else None
+    if timer is None or timer.state != "active" or not isinstance(raw, str):
+        return None
+    try:
+        end = datetime.fromisoformat(raw)
+        return end.timestamp() if end.tzinfo is not None else None
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def layer_view(
-    result: LayerResult, conn: ConnState, store: EntityStore, last_fresh: float | None
+    result: LayerResult, conn: ConnState, store: EntityStore, last_fresh: float | None,
+    token_days: int | None = None, import_failed: bool = False,
 ) -> LayerView:
     """Build the layer view from fixed words, numbers and flags only."""
     entity = store.get(CONSOLE_STATE_ENTITY)
@@ -125,6 +146,9 @@ def layer_view(
         locked_kind=locked_kind,
         conn_state=conn.value,
         last_fresh=last_fresh,
+        override_until=override_end(store) if text == "owner_override" else None,
+        token_days=token_days,
+        import_failed=import_failed,
     )
 
 
