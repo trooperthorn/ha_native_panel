@@ -453,6 +453,15 @@ def test_geometry_is_finite_and_clamped_for_any_box(box: ChartBox) -> None:
         assert all(math.isfinite(c) for c in edge.points)
 
 
+def test_without_a_battery_home_is_on_the_right_and_without_devices_at_the_bottom() -> None:
+    nodes = tuple(n for n in _full(1) if n.key != "battery")
+    by_key = {n.key: n for n in flow_geometry(nodes, BOX)[0]}
+    assert by_key["home"].x + by_key["home"].width == BOX.x + BOX.width
+    assert by_key["individual0"].y > by_key["home"].y == by_key["grid"].y
+    by_key = {n.key: n for n in flow_geometry(nodes[:-1], BOX)[0]}
+    assert by_key["home"].y + by_key["home"].height == BOX.y + BOX.height
+
+
 def test_no_home_node_means_no_edges() -> None:
     placed, edges = flow_geometry((FlowNode("grid", "g", "1", "", True),), BOX, _flows(0))
     assert len(placed) == 1 and edges == ()

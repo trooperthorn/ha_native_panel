@@ -24,9 +24,9 @@ grid and battery is counted but not drawn; every flow rate model is read as `dur
 `clickable_entities`.
 
 `flow_geometry` places the nodes in a box (solar on top, grid, home and battery in the middle, the
-devices along the bottom) and joins them with straight lines that run in the direction of the flow.
-Every number is finite, rounded to 0.01 px and clamped into the box. Sizes are UNVERIFIED against
-the real card.
+devices along the bottom; without a battery home is on the right) and joins them with straight lines
+that run in the direction of the flow. Every number is finite, rounded to 0.01 px and clamped into
+the box. Sizes are UNVERIFIED against the real card.
 """
 
 import math
@@ -46,7 +46,7 @@ MAX_FLOW_INDIVIDUALS: Final = 8  # individual device nodes drawn (default, open 
 MAX_SCANNED_INDIVIDUALS: Final = 64  # list items looked at; a longer list is cut
 MAX_ENTITY_ID: Final = 255
 NODE_WIDTH: Final = 112.0  # px: the room of a name (UNVERIFIED)
-CIRCLE: Final = 72.0  # px across (UNVERIFIED)
+CIRCLE: Final = 80.0  # px across (UNVERIFIED)
 NAME_HEIGHT: Final = 16.0  # px, above the solar circle and below every other one (UNVERIFIED)
 INDIVIDUAL_GAP: Final = 8.0  # px between two individual nodes (UNVERIFIED)
 MIN_INDIVIDUAL_WIDTH: Final = 24.0  # px (UNVERIFIED)
@@ -486,7 +486,7 @@ def flow_geometry(
     fields: Mapping[str, Any] | None = None,
 ) -> tuple[tuple[FlowNode, ...], tuple[FlowEdge, ...]]:
     """The nodes placed in `box` and a straight line per flow. Without devices the middle row moves
-    to the bottom, so the card has no empty third."""
+    to the bottom, and without a battery home takes its place, so no third of the card is empty."""
     bx, by, bw, bh = sane_box(box)
     # three columns and three rows must fit, so a small box shrinks the nodes (never overlaps)
     width = max(0.0, min(NODE_WIDTH, bw / 3 - FIT_MARGIN))
@@ -499,7 +499,7 @@ def flow_geometry(
     fixed = {
         "solar": (middle_x, by),
         "grid": (left, middle_y),
-        "home": (middle_x, middle_y),
+        "home": (middle_x if any(n.key == "battery" for n in nodes) else right, middle_y),
         "battery": (right, middle_y),
     }
     slot = bw / count if count else 0.0

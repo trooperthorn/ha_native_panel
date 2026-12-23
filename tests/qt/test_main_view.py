@@ -287,7 +287,7 @@ def _flow_node(
     key: str, name: str, value: str, x: float, y: float, available: bool = True, extra: str = ""
 ) -> FlowNode:
     return FlowNode(
-        key, name, value, extra, available, x, y, 90.0, 88.0,
+        key, name, value, extra, available, x, y, 90.0, 96.0,
         "#b0b0b0" if available else "#6f6f6f", "#f0f0f0" if available else "#6f6f6f",
         "#ff9800" if available else "#6f6f6f", "\U000F0001",
         "#ff9800" if available else "#6f6f6f",
@@ -304,7 +304,7 @@ def _flow_view(
             _flow_node("home", "Home", "1100 W", 106.0, 136.0, True, "5 W"),
         )
     edges = tuple(
-        FlowEdge((n.x + 45.0, n.y + 36.0, 151.0, 172.0), "#ff9800", n.available,
+        FlowEdge((n.x + 45.0, n.y + 40.0, 151.0, 176.0), "#ff9800", n.available,
                  2.0 if n.available else 0.0)
         for n in nodes if n.key != "home"
     )
@@ -3014,6 +3014,8 @@ def test_the_flow_texts_have_room_and_are_not_cut_when_shown(card: Any) -> None:
 @pytest.mark.parametrize("name", ["live", "today"])
 def test_a_real_sized_flow_card_cuts_no_value(card: Any, name: str) -> None:
     """The whole path from states to pixels. HAPANEL_SHOTS names a folder for the picture."""
+    from PySide6.QtTest import QTest
+
     from hapanel.engine.ha.registries import Registries
     from hapanel.engine.ha.store import EntityState, EntityStore
     from hapanel.engine.importer.cards import CardClass
@@ -3046,20 +3048,21 @@ def test_a_real_sized_flow_card_cuts_no_value(card: Any, name: str) -> None:
     codepoints = load_icon_codepoints()
     use_text_font()
     view = flow_view(
-        node, Rect(0.0, 0.0, 374.0, 340.0), True, store, Registries(), ThemeTokens(), codepoints
+        node, Rect(0.0, 0.0, 374.0, 370.0), True, store, Registries(), ThemeTokens(), codepoints
     )
     flow = card("PowerFlow.qml", view)
     _drain()
     shown = _Shown(flow)
     with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            QTest.qWait(700)  # the dots are on their way
+            assert shown.window.grabWindow().save(f"{folder}/flow-{name}.png")
         for label in ("flowName", "flowValue", "flowExtra"):
             for item in flow.find_all(label):
                 assert not (item.property("visible") and item.property("truncated")), (
                     item.property("text")
                 )
-        folder = os.environ.get("HAPANEL_SHOTS")
-        if folder:
-            assert shown.window.grabWindow().save(f"{folder}/flow-{name}.png")
 
 
 def test_narrow_flow_nodes_show_circles_only_and_the_card_says_so(card: Any) -> None:
