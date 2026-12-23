@@ -50,10 +50,11 @@ class Rig:
         store: EntityStore | None = None,
         allow: tuple[str, ...] = (),
         codepoints: dict[str, int] | None = None,
+        states: dict[str, Any] | None = None,
     ) -> None:
         raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
             {"type": "grid", "cards": cards}]}]}
-        self.model, self.digest = _import(raw, Registries(), {})
+        self.model, self.digest = _import(raw, Registries(), states or {})
         self.store = store if store is not None else EntityStore()
         self.updates: list[PresenterUpdate] = []
         self.presenter = Presenter(
@@ -284,7 +285,7 @@ def test_a_tile_shows_its_persons_photo_once_it_is_there() -> None:
     assert dict(rig.updates[-1].deltas[0].changes) == {"has_still": True}
     rig.store._set(EntityState("person.a", "home", {}))  # the photo was removed
     rig.presenter.on_changes([Change("person.a", ChangeKind.CHANGED)])
-    assert dict(rig.updates[-1].deltas[0].changes) == {"has_still": False}
+    assert dict(rig.updates[-1].deltas[0].changes) == {"has_still": False, "slot": NO_SLOT}
     assert rig.presenter.wanted_stills(0.0, 100000.0) == ()
 
 
@@ -300,3 +301,36 @@ def test_a_tile_shows_its_persons_photo_once_it_is_there() -> None:
 )
 def test_any_other_picture_is_not_fetched(rig: Rig) -> None:
     assert rig.presenter.wanted_stills(0.0, 100000.0) == ()
+
+
+def test_a_new_photo_never_starts_with_the_old_one() -> None:
+    rig = _person(IMAGE)
+    assert rig.presenter.set_still(0, 3, 0.0)
+    rig.store._set(EntityState("person.a", "home", {"entity_picture": _image(7)}))
+    rig.presenter.on_changes([Change("person.a", ChangeKind.CHANGED)])
+    assert dict(rig.updates[-1].deltas[0].changes) == {"has_still": False, "slot": 1}
+    assert rig.presenter.wanted_stills(0.0, 100000.0) == ((1, _image(7)),)
+    assert not rig.presenter.set_still(0, 4, 0.0)  # the old photo's slot is nobody's now
+    assert rig.presenter.set_still(1, 5, 0.0)
+
+
+def test_a_list_that_moves_up_does_not_show_the_leavers_face_beside_the_next_name() -> None:
+    store = EntityStore()
+    for name, picture in (("a", _image(1)), ("b", _image(2))):
+        attributes = {"entity_picture": picture, "friendly_name": name}
+        store._set(EntityState(f"person.{name}", "home", attributes))
+    rig = Rig([{
+        "type": "custom:auto-entities", "card": {"type": "grid"}, "card_param": "cards",
+        "filter": {"include": [{"domain": "person", "state": "home", "options": {
+            "type": "tile", "show_entity_picture": True}}]},
+    }], store, states={f"person.{n}": store.get(f"person.{n}") for n in "ab"})
+    wanted = dict(rig.presenter.wanted_stills(0.0, 100000.0))
+    assert sorted(wanted.values()) == [_image(1), _image(2)]
+    for slot in wanted:
+        assert rig.presenter.set_still(slot, slot + 1, 0.0)
+    store._set(EntityState("person.a", "not_home", {"entity_picture": _image(1)}))
+    rig.presenter.on_changes([Change("person.a", ChangeKind.CHANGED)])
+    ((slot, source),) = rig.presenter.wanted_stills(0.0, 100000.0)
+    assert source == _image(2) and slot not in wanted
+    (moved,) = [dict(d.changes) for d in rig.updates[-1].deltas if "name" in dict(d.changes)]
+    assert moved["has_still"] is False and moved["slot"] == slot

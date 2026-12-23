@@ -749,7 +749,7 @@ def tile_view(
         controls=tuple(control.view for control in build_controls(node, store_state)),
         vertical=node.type == TILE_TYPE and node.fields.get("vertical") is True,
         slot=slot,
-        has_still=generation > 0 and tile_picture(node, store_state) is not None,
+        has_still=slot != NO_SLOT and generation > 0,
     )
 
 

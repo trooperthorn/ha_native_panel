@@ -474,3 +474,24 @@ def test_a_subtree_replaces_only_the_proxies_below_its_root() -> None:
     ))
     assert len(seen) == 1
     _drain()
+
+
+def test_a_photo_follows_its_slot_and_comes_back_with_its_tile() -> None:
+    _app()
+    from dataclasses import replace
+
+    from hapanel.ui.view_root import ViewRoot
+
+    root = ViewRoot()
+    first = replace(_tile("p0"), slot=1, has_still=True)
+    root.apply(_tree_frame(first))
+    root.set_still_ready(1, 4)
+    root.set_still_ready(2, 6)
+    tile = root.proxies["p0"]
+    assert tile.stillGeneration == 4
+    root.apply(_delta_frame(CardDelta("p0", (("slot", 3), ("has_still", False)))))
+    assert tile.stillGeneration == 0  # another person, whose photo is not here yet
+    root.apply(_delta_frame(CardDelta("p0", (("slot", 2), ("has_still", True)))))
+    assert tile.stillGeneration == 6  # decoded before the tile came to it
+    root.apply(_tree_frame(first))
+    assert root.proxies["p0"].stillGeneration == 0  # a tree numbers the slots again
