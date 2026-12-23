@@ -20,7 +20,7 @@ from hapanel.engine.layout import (
     HEADING_HEIGHT,
     MAX_CONTAINER_CHILDREN,
     MAX_CONTAINER_DEPTH,
-    ROSE_HEIGHT,
+    ROSE_BAR_HEIGHT,
     ROW_HEIGHT,
     Placement,
     content_height,
@@ -234,17 +234,17 @@ def _rose_card(**grid: Any) -> dict[str, Any]:
     }
 
 
-def test_windrose_with_auto_rows_is_a_fixed_height_and_configured_rows_are_respected() -> None:
+def test_windrose_with_auto_rows_follows_its_width_and_configured_rows_are_respected() -> None:
     auto = section([_rose_card(rows="auto", columns="full")]).cards[0]
-    assert content_height(auto, 320.0, 999.0) == ROSE_HEIGHT  # the measured height is ignored
-    assert content_height(auto, 320.0) == ROSE_HEIGHT
+    assert content_height(auto, 320.0, 999.0) == 320.0 + ROSE_BAR_HEIGHT  # not measured
+    assert content_height(auto, 320.0) == 320.0 + ROSE_BAR_HEIGHT
     def measured(node: CardNode, width: float) -> float:
         return content_height(node, width, 999.0)
 
     (placed,) = place_cards(
         section([_rose_card(rows="auto", columns="full")]), 1000.0, measured, always
     )
-    assert placed.rows is None and placed.height == ROSE_HEIGHT
+    assert placed.rows is None and placed.height == 1000.0 + ROSE_BAR_HEIGHT
     (fixed,) = place_cards(
         section([_rose_card(rows=4, columns="full")]), 1000.0, measured, always
     )

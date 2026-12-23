@@ -15,7 +15,13 @@ from hapanel.engine.layer import Content
 from hapanel.engine.present.charts import Bar, BarSegment, Polyline
 from hapanel.engine.present.flow import FlowEdge, FlowNode
 from hapanel.engine.present.items import ItemView
-from hapanel.engine.present.rose import RoseLabel, RoseRing, RoseSegment
+from hapanel.engine.present.rose import (
+    RoseBar,
+    RoseBarCell,
+    RoseLabel,
+    RoseRing,
+    RoseSegment,
+)
 from hapanel.engine.present.views import (
     BadgesView,
     BubbleButtonView,
@@ -48,7 +54,6 @@ from hapanel.engine.present.views import (
     TileView,
     ViewStyle,
     WeatherView,
-    WindroseLegendEntry,
     WindroseView,
 )
 from hapanel.engine.runtime import MeasuredHeight, PanelRuntime, ScrollWindow, Viewport
@@ -248,7 +253,7 @@ def _energy_view(has_data: bool = True) -> EnergyView:
 
 
 def _windrose_view(
-    has_data: bool = True, note: str = "", title: str = "Wind <b>t</b>", legend_count: int = 2
+    has_data: bool = True, note: str = "", title: str = "Wind <b>t</b>"
 ) -> WindroseView:
     segments = (
         (
@@ -269,16 +274,14 @@ def _windrose_view(
             RoseLabel("N", 150.0, 30.0), RoseLabel("E", 230.0, 110.0),
             RoseLabel("S", 150.0, 190.0), RoseLabel("W", 70.0, 110.0),
         ),
-        "Calm 12.5%" if has_data else "",
+        (RoseLabel("50%", 174.7, 134.7),) if has_data else (),
+        "12%" if has_data else "", "#3333ff", "#ffffff",
         (
-            (WindroseLegendEntry("Bft 2", "#66c2a5"), WindroseLegendEntry("Bft 4", "#fc8d62"))
-            if legend_count == 2
-            else tuple(
-                WindroseLegendEntry(f"Bft {i}", "#66c2a5") for i in range(1, legend_count + 1)
-            )
-        )
-        if has_data
-        else (),
+            RoseBar("Wind <b>s</b>", "Beaufort", 16.0, 190.0, 268.0, (
+                RoseBarCell(16.0, 100.0, "#3333ff", "#ffffff", "0", "38%"),
+                RoseBarCell(116.0, 168.0, "#66c2a5", "#000000", "1", ""),
+            )),
+        ) if has_data else (),
         has_data, note,
     )  # fmt: skip
 
@@ -337,12 +340,12 @@ def _calendar_view(
 ) -> CalendarView:
     if rows is None:
         rows = (
-            CalendarRow("day", "Mon, Jan 5", "", "", ""),
+            CalendarRow("day", "Monday", "January 5", "", "", "past"),
             CalendarRow(
                 "event", "Dentist <b>tags</b>", "9:00 AM - 10:00 AM", "Main St <i>1</i>", "#488fc2"
             ),
-            CalendarRow("event", "Holiday", "", "", "#4db6ac"),
-            CalendarRow("day", "Tue, Jan 6", "", "", ""),
+            CalendarRow("event", "Holiday", "All day", "", "#4db6ac"),
+            CalendarRow("day", "Today", "January 6", "", "", "today"),
             CalendarRow("event", "Call", "Until 10:00 AM", "", "#8353d1"),
         )
     return CalendarView(
@@ -2531,8 +2534,8 @@ def test_a_calendar_card_lists_the_rows_in_order_as_plain_text_and_is_inert(card
             rows, key=lambda r: float(r.mapToItem(calendar.item, QPointF(0.0, 0.0)).y())
         )
         # Read while shown: an item taken out of its window reports itself as not visible.
-        bars = calendar.find_all("colorBar")
-        drawn_bars = [b for b in bars if bool(b.property("visible"))]
+        dots = calendar.find_all("colorDot")
+        drawn_dots = [b for b in dots if bool(b.property("visible"))]
     assert [str(r.property("objectName")) == "calendarDay" for r in drawn] == [
         r.kind == "day" for r in view.rows
     ]
@@ -2545,17 +2548,52 @@ def test_a_calendar_card_lists_the_rows_in_order_as_plain_text_and_is_inert(card
     assert times == [r.time_text for r in view.rows if r.kind == "event" and r.time_text]
     places = [t.property("text") for t in calendar.find_all("eventLocation") if t.property("text")]
     assert places == ["Main St <i>1</i>"]
-    assert len(bars) == len(view.rows)
-    assert len(drawn_bars) == len([r for r in view.rows if r.kind == "event"])
-    assert sorted(b.property("color").name().lower() for b in drawn_bars) == sorted(
+    assert len(dots) == len(view.rows)
+    assert len(drawn_dots) == len([r for r in view.rows if r.kind == "event"])
+    assert sorted(b.property("color").name().lower() for b in drawn_dots) == sorted(
         r.color.lower() for r in view.rows if r.kind == "event"
     )
-    for name in ("titleText", "dayText", "eventText", "eventTime", "eventLocation", "errorLine"):
+    dates = [t.property("text") for t in calendar.find_all("dayDate") if t.property("text")]
+    assert dates == ["January 5", "January 6"]
+    for name in (
+        "titleText", "dayText", "dayDate", "eventText", "eventTime", "eventLocation", "errorLine",
+    ):
         for text in calendar.find_all(name):
             assert _qml_true(text, "textFormat === Text.PlainText")
             assert _qml_true(text, "maximumLineCount === 1")
     source = (QML_DIR / "cards" / "CalendarList.qml").read_text(encoding="utf-8")
     assert "PathSvg" not in source and "MouseArea" not in source and "Handler" not in source
+
+
+def test_a_calendar_dims_past_days_highlights_today_and_cuts_no_time(card: Any) -> None:
+    rows = (
+        CalendarRow("day", "Monday", "September 28", "", "", "past"),
+        CalendarRow("event", "Bin day", "All day", "", "#488fc2", "past"),
+        CalendarRow("day", "Today", "September 29", "", "", "today"),
+        CalendarRow("event", "Review", "10:00 AM - 12:30 PM", "Room 4", "#f19052", "today"),
+        CalendarRow("event", "Call", "Until 10:00 AM", "", "#488fc2", "today"),
+        CalendarRow("day", "Wednesday", "September 30", "", ""),
+        CalendarRow("event", "A long summary that does not fit on one line", "All day", "",
+                    "#f19052"),
+    )
+    view = dataclasses.replace(
+        _calendar_view(rows), title="", rect=Rect(0.0, 0.0, 374.0, 260.0)
+    )
+    calendar = card("CalendarList.qml", view)
+    _drain()
+    assert calendar.messages == []
+    shown = _Shown(calendar)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/calendar.png")
+        for name in ("eventTime", "dayText", "dayDate"):
+            for item in calendar.find_all(name):
+                assert not item.property("truncated"), item.property("text")
+        faded = [r.property("opacity") for r in calendar.find_all("calendarDay")]
+        assert sorted(faded) == [0.5, 1.0, 1.0]
+        bands = [b.property("opacity") for b in calendar.find_all("dayBand") if b.isVisible()]
+        assert len(bands) == 3 and max(bands) > 2 * min(bands)
 
 
 def test_a_calendar_card_shows_the_fixed_error_and_empty_lines(card: Any) -> None:
@@ -2696,8 +2734,11 @@ def test_a_windrose_card_draws_one_arc_per_segment_in_the_views_colours(card: An
         assert drawn == sum(seg.color == colour for seg in view.segments), colour
     assert len(rose.find_all("roseRing")) == len(view.rings)
     assert [t.property("text") for t in rose.find_all("roseLabel")] == ["N", "E", "S", "W"]
-    assert rose.find("calmText").property("text") == "Calm 12.5%"
-    assert [t.property("text") for t in rose.find_all("legendName")] == ["Bft 2", "Bft 4"]
+    assert rose.find("calmText").property("text") == "12%"
+    assert [t.property("text") for t in rose.find_all("ringLabel")] == ["50%"]
+    assert rose.find("barName").property("text") == "Wind <b>s</b>"
+    assert [t.property("text") for t in rose.find_all("barPercent")] == ["38%", ""]
+    assert [t.property("text") for t in rose.find_all("barNumber")] == ["0", "1"]
     assert not any("Handler" in i.metaObject().className() for i in rose.items())
 
 
@@ -2731,45 +2772,47 @@ def test_the_windrose_arcs_and_labels_stay_inside_the_card_when_shown(card: Any)
             origin = label.mapToItem(rose.item, QPointF(0.0, 0.0))
             assert origin.x() >= 0 and origin.x() + label.width() <= width
             assert origin.y() >= 0 and origin.y() + label.height() <= height
-        assert bool(rose.find("roseLegend").property("visible")) is True
 
 
-def test_the_windrose_calm_text_is_not_truncated_and_the_legend_stays_inside_when_shown(
-    card: Any,
-) -> None:
+def test_a_full_windrose_cuts_no_text_and_keeps_its_bars_inside(card: Any) -> None:
     from PySide6.QtCore import QPointF
 
-    rose = card("Windrose.qml", _windrose_view(legend_count=11))
-    _drain()
-    with _Shown(rose):
-        width = float(rose.item.property("width"))
-        height = float(rose.item.property("height"))
-        calm = rose.find("calmText")
-        assert calm.property("text") == "Calm 12.5%"
-        assert bool(calm.property("truncated")) is False
-        assert calm.x() < 16 and calm.y() < 48  # in the corner, off the petals
-        assert float(calm.property("contentWidth")) <= float(calm.property("width"))
-        entries = rose.find_all("legendEntry")
-        assert len(entries) == 11
-        for entry in entries:
-            origin = entry.mapToItem(rose.item, QPointF(0.0, 0.0))
-            assert origin.x() >= 0 and origin.x() + entry.width() <= width
-            assert origin.y() >= 0 and origin.y() + entry.height() <= height
+    from hapanel.engine.present.charts import ChartBox
+    from hapanel.engine.present.rose import bin_wind, rose_bar, rose_geometry
 
-
-def test_a_windrose_note_stays_above_a_wrapped_legend_when_shown(card: Any) -> None:
-    from PySide6.QtCore import QPointF
-
-    view = _windrose_view(note="Some wind history is missing", legend_count=12)
+    samples = [(float(i), str((i * i * 7) % 360 if i % 3 else 200 + i % 40)) for i in range(300)]
+    speeds = [(float(i), str((i * 13 % 90) / 10)) for i in range(300)]
+    bins = bin_wind(samples, speeds, "m/s")
+    assert bins is not None
+    g = rose_geometry(bins, ChartBox(16.0, 16.0, 342.0, 342.0))
+    view = dataclasses.replace(
+        _windrose_view(title=""), rect=Rect(0.0, 0.0, 374.0, 482.0),
+        cx=g.cx, cy=g.cy, radius=g.radius, hole=g.hole, rings=g.rings, segments=g.segments,
+        labels=g.labels, ring_labels=g.ring_labels, calm_text=f"{round(g.calm_percent)}%",
+        speed_bars=(
+            rose_bar(bins, "Wind speed", 16.0, 358.0, 342.0),
+            rose_bar(bins, "Wind gust", 16.0, 412.0, 342.0, False, "percentage_relative"),
+        ),
+    )
     rose = card("Windrose.qml", view)
     _drain()
-    with _Shown(rose):
-        legend = rose.find("roseLegend")
-        top = legend.mapToItem(rose.item, QPointF(0.0, 0.0)).y()
-        note = rose.find("noteText")
-        bottom = note.mapToItem(rose.item, QPointF(0.0, 0.0)).y() + note.height()
-        assert legend.height() > 24.0  # twelve classes wrap on a 300 px card
-        assert bottom <= top
+    assert rose.messages == []
+    shown = _Shown(rose)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/windrose.png")
+        calm = rose.find("calmText")
+        assert float(calm.property("contentWidth")) <= 2 * g.hole
+        for name in ("barName", "barUnit", "barPercent", "barNumber", "ringLabel", "roseLabel"):
+            for item in rose.find_all(name):
+                assert not item.property("truncated"), item.property("text")
+        for item in rose.find_all("barPercent"):
+            assert float(item.property("contentWidth")) <= item.width()
+        for item in rose.find_all("speedBar"):
+            origin = item.mapToItem(rose.item, QPointF(0.0, 0.0))
+            assert origin.x() >= 0 and origin.x() + item.width() <= 374.0
+            assert origin.y() + item.height() <= 482.0
 
 
 def test_a_windrose_note_is_shown_only_when_the_view_has_one(card: Any) -> None:

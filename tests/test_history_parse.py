@@ -285,3 +285,12 @@ def test_malformed_rows_are_refused_not_empty(
 def test_an_empty_row_list_is_known_empty() -> None:
     series = parse_history({REQ.entity_id: []}, REQ)
     assert series is not None and series.points == ()
+
+
+def test_every_speed_bar_is_requested_once_and_bounded() -> None:
+    speeds = [{"entity": f"sensor.s{i}"} for i in range(5)]
+    got = [r.entity_id for r in collect_history(_model(_rose("sensor.d", speeds)))]
+    assert got == ["sensor.d", "sensor.s0", "sensor.s1", "sensor.s2"]
+    assert [e for e, _ in history.rose_speeds(_rose("sensor.d", [7, {"entity": "sensor.s"}]))] == [
+        "sensor.s"
+    ]

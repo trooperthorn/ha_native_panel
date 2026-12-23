@@ -218,6 +218,7 @@ WINDROSE_TYPE = "custom:windrose-card"
 DEFAULT_HISTORY_HOURS = 24  # PLAN.md 4.6 says one day (default, open to change)
 MAX_HISTORY_HOURS = 168  # a longer period is cut to a week and reported (default, open to change)
 MAX_HISTORY_REQUESTS = 8  # distinct entities over all windrose cards (default, open to change)
+MAX_ROSE_BARS = 3  # speed bars under one rose, such as speed and gust (default, open to change)
 MAX_HISTORY_POINTS = 40000  # points kept per series, the newest kept (UNVERIFIED)
 MAX_STATE_LENGTH = 255  # a longer state is a gap (default, open to change)
 MAX_PERIOD_CODE_LENGTH = 64
@@ -279,6 +280,16 @@ def rose_entities(node_fields: Mapping[str, Any]) -> tuple[str | None, str | Non
     return direction, speed
 
 
+def rose_speeds(node_fields: Mapping[str, Any]) -> tuple[tuple[str, Mapping[str, Any]], ...]:
+    """(entity, its config) for each speed bar of a windrose card, in card order: every usable
+    `windspeed_entities` item, at most MAX_ROSE_BARS."""
+    speeds = node_fields.get("windspeed_entities")
+    if not isinstance(speeds, (list, tuple)):
+        return ()
+    found = ((_config_entity(item), item) for item in speeds[:MAX_ROSE_BARS])
+    return tuple((entity, item) for entity, item in found if entity is not None)
+
+
 def history_hours(node_fields: Mapping[str, Any]) -> tuple[int, bool]:
     """(hours, cut) a windrose card asks for. `data_period.period_back` in the fork's period
     code (units mi, s, h, d, w; -24h, -1d, -1d-6h); a missing period is 24 h, any other
@@ -311,8 +322,8 @@ def history_hours(node_fields: Mapping[str, Any]) -> tuple[int, bool]:
 
 def collect_history(model: Dashboard) -> tuple[HistoryRequest, ...]:
     """The requests the live windrose cards need (placeholders and dropped pop-ups excluded):
-    the direction and one speed entity of each, distinct (the longest period wins) and bounded
-    to MAX_HISTORY_REQUESTS. A period cut to MAX_HISTORY_HOURS is logged once."""
+    the direction, the speed entity and the speed bars of each, distinct (the longest period
+    wins) and bounded to MAX_HISTORY_REQUESTS. A period cut to MAX_HISTORY_HOURS is logged once."""
     hours_by_id: dict[str, int] = {}
     for node in model.live_nodes():
         if node.type != WINDROSE_TYPE or node.card_class is not CardClass.DEGRADED:
@@ -320,7 +331,8 @@ def collect_history(model: Dashboard) -> tuple[HistoryRequest, ...]:
         hours, cut = history_hours(node.fields)
         if cut:
             _log_once("history period cut")
-        for eid in rose_entities(node.fields):
+        wanted = (*rose_entities(node.fields), *(eid for eid, _ in rose_speeds(node.fields)))
+        for eid in wanted:
             if eid is None:
                 continue
             if eid not in hours_by_id and len(hours_by_id) >= MAX_HISTORY_REQUESTS:

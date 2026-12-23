@@ -1,15 +1,13 @@
 import QtQuick
 import QtQuick.Shapes
 
-// A windrose card (degraded): the title, ring circles, one stroked arc per engine segment, the
-// N E S W labels, the calm text in the top left corner, a legend of coloured squares with fixed English
-// words, a note line and a stale mark. `card` is a CardProxy. The engine computes every centre,
-// radius, angle, width and label place in card pixels and clamps them inside the card (C56), so
-// nothing is computed from data here. Each arc is a stroked PathAngleArc with a flat cap and no
-// fill. The legend wraps onto
-// further lines (growing upward) instead of being clipped. The card is inert: no touch handler.
-// All text is plain text. Every pixel value here is
-// UNVERIFIED against a browser dump (M3.13).
+// A windrose card: the title, ring circles with their percentages, a cross, one stroked arc per
+// engine segment, the N E S W labels, the calm share in a coloured centre, one speed bar per wind
+// speed sensor with its Beaufort classes, a note line and a stale mark. `card` is a CardProxy. The
+// engine computes every centre, radius, angle, width and label place in card pixels and clamps
+// them inside the card (C56), so nothing is computed from data here. Each arc is a stroked
+// PathAngleArc with a flat cap and no fill. The card is inert: no touch handler. All text is plain
+// text. Every pixel value here is UNVERIFIED against a browser dump (M3.13).
 Rectangle {
     id: root
 
@@ -18,15 +16,19 @@ Rectangle {
     readonly property real padding: 16
     readonly property real titleHeight: 32
     readonly property real titleFontSize: 14
-    readonly property real labelSize: 16
-    readonly property real labelFontSize: 11
+    readonly property real labelSize: 20
+    readonly property real labelFontSize: 16
+    readonly property real smallFontSize: 11
+    readonly property color lineColor: "#a0a0a0"  // the fork's line colour
+    readonly property real calmTextShare: 0.7  // the calm text's size as a share of the centre's radius
+    readonly property real barNameHeight: 20
+    readonly property real barHeight: 18
+    readonly property real barNumberHeight: 14
+    readonly property real barFontSize: 12
+    readonly property real barGap: 8
     readonly property real noteHeight: 16
-    readonly property real legendHeight: 24
-    readonly property real legendSquare: 10
-    readonly property real legendGap: 12
-    readonly property real legendEntrySpacing: 4
     readonly property real ringOpacity: 0.4
-    readonly property real calmWidth: 96
+    readonly property real calmWidth: 48
     readonly property real staleMargin: 6
     readonly property real staleSize: 8
     readonly property real ringWidth: 1
@@ -35,6 +37,7 @@ Rectangle {
     readonly property var segments: card ? card.roseSegments : []
     readonly property var rings: card ? card.roseRings : []
     readonly property var labels: card ? card.roseLabels : []
+    readonly property var ringLabels: card ? card.roseRingLabels : []
 
     objectName: card ? "card:" + card.path : "card"
     x: card ? card.rect.x : 0
@@ -77,9 +80,31 @@ Rectangle {
                 radius: modelData.radius
                 color: "transparent"
                 border.width: root.ringWidth
-                border.color: root.card ? root.card.stateColor : "transparent"
+                border.color: root.lineColor
                 opacity: root.ringOpacity
             }
+        }
+
+        Rectangle {
+            objectName: "crossLine"
+            x: root.centerX - width / 2
+            y: root.centerY
+            width: root.card ? 2 * root.card.roseRadius : 0
+            height: root.ringWidth
+            color: root.lineColor
+            opacity: root.ringOpacity
+            visible: root.card ? root.card.hasData : false
+        }
+
+        Rectangle {
+            objectName: "crossLine"
+            x: root.centerX
+            y: root.centerY - height / 2
+            width: root.ringWidth
+            height: root.card ? 2 * root.card.roseRadius : 0
+            color: root.lineColor
+            opacity: root.ringOpacity
+            visible: root.card ? root.card.hasData : false
         }
 
         Repeater {
@@ -117,7 +142,7 @@ Rectangle {
                 width: root.labelSize
                 height: root.labelSize
                 text: modelData.text
-                color: root.card ? root.card.stateColor : "transparent"
+                color: root.card ? root.card.nameColor : "transparent"
                 font.pixelSize: root.labelFontSize
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
@@ -127,18 +152,48 @@ Rectangle {
             }
         }
 
+        Repeater {
+            model: root.ringLabels
+
+            Text {
+                objectName: "ringLabel"
+                x: modelData.x - root.calmWidth / 2
+                y: modelData.y - root.labelSize / 2
+                width: root.calmWidth
+                height: root.labelSize
+                text: modelData.text
+                color: root.card ? root.card.nameColor : "transparent"
+                font.pixelSize: root.smallFontSize
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                maximumLineCount: 1
+                textFormat: Text.PlainText
+            }
+        }
+
+        Rectangle {
+            objectName: "calmDisc"
+            x: root.centerX - radius
+            y: root.centerY - radius
+            width: 2 * radius
+            height: 2 * radius
+            radius: root.card ? root.card.roseHole : 0
+            color: root.card ? root.card.calmColor : "transparent"
+            visible: root.card ? root.card.hasData : false
+        }
+
         Text {
             objectName: "calmText"
-            x: root.padding / 2
-            y: root.padding / 2 + (root.card && root.card.title !== "" ? root.titleHeight : 0)
+            x: root.centerX - root.calmWidth / 2
+            y: root.centerY - root.labelSize / 2
             width: root.calmWidth
             height: root.labelSize
             visible: text !== ""
             text: root.card ? root.card.calmText : ""
-            color: root.card ? root.card.stateColor : "transparent"
-            font.pixelSize: root.labelFontSize
+            color: root.card ? root.card.calmTextColor : "transparent"
+            font.pixelSize: root.card ? Math.max(1, Math.min(root.titleFontSize, root.card.roseHole * root.calmTextShare)) : 1
+            horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
             maximumLineCount: 1
             textFormat: Text.PlainText
         }
@@ -146,13 +201,13 @@ Rectangle {
         Text {
             objectName: "noteText"
             x: root.padding
-            y: parent.height - Math.max(root.legendHeight, roseLegend.height) - root.noteHeight
+            y: parent.height - root.noteHeight
             width: parent.width - 2 * root.padding
             height: root.noteHeight
             visible: text !== ""
             text: root.card ? root.card.noteText : ""
             color: root.card ? root.card.stateColor : "transparent"
-            font.pixelSize: root.labelFontSize
+            font.pixelSize: root.smallFontSize
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
@@ -160,41 +215,89 @@ Rectangle {
             textFormat: Text.PlainText
         }
 
-        Flow {
-            id: roseLegend
-            objectName: "roseLegend"
-            x: root.padding
-            y: parent.height - height
-            width: parent.width - 2 * root.padding
-            spacing: root.legendGap
-            visible: root.card ? root.card.hasData : false
+        Repeater {
+            model: root.card ? root.card.speedBars : []
 
-            Repeater {
-                model: root.card ? root.card.legendItems : []
+            Item {
+                id: speedBar
 
-                Row {
-                    objectName: "legendEntry"
-                    height: root.legendHeight
-                    spacing: root.legendEntrySpacing
+                property var bar: modelData
 
-                    Rectangle {
-                        objectName: "legendSquare"
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: root.legendSquare
-                        height: root.legendSquare
-                        color: modelData.color
-                    }
+                objectName: "speedBar"
+                x: bar.x
+                y: bar.y
+                width: bar.width
+                height: root.barNameHeight + root.barHeight + root.barNumberHeight
 
-                    Text {
-                        objectName: "legendName"
-                        height: root.legendHeight
-                        text: modelData.name
-                        color: root.card ? root.card.stateColor : "transparent"
-                        font.pixelSize: root.labelFontSize
-                        verticalAlignment: Text.AlignVCenter
-                        elide: Text.ElideRight
-                        maximumLineCount: 1
-                        textFormat: Text.PlainText
+                Text {
+                    objectName: "barName"
+                    width: Math.max(0, parent.width - barUnit.width - root.barGap)
+                    height: root.barNameHeight
+                    text: speedBar.bar.name
+                    color: root.card ? root.card.nameColor : "transparent"
+                    font.pixelSize: root.barFontSize
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                }
+
+                Text {
+                    id: barUnit
+
+                    objectName: "barUnit"
+                    x: parent.width - width
+                    height: root.barNameHeight
+                    text: speedBar.bar.unit
+                    color: root.card ? root.card.nameColor : "transparent"
+                    font.pixelSize: root.barFontSize
+                    verticalAlignment: Text.AlignVCenter
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                }
+
+                Repeater {
+                    model: speedBar.bar.cells
+
+                    Item {
+                        objectName: "barCell"
+                        x: modelData.x - speedBar.bar.x
+                        y: root.barNameHeight
+                        width: modelData.width
+                        height: root.barHeight
+
+                        Rectangle {
+                            objectName: "barFill"
+                            anchors.fill: parent
+                            color: modelData.color
+                            border.width: root.ringWidth
+                            border.color: root.lineColor
+                        }
+
+                        Text {
+                            objectName: "barPercent"
+                            anchors.fill: parent
+                            text: modelData.percent
+                            color: modelData.textColor
+                            font.pixelSize: root.barFontSize
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            maximumLineCount: 1
+                            textFormat: Text.PlainText
+                        }
+
+                        Text {
+                            objectName: "barNumber"
+                            x: (parent.width - width) / 2
+                            y: parent.height
+                            height: root.barNumberHeight
+                            text: modelData.label
+                            color: root.card ? root.card.nameColor : "transparent"
+                            font.pixelSize: root.smallFontSize
+                            verticalAlignment: Text.AlignVCenter
+                            maximumLineCount: 1
+                            textFormat: Text.PlainText
+                        }
                     }
                 }
             }

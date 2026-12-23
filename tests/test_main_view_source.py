@@ -334,7 +334,10 @@ def test_the_markdown_card_is_plain_text_words_with_no_touch_and_named_marks() -
 def test_the_calendar_card_is_plain_one_line_text_with_no_touch() -> None:
     text = _text("cards/CalendarList.qml")
     assert "Handler" not in text and "MouseArea" not in text
-    for name in ("calendarBody", "dayText", "eventText", "errorLine", "emptyLine", "staleMark"):
+    for name in (
+        "calendarBody", "dayText", "dayDate", "eventText", "eventTime", "errorLine", "emptyLine",
+        "staleMark",
+    ):
         assert f'objectName: "{name}"' in text
     assert text.count("Text {") == text.count("textFormat: Text.PlainText")
     assert text.count("Text {") == text.count("maximumLineCount: 1")
@@ -366,7 +369,8 @@ def test_the_windrose_card_draws_engine_arcs_as_plain_text_with_no_touch() -> No
     assert "PathSvg" not in text
     for name in (
         "roseBody", "roseTitle", "roseRing", "roseArc", "roseLabel", "calmText", "noteText",
-        "roseLegend", "legendName", "staleMark",
+        "ringLabel", "calmDisc", "crossLine", "speedBar", "barName", "barUnit", "barFill",
+        "barPercent", "barNumber", "staleMark",
     ):
         assert f'objectName: "{name}"' in text
     assert "property bool stale" in text and "visible: root.stale" in text
@@ -384,10 +388,7 @@ def test_the_windrose_card_draws_engine_arcs_as_plain_text_with_no_touch() -> No
         "strokeColor: modelData.color",
     ):
         assert binding in text
-    assert "elide: Text.ElideRight" in text  # titles; the calm box is wider than the hole
-    assert "width: 2 * root.holeRadius" not in text
-    assert "holeRadius" not in text
-    assert "roseLegend.height" in text  # the note keeps clear of a wrapped legend
+    assert "elide: Text.ElideRight" in text  # titles and bar names
 
 
 def test_the_horizon_card_draws_engine_points_as_plain_text_with_no_touch() -> None:
