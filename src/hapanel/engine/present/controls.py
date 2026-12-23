@@ -68,12 +68,16 @@ _ICONS = {  # a service, a slider's variable, or variable:option
     "fan_mode:on": "mdi:fan", "fan_mode:off": "mdi:fan-off", "fan_mode:auto": "mdi:fan-auto",
     "fan_mode:low": "mdi:fan-speed-1", "fan_mode:medium": "mdi:fan-speed-2",
     "fan_mode:high": "mdi:fan-speed-3",
+    "alarm_arm_home": "mdi:shield-home", "alarm_arm_away": "mdi:shield-lock",
+    "alarm_arm_night": "mdi:shield-moon", "alarm_arm_vacation": "mdi:shield-airplane",
+    "alarm_arm_custom_bypass": "mdi:shield", "alarm_disarm": "mdi:shield-off",
 }
 _CURRENT = {"position": "current_position", "tilt_position": "current_tilt_position"}
 _OPTION_NOW = {"fan_mode": "fan_mode", "mode": "mode", "source": "source"}
 CONTROL_CARDS = frozenset({
     "thermostat", "humidifier", "alarm-panel", "custom:alarmo-card", "custom:mini-media-player",
 })
+ALARM_CARDS = frozenset({"alarm-panel", "custom:alarmo-card"})
 _ROW_VERBS = {"script": "Run", "scene": "Activate"}
 _PATH = re.compile(r"controls\[\d+\]")
 
@@ -263,6 +267,10 @@ def build_controls(node: CardNode, state: EntityState | None) -> tuple[Control, 
             continue
         seen.add(key)
         made = _of_spec(spec, state)
+        if node.type in ALARM_CARDS:  # as Home Assistant: arm only from disarmed
+            disarm = spec.services == ("alarm_control_panel.alarm_disarm",)
+            if disarm == (state.state == "disarmed"):
+                continue
         if not made:
             continue
         button = made[0].view.kind == BUTTON
@@ -280,7 +288,9 @@ def build_controls(node: CardNode, state: EntityState | None) -> tuple[Control, 
             columns[at] = columns[at - 1]
     placed = [
         replace(control, view=replace(
-            control.view, row=row, column=column, columns=columns[row]
+            control.view, row=row, column=column, columns=columns[row],
+            # An option keeps its word beside the icon, which an arm mode needs.
+            kind=OPTION if node.type in ALARM_CARDS else control.view.kind,
         ))
         for row, members in enumerate(rows)
         for column, control in enumerate(members)

@@ -166,7 +166,7 @@ def test_the_rows_of_an_entities_card_show_their_controls() -> None:
         ({"type": "humidifier", "entity": "humidifier.den"},
          "on", {"humidity": 45, "min_humidity": 20, "max_humidity": 80}, ["Humidity"], 1),
         ({"type": "alarm-panel", "entity": "alarm_control_panel.elk"},
-         "armed_away", {}, ["Arm home", "Arm away", "Disarm"], 1),
+         "armed_away", {}, ["Disarm"], 1),
         ({"type": "custom:mini-media-player", "entity": "media_player.den"},
          "playing", {"volume_level": 0.4, "source_list": ["Radio", "TV"], "source": "TV"},
          ["Play", "Pause", "Volume", "Radio", "TV"], 3),
@@ -206,4 +206,28 @@ def test_an_alarm_panel_is_drawn_as_a_tile_with_its_controls() -> None:
     state = EntityState("alarm_control_panel.elk", "disarmed", {})
     view = tile_view(node, Rect(0, 0, 400, 110), True, state, Registries(), ThemeTokens())
     assert view.type == "tile" and not view.interactive and view.name == "Elk"
-    assert view.state_text == "disarmed" and len(view.controls) == 3
+    assert view.state_text == "disarmed"
+    assert [c.label for c in view.controls] == ["Arm home", "Arm away"]
+
+
+@pytest.mark.parametrize("state", ["armed_home", "armed_away", "arming", "pending", "triggered"])
+def test_an_alarm_that_is_not_disarmed_offers_only_disarm(state: str) -> None:
+    for kind in ("alarm-panel", "custom:alarmo-card"):
+        node = any_card({"type": kind, "entity": "alarm_control_panel.elk"})
+        entity = EntityState("alarm_control_panel.elk", state, {})
+        (only,) = build_controls(node, entity)
+        assert only.view.label == "Disarm" and only.spec.services == (
+            "alarm_control_panel.alarm_disarm",
+        )
+
+
+def test_an_arm_mode_has_its_word_and_an_icon() -> None:
+    node = any_card({"type": "alarm-panel", "entity": "alarm_control_panel.elk"})
+    state = EntityState("alarm_control_panel.elk", "disarmed", {})
+    view = tile_view(
+        node, Rect(0, 0, 400, 110), True, state, Registries(), ThemeTokens(),
+        codepoints={"shield-home": 0xF068A, "shield-lock": 0xF099D},
+    )
+    assert [(c.kind, c.glyph) for c in view.controls] == [
+        ("option", chr(0xF068A)), ("option", chr(0xF099D)),
+    ]

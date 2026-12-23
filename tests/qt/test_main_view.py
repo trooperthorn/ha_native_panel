@@ -3565,3 +3565,34 @@ def test_a_person_tile_shows_its_photo_round_in_place_of_the_icon(card: Any) -> 
     tile.proxy.apply((("has_still", False),))
     _drain()
     assert tile.find("stillImage") is None and tile.find("iconGlyph").property("visible")
+
+
+def test_an_alarm_card_shows_each_arm_mode_with_its_icon_and_word(card: Any) -> None:
+    from hapanel.engine.ha.registries import Registries
+    from hapanel.engine.ha.store import EntityState
+    from hapanel.engine.present.views import tile_view
+    from hapanel.engine.theme import ThemeTokens
+    from hapanel.ui.app import load_icon_codepoints, use_text_font
+    from test_card_controls import any_card
+
+    use_text_font()
+    node = any_card({
+        "type": "alarm-panel", "entity": "alarm_control_panel.elk", "name": "House",
+        "states": ["arm_home", "arm_away", "arm_night"],
+    })
+    view = tile_view(
+        node, Rect(0.0, 0.0, 420.0, 110.0), True,
+        EntityState("alarm_control_panel.elk", "disarmed", {}), Registries(), ThemeTokens(),
+        codepoints=load_icon_codepoints(),
+    )
+    tile = card("Tile.qml", view)
+    _drain()
+    assert tile.messages == []
+    shown = _Shown(tile)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/alarm.png")
+        words = [t for t in tile.find_all("controlText") if t.property("visible")]
+        assert [t.property("text") for t in words] == ["Arm home", "Arm away", "Arm night"]
+        assert not any(t.property("truncated") for t in words)
