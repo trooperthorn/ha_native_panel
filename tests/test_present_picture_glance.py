@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.store import EntityState, EntityStore
+from hapanel.engine.ha.store import Change, ChangeKind, EntityState, EntityStore
 from hapanel.engine.present.presenter import (
     MAX_IMAGE_SLOTS,
     MAX_STILL_SLOTS,
@@ -17,6 +17,7 @@ from hapanel.engine.present.views import (
     NO_SLOT,
     PICTURE_GLANCE_TYPE,
     PictureGlanceView,
+    TileView,
     picture_glance_image,
 )
 from hapanel.engine.theme import ThemeTokens
@@ -247,18 +248,55 @@ def test_a_disabled_card_is_not_wanted() -> None:
 
 def test_images_follow_the_cameras_and_are_capped() -> None:
     cameras = [f"camera.c{i}" for i in range(MAX_STILL_SLOTS)]
-    cards: list[dict[str, Any]] = [_glance("light.a", image=_image(i)) for i in range(6)]
+    cards: list[dict[str, Any]] = [_glance("light.a", image=_image(i)) for i in range(8)]
     cards += [{"type": "picture-entity", "entity": c} for c in cameras]
     rig = Rig(cards, allow=tuple(cameras))
     wanted = rig.presenter.wanted_stills(0.0, 1000000.0)
-    assert MAX_IMAGE_SLOTS == 4
+    assert MAX_IMAGE_SLOTS == 6
     assert [src for _slot, src in wanted[:MAX_STILL_SLOTS]] == cameras  # all eight cameras
-    assert [src for _slot, src in wanted[MAX_STILL_SLOTS:]] == [_image(i) for i in range(4)]
+    assert [src for _slot, src in wanted[MAX_STILL_SLOTS:]] == [_image(i) for i in range(6)]
     assert len(wanted) == MAX_STILL_SLOTS + MAX_IMAGE_SLOTS
-    assert [slot for slot, _ in wanted[MAX_STILL_SLOTS:]] == [0, 1, 2, 3]
+    assert [slot for slot, _ in wanted[MAX_STILL_SLOTS:]] == [0, 1, 2, 3, 4, 5]
 
 
 def test_an_auto_row_picture_glance_is_sixteen_by_nine() -> None:
     rig = Rig([_glance("light.a")])
     rect = rig.views()[0].rect
     assert rect.height == pytest.approx(rect.width * 9 / 16, abs=0.01)
+
+
+# --- a person's photo on a tile ------------------------------------------------------------------
+
+
+def _person(picture: object, **fields: Any) -> Rig:
+    store = EntityStore()
+    store._set(EntityState("person.a", "home", {"entity_picture": picture}))
+    config = {"type": "tile", "entity": "person.a", "show_entity_picture": True, **fields}
+    return Rig([config], store)
+
+
+def test_a_tile_shows_its_persons_photo_once_it_is_there() -> None:
+    rig = _person(IMAGE)
+    assert rig.presenter.wanted_stills(0.0, 100000.0) == ((0, IMAGE),)
+    (tile,) = [v for v in rig.full.views if isinstance(v, TileView)]
+    assert (tile.slot, tile.has_still) == (0, False)
+    assert rig.presenter.set_still(0, 3, 0.0)
+    assert dict(rig.updates[-1].deltas[0].changes) == {"has_still": True}
+    rig.store._set(EntityState("person.a", "home", {}))  # the photo was removed
+    rig.presenter.on_changes([Change("person.a", ChangeKind.CHANGED)])
+    assert dict(rig.updates[-1].deltas[0].changes) == {"has_still": False}
+    assert rig.presenter.wanted_stills(0.0, 100000.0) == ()
+
+
+@pytest.mark.parametrize(
+    "rig",
+    [
+        _person(IMAGE, show_entity_picture=False),
+        _person("/local/a.png"),
+        _person("https://example.com/a.png"),
+        _person({"media_content_id": IMAGE}),
+        _person(None),
+    ],
+)
+def test_any_other_picture_is_not_fetched(rig: Rig) -> None:
+    assert rig.presenter.wanted_stills(0.0, 100000.0) == ()

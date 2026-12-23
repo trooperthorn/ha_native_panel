@@ -21,6 +21,8 @@ from hapanel.ui.proxy import CardProxy
 
 log = logging.getLogger(__name__)
 
+STILL_TYPES = ("picture", "picture_glance", "radar", "tile")  # the cards that show a still
+
 
 class ViewRoot(QObject):
     rebuilt = Signal()
@@ -57,9 +59,9 @@ class ViewRoot(QObject):
     @Slot(int, int)
     def set_still_ready(self, slot: int, generation: int) -> None:
         """The stills provider holds `image://stills/<slot>/<generation>`: tell the picture cards
-        of that slot, and the picture-glance and radar cards (other types have no slot)."""
+        of that slot, and the other cards that show a still."""
         for proxy in self._proxies.values():
-            if proxy.cardType in ("picture", "picture_glance", "radar") and proxy.stillSlot == slot:
+            if proxy.cardType in STILL_TYPES and proxy.stillSlot == slot:
                 proxy.set_still_generation(generation)
 
     @Slot(object)

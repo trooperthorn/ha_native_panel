@@ -247,7 +247,9 @@ from hapanel.engine.present.views import (
     picture_view,
     placeholder_view,
     radar_view,
+    tile_picture,
     tile_view,
+    wants_picture,
     weather_view,
     windrose_view,
 )
@@ -265,7 +267,7 @@ _Entry = tuple[str, str, str]  # a tree entry: path, type, parent
 MAX_CONDITIONAL_DEPTH = 8  # wrappers followed down to the drawn card; a deeper one is a placeholder
 MAX_MEASURED_HEIGHT = 20000.0  # UNVERIFIED, default open to change: a taller report is ignored
 MAX_STILL_SLOTS = 8  # default, open to change: at most this many cameras are polled at once
-MAX_IMAGE_SLOTS = 4  # default, open to change: at most this many uploaded images are wanted
+MAX_IMAGE_SLOTS = 6  # default, open to change: at most this many uploaded images are wanted
 REASON_TOO_DEEP = "nested too deep"  # the fixed reason of a container past MAX_CONTAINER_DEPTH
 
 
@@ -1070,7 +1072,7 @@ class Presenter:
             self._slots[path]: node
             for path, node in self._nodes.items()
             if path in self._slots
-            and self._view_type(node) in (PICTURE_TYPE, PICTURE_GLANCE_TYPE, RADAR_TYPE)
+            and self._view_type(node) in (PICTURE_TYPE, PICTURE_GLANCE_TYPE, RADAR_TYPE, TILE_TYPE)
         }
 
     def set_still(self, slot: int, generation: int, age_seconds: float) -> bool:
@@ -1100,8 +1102,8 @@ class Presenter:
         """The (slot, entity id) pairs to poll now, in slot order, at most `MAX_STILL_SLOTS`: the
         picture cards that are shown (they have a rectangle: not hidden, not disabled), on the
         camera allowlist and whose rectangle intersects the logical window `[top, top + height)`;
-        then the uploaded image paths of shown picture-glance cards in the window, at most
-        `MAX_IMAGE_SLOTS`, whatever the camera allowlist says."""
+        then the uploaded image paths of shown picture-glance cards and tiles in the window, at
+        most `MAX_IMAGE_SLOTS`, whatever the camera allowlist says."""
         if not (math.isfinite(top) and math.isfinite(height)) or height <= 0:
             return ()
         wanted: list[tuple[int, str]] = []
@@ -1117,8 +1119,11 @@ class Presenter:
                 or rect.y + rect.height <= top
             ):
                 continue
-            if self._view_type(node) == PICTURE_GLANCE_TYPE:
-                source = picture_glance_image(node)
+            if self._view_type(node) in (PICTURE_GLANCE_TYPE, TILE_TYPE):
+                source = (
+                    tile_picture(node, self._store.get(str(node.fields.get("entity"))))
+                    if self._view_type(node) == TILE_TYPE else picture_glance_image(node)
+                )
                 if source is not None and len(images) < MAX_IMAGE_SLOTS:
                     images.append((slot, source))
                 continue
@@ -1534,6 +1539,7 @@ class Presenter:
         if self._view_type(node) == TILE_TYPE:
             entity = node.fields.get("entity")
             state = self._store.get(entity) if isinstance(entity, str) else None
+            slot = self._slot_of(path) if wants_picture(node) else NO_SLOT
             return tile_view(
                 node,
                 rect,
@@ -1543,6 +1549,8 @@ class Presenter:
                 self._tokens,
                 self._translations,
                 self._codepoints,
+                slot=slot,
+                generation=self._stills.get(slot, (0, 0.0))[0],
             )
         if self._view_type(node) == BUBBLE_TYPE:
             return bubble_button_view(

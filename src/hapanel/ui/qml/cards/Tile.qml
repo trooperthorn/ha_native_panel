@@ -15,6 +15,10 @@ Rectangle {
     signal control(int index, string label, real value)
     // True while the connection is down and the values shown are the last ones received.
     property bool stale: false
+    // A person's photo, once the decoder has it.
+    readonly property bool hasPhoto: card ? card.hasStill && card.stillGeneration > 0 : false
+    readonly property real iconSize: hasPhoto && stacked ? 48 : 32
+    readonly property string slash: "/"
     readonly property bool stacked: card ? card.isVertical : false  // the icon above the name
 
     objectName: card ? "card:" + card.path : "card"
@@ -31,11 +35,11 @@ Rectangle {
         objectName: "iconArea"
         x: root.stacked ? (root.width - width) / 2 : 8
         y: 8
-        width: 32
-        height: 32
+        width: root.iconSize
+        height: root.iconSize
         // The coloured square stays as the fallback for an icon name with no glyph.
         color: card ? card.iconColor : "transparent"
-        visible: iconGlyph.text === ""
+        visible: iconGlyph.text === "" && !root.hasPhoto
     }
 
     // The glyph fills the icon area; the square above hides while there is one.
@@ -47,7 +51,7 @@ Rectangle {
         y: iconArea.y
         width: iconArea.width
         height: iconArea.height
-        visible: text !== ""
+        visible: text !== "" && !root.hasPhoto
         text: root.card ? root.card.iconGlyph : ""
         color: root.card ? root.card.iconColor : "transparent"
         font.family: "Material Design Icons"
@@ -55,6 +59,44 @@ Rectangle {
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         textFormat: Text.PlainText
+    }
+
+    Loader {
+        objectName: "photoLoader"
+        x: iconArea.x
+        y: iconArea.y
+        width: iconArea.width
+        height: iconArea.height
+        active: root.hasPhoto
+        sourceComponent: Component {
+            Item {
+                id: photo
+
+                clip: true
+
+                Image {
+                    objectName: "stillImage"
+                    anchors.fill: parent
+                    source: 'image://stills/' + root.card.stillSlot + root.slash + root.card.stillGeneration
+                    fillMode: Image.PreserveAspectCrop
+                    cache: false
+                    smooth: true
+                    mipmap: true
+                }
+
+                // A ring in the card's colour covers the corners, so the photo is round.
+                Rectangle {
+                    objectName: "photoRing"
+                    anchors.centerIn: parent
+                    width: photo.width * 1.5
+                    height: width
+                    radius: width / 2
+                    color: "transparent"
+                    border.width: photo.width / 4
+                    border.color: root.color
+                }
+            }
+        }
     }
 
     Column {

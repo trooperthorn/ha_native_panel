@@ -90,4 +90,4 @@ def test_the_picture_glance_card_reads_its_image_only_from_the_stills_provider()
 def test_a_decoded_still_reaches_the_picture_glance_proxies_too() -> None:
     root = Path(__file__).resolve().parents[1] / "src" / "hapanel" / "ui" / "view_root.py"
     text = root.read_text(encoding="utf-8")
-    assert 'proxy.cardType in ("picture", "picture_glance", "radar")' in text
+    assert 'STILL_TYPES = ("picture", "picture_glance", "radar", "tile")' in text
