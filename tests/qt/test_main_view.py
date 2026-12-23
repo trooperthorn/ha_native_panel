@@ -13,8 +13,10 @@ from test_layer_screens import QML_DIR, Loaded, _frame
 from hapanel.engine.config import Config
 from hapanel.engine.layer import Content
 from hapanel.engine.present.charts import Bar, BarSegment, Polyline
+from hapanel.engine.present.faces import ClimateView, MediaView
 from hapanel.engine.present.flow import FlowEdge, FlowNode
 from hapanel.engine.present.items import ItemView
+from hapanel.engine.present.remote import RemoteKey, RemoteView
 from hapanel.engine.present.rose import (
     RoseBar,
     RoseBarCell,
@@ -98,6 +100,9 @@ INSIDE_BY_TYPE = {
     "horizon": "horizonBody",
     "radar": "radarBody",
     "flow": "flowBody",
+    "climate": "valueText",
+    "media": "mediaBadge",
+    "remote": "remoteKey",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
@@ -1847,6 +1852,9 @@ def _registry_components() -> dict[str, str]:
     return {key: f"{name}.qml" for key, name in components.items()}
 
 
+_FACE_STYLE = ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0")
+
+
 def _dummy_view(key: str) -> CardView:
     return {
         "tile": _tile_view,
@@ -1869,6 +1877,18 @@ def _dummy_view(key: str) -> CardView:
         "horizon": _horizon_view,
         "radar": _radar_view,
         "flow": _flow_view,
+        "climate": lambda: ClimateView(
+            "cl0", "climate", Rect(0.0, 0.0, 300.0, 256.0), True, False, _FACE_STYLE,
+            "Hall", "Heat", "70", "", "#ff8100", 150.0, 150.0, 90.0, (), (),
+        ),
+        "media": lambda: MediaView(
+            "md0", "media", Rect(0.0, 0.0, 300.0, 92.0), True, False, _FACE_STYLE,
+            "", "", "Den", "", "Off", "", "#44739e",
+        ),
+        "remote": lambda: RemoteView(
+            "rm0", "remote", Rect(0.0, 0.0, 300.0, 120.0), True, False, _FACE_STYLE,
+            "TV", "", "View only", (RemoteKey("key", 12.0, 48.0, 52.0, 52.0, "", "Power"),),
+        ),
         "placeholder": _placeholder_view,
     }[key]()
 
@@ -3446,3 +3466,50 @@ def test_a_climate_or_media_card_draws_its_face_and_its_controls(card: Any, name
             assert top >= (MEDIA_FACE_HEIGHT if media else DIAL_FACE_HEIGHT) - 12
             assert top + cell.height() <= height
 
+
+def test_a_remote_draws_every_key_inside_the_card_with_a_glyph_or_a_word(card: Any) -> None:
+    from hapanel.engine.ha.registries import Registries
+    from hapanel.engine.ha.store import EntityState, EntityStore
+    from hapanel.engine.present.remote import remote_height, remote_layout, remote_view
+    from hapanel.engine.theme import ThemeTokens
+    from hapanel.ui.app import load_icon_codepoints, use_text_font
+    from test_card_controls import any_card
+
+    node = any_card({
+        "type": "custom:universal-remote-card", "media_player_id": "media_player.tv",
+        "rows": [["power", "back", "home", "menu"], ["circlepad", ["volume_buttons"]],
+                 ["rewind", "play_pause", "fast_forward"], ["netflix", "Movie", "youtube"],
+                 ["slider"]],
+        "custom_actions": [{"type": "button", "name": "netflix", "icon": "mdi:netflix"},
+                           {"type": "button", "name": "youtube", "icon": "mdi:youtube"}],
+    })
+    layout = remote_layout(node)
+    assert layout is not None
+    store = EntityStore()
+    store._set(EntityState("media_player.tv", "on", {"friendly_name": "TV <b>x</b>"}))
+    codepoints = load_icon_codepoints()
+    use_text_font()
+    view = remote_view(
+        node, layout, Rect(0.0, 0.0, 400.0, remote_height(layout, 400.0)), True, store,
+        Registries(), ThemeTokens(), None, codepoints,
+    )
+    remote = card("Remote.qml", view)
+    _drain()
+    assert remote.messages == []
+    shown = _Shown(remote)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/remote.png")
+        assert remote.find("nameText").property("text").startswith("TV <b>x</b> - ")
+        assert remote.find("noteText").property("text") == "View only"
+        keys = remote.find_all("remoteKey")
+        assert len(keys) == len(view.keys)
+        words = [w.property("text") for w in remote.find_all("keyText") if w.isVisible()]
+        assert sorted(w for w in words if w) == ["Movie"]
+        for word in remote.find_all("keyText"):
+            assert not (word.isVisible() and word.property("truncated"))
+            assert _qml_true(word, "textFormat === Text.PlainText")
+        for key in keys:
+            assert key.x() >= 0 and key.x() + key.width() <= 400
+            assert key.y() + key.height() <= view.rect.height
