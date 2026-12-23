@@ -135,6 +135,7 @@ def test_tile_golden_on(rig: Rig) -> None:
         "has_still": False,
         "bar_level": -1.0,
         "bar_color": "",
+        "bar_inline": False,
     }
     assert (view.path, view.type) == (ALPHA, "tile")
 
@@ -186,6 +187,7 @@ def test_tile_golden_numeric_with_unit(rig: Rig) -> None:
         "has_still": False,
         "bar_level": -1.0,
         "bar_color": "",
+        "bar_inline": False,
     }
     assert view.rect == next(v.rect for v in rig.full.views if v.path == TEMPERATURE)
 

@@ -21,7 +21,8 @@ Rectangle {
     readonly property string slash: "/"
     readonly property bool hasBar: card ? card.barLevel >= 0 : false
     readonly property bool compact: height < 100 && !stacked  // one row: a feature beside the name
-    readonly property bool inlineFeature: compact && (hasBar || strip.rows > 0)
+    readonly property bool barBeside: hasBar && !stacked && (compact || card.barInline)
+    readonly property bool inlineFeature: barBeside || (compact && strip.rows > 0)
     readonly property bool stacked: card ? card.isVertical : false  // the icon above the name
 
     objectName: card ? "card:" + card.path : "card"
@@ -150,9 +151,9 @@ Rectangle {
     Rectangle {
         objectName: "barTrack"
         visible: root.hasBar
-        x: strip.x
-        y: strip.inline ? 7 : root.height - height - 12
-        width: strip.width
+        x: root.barBeside ? root.width / 2 : 12
+        y: root.barBeside ? 7 : root.height - height - 12
+        width: root.width - x - 12
         height: strip.rowHeight
         radius: 6
         color: "#333333"
@@ -172,7 +173,7 @@ Rectangle {
         id: strip
 
         readonly property bool inline: root.compact
-        readonly property real barRoom: root.hasBar ? rowHeight + rowGap : 0
+        readonly property real barRoom: root.hasBar && !root.barBeside ? rowHeight + rowGap : 0
 
         x: inline ? root.width / 2 : 12
         y: inline ? 7 : root.height - height - 12 - barRoom

@@ -397,6 +397,7 @@ class TileView(CardView):
     has_still: bool = False  # that picture is shown in place of the icon
     bar_level: float = NO_BAR  # the filled part of its bar gauge, 0 to 1
     bar_color: str = ""
+    bar_inline: bool = False  # beside the name, whatever the number of feature rows below
 
 
 @dataclass(frozen=True, slots=True)
@@ -747,7 +748,8 @@ def tile_view(
     else:
         style = card_style(store_state, tokens)
         text = state_content_text(
-            store_state, node.fields.get("state_content"), registries, translations, None, now
+            store_state, node.fields.get("state_content"), registries, translations,
+            entity_name(node.fields.get("name"), store_state, entity_id, registries), now,
         )
     own = is_control_card(node)
     if not own and node.fields.get("hide_state") is True:
@@ -781,6 +783,7 @@ def tile_view(
         has_still=slot != NO_SLOT and generation > 0,
         bar_level=NO_BAR if bar is None else bar[0],
         bar_color="" if bar is None else bar[1],
+        bar_inline=bar is not None and node.fields.get("features_position") == "inline",
     )
 
 
@@ -1173,6 +1176,7 @@ def badges_view(
     translations: Translations | None = None,
     codepoints: Mapping[str, int] | None = None,
     keep: Collection[str] = (),
+    now: datetime | None = None,
 ) -> BadgesView:
     """The view of the view-badges row at `path`: the visible entity badges, in config order.
 
@@ -1197,6 +1201,7 @@ def badges_view(
                 show_name=fields_.get("show_name") is True,
                 show_state=fields_.get("show_state") is not False,
                 show_icon=fields_.get("show_icon") is not False,
+                now=now,
             )
         )
     return BadgesView(
@@ -1954,6 +1959,7 @@ def graph_view(
     snapshot: Mapping[tuple[str, str], tuple[StatPoint, ...]],
     fetched_at: float | None,
     time_zone: str | None,
+    registries: Registries | None = None,
 ) -> GraphView:
     """The view of a statistics-graph card from the fetched series (C56, E20).
 
@@ -1977,7 +1983,7 @@ def graph_view(
             points = snapshot.get((sid, stat_type))
             if not points:
                 continue
-            name = entity_name(configured, store.get(sid), sid)
+            name = entity_name(configured, store.get(sid), sid, registries)
             if len(types) > 1:
                 name = clean_text(f"{name} {stat_type}", MAX_NAME)
             picked.append((name, points))

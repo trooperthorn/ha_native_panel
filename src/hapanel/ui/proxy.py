@@ -105,6 +105,7 @@ FIELDS: dict[str, tuple[str, str]] = {
     "speed_bars": ("speedBars", "speedBarsChanged"),
     "bar_level": ("barLevel", "barLevelChanged"),
     "bar_color": ("barColor", "barColorChanged"),
+    "bar_inline": ("barInline", "barInlineChanged"),
     "time_size": ("timeSize", "timeSizeChanged"),
     "date_size": ("dateSize", "dateSizeChanged"),
     "note": ("noteText", "noteTextChanged"),
@@ -201,6 +202,7 @@ _DEFAULTS: dict[str, Any] = {
     "note": "",
     "bar_level": -1.0,
     "bar_color": "",
+    "bar_inline": False,
     "time_size": 40.0,
     "date_size": 14.0,
     "readouts": (),
@@ -587,6 +589,7 @@ class CardProxy(QObject):
     roseSegmentsChanged = Signal()  # noqa: N815
     barLevelChanged = Signal()  # noqa: N815
     barColorChanged = Signal()  # noqa: N815
+    barInlineChanged = Signal()  # noqa: N815
     timeSizeChanged = Signal()  # noqa: N815
     dateSizeChanged = Signal()  # noqa: N815
     roseLabelsChanged = Signal()  # noqa: N815
@@ -729,6 +732,7 @@ class CardProxy(QObject):
     speedBars = Property(list, _getter("speed_bars"), notify=speedBarsChanged)  # noqa: N815
     barLevel = Property(float, _getter("bar_level"), notify=barLevelChanged)  # noqa: N815
     barColor = Property(str, _getter("bar_color"), notify=barColorChanged)  # noqa: N815
+    barInline = Property(bool, _getter("bar_inline"), notify=barInlineChanged)  # noqa: N815
     timeSize = Property(float, _getter("time_size"), notify=timeSizeChanged)  # noqa: N815
     dateSize = Property(float, _getter("date_size"), notify=dateSizeChanged)  # noqa: N815
     noteText = Property(str, _getter("note"), notify=noteTextChanged)  # noqa: N815

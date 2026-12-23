@@ -71,8 +71,11 @@ class ItemView:
     controls: tuple[ControlView, ...] = ()  # an entities row's own
 
 
-def _name_part(item: object, entity_id: str, registries: Registries) -> str | None:
-    """One item of a `name` list, e.g. `{type: device}`; None when it names nothing."""
+def _name_part(
+    item: object, entity_id: str, registries: Registries, friendly: object, with_device: bool
+) -> str | None:
+    """One item of a `name` list, e.g. `{type: device}`; None when it names nothing. An entity
+    without a name of its own takes its device's, unless the list names the device too."""
     if isinstance(item, str):
         return item
     kind = item.get("type") if isinstance(item, Mapping) else None
@@ -85,8 +88,13 @@ def _name_part(item: object, entity_id: str, registries: Registries) -> str | No
     if kind == "text" and isinstance(item, Mapping):
         text = item.get("text")
         return text if isinstance(text, str) else None
-    if kind == "entity" and entry is not None:
-        return entry.name or entry.original_name
+    if kind == "entity":
+        if entry is None:
+            return friendly if isinstance(friendly, str) else None
+        own = entry.name or entry.original_name
+        if own or device is None or with_device:
+            return own
+        return device.name_by_user or device.name
     if kind == "device" and device is not None:
         return device.name_by_user or device.name
     if kind == "area" and area is not None:
@@ -105,7 +113,9 @@ def entity_name(
     the friendly name, else the entity id; cleaned and capped."""
     if registries is not None and isinstance(configured, Mapping | list | tuple):
         items = [configured] if isinstance(configured, Mapping) else configured[:MAX_NAME_ITEMS]
-        parts = [_name_part(item, entity_id, registries) for item in items]
+        friendly = state.attributes.get("friendly_name") if state is not None else None
+        with_device = any(isinstance(i, Mapping) and i.get("type") == "device" for i in items)
+        parts = [_name_part(i, entity_id, registries, friendly, with_device) for i in items]
         configured = " ".join(part.strip() for part in parts if part and part.strip())
     if isinstance(configured, str) and configured.strip():
         return clean_text(configured.strip(), MAX_NAME)
@@ -159,7 +169,7 @@ def _attribute_text(value: object) -> str | None:
     if isinstance(value, int):
         return clean_text(str(value), MAX_TEXT)
     if isinstance(value, float):
-        return clean_text(format(value, "g"), MAX_TEXT) if math.isfinite(value) else None
+        return clean_text(format(value, ".12g"), MAX_TEXT) if math.isfinite(value) else None
     if isinstance(value, str) and value.strip():
         return clean_text(value.strip(), MAX_TEXT)
     return None

@@ -619,7 +619,12 @@ class Presenter:
     def _aged_paths(self) -> tuple[str, ...]:
         if self._aged_nodes is not self._nodes:
             self._aged_nodes = self._nodes
-            self._aged = tuple(p for p, n in self._nodes.items() if shows_age(n.fields))
+            self._aged = tuple(
+                path for path, node in self._nodes.items()
+                if shows_age(node.fields) or (
+                    node.type == BADGES_TYPE and any(shows_age(b.fields) for b in node.children)
+                )
+            )
         return self._aged
 
     def clock_period(self) -> int:
@@ -1474,6 +1479,7 @@ class Presenter:
                 self._translations,
                 self._codepoints,
                 keep,
+                now=self._now() if self._now is not None else None,
             )
         if self._view_type(node) == PICTURE_GLANCE_TYPE:
             image = picture_glance_image(node)
@@ -1519,7 +1525,7 @@ class Presenter:
         if self._view_type(node) == GRAPH_TYPE:
             return graph_view(
                 node, rect, visible, self._store, self._tokens, self._stats, self._stats_at,
-                self._time_zone,
+                self._time_zone, self._registries,
             )
         if self._view_type(node) == ENERGY_TYPE:
             return energy_view(

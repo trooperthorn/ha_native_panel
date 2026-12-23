@@ -3699,3 +3699,43 @@ def test_a_sub_button_is_drawn_in_its_own_colour(card: Any) -> None:
     assert bubble.find("subGlyph").property("color").name() == "#ffffff"
     assert bubble.find("subState").property("color").name() == "#ffffff"
     assert bubble.find("iconGlyph").property("color").name() == "#ffcc00"
+
+
+def test_an_inline_bar_leaves_the_row_below_to_the_control(card: Any) -> None:
+    from hapanel.engine.present.controls import ControlView
+
+    view = dataclasses.replace(
+        _tile_view(), rect=Rect(0.0, 0.0, 400.0, 114.0), bar_level=0.5, bar_color="#43a047",
+        bar_inline=True, controls=(ControlView("button", "Toggle", index=1),),
+    )
+    tile = card("Tile.qml", view)
+    _drain()
+    with _Shown(tile):
+        assert int(tile.find("controlStrip").property("rows")) == 1
+        track = tile.find("barTrack")
+        assert (track.x(), track.y(), track.width()) == (200.0, 7.0, 188.0)
+    below = card("Tile.qml", dataclasses.replace(view, bar_inline=False))
+    _drain()
+    with _Shown(below):
+        assert below.find("barTrack").y() == 60.0
+
+
+def test_a_large_clock_on_half_a_section_keeps_its_whole_time(card: Any) -> None:
+    from hapanel.ui.app import use_text_font
+
+    use_text_font()
+    view = dataclasses.replace(
+        _clock_view(), rect=Rect(0.0, 0.0, 246.0, 114.0), time_text="10:05 PM",
+        time_size=64.0, date_size=20.0,
+    )
+    clock = card("Clock.qml", view)
+    _drain()
+    shown = _Shown(clock)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/clock-half.png")
+        text = clock.find("timeText")
+        assert not text.property("truncated")
+        assert text.property("contentWidth") <= 230
+        assert not clock.find("dateText").property("truncated")

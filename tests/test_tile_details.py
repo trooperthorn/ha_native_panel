@@ -9,14 +9,17 @@ from hapanel.engine.format import measure_text, state_text
 from hapanel.engine.ha.registries import AreaEntry, DeviceEntry, EntityEntry, FloorEntry, Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.layout import content_height
+from hapanel.engine.present.charts import StatPoint
 from hapanel.engine.present.items import age_text, entity_name, shows_age
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.views import (
     TRANSPARENT,
+    BadgesView,
     Rect,
     TileView,
     bubble_button_view,
     clock_view,
+    graph_view,
     heading_view,
     tile_view,
     weather_view,
@@ -236,3 +239,57 @@ def test_the_weather_glyph_has_the_colour_of_its_condition() -> None:
         store._set(EntityState("weather.x", condition, {}))
         looks.append(weather_view(node, RECT, True, store, Registries(), TOKENS).style.icon_color)
     assert looks == ["#fdd93c", "#30b3ff", TOKENS.state_icon]
+
+
+def test_the_name_in_a_state_content_is_the_configured_one() -> None:
+    assert tile("5", name="Own", state_content=["name", "state"]).state_text == "Own \u00b7 5"
+
+
+def test_a_fraction_in_an_attribute_keeps_its_digits() -> None:
+    view = tile("5", {"a": 12345.67, "b": 1234567.0, "c": 0.1 + 0.2}, state_content=["a", "b", "c"])
+    assert view.state_text == "12345.67 \u00b7 1234567 \u00b7 0.3"
+
+
+def test_an_entity_item_without_a_name_of_its_own() -> None:
+    items = [{"type": "area"}, {"type": "entity"}]
+    entry = EntityEntry("switch.p", device_id="d", platform="p")
+    registries = Registries(
+        entities={"switch.p": entry}, devices=REGISTRIES.devices, areas=REGISTRIES.areas)
+    state = EntityState("switch.p", "on", {"friendly_name": "Friendly"})
+    assert entity_name(items, state, "switch.p", registries) == "Office Desk plug"
+    both = [{"type": "device"}, {"type": "entity"}]
+    assert entity_name(both, state, "switch.p", registries) == "Desk plug"
+    other = [{"type": "text", "text": "Rack"}, {"type": "entity"}]
+    assert entity_name(other, state, "switch.unknown", registries) == "Rack Friendly"
+
+
+def test_a_view_badge_shows_its_age_and_grows_older() -> None:
+    raw = {"views": [{"type": "sections", "sections": [], "badges": [
+        {"type": "entity", "entity": "sensor.x", "state_content": "last_changed"}]}]}
+    model, digest = _import(raw, Registries(), {})
+    store, updates, now = EntityStore(), list[PresenterUpdate](), [NOW]
+    store._set(EntityState("sensor.x", "ok", {}, last_changed=NOW.timestamp() - 600))
+    presenter = Presenter(
+        store, Registries(), TOKENS, 1000.0, updates.append, now=lambda: now[0]
+    )
+    presenter.on_model(model, digest)
+    (row,) = updates[-1].views
+    assert isinstance(row, BadgesView) and row.items[0].state_text == "10 minutes ago"
+    now[0] += timedelta(minutes=5)
+    assert presenter.tick_clock()
+
+
+def test_a_graph_series_takes_name_items() -> None:
+    node = any_card({"type": "statistics-graph", "entities": [
+        {"entity": "update.x", "name": [{"type": "device"}]}], "stat_types": ["mean"]})
+    end = NOW.timestamp()
+    points = (StatPoint(end - 7200, 1.0), StatPoint(end - 3600, 2.0))
+    view = graph_view(node, RECT, True, EntityStore(), TOKENS, {("update.x", "mean"): points},
+                      end, None, REGISTRIES)
+    assert [s.name for s in view.series] == ["Desk plug"]
+
+
+def test_an_inline_bar_stands_beside_the_name() -> None:
+    features = [{"type": "bar-gauge"}, {"type": "numeric-input"}]
+    assert tile("5", features=features, features_position="inline").bar_inline
+    assert not tile("5", features=features).bar_inline

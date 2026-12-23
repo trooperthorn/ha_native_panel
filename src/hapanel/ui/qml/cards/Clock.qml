@@ -34,6 +34,8 @@ Rectangle {
             text: root.card ? root.card.timeText : ""
             color: root.card ? root.card.nameColor : "transparent"
             font.pixelSize: root.timeSize
+            fontSizeMode: Text.HorizontalFit  // smaller on a narrow card, never cut off
+            minimumPixelSize: 12
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
             maximumLineCount: 1
@@ -46,6 +48,8 @@ Rectangle {
             text: root.card ? root.card.dateText : ""
             color: root.card ? root.card.stateColor : "transparent"
             font.pixelSize: root.dateSize
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 10
             horizontalAlignment: Text.AlignHCenter
             elide: Text.ElideRight
             maximumLineCount: 1
