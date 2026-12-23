@@ -164,7 +164,7 @@ def _attribute_row(
     )
     return ItemView(
         kind=KIND_ATTRIBUTE,
-        name=entity_name(config.get("name"), state, entity_id),
+        name=entity_name(config.get("name"), state, entity_id, registries),
         state_text=text,
         icon=icon,
         icon_glyph=glyph_for(icon, codepoints or {}),

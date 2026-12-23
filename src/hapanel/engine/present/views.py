@@ -208,7 +208,7 @@ from hapanel.engine.present.rose import (
 from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.sky import SkyCell, SkyDisc, SkyShape, sky
 from hapanel.engine.present.sunarc import sun_arc, sun_times
-from hapanel.engine.theme import ThemeTokens, card_style, parse_colour
+from hapanel.engine.theme import ThemeTokens, card_style, named_colour, parse_colour
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext, evaluate
 
@@ -279,6 +279,19 @@ TEMPLATE_ERROR: Final = "Template error"  # fixed words; the server's text never
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
 TRANSPARENT: Final = "transparent"
+NO_BAR: Final = -1.0  # a tile without a bar gauge
+MAX_FEATURES: Final = 16
+# (time, date) text heights of a digital clock by `clock_size`; UNVERIFIED against a browser dump.
+CLOCK_SIZES: Final = {"small": (32.0, 14.0), "medium": (48.0, 16.0), "large": (64.0, 20.0)}
+DEFAULT_CLOCK_SIZE: Final = (40.0, 14.0)
+# The glyph colour by condition; the browser draws small coloured pictures (UNVERIFIED).
+WEATHER_COLOURS: Final = {
+    "sunny": "#fdd93c", "clear-night": "#fcf497", "partlycloudy": "#fdd93c",
+    "cloudy": "#d4d4d4", "fog": "#d4d4d4", "windy": "#d4d4d4", "windy-variant": "#d4d4d4",
+    "rainy": "#30b3ff", "pouring": "#30b3ff", "hail": "#30b3ff", "snowy": "#f9f9f9",
+    "snowy-rainy": "#30b3ff", "lightning": "#fdd93c", "lightning-rainy": "#fdd93c",
+    "exceptional": "#ffa600",
+}
 PLACEHOLDER_TYPE: Final = "placeholder"
 CONTAINER_TYPE: Final = "container"
 UNSUPPORTED_TYPE: Final = "unsupported type"
@@ -382,6 +395,8 @@ class TileView(CardView):
     vertical: bool = False  # the icon above the centred name
     slot: int = NO_SLOT  # the still slot of its entity picture
     has_still: bool = False  # that picture is shown in place of the icon
+    bar_level: float = NO_BAR  # the filled part of its bar gauge, 0 to 1
+    bar_color: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -430,6 +445,7 @@ class SubButtonView:
     icon_glyph: str  # its one-character glyph, or "" when the table has no such name
     state_text: str  # "" unless the sub-button shows a state line
     shown: bool  # its `visibility` holds
+    color: str = "#ffffff"  # of the icon and the text, whatever the card's own entity does
 
 
 @dataclass(frozen=True, slots=True)
@@ -446,6 +462,8 @@ class ClockView(CardView):
     time_text: str  # "5:05 PM", or "17:05" for time_format "24"; seconds when show_seconds
     date_text: str  # the long date, e.g. "Monday, December 14"
     show_seconds: bool  # the engine ticks once a second instead of once a minute
+    time_size: float = 40.0  # pixels
+    date_size: float = 14.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -717,6 +735,7 @@ def tile_view(
     *,
     slot: int = NO_SLOT,
     generation: int = 0,
+    now: datetime | None = None,
 ) -> TileView:
     """The view of a tile, or of a card drawn as one with its controls (`is_control_card`), which
     takes a touch on its controls only. A missing entity reads as unavailable and inert."""
@@ -727,8 +746,13 @@ def tile_view(
         text = "Unavailable"
     else:
         style = card_style(store_state, tokens)
-        text = state_text(store_state, registries.entities.get(entity_id), translations)
+        text = state_content_text(
+            store_state, node.fields.get("state_content"), registries, translations, None, now
+        )
     own = is_control_card(node)
+    if not own and node.fields.get("hide_state") is True:
+        text = ""
+    bar = bar_gauge(node, store_state, tokens)
     configured = node.fields.get("icon")
     icon = icon_for(
         configured if isinstance(configured, str) else None,
@@ -745,7 +769,7 @@ def tile_view(
         style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
         icon=icon,
         icon_glyph=glyph_for(icon, codepoints or {}),
-        name=entity_name(node.fields.get("name"), store_state, entity_id),
+        name=entity_name(node.fields.get("name"), store_state, entity_id, registries),
         state_text=text,
         controls=tuple(
             replace(control.view, glyph=glyph_for(control.view.icon, codepoints or {}))
@@ -755,7 +779,40 @@ def tile_view(
         vertical=node.type == TILE_TYPE and node.fields.get("vertical") is True,
         slot=slot,
         has_still=slot != NO_SLOT and generation > 0,
+        bar_level=NO_BAR if bar is None else bar[0],
+        bar_color="" if bar is None else bar[1],
     )
+
+
+def bar_gauge(
+    node: CardNode, store_state: EntityState | None, tokens: ThemeTokens
+) -> tuple[float, str] | None:
+    """(level 0 to 1, colour) of a tile's `bar-gauge` feature, None without one. A battery takes
+    its level's colour (UNVERIFIED), any other entity the configured or the primary colour."""
+    features = node.fields.get("features")
+    if node.type != TILE_TYPE or not isinstance(features, list | tuple):
+        return None
+    feature = next(
+        (f for f in features[:MAX_FEATURES] if isinstance(f, Mapping)
+         and f.get("type") == "bar-gauge"), None,
+    )
+    if feature is None:
+        return None
+    value = _finite(store_state.state) if store_state is not None else None
+    low, high = _finite(feature.get("min")), _finite(feature.get("max"))
+    low, high = 0.0 if low is None else low, 100.0 if high is None else high
+    level = 0.0
+    if value is not None and high > low:
+        level = round(min(1.0, max(0.0, (value - low) / (high - low))), 4)
+    colour = named_colour(node.fields.get("color"), tokens)
+    if colour is None and store_state is not None and (
+        store_state.attributes.get("device_class") == "battery"
+    ):
+        colour = (
+            tokens.success_color if level >= 0.7 else tokens.warning_color if level >= 0.3
+            else tokens.error
+        )
+    return level, colour or tokens.primary_color
 
 
 def wants_picture(node: CardNode) -> bool:
@@ -1027,6 +1084,7 @@ def heading_view(
     translations: Translations | None = None,
     codepoints: Mapping[str, int] | None = None,
     keep: Collection[str] = (),
+    now: datetime | None = None,
 ) -> HeadingView:
     """The view of a heading: text, optional icon and the visible entity badges.
 
@@ -1061,6 +1119,7 @@ def heading_view(
             show_name=False,
             show_state=not (isinstance(badge, Mapping) and badge.get("show_state") is False),
             show_icon=not (isinstance(badge, Mapping) and badge.get("show_icon") is False),
+            now=now,
         )
         for badge in shown
     )
@@ -1289,6 +1348,7 @@ def _line(
     name: str,
     *,
     card: bool,
+    now: datetime | None,
 ) -> str:
     keys = _content_keys(config, card=card)
     if not keys or not entity_id:
@@ -1297,7 +1357,7 @@ def _line(
     if state is None:
         return "Unavailable"
     return clean_text(
-        state_content_text(state, keys, registries, translations, name), MAX_TEXT
+        state_content_text(state, keys, registries, translations, name, now), MAX_TEXT
     )
 
 
@@ -1338,6 +1398,7 @@ def bubble_button_view(
     translations: Translations | None = None,
     codepoints: Mapping[str, int] | None = None,
     keep: Collection[str] = (),
+    now: datetime | None = None,
 ) -> BubbleButtonView:
     """The view of a bubble-card room button; see the module docstring for the field rules.
 
@@ -1352,7 +1413,7 @@ def bubble_button_view(
     entry = registries.entities.get(entity_id)
     style = card_style(state if entity_id and state is not None else
                        UNAVAILABLE if entity_id else "unknown", tokens)
-    name = entity_name(fields_.get("name"), state, entity_id)
+    name = entity_name(fields_.get("name"), state, entity_id, registries)
     configured = fields_.get("icon")
     icon = icon_for(configured if isinstance(configured, str) else None, state, entry, entity_id)
     subs: list[SubButtonView] = []
@@ -1375,9 +1436,11 @@ def bubble_button_view(
                 icon_glyph=glyph_for(resolved, codepoints or {}) if show_icon else "",
                 state_text=_line(
                     config, sub_id, store, registries, translations,
-                    entity_name(config.get("name"), sub_state, sub_id), card=False,
+                    entity_name(config.get("name"), sub_state, sub_id, registries),
+                    card=False, now=now,
                 ),
                 shown=shown,
+                color=tokens.primary_text,
             )
         )
     show_icon = _flag(fields_.get("show_icon"))
@@ -1391,7 +1454,9 @@ def bubble_button_view(
         icon=icon if show_icon else "",
         icon_glyph=glyph_for(icon, codepoints or {}) if show_icon else "",
         name=name if _flag(fields_.get("show_name")) else "",
-        state_text=_line(fields_, entity_id, store, registries, translations, name, card=True),
+        state_text=_line(
+            fields_, entity_id, store, registries, translations, name, card=True, now=now
+        ),
         sub_buttons=tuple(subs),
     )
 
@@ -1420,6 +1485,11 @@ def clock_view(
         local = local_time(now, resolve_zone(card_zone, ha_zone))
         time = time_text(local, config.get("time_format"), seconds)
         date = date_text(local)
+    size = config.get("clock_size")
+    sizes = CLOCK_SIZES.get(size) if isinstance(size, str) else None
+    time_size, date_size = sizes or DEFAULT_CLOCK_SIZE
+    # A card of fewer rows than the size wants still shows both lines.
+    fit = min(1.0, max(0.1, rect.height / ((time_size + date_size) * 1.25 + 2)))
     return ClockView(
         path=node.path,
         type=CLOCK_TYPE,
@@ -1427,8 +1497,11 @@ def clock_view(
         visible=visible,
         interactive=False,
         style=ViewStyle(
-            tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
+            TRANSPARENT if config.get("no_background") is True else tokens.card_background,
+            tokens.state_icon, tokens.primary_text, tokens.secondary_text,
         ),
+        time_size=round(time_size * fit, 1),
+        date_size=round(date_size * fit, 1),
         time_text=time,
         date_text=date,
         show_seconds=seconds,
@@ -1521,10 +1594,13 @@ def weather_view(
         rect=rect,
         visible=visible,
         interactive=style.interactive and _acts(node),
-        style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
+        style=ViewStyle(
+            style.background, WEATHER_COLOURS.get(state.state if state else "", style.icon),
+            style.name_text, style.state_text,
+        ),
         icon=icon,
         icon_glyph=glyph_for(icon, codepoints or {}),
-        name=entity_name(config.get("name"), state, entity_id),
+        name=entity_name(config.get("name"), state, entity_id, registries),
         state_text=condition,
         temperature_text=measure_text(
             attributes.get("temperature"), attributes.get("temperature_unit"), rounded
@@ -1586,7 +1662,7 @@ def picture_view(
         generation=generation,
         has_still=generation > 0,
         age_text=still_age_text(age_seconds) if generation > 0 else "",
-        name=entity_name(config.get("name"), store_state, entity_id),
+        name=entity_name(config.get("name"), store_state, entity_id, registries),
         state_text=text,
         show_name=config.get("show_name") is not False,
         show_state=config.get("show_state") is not False,
@@ -1793,7 +1869,7 @@ def gauge_view(
     config = node.fields
     entity = config.get("entity")
     entity_id = entity if isinstance(entity, str) else ""
-    name = entity_name(config.get("name"), store_state, entity_id)
+    name = entity_name(config.get("name"), store_state, entity_id, registries)
     raw = store_state.state if store_state is not None else "unavailable"
     number: float | None = None
     shown: object = None  # the value as the entity gave it, so "60" does not become "60.0"

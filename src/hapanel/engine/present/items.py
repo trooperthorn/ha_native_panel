@@ -24,6 +24,7 @@ import logging
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final
 
 from hapanel.engine.format import MAX_TEXT, clean_text, state_text
@@ -31,7 +32,7 @@ from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.icons import glyph_for, icon_for
 from hapanel.engine.present.controls import ControlView
-from hapanel.engine.theme import ThemeTokens, card_style
+from hapanel.engine.theme import ThemeTokens, card_style, named_colour
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext, evaluate
 
@@ -45,7 +46,14 @@ SEPARATOR: Final = " \u00b7 "
 UNAVAILABLE: Final = "unavailable"
 UNAVAILABLE_TEXT: Final = "Unavailable"
 _INACTIVE: Final = frozenset({"off", "unavailable"})
-_UNFORMATTABLE: Final = {"last_changed": "timestamp", "last_updated": "timestamp"}
+MAX_NAME_ITEMS: Final = 8
+_AGES: Final = (
+    ("year", 31557600), ("month", 2629800), ("week", 604800), ("day", 86400), ("hour", 3600),
+    ("minute", 60),
+)
+_TIME_KEYS: Final = frozenset({"last_changed", "last_updated", "last-changed", "last-updated"})
+_TIME_FLAGS: Final = ("show_last_changed", "show_last_updated")
+_MAX_SCAN_DEPTH: Final = 6
 _logged: set[str] = set()
 
 
@@ -63,8 +71,42 @@ class ItemView:
     controls: tuple[ControlView, ...] = ()  # an entities row's own
 
 
-def entity_name(configured: object, state: EntityState | None, entity_id: str) -> str:
-    """The configured name, else the friendly name, else the entity id; cleaned and capped."""
+def _name_part(item: object, entity_id: str, registries: Registries) -> str | None:
+    """One item of a `name` list, e.g. `{type: device}`; None when it names nothing."""
+    if isinstance(item, str):
+        return item
+    kind = item.get("type") if isinstance(item, Mapping) else None
+    entry = registries.entities.get(entity_id)
+    device = registries.devices.get(entry.device_id or "") if entry is not None else None
+    area_id = (entry.area_id if entry is not None else None) or (
+        device.area_id if device is not None else None
+    )
+    area = registries.areas.get(area_id or "")
+    if kind == "text" and isinstance(item, Mapping):
+        text = item.get("text")
+        return text if isinstance(text, str) else None
+    if kind == "entity" and entry is not None:
+        return entry.name or entry.original_name
+    if kind == "device" and device is not None:
+        return device.name_by_user or device.name
+    if kind == "area" and area is not None:
+        return area.name
+    if kind == "floor" and area is not None:
+        floor = registries.floors.get(area.floor_id or "")
+        return floor.name if floor is not None else None
+    return None
+
+
+def entity_name(
+    configured: object, state: EntityState | None, entity_id: str,
+    registries: Registries | None = None,
+) -> str:
+    """The configured name (a text, or items such as `{type: device}` joined with a blank), else
+    the friendly name, else the entity id; cleaned and capped."""
+    if registries is not None and isinstance(configured, Mapping | list | tuple):
+        items = [configured] if isinstance(configured, Mapping) else configured[:MAX_NAME_ITEMS]
+        parts = [_name_part(item, entity_id, registries) for item in items]
+        configured = " ".join(part.strip() for part in parts if part and part.strip())
     if isinstance(configured, str) and configured.strip():
         return clean_text(configured.strip(), MAX_NAME)
     friendly = state.attributes.get("friendly_name") if state is not None else None
@@ -77,6 +119,38 @@ def _log_once(kind: str) -> None:
     if kind not in _logged:
         _logged.add(kind)
         log.warning("items: state_content key kind %s is not formatted; skipped", kind)
+
+
+def age_text(seconds: float) -> str:
+    """A time in the past in words, e.g. "5 minutes ago"; under a minute "Just now"."""
+    for word, size in _AGES:
+        count = int(seconds // size) if seconds >= size else 0
+        if count:
+            return f"{count} {word}{'' if count == 1 else 's'} ago"
+    return "Just now"
+
+
+def shows_age(value: object, depth: int = 0) -> bool:
+    """True when a card config shows `last_changed` or `last_updated` anywhere, so that the card
+    must be drawn again as time passes."""
+    if depth > _MAX_SCAN_DEPTH:
+        return False
+    if isinstance(value, Mapping):
+        if any(value.get(flag) is True for flag in _TIME_FLAGS):
+            return True
+        content = value.get("state_content")
+        keys = [content] if isinstance(content, str) else content
+        if isinstance(keys, list | tuple) and any(
+            isinstance(key, str) and key.strip() in _TIME_KEYS for key in keys
+        ):
+            return True
+        return any(
+            shows_age(item, depth + 1) for item in value.values()
+            if isinstance(item, Mapping | list | tuple)
+        )
+    if isinstance(value, list | tuple):
+        return any(shows_age(item, depth + 1) for item in value)
+    return False
 
 
 def _attribute_text(value: object) -> str | None:
@@ -97,8 +171,10 @@ def state_content_text(
     registries: Registries,
     translations: Translations | None = None,
     name: str | None = None,
+    now: datetime | None = None,
 ) -> str:
-    """The state line for a `state_content` string or list; the state text when nothing formats."""
+    """The state line for a `state_content` string or list; the state text when nothing formats.
+    `last_changed` and `last_updated` need `now` and are left out without it."""
     entry = registries.entities.get(state.entity_id)
     plain = state_text(state, entry, translations)
     if isinstance(state_content, str):
@@ -116,8 +192,10 @@ def state_content_text(
             parts.append(plain)
         elif key == "name":
             parts.append(name if name is not None else entity_name(None, state, state.entity_id))
-        elif key in _UNFORMATTABLE:
-            _log_once(_UNFORMATTABLE[key])
+        elif key in _TIME_KEYS:
+            stamp = state.last_changed if key.endswith("changed") else state.last_updated
+            if now is not None and stamp > 0:
+                parts.append(age_text(now.timestamp() - stamp))
         else:
             value = state.attributes.get(key)
             if isinstance(value, Mapping | list | tuple):
@@ -144,13 +222,14 @@ def entity_item(
     show_name: bool = True,
     show_state: bool = True,
     show_icon: bool = True,
+    now: datetime | None = None,
 ) -> ItemView:
     """The view of one entity item from an entity id or a map; a missing entity is unavailable."""
     entity = config if isinstance(config, str) else _field(config, "entity")
     entity_id = entity if isinstance(entity, str) else ""
     state = store.get(entity_id) if entity_id else None
     entry = registries.entities.get(entity_id)
-    name = entity_name(_field(config, "name"), state, entity_id)
+    name = entity_name(_field(config, "name"), state, entity_id, registries)
     if state is None:
         style = card_style(UNAVAILABLE, tokens)
         text = UNAVAILABLE_TEXT
@@ -160,19 +239,21 @@ def entity_item(
         if content is None:
             text = state_text(state, entry, translations)
         else:
-            text = state_content_text(state, content, registries, translations, name)
+            text = state_content_text(state, content, registries, translations, name, now)
     configured = _field(config, "icon")
     icon = icon_for(configured if isinstance(configured, str) else None, state, entry, entity_id)
+    active = state is not None and state.state not in _INACTIVE
+    colour = named_colour(_field(config, "color"), tokens) if active else None
     return ItemView(
         kind=KIND_ENTITY,
         name=name if show_name else "",
         state_text=text if show_state else "",
         icon=icon if show_icon else "",
         icon_glyph=glyph_for(icon, codepoints or {}) if show_icon else "",
-        icon_color=style.icon,
+        icon_color=colour or style.icon,
         name_color=style.name_text,
         state_color=style.state_text,
-        active=state is not None and state.state not in _INACTIVE,
+        active=active,
     )
 
 
@@ -194,8 +275,10 @@ def visible_items(
 
 __all__ = [
     "ItemView",
+    "age_text",
     "entity_item",
     "entity_name",
+    "shows_age",
     "state_content_text",
     "visible_items",
 ]

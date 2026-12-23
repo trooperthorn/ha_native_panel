@@ -10,8 +10,8 @@ Rectangle {
     property bool stale: false  // set by the main view; a small mark while the data is stale
     // Pixel values the design does not give (UNVERIFIED against a browser dump).
     readonly property real sidePadding: 8
-    readonly property real timeSize: 40
-    readonly property real dateSize: 14
+    readonly property real timeSize: card ? card.timeSize : 40
+    readonly property real dateSize: card ? card.dateSize : 14
 
     objectName: card ? "card:" + card.path : "card"
     x: card ? card.rect.x : 0

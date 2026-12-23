@@ -190,7 +190,7 @@ def climate_view(
     action = _words(attributes.get("action" if humidity else "hvac_action"))
     return ClimateView(
         path=node.path, type=CLIMATE_TYPE, rect=rect, visible=visible, interactive=False,
-        style=style, name=entity_name(node.fields.get("name"), state, entity_id),
+        style=style, name=entity_name(node.fields.get("name"), state, entity_id, registries),
         state_text=clean_text(action if live and action else text, MAX_LINE),
         value_text=value, note=note,
         value_color=colour if live and raw != "off" else style.state_color,
@@ -234,7 +234,7 @@ def media_view(
     return MediaView(
         path=node.path, type=MEDIA_TYPE, rect=rect, visible=visible, interactive=False,
         style=style, icon=icon, icon_glyph=glyph_for(icon, codepoints or {}),
-        name=entity_name(node.fields.get("name"), state, entity_id),
+        name=entity_name(node.fields.get("name"), state, entity_id, registries),
         state_text=text if title else "", title=title or text, note=note,
         value_color=tokens.primary_color if raw == "playing" else style.icon_color,
         controls=_controls(node, state, codepoints),

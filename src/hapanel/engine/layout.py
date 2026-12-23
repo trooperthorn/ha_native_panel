@@ -781,8 +781,12 @@ def content_height(
     the row heights of an entities card); containers inside still follow this rule."""
     if is_radar_card(node) and radar_has_strip(node):
         return RADAR_HEIGHT
-    if node.type == "tile" or node.card_class is CardClass.PLACEHOLDER:
+    if node.card_class is CardClass.PLACEHOLDER:
         return ROW_HEIGHT
+    if node.type == "tile":  # as tall as in a section: its features and a stacked icon need rows
+        rows = default_grid_options("tile", node.fields).rows
+        count = rows if isinstance(rows, int) else 1
+        return count * (ROW_HEIGHT + SECTION_GAP) - SECTION_GAP
     if node.type in CONTAINER_TYPES:
         if depth >= MAX_CONTAINER_DEPTH:
             return ROW_HEIGHT
