@@ -23,6 +23,7 @@ Item {
     property string pressPath: ""
     property string reconnectText: ""
     property bool dataStale: false
+    property bool lit: true  // false while the panel is dark: nothing moves then
     property var entries: []
     property bool completed: false
     property real contentBottom: 0
@@ -48,6 +49,21 @@ Item {
         })
     }
 
+    onLitChanged: updateMotion()
+
+    // A card with something that moves (it has `moving`) does so only while it can be seen: an
+    // animation behind a dark screen or below the fold would draw frames all night.
+    function updateMotion() {
+        var top = flick.contentY / displayScale
+        var bottom = top + flick.height / displayScale
+        entries.forEach(function(entry) {
+            if (entry.item.moving !== undefined) {
+                var rect = entry.item.card.rect
+                entry.item.moving = lit && rect.y < bottom && rect.y + rect.height > top
+            }
+        })
+    }
+
     function updateBottom() {
         var low = 0
         entries.forEach(function(entry) {
@@ -56,6 +72,7 @@ Item {
             }
         })
         contentBottom = low
+        updateMotion()
     }
 
     // The item a card is created in: the `body` of its container when its tree parent is one of
@@ -171,6 +188,7 @@ Item {
     }
 
     function report() {
+        updateMotion()
         if (reporter) {
             reporter.report(flick.width, flick.height)
             reporter.reportScroll(flick.contentY, flick.height)
@@ -180,6 +198,7 @@ Item {
     // The visible part of the scroll area, for the stills poller; the reporter gates it to a
     // change of a pixel or more.
     function reportScroll() {
+        updateMotion()
         if (reporter) {
             reporter.reportScroll(flick.contentY, flick.height)
         }

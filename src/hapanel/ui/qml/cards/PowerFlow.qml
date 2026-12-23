@@ -5,7 +5,7 @@ import QtQuick.Shapes
 // circle per node with its glyph and values, the name beside the circle, a note line and a stale
 // mark. `card` is a CardProxy. The engine places every node and line in card pixels and clamps
 // them inside the card (C56), and says how long a dot takes (0: no dot). The dots are the only
-// thing that moves, and only while the card is visible. The card is inert (no touch handler). An
+// thing that moves, and only while the card is on the screen (`moving`). The card is inert (no touch handler). An
 // unavailable node arrives with the disabled colours from the engine (never red). All text is
 // plain text. Every pixel value here is UNVERIFIED against a browser dump (M3.13).
 Rectangle {
@@ -13,6 +13,7 @@ Rectangle {
 
     property QtObject card: null
     property bool stale: false  // set by the main view; a small mark while the data is stale
+    property bool moving: true  // set by the main view: false while dark or scrolled away
     readonly property real padding: 16
     readonly property real titleHeight: 32
     readonly property real titleFontSize: 14
@@ -109,7 +110,7 @@ Rectangle {
                     visible: modelData.seconds > 0
 
                     ParallelAnimation {
-                        running: dot.visible
+                        running: dot.visible && root.moving
                         loops: Animation.Infinite
 
                         NumberAnimation {

@@ -12,6 +12,7 @@ import aiohttp
 import pytest
 from aiohttp import web
 
+import hapanel.engine.ha.conn as conn_module
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.conn import (
     AdminTokenRefused,
@@ -19,6 +20,7 @@ from hapanel.engine.ha.conn import (
     CommandError,
     ConnectionClosed,
     HAConnection,
+    HandshakeError,
 )
 
 TOKEN = "made-up-token-CCCC"
@@ -566,3 +568,16 @@ async def test_unsubscribe_on_a_closed_connection_raises_connection_closed(
     await conn.close()
     with pytest.raises(ConnectionClosed):
         await conn.unsubscribe(1)
+
+
+async def test_a_host_that_falls_silent_after_auth_is_given_up(
+    fake: FakeHA, make_conn: Callable[..., HAConnection], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def silent(_ws: web.WebSocketResponse, _data: dict[str, Any]) -> None:
+        return
+
+    monkeypatch.setattr(fake, "respond", silent)
+    monkeypatch.setattr(conn_module, "SETUP_TIMEOUT", 0.05)
+    async with asyncio.timeout(5):
+        with pytest.raises(HandshakeError):
+            await make_conn().connect()
