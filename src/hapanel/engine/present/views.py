@@ -281,10 +281,11 @@ STYLE_SUBTITLE: Final = "subtitle"
 TRANSPARENT: Final = "transparent"
 NO_BAR: Final = -1.0  # a tile without a bar gauge
 MAX_FEATURES: Final = 16
-# (time, date) text heights of a digital clock by `clock_size`; UNVERIFIED against a browser dump.
-CLOCK_SIZES: Final = {"small": (32.0, 14.0), "medium": (48.0, 16.0), "large": (64.0, 20.0)}
-DEFAULT_CLOCK_SIZE: Final = (40.0, 14.0)
-# The glyph colour by condition; the browser draws small coloured pictures (UNVERIFIED).
+# (time, date) text heights of a digital clock by `clock_size` (hui-clock-card-digital.ts of
+# frontend 20260826.7, where the seconds and AM/PM are smaller than the rest).
+CLOCK_SIZES: Final = {"small": (24.0, 12.0), "medium": (48.0, 16.0), "large": (64.0, 24.0)}
+# The glyph colour by condition, from the main part of the picture the browser draws
+# (weatherSVGStyles in data/weather.ts of frontend 20260826.7).
 WEATHER_COLOURS: Final = {
     "sunny": "#fdd93c", "clear-night": "#fcf497", "partlycloudy": "#fdd93c",
     "cloudy": "#d4d4d4", "fog": "#d4d4d4", "windy": "#d4d4d4", "windy-variant": "#d4d4d4",
@@ -791,7 +792,7 @@ def bar_gauge(
     node: CardNode, store_state: EntityState | None, tokens: ThemeTokens
 ) -> tuple[float, str] | None:
     """(level 0 to 1, colour) of a tile's `bar-gauge` feature, None without one. A battery takes
-    its level's colour (UNVERIFIED), any other entity the configured or the primary colour."""
+    its level's colour, any other entity the configured or the primary colour."""
     features = node.fields.get("features")
     if node.type != TILE_TYPE or not isinstance(features, list | tuple):
         return None
@@ -812,8 +813,8 @@ def bar_gauge(
         store_state.attributes.get("device_class") == "battery"
     ):
         colour = (
-            tokens.success_color if level >= 0.7 else tokens.warning_color if level >= 0.3
-            else tokens.error
+            named_colour("green", tokens) if level >= 0.7
+            else named_colour("orange", tokens) if level >= 0.3 else named_colour("red", tokens)
         )
     return level, colour or tokens.primary_color
 
@@ -1491,8 +1492,9 @@ def clock_view(
         time = time_text(local, config.get("time_format"), seconds)
         date = date_text(local)
     size = config.get("clock_size")
-    sizes = CLOCK_SIZES.get(size) if isinstance(size, str) else None
-    time_size, date_size = sizes or DEFAULT_CLOCK_SIZE
+    time_size, date_size = CLOCK_SIZES.get(
+        size if isinstance(size, str) else "", CLOCK_SIZES["small"]
+    )
     # A card of fewer rows than the size wants still shows both lines.
     fit = min(1.0, max(0.1, rect.height / ((time_size + date_size) * 1.25 + 2)))
     return ClockView(

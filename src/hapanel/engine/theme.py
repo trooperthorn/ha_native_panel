@@ -297,7 +297,7 @@ class CardStyle:
     state_text: str  # the tile state line colour
 
 
-# The frontend's named colours (its material palette; UNVERIFIED, no frontend source is held).
+# The frontend's named colours (color.globals.ts of frontend 20260826.7).
 _NAMED: Final = {
     "red": "#f44336", "pink": "#e91e63", "purple": "#926bc7", "deep-purple": "#6e41ab",
     "indigo": "#3f51b5", "blue": "#2196f3", "light-blue": "#03a9f4", "cyan": "#00bcd4",
@@ -320,6 +320,10 @@ def named_colour(value: object, tokens: ThemeTokens) -> str | None:
         return tokens.accent_color
     if name == "disabled":
         return tokens.disabled_text
+    if name == "primary-text":
+        return tokens.primary_text
+    if name == "secondary-text":
+        return tokens.secondary_text
     return _NAMED.get(name) or parse_colour(value, "") or None
 
 

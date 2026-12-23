@@ -156,8 +156,16 @@ Rectangle {
         width: root.width - x - 12
         height: strip.rowHeight
         radius: 6
-        color: "#333333"
+        color: "transparent"
         clip: true
+
+        Rectangle {
+            width: parent.width
+            height: parent.height
+            radius: 6
+            opacity: 0.2
+            color: root.card && root.card.barColor !== "" ? root.card.barColor : "transparent"
+        }
 
         Rectangle {
             objectName: "barFill"

@@ -136,7 +136,7 @@ def test_the_bar_colour_follows_a_battery() -> None:
     bar = [{"type": "bar-gauge"}]
     colours = [tile(s, {"device_class": "battery"}, features=bar).bar_color
                for s in ("90", "50", "10")]
-    assert colours == [TOKENS.success_color, TOKENS.warning_color, TOKENS.error]
+    assert colours == ["#4caf50", "#ff9800", "#f44336"]
     assert tile("50", features=bar).bar_color == TOKENS.primary_color
     assert tile("50", features=bar, color="teal").bar_color == "#009688"
     assert tile("50").bar_level == -1.0
@@ -245,9 +245,29 @@ def test_the_name_in_a_state_content_is_the_configured_one() -> None:
     assert tile("5", name="Own", state_content=["name", "state"]).state_text == "Own \u00b7 5"
 
 
-def test_a_fraction_in_an_attribute_keeps_its_digits() -> None:
-    view = tile("5", {"a": 12345.67, "b": 1234567.0, "c": 0.1 + 0.2}, state_content=["a", "b", "c"])
-    assert view.state_text == "12345.67 \u00b7 1234567 \u00b7 0.3"
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [(12345.678, "12,345.68"), (1234567.0, "1,234,567"), (0.1 + 0.2, "0.3"), (100, "100"),
+     (-0.001, "0"), (2026, "2,026"), (float("inf"), "ok"), (True, "On")],
+)
+def test_a_number_in_an_attribute_reads_like_in_the_browser(value: Any, text: str) -> None:
+    assert tile("ok", {"a": value}, state_content="a").state_text == text
+
+
+def test_an_entity_item_leaves_out_the_name_of_its_device() -> None:
+    def name(own: str, *kinds: str) -> str:
+        registries = Registries(
+            entities={"switch.p": EntityEntry(
+                "switch.p", device_id="d", original_name=own, platform="p")},
+            devices=REGISTRIES.devices,
+        )
+        return entity_name([{"type": k} for k in kinds], None, "switch.p", registries)
+
+    assert name("Desk plug power", "device", "entity") == "Desk plug Power"
+    assert name("desk plug: Power", "entity") == "Power"
+    assert name("Desk plug", "device", "entity") == "Desk plug"
+    assert name("Desk plug", "entity") == "Desk plug"
+    assert name("Power", "device", "entity") == "Desk plug Power"
 
 
 def test_an_entity_item_without_a_name_of_its_own() -> None:

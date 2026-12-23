@@ -47,6 +47,7 @@ UNAVAILABLE: Final = "unavailable"
 UNAVAILABLE_TEXT: Final = "Unavailable"
 _INACTIVE: Final = frozenset({"off", "unavailable"})
 MAX_NAME_ITEMS: Final = 8
+MAX_PLAIN_NUMBER: Final = 1e15
 _AGES: Final = (
     ("year", 31557600), ("month", 2629800), ("week", 604800), ("day", 86400), ("hour", 3600),
     ("minute", 60),
@@ -71,6 +72,20 @@ class ItemView:
     controls: tuple[ControlView, ...] = ()  # an entities row's own
 
 
+def _own_name(name: str | None, device: str | None) -> str | None:
+    """An entity's name without its device's name in front; None when they are the same."""
+    if not name or not device:
+        return name or None
+    if name == device:
+        return None
+    for suffix in (" ", ": ", " - "):
+        start = f"{device}{suffix}"
+        if name.lower().startswith(start.lower()) and len(name) > len(start):
+            rest = name[len(start):]
+            return rest[0].upper() + rest[1:]
+    return name
+
+
 def _name_part(
     item: object, entity_id: str, registries: Registries, friendly: object, with_device: bool
 ) -> str | None:
@@ -91,10 +106,9 @@ def _name_part(
     if kind == "entity":
         if entry is None:
             return friendly if isinstance(friendly, str) else None
-        own = entry.name or entry.original_name
-        if own or device is None or with_device:
-            return own
-        return device.name_by_user or device.name
+        device_name = (device.name_by_user or device.name) if device is not None else None
+        own = _own_name(entry.name or entry.original_name, device_name)
+        return own if own or with_device else device_name
     if kind == "device" and device is not None:
         return device.name_by_user or device.name
     if kind == "area" and area is not None:
@@ -166,10 +180,11 @@ def shows_age(value: object, depth: int = 0) -> bool:
 def _attribute_text(value: object) -> str | None:
     if isinstance(value, bool):
         return "On" if value else "Off"
-    if isinstance(value, int):
-        return clean_text(str(value), MAX_TEXT)
-    if isinstance(value, float):
-        return clean_text(format(value, ".12g"), MAX_TEXT) if math.isfinite(value) else None
+    if isinstance(value, int | float):  # like the frontend: grouped, at most two decimals
+        if not math.isfinite(value) or abs(value) >= MAX_PLAIN_NUMBER:
+            return None
+        text = f"{value:,.2f}".rstrip("0").rstrip(".")
+        return "0" if text == "-0" else text
     if isinstance(value, str) and value.strip():
         return clean_text(value.strip(), MAX_TEXT)
     return None
