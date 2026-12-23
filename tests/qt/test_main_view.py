@@ -3739,3 +3739,50 @@ def test_a_large_clock_on_half_a_section_keeps_its_whole_time(card: Any) -> None
         assert not text.property("truncated")
         assert text.property("contentWidth") <= 230
         assert not clock.find("dateText").property("truncated")
+
+
+def test_the_flow_dots_stop_while_the_panel_is_dark_or_the_card_is_scrolled_away() -> None:
+    from PySide6.QtCore import QMetaObject, QUrl
+    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQuick import QQuickItem
+
+    from hapanel.engine.present.frame import ConnView, LayerView, UiFrame
+    from hapanel.ui.view_root import ViewRoot
+
+    app = QGuiApplication.instance() or QGuiApplication([])
+    view_root = ViewRoot()
+    layer = LayerView(Content.FULL, False, False, "normal", False, None, "connected", None)
+    tall = dataclasses.replace(_tile_view(), path="t0", rect=Rect(0.0, 240.0, 300.0, 900.0))
+    tree = CardTree(("fl0", "t0"), ("flow", "tile"), ("s", "s"))
+    view_root.apply(UiFrame(
+        1, 0.0, layer, ConnView("connected", False, None), "h1", tree, (), (), (_flow_view(), tall),
+    ))
+    engine = QQmlEngine()
+    component = QQmlComponent(engine, QUrl.fromLocalFile(str(QML_DIR / "MainView.qml")))
+    try:
+        made = component.createWithInitialProperties(
+            {"cards": view_root, "width": 300, "height": 400}
+        )
+        assert made is not None, component.errorString()
+        QQmlEngine.setObjectOwnership(made, QQmlEngine.ObjectOwnership.CppOwnership)
+        app.processEvents()
+        flow = made.findChild(QQuickItem, "card:fl0")
+        flick = made.findChild(QQuickItem, "mainFlick")
+        assert flow is not None and flick is not None
+        assert flow.property("moving") is True
+        made.setProperty("lit", False)
+        assert flow.property("moving") is False
+        made.setProperty("lit", True)
+        assert flow.property("moving") is True
+        flick.setProperty("contentY", 300.0)
+        QMetaObject.invokeMethod(flick, "movementEnded")
+        assert flow.property("moving") is False
+        flick.setProperty("contentY", 100.0)
+        QMetaObject.invokeMethod(flick, "movementEnded")
+        assert flow.property("moving") is True
+        made.deleteLater()
+        _drain()
+    finally:
+        engine.deleteLater()
+        _drain()

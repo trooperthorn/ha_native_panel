@@ -37,6 +37,9 @@ MAX_EVENTS_PER_CALENDAR = 100  # (default, open to change)
 MAX_CALENDAR_EVENTS = 400  # events in one snapshot, over all calendars (default, open to change)
 CALENDAR_TIMEOUT_SECONDS = 60.0  # per subscribe or unsubscribe (default, open to change)
 RETRY_SECONDS = 300.0  # until a refused or unanswered subscribe is tried again (default)
+# Default, open to change: a calendar that pushed nothing for this long is subscribed again. Home
+# Assistant tells an old subscription nothing when the calendar's integration is reloaded.
+RENEW_SECONDS = 10800.0
 MAX_LOGGED_CODES = 16
 MAX_WAKE_SECONDS = 3600.0  # the window is re-read at least hourly (default, open to change)
 MAX_SUMMARY = 128  # (default, open to change)
@@ -241,12 +244,13 @@ class CalendarSession:
     Only the calendars given to `set_calendars` (the model's) are subscribed, one at a time and
     each under CALENDAR_TIMEOUT_SECONDS, for the local week of the injected clock. At the week
     boundary every subscription is dropped and the new window subscribed. `set_calendars` while
-    connected touches only the difference. A CommandError marks that calendar as an error and
-    logs its code once per code; a timeout logs a fixed word once and the next calendar still
-    goes. A calendar without a subscription is tried again after RETRY_SECONDS (Home Assistant may
-    still be loading it after a restart), on the next connection and in the next week. Neither ends
-    the session; only the socket closing does. Subscription ids restart on every connection, so
-    nothing carries over. Ids, text and values are never logged.
+    connected touches only the difference. A subscription that was silent for RENEW_SECONDS is made
+    again; its events stay until the new ones arrive. A CommandError marks that calendar as an
+    error and logs its code once per code; a timeout logs a fixed word once and the next calendar
+    still goes. A calendar without a subscription is tried again after RETRY_SECONDS (Home
+    Assistant may still be loading it after a restart), on the next connection and in the next
+    week. Neither ends the session; only the socket closing does. Subscription ids restart on every
+    connection, so nothing carries over. Ids, text and values are never logged.
     """
 
     def __init__(
@@ -270,6 +274,7 @@ class CalendarSession:
         self._errors: set[str] = set()
         self._attempted: set[str] = set()
         self._subs: dict[str, int] = {}
+        self._heard: dict[str, datetime] = {}  # when it was subscribed or last pushed
         self._published: CalendarSnapshot | None = None
         self._codes: set[str] = set()
         self._wake = asyncio.Event()
@@ -299,6 +304,7 @@ class CalendarSession:
                         self._window = window
                         self._events = {}
                         self._errors = set()
+                    await self._drop_silent(conn)
                     await self._sync(conn, window)
                 except ConnectionClosed:
                     return
@@ -318,6 +324,14 @@ class CalendarSession:
         for calendar in tuple(self._subs):
             await self._unsubscribe(conn, calendar)
         self._attempted = set()
+
+    async def _drop_silent(self, conn: HAConnection) -> None:
+        """End the subscriptions that are due for renewal; `_sync` makes them again."""
+        now = self._now()
+        for calendar in tuple(self._subs):
+            if (now - self._heard.get(calendar, now)).total_seconds() >= RENEW_SECONDS:
+                await self._unsubscribe(conn, calendar)
+                self._attempted.discard(calendar)
 
     async def _sync(self, conn: HAConnection, window: tuple[datetime, datetime]) -> None:
         wanted = set(self._ids)
@@ -340,6 +354,7 @@ class CalendarSession:
         def on_event(event: Any) -> None:
             self._receive(calendar, window, event)
 
+        self._heard[calendar] = self._now()
         try:
             async with self._timeout_factory(CALENDAR_TIMEOUT_SECONDS):
                 self._subs[calendar] = await conn.subscribe(
@@ -379,6 +394,7 @@ class CalendarSession:
         """One pushed payload; one for a dropped calendar or an old window is ignored."""
         if window != self._window or calendar not in self._ids:
             return
+        self._heard[calendar] = self._now()
         events = parse_events(event, calendar)
         if events is None:
             _log_once("events missing")

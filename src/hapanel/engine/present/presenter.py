@@ -573,6 +573,10 @@ class Presenter:
     def tree(self) -> CardTree:
         return self._tree
 
+    def set_registries(self, registries: Registries) -> None:
+        """Take the registries of a later fetch; the next `on_model` draws what differs."""
+        self._registries = registries
+
     def set_time_zone(self, name: str | None) -> None:
         """Record Home Assistant's `time_zone` (D43); the next tick or view build uses it. A
         horizon card shows times that change with the zone and `sun.sun` may not change for 20

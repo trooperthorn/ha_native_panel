@@ -24,6 +24,7 @@ from hapanel.engine.ha.auth import AuthLatch
 log = logging.getLogger(__name__)
 
 HANDSHAKE_TIMEOUT = 10.0
+SETUP_TIMEOUT = 30.0  # for the two commands after authentication
 MAX_OUTSTANDING = 8
 PING_INTERVAL = 30.0
 PING_TIMEOUT = 10.0
@@ -147,8 +148,13 @@ class HAConnection:
         try:
             await self._handshake()
             self._reader = asyncio.create_task(self._read_loop())
-            await self.send_command("supported_features", features={"coalesce_messages": 1})
-            user = await self.send_command("auth/current_user")
+            try:
+                # No ping runs yet, so nothing else would notice a host that falls silent here.
+                async with asyncio.timeout(SETUP_TIMEOUT):
+                    await self.send_command("supported_features", features={"coalesce_messages": 1})
+                    user = await self.send_command("auth/current_user")
+            except TimeoutError:
+                raise HandshakeError("no answer after authentication") from None
             if isinstance(user, dict) and (user.get("is_admin") or user.get("is_owner")):
                 raise AdminTokenRefused("the token belongs to an admin or owner user")
             name = user.get("name") if isinstance(user, dict) else None
