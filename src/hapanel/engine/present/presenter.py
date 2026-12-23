@@ -1678,7 +1678,7 @@ def _cut_short(model: Dashboard, view: View | None) -> frozenset[str]:
         f"{node.path}.{match.group(1)}[{match.group(2)}]"
         for section in view.sections
         for card in section.cards
-        for node in (resolve_drawn(card)[0],)
+        for node in iter_nodes(resolve_drawn(card)[0])
         if node.type == "heading"
         for entry in model.side_table
         if entry.startswith(f"{node.path}.")

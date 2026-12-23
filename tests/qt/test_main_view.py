@@ -3817,3 +3817,34 @@ def test_badges_that_do_not_fit_wrap_below_the_heading(card: Any) -> None:
         assert heading.item.property("wraps") is False
         assert heading.item.property("wanted") == 32.0
         assert heading.find_all("lineBadge") == []
+
+
+def test_wrapped_badges_leave_no_empty_line_and_never_cover_the_icon(card: Any) -> None:
+    from hapanel.ui.app import use_text_font
+
+    use_text_font()
+    many = tuple(_badge(f"Sensor {i} open") for i in range(5))
+    bare = card("Heading.qml", _heading_view(many, ""))
+    _drain()
+    with _Shown(bare):
+        assert bare.item.property("wraps") is True
+        assert bare.find("badgeLines").y() == 0
+        assert bare.item.property("wanted") == bare.find("badgeLines").height() + 8
+    # With an icon alone the badges start right of it or below it.
+    view = dataclasses.replace(_heading_view(many[:4], ""), icon_glyph=chr(0xF050F))
+    icon = card("Heading.qml", view)
+    _drain()
+    with _Shown(icon):
+        if icon.item.property("wraps"):
+            assert icon.find("badgeLines").y() == 32
+        else:
+            assert icon.find("badges").x() >= 28
+    # One long badge has the whole line below the text.
+    long = card("Heading.qml", _heading_view(
+        (_badge("A state text of about three hundred pixels wide"),),
+        "A heading of some length too",
+    ))
+    _drain()
+    with _Shown(long):
+        assert long.item.property("wraps") is True
+        assert long.find("lineBadge").width() > 200

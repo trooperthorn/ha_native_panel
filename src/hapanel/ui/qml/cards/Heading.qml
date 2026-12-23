@@ -20,10 +20,13 @@ Rectangle {
     readonly property real subtitleSize: 14
     readonly property real lineHeight: 32
     // The text keeps up to half of the card; the badges beside it get the rest.
-    readonly property real textRoom: headingText.text === "" ? 0
-        : Math.min(root.width / 2, headingText.x + headingText.implicitWidth + 8)
+    readonly property real textRoom: headingText.text !== ""
+        ? Math.min(root.width / 2, headingText.x + headingText.implicitWidth + 8)
+        : glyph.visible ? glyph.x + glyph.width + 8 : 0
+    // The line of the text and the icon, when there is one, stands above the wrapped badges.
+    readonly property real topLine: textRoom > 0 ? headingHeight : 0
     readonly property bool wraps: badges.implicitWidth > width - textRoom - 2 * sidePadding
-    readonly property real wanted: wraps ? headingHeight + lines.implicitHeight + 8 : headingHeight
+    readonly property real wanted: wraps ? topLine + lines.implicitHeight + 8 : headingHeight
     readonly property bool isSubtitle: card ? card.headingStyle === "subtitle" : false
 
     signal heightMeasured(string path, real width, real height)
@@ -83,7 +86,7 @@ Rectangle {
 
         objectName: "badgeLines"
         x: root.sidePadding
-        y: root.headingHeight
+        y: root.topLine
         width: Math.max(0, root.width - 2 * root.sidePadding)
         visible: root.wraps
         spacing: 8
@@ -95,7 +98,7 @@ Rectangle {
                 objectName: "lineBadge"
                 entry: modelData
                 badgeHeight: root.lineHeight - 8
-                maxWidth: Math.max(0, root.width / 2)
+                maxWidth: lines.width
             }
         }
     }

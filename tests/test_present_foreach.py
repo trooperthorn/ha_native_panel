@@ -114,3 +114,19 @@ def test_a_heading_grows_with_its_wrapped_badges() -> None:
     shown.presenter.report_height(path, width, 32.0)
     assert shown.presenter.relayout()
     assert shown.presenter._rects[path].height == 32.0
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_a_badge_with_a_cut_short_visibility_stays_in_a_nested_heading(nested: bool) -> None:
+    heading: dict[str, Any] = {"type": "heading", "heading": "H", "badges": [
+        {"type": "entity", "entity": "light.a", "visibility": [
+            {"condition": "state", "entity": "light.c", "state": "off", "bogus": 1}]}]}
+    card = {"type": "vertical-stack", "cards": [heading]} if nested else heading
+    raw = {"views": [{"type": "sections", "sections": [{"type": "grid", "cards": [card]}]}]}
+    store = EntityStore()
+    for entity_id in ("light.a", "light.c"):
+        store._set(EntityState(entity_id, "on", {}))
+    model, digest = _import(raw, REGISTRIES, {})
+    views = Rig(model, digest, 500.0, REGISTRIES, store).full.views
+    (shown,) = [v for v in views if isinstance(v, HeadingView)]
+    assert len(shown.items) == 1
