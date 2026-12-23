@@ -1085,12 +1085,13 @@ class PanelRuntime:
         entity, model = node.fields.get("entity"), self._model
         if model is None or entity not in self._config.camera_allowlist:
             return False
-        if self._popup.key == CAMERA_KEY:
-            return True  # it is alone already
+        under = self._popup.key
+        if under in (CAMERA_KEY, PUSHED):
+            return True  # alone already, or a pop-up that Home Assistant closes itself
         title = entity_name(node.fields.get("name"), self._store.get(str(entity)), str(entity))
         return self._popup.open(
             camera_model(node, model), CAMERA_KEY, clean_text(title, MAX_POPUP_TITLE),
-            seconds=CAMERA_SECONDS,
+            seconds=CAMERA_SECONDS, then=(lambda: self._navigate(under)) if under else None,
         )
 
     def _show_popup(self, view: PopupView | None) -> None:

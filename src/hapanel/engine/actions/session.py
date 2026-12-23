@@ -276,7 +276,10 @@ class ActionSession:
         if spec is None:
             return
         if spec.kind == "more_info" and spec.entity_id is not None:
-            if node is None or node.type != "picture-entity" or not self._show_camera(node):
+            camera = node is not None and node.type == "picture-entity" and (
+                node.fields.get("entity") == spec.entity_id
+            )
+            if node is None or not camera or not self._show_camera(node):
                 self._open_info(spec.entity_id, action.path)
         elif spec.kind in ("toggle", "perform_action"):
             self._call(spec, action.path, action.seconds)

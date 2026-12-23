@@ -712,7 +712,7 @@ def test_a_picture_card_shows_the_camera_icon_until_a_still_is_decoded(card: Any
     age = pic.find("ageText")
     assert age.property("text") == "45 s" and bool(age.property("visible")) is True
     assert _qml_true(age, "textFormat === Text.PlainText")
-    assert pic.find("feedbackLoader") is None
+    assert pic.find("feedbackLoader").property("item") is None  # a card without an action
     text = (QML_DIR / "cards" / "PictureEntity.qml").read_text(encoding="utf-8")
     assert "Handler" not in text and "MouseArea" not in text
     # The decoder finished generation 2 for this slot: the Image appears, drawn from the provider.
