@@ -221,6 +221,17 @@ async def test_a_question_dies_with_the_view_the_model_and_the_time() -> None:
     assert rig.dialog is None and rig.sent == []
 
 
+async def test_a_registry_edit_closes_a_question_but_not_a_notice() -> None:
+    rig = Rig()
+    await rig.act(3)
+    rig.session.set_model(rig.model, Registries(), Translations(), keep_info=True)
+    assert rig.dialog is None  # what it asked may be judged differently now
+    rig = Rig(readonly=True, actions_off=True)
+    await rig.act(0)
+    rig.session.set_model(rig.model, Registries(), Translations(), keep_info=True)
+    assert rig.dialog is not None
+
+
 async def test_nothing_runs_when_not_ready_or_while_a_dialog_is_open() -> None:
     rig = Rig()
     rig.is_ready = False

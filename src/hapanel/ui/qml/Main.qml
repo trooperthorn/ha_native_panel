@@ -33,7 +33,8 @@ Window {
                     enabled: !actionPort.modal && !popupPort.shown
                     reconnectText: layerModel.reconnectText
                     dataStale: layerModel.stale
-                    lit: !power.dark
+                    // A full-size pop-up covers all of it.
+                    lit: !power.dark && !(popupPort.shown && popupPort.wide)
                 }
             }
         }

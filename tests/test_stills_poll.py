@@ -697,3 +697,28 @@ async def test_a_slot_given_to_another_camera_does_not_age_the_old_picture() -> 
     rig.events.clear()
     await _run(rig, 3, (B,))
     assert rig.events == []
+
+
+async def test_a_rebuilt_main_view_forgets_the_pictures_it_no_longer_shows() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A), (1000, B)]
+    await _run(rig, 3)
+    rig.poller.forget()
+    rig.poller.tree_sent()
+    rig.events.clear()
+    await _run(rig, 3, (A, B))
+    assert {event[0] for event in rig.events} == {1000}  # an open pop-up kept its own picture
+
+
+async def test_many_popups_do_not_stop_the_age_of_a_main_view_picture() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A)]
+    await _run(rig, 1)
+    for number in range(1, 80):
+        rig.wanted = [(1000 + number * 100, B)]
+        rig.poller._attempts.clear()  # noqa: SLF001  (each pop-up fetches its own picture)
+        await _run(rig, 1)
+    rig.wanted = [(0, A)]
+    rig.events.clear()
+    await _run(rig, 2, (A,))
+    assert rig.events and rig.events[-1][0] == 0

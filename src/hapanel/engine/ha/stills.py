@@ -551,10 +551,12 @@ class StillsPoller:
         clock: Callable[[], float],
         sleep: Sleep = asyncio.sleep,
         slow: Iterable[str] = (),
+        surface_slot: int = 1000,
     ) -> None:
         self._fetch = fetch
         self._wanted = wanted
         self._slow = frozenset(slow)  # the radar cameras
+        self._surface_slot = surface_slot  # slots from here on belong to pop-ups
         self._gate = gate
         self._on_still = on_still
         self._clock = clock
@@ -586,6 +588,13 @@ class StillsPoller:
         gets a fresh start when the gate opens."""
         self._held.clear()
         self._failures.clear()
+
+    def tree_sent(self) -> None:
+        """The GUI built the main view again: only the pictures still held are on the screen."""
+        self._shown = {
+            slot: shown for slot, shown in self._shown.items()
+            if slot >= self._surface_slot or slot in self._held
+        }
 
     def uploaded(self, slot: int) -> bool:
         """True when the still held for `slot` is an uploaded image, not a camera's."""
@@ -676,8 +685,9 @@ class StillsPoller:
         if image_path(entity) is None:  # an uploaded image does not grow old
             self._shown.pop(slot, None)
             self._shown[slot] = (entity, self._generation, fetched_at)
-            while len(self._shown) > MAX_SHOWN:
-                del self._shown[next(iter(self._shown))]
+            if len(self._shown) > MAX_SHOWN:  # every pop-up brings new slots: those go first
+                old = next((s for s in self._shown if s >= self._surface_slot), None)
+                del self._shown[next(iter(self._shown)) if old is None else old]
         self._on_still(slot, self._generation, data, max(0.0, now - fetched_at))
 
     async def _fetch_one(self, entity: str) -> None:

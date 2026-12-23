@@ -246,9 +246,11 @@ class ActionSession:
         self._expiry: asyncio.Future[object] | None = None
 
     def set_model(
-        self, model: Dashboard, registries: Registries, translations: Translations
+        self, model: Dashboard, registries: Registries, translations: Translations,
+        *, keep_info: bool = False,
     ) -> None:
-        """A new allowlist from a new model; an open question no longer applies."""
+        """A new allowlist from a new model; an open question no longer applies. With `keep_info`
+        (only the registries changed) a dialog that asks nothing stays open."""
         self._registries, self._translations = registries, translations
         allowlist = Allowlist.from_model(model)
         if self._gate is None:
@@ -259,7 +261,8 @@ class ActionSession:
             )
         else:
             self._gate.adopt(allowlist, registries)
-        self.close()
+        if not (keep_info and self._pending is None and not self._for_code):
+            self.close()
 
     def on_action(self, action: CardAction) -> None:
         if action.gesture not in GESTURES or not self._ready():

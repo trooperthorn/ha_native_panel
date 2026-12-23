@@ -1375,7 +1375,7 @@ class PanelRuntime:
     def _new_poller(self, fetch: Callable[[str], Awaitable[bytes | None]]) -> StillsPoller:
         poller = StillsPoller(
             fetch, self._wanted_stills, self._stills_open, self._on_still, self._clock, self._sleep,
-            slow=self._config.radar_cameras,
+            slow=self._config.radar_cameras, surface_slot=FIRST_SLOT,
         )
         self._poller = poller
         return poller
@@ -1588,7 +1588,7 @@ class PanelRuntime:
             presenter.set_registries(registries)
             self._popup.feed(lambda shown: shown.set_registries(registries))
             self._popup.refresh()
-        self._present_model()
+        self._present_model(same_dashboard=True)
         self._evaluate()
 
     def _on_live_theme(self, tokens: ThemeTokens) -> None:
@@ -1647,7 +1647,7 @@ class PanelRuntime:
         self._refresh_forecast(changes)
         self._evaluate()
 
-    def _present_model(self) -> None:
+    def _present_model(self, *, same_dashboard: bool = False) -> None:
         if self._presenter is None or self._model is None or self._model_hash is None:
             return
         try:
@@ -1656,7 +1656,8 @@ class PanelRuntime:
             self._presenter.on_model(self._model, self._model_hash)
             if self._presenter_registries is not None:
                 self._actions.set_model(
-                    self._model, self._presenter_registries, self._translations
+                    self._model, self._presenter_registries, self._translations,
+                    keep_info=same_dashboard,
                 )
             self._sync_stills()
             if (
@@ -1757,6 +1758,8 @@ class PanelRuntime:
                 log.error("the presenter raised %s; the next full frame resyncs",
                           type(error).__name__)
             self._gui_has_tree = update is not None
+        if update is not None and update.tree is not None and self._poller is not None:
+            self._poller.tree_sent()
         stills = tuple(self._pending_stills[slot] for slot in sorted(self._pending_stills))
         self._pending_stills = {}
         try:
