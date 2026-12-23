@@ -54,6 +54,7 @@ DASHBOARD = {
 }
 CONFIG_RESULT = {
     "state": "RUNNING", "time_zone": "America/Chicago", "version": "2026.12.0",
+    "elevation": 7,
     "unit_system": {"length": "mi", "temperature": "degF"},
     "internal_url": URL_SENTINEL, "external_url": URL_SENTINEL,
     "latitude": 12.3456, "longitude": 65.4321,
@@ -217,9 +218,11 @@ async def test_the_sequence_keeps_the_get_config_time_zone(
 ) -> None:
     rig = make_rig()
     assert rig.seq.time_zone is None
+    assert rig.seq.location == (None, None, None)
     await rig.start()
     await fake.wait_command(lambda: "subscribe_entities" in types(fake))
     assert rig.seq.time_zone == "America/Chicago"
+    assert rig.seq.location == (12.3456, 65.4321, 7)
 
 
 async def test_message_order_ids_and_handoff_payloads(

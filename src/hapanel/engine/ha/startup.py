@@ -289,6 +289,7 @@ class StartupSequence:
         self._user_id: str | None = None
         self._user_name: str | None = None  # never logged, not in repr
         self._time_zone: str | None = None
+        self._location: tuple[object, object, object] = (None, None, None)
         self._theme: ThemeTokens | None = None
         self._pending: set[str] = set()
         self._wake = asyncio.Event()
@@ -336,6 +337,12 @@ class StartupSequence:
         Kept as the string HA sent (at most 64 characters); the clock card validates it (D43).
         """
         return self._time_zone
+
+    @property
+    def location(self) -> tuple[object, object, object]:
+        """Latitude, longitude and elevation from the latest `get_config`, unchecked and never
+        logged; None each before the first."""
+        return self._location
 
     @property
     def model_unreadable(self) -> bool:
@@ -437,6 +444,9 @@ class StartupSequence:
                 raise StartupError("get_config result is not a map")
             zone = result.get("time_zone")
             self._time_zone = zone if isinstance(zone, str) and 0 < len(zone) <= 64 else None
+            self._location = (
+                result.get("latitude"), result.get("longitude"), result.get("elevation")
+            )
             log.info(
                 "get_config: time_zone=%s unit_system=%s version=%s",
                 _safe_text(result.get("time_zone")),

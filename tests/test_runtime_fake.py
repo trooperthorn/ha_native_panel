@@ -464,12 +464,13 @@ def test_a_scripted_timeline_toggles_the_list_membership_with_deltas_only(
 
 
 class _Sequence:
-    """The two properties `_adopt_presenter` reads from the startup sequence."""
+    """The properties `_adopt_presenter` reads from the startup sequence."""
 
     def __init__(self, registries: Registries, user_id: str | None) -> None:
         self.registries = registries
         self.user_id = user_id
         self.time_zone: str | None = None
+        self.location = (None, None, None)
 
 
 def test_the_live_presenter_takes_the_sequence_user_id_and_rebuilds_when_it_changes(

@@ -260,6 +260,7 @@ from hapanel.engine.popup import (
     popup_model,
     view_model,
 )
+from hapanel.engine.present.astro import Place, place_of
 from hapanel.engine.present.frame import (
     CONSOLE_STATE_ENTITY,
     FRAME_INTERVAL,
@@ -568,6 +569,7 @@ class PanelRuntime:
             codepoints=self._codepoints,
             now=self._now,
             time_zone=self._ha_time_zone(),
+            place=self._ha_place(),
             template_lookup=self._template_lookup(),
             camera_allowlist=self._config.camera_allowlist,
             radar_cameras=self._config.radar_cameras,
@@ -595,6 +597,10 @@ class PanelRuntime:
     def _ha_time_zone(self) -> str | None:
         sequence = self._sequence
         return sequence.time_zone if sequence is not None else None
+
+    def _ha_place(self) -> Place | None:
+        sequence = self._sequence
+        return place_of(*sequence.location) if sequence is not None else None
 
     # -- the caller's thread --------------------------------------------------------------
 
@@ -1209,6 +1215,7 @@ class PanelRuntime:
             return
         try:
             presenter.set_time_zone(self._ha_time_zone())
+            presenter.set_place(self._ha_place())
             presenter.tick_clock()
             self._popup.feed(lambda p: p.tick_clock())
         except Exception as error:
@@ -1625,6 +1632,7 @@ class PanelRuntime:
             return
         try:
             self._presenter.set_time_zone(self._ha_time_zone())
+            self._presenter.set_place(self._ha_place())
             self._presenter.on_model(self._model, self._model_hash)
             if self._presenter_registries is not None:
                 self._actions.set_model(

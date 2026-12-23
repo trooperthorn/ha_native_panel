@@ -29,13 +29,14 @@ and the `CardTree` entries and views of those that joined it, parents first. The
 its own field changes ride as a delta. The receiver removes `removed`, adds `views` (each with its
 parent from `tree`), then applies the frame's deltas.
 
-`HorizonView` (M3.10, horizon-view slice) is the degraded horizon card: the sunrise and sunset
-times and the next event as 12 hour text in Home Assistant's zone, a simple day and night arc and
+`HorizonView` (M3.10, horizon-view slice) is the horizon card. With Home Assistant's location it
+carries the drawing and the texts of `present.sky`: the sun's curve, the sun, the moon with its lit
+part, and the fields the card asks for. Without a location it is the simple card: the sunrise and
+sunset times and the next event as 12 hour text in Home Assistant's zone, a day and night arc and
 the sun marker, all from `present.sunarc` out of the `sun.sun` state. The marker stands at the
 state's `last_updated`, never the clock. A missing, unavailable or malformed `sun.sun` gives the
-fixed note `Sun data not available`. Not drawn: moon, dawn, dusk, noon, azimuth, elevation and the
-`elevation` and `refresh_period` options; while the sun is up the sunrise shown is tomorrow's,
-about a minute off today's.
+fixed note `Sun data not available`. While the sun is up the sunrise shown is tomorrow's, about a
+minute off today's.
 
 `FlowView` (M3.10, flow-view slice) is the power flow card: grid, solar, battery, home and up to 8
 individual devices with their sizes, a computed home balance (`present.flow`) and one straight line
@@ -148,8 +149,15 @@ from hapanel.engine.ha.templates import TemplateResult, has_template
 from hapanel.engine.icons import glyph_for, icon_for
 from hapanel.engine.importer.cards import REGISTRY, CardClass
 from hapanel.engine.importer.model import CardNode
-from hapanel.engine.layout import glance_columns, glance_elements, radar_has_strip
+from hapanel.engine.layout import (
+    HORIZON_PADDING,
+    HORIZON_TITLE_HEIGHT,
+    glance_columns,
+    glance_elements,
+    radar_has_strip,
+)
 from hapanel.engine.markdown import MdBlock, tokenize
+from hapanel.engine.present.astro import Place
 from hapanel.engine.present.charts import (
     MAX_BARS,
     Bar,
@@ -193,6 +201,7 @@ from hapanel.engine.present.rose import (
     rose_geometry,
 )
 from hapanel.engine.present.rows import build_rows
+from hapanel.engine.present.sky import SkyCell, SkyDisc, SkyShape, sky
 from hapanel.engine.present.sunarc import sun_arc, sun_times
 from hapanel.engine.theme import ThemeTokens, card_style, parse_colour
 from hapanel.engine.translations import Translations
@@ -610,6 +619,11 @@ class HorizonView(CardView):
     has_data: bool  # `sun.sun` was usable
     # "" or one of the HORIZON_NOTE_* words
     note: str
+    # The full card (`present.sky`), in card pixels; the arc fields above are empty with it.
+    sky_shapes: tuple[SkyShape, ...] = ()
+    sky_discs: tuple[SkyDisc, ...] = ()
+    sky_lit: tuple[SkyShape, ...] = ()
+    sky_cells: tuple[SkyCell, ...] = ()  # `icon` is a glyph here
 
 
 @dataclass(frozen=True, slots=True)
@@ -2252,11 +2266,15 @@ def horizon_view(
     store: EntityStore,
     tokens: ThemeTokens,
     ha_zone: str | None = None,
+    now: datetime | None = None,
+    place: Place | None = None,
+    codepoints: Mapping[str, int] | None = None,
 ) -> HorizonView:
-    """The view of a horizon card from `sun.sun` (M3.10, C56).
+    """The view of a horizon card (M3.10, C56).
 
-    Times are read in `ha_zone` (Home Assistant's, UTC when unknown). Nothing here reads the clock,
-    so the view is the same for any `now`. The arc stays inside the box under the card padding."""
+    With `now` and Home Assistant's location (`place`) it is the full card of `present.sky`.
+    Without them it is a simple arc from `sun.sun`, which does not depend on the clock. Times are
+    in `ha_zone` (Home Assistant's, UTC when unknown)."""
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if title else 0.0)
@@ -2268,7 +2286,27 @@ def horizon_view(
     style = ViewStyle(
         tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
     )
-    times = sun_times(store.get("sun.sun"), load_zone(ha_zone) or UTC)
+    zone = load_zone(ha_zone) or UTC
+    if now is not None and place is not None:
+        raised = node.fields.get("elevation")
+        drawn = sky(
+            now, place if raised is None else replace(place, height=max(0.0, float(raised))), zone,
+            ChartBox(HORIZON_PADDING, HORIZON_PADDING + (HORIZON_TITLE_HEIGHT if title else 0.0),
+                     max(0.0, rect.width - 2 * HORIZON_PADDING), max(0.0, rect.height)),
+            node.fields.get("fields"), node.fields.get("moon") is not False,
+        )
+        cells = tuple(
+            replace(c, icon=glyph_for(c.icon, codepoints or {}) if c.icon else "")
+            for c in drawn.cells
+        )
+        return HorizonView(
+            path=node.path, type=HORIZON_TYPE, rect=rect, visible=visible, interactive=False,
+            style=style, title=title, plot=Rect(x, y, w, h), sunrise_text="", sunset_text="",
+            next_text="", horizon=Polyline(()), day=(), night=(), has_marker=False,
+            marker_x=0.0, marker_y=0.0, has_data=True, note="",
+            sky_shapes=drawn.shapes, sky_discs=drawn.discs, sky_lit=drawn.lit, sky_cells=cells,
+        )
+    times = sun_times(store.get("sun.sun"), zone)
     if times is None:
         return HorizonView(
             path=node.path, type=HORIZON_TYPE, rect=rect, visible=visible, interactive=False,
