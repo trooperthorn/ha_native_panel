@@ -32,6 +32,10 @@ Item {
 
             readonly property var entry: root.controls.slice(index, index + 1).pop()
             readonly property bool sliding: entry ? entry.kind === "slider" : false
+            readonly property string glyph: entry && entry.glyph ? entry.glyph : ""
+            // A play key needs no word, and a narrow cell has no room for one.
+            readonly property bool iconOnly: glyph !== "" && !sliding
+                && (entry.kind === "button" || width < 90)
             readonly property real slot: root.width / (entry ? entry.columns : 1)
             property real dragged: NaN
             readonly property real shown: !sliding ? 0 : isNaN(dragged) ? entry.value : dragged
@@ -67,9 +71,29 @@ Item {
             }
 
             Text {
+                objectName: "controlGlyph"
+                x: cell.iconOnly ? (parent.width - width) / 2
+                    : label.x + (label.width - label.contentWidth) / 2 - width - 4
+                width: 24
+                height: parent.height
+                visible: text !== ""
+                text: cell.glyph
+                color: "white"
+                font.family: "Material Design Icons"
+                font.pixelSize: cell.iconOnly ? 26 : 20
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+                textFormat: Text.PlainText
+            }
+
+            Text {
+                id: label
+
                 objectName: "controlText"
                 anchors.fill: parent
                 anchors.margins: 4
+                anchors.leftMargin: cell.glyph !== "" ? 30 : 4
+                visible: !cell.iconOnly
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 text: !cell.entry ? ""

@@ -16,11 +16,13 @@ has no controls.
 entities card that index is the control's place in the card's config, so it does not move when
 another row appears or goes; `row_controls` gives them per entity, for the rows.
 
-`is_control_card(node)` names the cards drawn as a tile with all their controls below it
-(`control_rows` counts them): thermostat, humidifier, alarm panel, media player and the bubble
-slider.
+`is_control_card(node)` names the cards drawn with all their controls below their face
+(`control_rows` counts them): thermostat and humidifier (`is_climate_card`), media player
+(`is_media_card`), alarm panel and the bubble slider; the last two have a tile's face
+(`present.faces` makes the others).
 
-Each control has a place: `row`, `column` and `columns`. Neighbouring buttons share a row.
+Each control has a place: `row`, `column` and `columns`. Neighbouring buttons share a row;
+on a control card more than `OPTIONS_PER_ROW` options take several.
 """
 
 import math
@@ -37,6 +39,7 @@ from hapanel.engine.importer.model import CardNode
 
 BUTTON, SLIDER, OPTION = "button", "slider", "option"
 MAX_OPTIONS = 8
+OPTIONS_PER_ROW = 4  # on a control card, which is as tall as its rows
 MAX_CONTROLS = 40
 MAX_LABEL = 40
 
@@ -54,6 +57,17 @@ _SLIDER_LABELS = {
     "position": "Position", "tilt_position": "Tilt", "temperature": "Temperature",
     "target_temp_low": "Heat to", "target_temp_high": "Cool to", "humidity": "Humidity",
     "volume_level": "Volume", "value": "Value",
+}
+_ICONS = {  # a service, a slider's variable, or variable:option
+    "media_play": "mdi:play", "media_pause": "mdi:pause", "volume_level": "mdi:volume-high",
+    "temperature": "mdi:thermometer", "target_temp_low": "mdi:thermometer-chevron-up",
+    "target_temp_high": "mdi:thermometer-chevron-down", "humidity": "mdi:water-percent",
+    "hvac_mode:off": "mdi:power", "hvac_mode:heat": "mdi:fire", "hvac_mode:cool": "mdi:snowflake",
+    "hvac_mode:heat_cool": "mdi:sun-snowflake-variant", "hvac_mode:auto": "mdi:thermostat-auto",
+    "hvac_mode:dry": "mdi:water-percent", "hvac_mode:fan_only": "mdi:fan",
+    "fan_mode:on": "mdi:fan", "fan_mode:off": "mdi:fan-off", "fan_mode:auto": "mdi:fan-auto",
+    "fan_mode:low": "mdi:fan-speed-1", "fan_mode:medium": "mdi:fan-speed-2",
+    "fan_mode:high": "mdi:fan-speed-3",
 }
 _CURRENT = {"position": "current_position", "tilt_position": "current_tilt_position"}
 _OPTION_NOW = {"fan_mode": "fan_mode", "mode": "mode", "source": "source"}
@@ -78,6 +92,8 @@ class ControlView:
     step: float = 0.0  # 0: continuous
     text: str = ""  # a slider's value as text
     index: int = -1  # what the GUI reports; -1 is its place in the list
+    icon: str = ""  # an "mdi:" name; a card that draws icons fills in the glyph
+    glyph: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +151,7 @@ def _slider(spec: ActionSpec, variable: str, state: EntityState) -> ControlView 
     return ControlView(
         SLIDER, _SLIDER_LABELS.get(variable, "Value"),
         value=min(max(value, low), high), low=low, high=high, step=step, text=text,
+        icon=_ICONS.get(variable, ""),
     )
 
 
@@ -146,14 +163,16 @@ def _of_spec(spec: ActionSpec, state: EntityState) -> list[Control]:
     if spec.kind == "toggle":
         return [Control(ControlView(BUTTON, "Toggle"), spec)]
     if variable is None or spec.variable_kind == "code":
-        verb = VERBS.get(service.partition(".")[2], "Run")
-        return [Control(ControlView(BUTTON, verb), spec)]
+        name = service.partition(".")[2]
+        return [Control(
+            ControlView(BUTTON, VERBS.get(name, "Run"), icon=_ICONS.get(name, "")), spec
+        )]
     if spec.variable_kind == "option":
         now = state.attributes.get(_OPTION_NOW.get(variable, ""), state.state)
         return [
             Control(ControlView(OPTION, clean_text(
                 option.replace("_", " ").capitalize() if variable != "source" else option, MAX_LABEL
-            ), active=option == now), spec, option)
+            ), active=option == now, icon=_ICONS.get(f"{variable}:{option}", "")), spec, option)
             for option in field_options(service, variable, state)[:MAX_OPTIONS]
         ]
     slider = _slider(spec, variable, state)
@@ -164,6 +183,16 @@ def is_bubble_slider(node: CardNode) -> bool:
     return node.type == "custom:bubble-card" and (
         node.fields.get("card_type") == "slider"
         or (node.fields.get("card_type"), node.fields.get("button_type")) == ("button", "slider")
+    )
+
+
+def is_climate_card(node: CardNode) -> bool:
+    return node.type in ("thermostat", "humidifier") and is_control_card(node)
+
+
+def is_media_card(node: CardNode) -> bool:
+    return is_control_card(node) and (
+        node.type == "custom:mini-media-player" or node.fields.get("card_type") == "media-player"
     )
 
 
@@ -239,12 +268,19 @@ def build_controls(node: CardNode, state: EntityState | None) -> tuple[Control, 
         button = made[0].view.kind == BUTTON
         if button and joining:
             rows[-1].extend(made)
+        elif len(made) > OPTIONS_PER_ROW and is_control_card(node):
+            wide = math.ceil(len(made) / math.ceil(len(made) / OPTIONS_PER_ROW))
+            rows += [made[at : at + wide] for at in range(0, len(made), wide)]
         else:
             rows.append(made)
         joining = button
+    columns = [len(members) for members in rows]
+    for at in range(1, len(rows)):  # the last row of a wrapped list keeps the list's grid
+        if rows[at][0].option and rows[at][0].spec is rows[at - 1][0].spec:
+            columns[at] = columns[at - 1]
     placed = [
         replace(control, view=replace(
-            control.view, row=row, column=column, columns=len(members)
+            control.view, row=row, column=column, columns=columns[row]
         ))
         for row, members in enumerate(rows)
         for column, control in enumerate(members)

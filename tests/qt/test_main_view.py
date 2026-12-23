@@ -3360,3 +3360,89 @@ def test_the_full_horizon_card_draws_the_sky_and_cuts_no_text(
                 )
         for item, cell in zip(horizon.find_all("skyCell"), cells, strict=True):
             assert item.property("height") <= cell.height
+
+
+_CLIMATE = {
+    "min_temp": 50, "max_temp": 90, "current_temperature": 71.5, "hvac_action": "heating",
+    "hvac_modes": ["off", "heat", "cool", "heat_cool", "fan_only"], "fan_mode": "auto",
+    "fan_modes": ["auto", "on", "low", "medium", "high"],
+}
+_FACES: dict[str, tuple[dict[str, Any], str, dict[str, Any], int]] = {
+    "climate-heat": ({"type": "thermostat", "entity": "climate.hall", "features": [
+        {"type": "climate-fan-modes"}, {"type": "climate-hvac-modes"},
+    ]}, "heat", {**_CLIMATE, "temperature": 74}, 1),
+    "climate-range": ({"type": "thermostat", "entity": "climate.hall",
+                       "show_current_as_primary": False},
+                      "heat_cool", {**_CLIMATE, "target_temp_low": 66, "target_temp_high": 76,
+                                    "hvac_action": "idle"}, 2),
+    "climate-off": ({"type": "thermostat", "entity": "climate.hall"}, "off",
+                    {**_CLIMATE, "hvac_action": "off"}, 0),
+    "climate-gone": ({"type": "thermostat", "entity": "climate.hall"}, "unavailable", {}, 0),
+    "humidifier": ({"type": "humidifier", "entity": "humidifier.den"}, "on", {
+        "min_humidity": 20, "max_humidity": 80, "humidity": 45, "current_humidity": 52,
+        "device_class": "dehumidifier", "action": "drying"}, 1),
+    "media-playing": ({"type": "custom:mini-media-player", "entity": "media_player.den"},
+                      "playing", {"volume_level": 0.35, "media_title": "A song <b>title</b>",
+                                  "media_artist": "The band", "source": "Radio",
+                                  "source_list": ["TV", "Radio", "Phono", "HDMI 1", "HDMI 2"]}, 0),
+    "media-off": ({"type": "custom:mini-media-player", "entity": "media_player.den"},
+                  "off", {}, 0),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_FACES))
+def test_a_climate_or_media_card_draws_its_face_and_its_controls(card: Any, name: str) -> None:
+    from PySide6.QtCore import QPointF
+
+    from hapanel.engine.ha.registries import Registries
+    from hapanel.engine.ha.store import EntityState
+    from hapanel.engine.layout import (
+        DIAL_FACE_HEIGHT,
+        MEDIA_FACE_HEIGHT,
+        control_card_height,
+    )
+    from hapanel.engine.present.controls import control_rows
+    from hapanel.engine.present.faces import climate_view, media_view
+    from hapanel.engine.theme import ThemeTokens
+    from hapanel.ui.app import load_icon_codepoints, use_text_font
+    from test_card_controls import any_card
+
+    config, state_word, attributes, coloured = _FACES[name]
+    node = any_card({**config, "name": "Den <b>x</b>"})
+    state = EntityState(config["entity"], state_word, attributes)
+    media = name.startswith("media")
+    height = control_card_height(
+        control_rows(node, state), MEDIA_FACE_HEIGHT if media else DIAL_FACE_HEIGHT
+    )
+    codepoints = load_icon_codepoints()
+    use_text_font()
+    view = (media_view if media else climate_view)(
+        node, Rect(0.0, 0.0, 400.0, height), True, state, Registries(), ThemeTokens(), None,
+        codepoints,
+    )
+    face = card("Media.qml" if media else "Climate.qml", view)
+    _drain()
+    assert face.messages == []
+    shown = _Shown(face)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/{name}.png")
+        texts = ["nameText", "stateText", "noteText", "titleText" if media else "valueText"]
+        for item in [face.find(text) for text in texts]:
+            assert not item.property("truncated"), item.property("text")
+            assert _qml_true(item, "textFormat === Text.PlainText")
+        assert face.find("nameText").property("text") == "Den <b>x</b>"
+        if not media:
+            assert len(face.find_all("dialArc")) == 1 + coloured
+            assert len(face.find_all("dialDisc")) == len(view.sky_discs)
+        # Every control has its glyph or its word, and lies inside the card below the face.
+        cells = [face.find(f"control{i}") for i in range(len(view.controls))]
+        for cell, control in zip(cells, view.controls, strict=True):
+            glyph, word = cell.childItems()[1], cell.childItems()[2]
+            assert glyph.property("text") == control.glyph
+            assert glyph.isVisible() or word.isVisible()
+            top = cell.mapToItem(face.item, QPointF(0.0, 0.0)).y()
+            assert top >= (MEDIA_FACE_HEIGHT if media else DIAL_FACE_HEIGHT) - 12
+            assert top + cell.height() <= height
+

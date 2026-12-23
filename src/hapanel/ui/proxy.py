@@ -240,7 +240,7 @@ def control_map(control: ControlView) -> dict[str, Any]:
         "kind": control.kind, "label": control.label, "row": control.row,
         "column": control.column, "columns": control.columns, "active": control.active,
         "value": control.value, "low": control.low, "high": control.high, "step": control.step,
-        "text": control.text, "index": control.index,
+        "text": control.text, "index": control.index, "glyph": control.glyph,
     }
 
 

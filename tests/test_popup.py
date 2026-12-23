@@ -10,11 +10,15 @@ from fakeha import FakeHA
 from hapanel.engine.actions.session import CardAction
 from hapanel.engine.config import Config
 from hapanel.engine.ha.registries import Registries
+from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.importer.model import Dashboard, PolicyInputs, build_model
 from hapanel.engine.layer import Content
+from hapanel.engine.layout import CONTROL_ROW_HEIGHT, DIAL_FACE_HEIGHT
 from hapanel.engine.popup import ClosePopup, PopupView, popup_model
 from hapanel.engine.present.frame import UiFrame
+from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.runtime import MeasuredHeight, PopupInput, Touched, Viewport
+from hapanel.engine.theme import ThemeTokens
 from test_runtime_live import CONSOLE_STATE_ENTITY, Live, creds, fake, rec, running
 
 __all__ = ["creds", "fake"]
@@ -88,6 +92,28 @@ def test_a_popups_header_is_a_button_and_its_cards_are_stacked() -> None:
     assert [c.type for c in cards] == ["custom:bubble-card", "tile", "tile"]
     assert cards[0].fields["card_type"] == "button"
     assert {c.grid_options.columns for c in cards} == {"full"}
+
+
+def test_a_thermostat_in_a_popup_is_as_tall_as_its_dial_and_controls() -> None:
+    raw = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": [
+        {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#air", "cards": [
+            {"type": "thermostat", "entity": "climate.hall"},
+            {"type": "tile", "entity": "climate.hall"},
+        ]},
+    ]}]}]}
+    model = build_model(raw, Registries(), {}, PolicyInputs(Config()))
+    assert isinstance(model, Dashboard)
+    cards = popup_model(model.popups[0], model).views[0].sections[0].cards
+    assert [c.grid_options.rows for c in cards] == ["auto", None]
+    store = EntityStore()
+    store._set(EntityState("climate.hall", "heat", {
+        "temperature": 70, "min_temp": 50, "max_temp": 90,
+    }))
+    shown: list[PresenterUpdate] = []
+    presenter = Presenter(store, Registries(), ThemeTokens(), 500.0, shown.append)
+    presenter.on_model(popup_model(model.popups[0], model), "hash")
+    view = next(v for v in shown[-1].views if v.type == "climate")
+    assert view.rect.height == DIAL_FACE_HEIGHT + CONTROL_ROW_HEIGHT
 
 
 async def test_a_tap_opens_the_popup_with_its_cards(live: Live, shown: Shown) -> None:
