@@ -125,7 +125,10 @@ jobs:
           # the checkout.
           sha=$(printf '%s' "$GITHUB_SHA" | cut -c1-7)
           sed -i "1s/^hapanel (\([^)]*\))/hapanel (\1+ci${GITHUB_RUN_NUMBER}.g${sha})/" debian/changelog
-          head -1 debian/changelog
+          # The changelog's date becomes the date of every packaged file. Qt compares only that
+          # date with its QML disk cache, so a fixed one leaves the old QML on the screen.
+          sed -i "1,/^ -- /s/^\( -- .*>  \).*/\1$(date -uR)/" debian/changelog
+          cat debian/changelog
           dpkg-buildpackage -us -uc -b
           ls -l "$RUNNER_TEMP"/hapanel_*.deb
           # The upload action takes a path as an input. runner.temp evaluates to the
@@ -171,6 +174,8 @@ jobs:
             cmp "$f" "$site/$f" || { echo "differs or missing in the .deb: $f"; exit 1; }
           done
           cd "$GITHUB_WORKSPACE"
+          old=$(find "$site/ui/qml" -name '*.qml' ! -newermt '1 hour ago')
+          test -z "$old" || { echo "QML dated before this build: $old"; exit 1; }
           # The aarch64 trigger paths must exist, or the trigger never fires.
           grep -E '^interest-noawait /usr/lib/aarch64-linux-gnu/' debian/hapanel.triggers | cut -d' ' -f2 > "$RUNNER_TEMP/trigger-paths.txt"
           test -s "$RUNNER_TEMP/trigger-paths.txt"
