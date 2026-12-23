@@ -161,9 +161,12 @@ from hapanel.engine.importer.model import (
 from hapanel.engine.layout import (
     BADGES_HEIGHT,
     CONTAINER_TYPES,
+    DIAL_FACE_HEIGHT,
     MAX_CONTAINER_CHILDREN,
     MAX_CONTAINER_DEPTH,
+    MEDIA_FACE_HEIGHT,
     RADAR_PICTURE_ASPECT,
+    ROW_HEIGHT,
     Placement,
     content_height,
     control_card_height,
@@ -178,8 +181,20 @@ from hapanel.engine.layout import (
 )
 from hapanel.engine.present.astro import Place
 from hapanel.engine.present.charts import StatPoint
-from hapanel.engine.present.controls import control_rows, is_control_card
+from hapanel.engine.present.controls import (
+    control_rows,
+    is_climate_card,
+    is_control_card,
+    is_media_card,
+)
+from hapanel.engine.present.faces import CLIMATE_TYPE, MEDIA_TYPE, climate_view, media_view
 from hapanel.engine.present.measure import MEASURE_EPSILON, WIDTH_EPSILON
+from hapanel.engine.present.remote import (
+    REMOTE_TYPE,
+    remote_height,
+    remote_layout,
+    remote_view,
+)
 from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.views import (
     BADGES_TYPE,
@@ -655,9 +670,16 @@ class Presenter:
             return self._height_override(drawn, width)
         rows = (self._kinds if kinds is None else kinds).get(drawn.path)
         if rows is not None and is_control_card(drawn):
-            return control_card_height(len(rows))
+            face = (
+                DIAL_FACE_HEIGHT if is_climate_card(drawn)
+                else MEDIA_FACE_HEIGHT if is_media_card(drawn) else ROW_HEIGHT
+            )
+            return control_card_height(len(rows), face)
         if rows is not None:
             return rows_height(drawn.fields.get("title"), rows)
+        remote = remote_layout(drawn)
+        if remote is not None:
+            return remote_height(remote, width)
         height = content_height(drawn, width, self._measured_for(drawn.path, width))
         if drawn.path in self._radars:
             height += width * RADAR_PICTURE_ASPECT
@@ -1375,8 +1397,14 @@ class Presenter:
         drawn card, else "placeholder"."""
         if is_radar_card(node):
             return RADAR_TYPE
+        if remote_layout(node) is not None:
+            return REMOTE_TYPE
         if node.card_class is CardClass.PLACEHOLDER:
             return PLACEHOLDER_TYPE
+        if is_climate_card(node):
+            return CLIMATE_TYPE
+        if is_media_card(node):
+            return MEDIA_TYPE
         if is_control_card(node):
             return TILE_TYPE
         if node.type == "custom:bubble-card":
@@ -1490,6 +1518,18 @@ class Presenter:
         if self._view_type(node) == CONTAINER_TYPE:
             return container_view(
                 node, rect, visible, self._tokens, tuple(child.path for child in node.children)
+            )
+        remote = remote_layout(node)
+        if remote is not None:
+            return remote_view(
+                node, remote, rect, visible, self._store, self._registries, self._tokens,
+                self._translations, self._codepoints,
+            )
+        if self._view_type(node) in (CLIMATE_TYPE, MEDIA_TYPE):
+            face = climate_view if self._view_type(node) == CLIMATE_TYPE else media_view
+            return face(
+                node, rect, visible, self._store.get(str(node.fields.get("entity"))),
+                self._registries, self._tokens, self._translations, self._codepoints,
             )
         if self._view_type(node) == TILE_TYPE:
             entity = node.fields.get("entity")

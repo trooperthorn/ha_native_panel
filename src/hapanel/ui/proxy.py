@@ -19,6 +19,7 @@ from hapanel.engine.present.charts import Bar, Polyline
 from hapanel.engine.present.controls import ControlView
 from hapanel.engine.present.flow import FlowEdge, FlowNode
 from hapanel.engine.present.items import ItemView
+from hapanel.engine.present.remote import RemoteKey
 from hapanel.engine.present.rose import RoseBar, RoseLabel, RoseRing, RoseSegment
 from hapanel.engine.present.sky import SkyCell, SkyDisc, SkyShape
 from hapanel.engine.present.views import (
@@ -114,6 +115,7 @@ FIELDS: dict[str, tuple[str, str]] = {
     "sky_discs": ("skyDiscs", "skyDiscsChanged"),
     "sky_lit": ("skyLit", "skyLitChanged"),
     "sky_cells": ("skyCells", "skyCellsChanged"),
+    "keys": ("remoteKeys", "remoteKeysChanged"),
     "nodes": ("flowNodes", "flowNodesChanged"),
     "edges": ("flowEdges", "flowEdgesChanged"),
     "message": ("radarMessage", "radarMessageChanged"),
@@ -200,6 +202,7 @@ _DEFAULTS: dict[str, Any] = {
     "sky_discs": (),
     "sky_lit": (),
     "sky_cells": (),
+    "keys": (),
     "nodes": (),
     "edges": (),
     "message": "",
@@ -240,7 +243,7 @@ def control_map(control: ControlView) -> dict[str, Any]:
         "kind": control.kind, "label": control.label, "row": control.row,
         "column": control.column, "columns": control.columns, "active": control.active,
         "value": control.value, "low": control.low, "high": control.high, "step": control.step,
-        "text": control.text, "index": control.index,
+        "text": control.text, "index": control.index, "glyph": control.glyph,
     }
 
 
@@ -405,6 +408,14 @@ def _sky_cell_map(cell: SkyCell) -> dict[str, Any]:
     }
 
 
+def _remote_key_map(key: RemoteKey) -> dict[str, Any]:
+    """One key, pad or slider of a remote, in card pixels."""
+    return {
+        "kind": key.kind, "x": key.x, "y": key.y, "width": key.width, "height": key.height,
+        "glyph": key.glyph, "label": key.label, "round": key.round,
+    }
+
+
 def _tick_map(tick: GraphTick) -> dict[str, Any]:
     """One graph label or tick as the plain map QML reads."""
     return {"pos": tick.pos, "text": tick.text}
@@ -457,6 +468,8 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: [_sky_shape_map(shape) for shape in self._values[field]]
     if field == "sky_discs":
         return lambda self: [_sky_disc_map(disc) for disc in self._values["sky_discs"]]
+    if field == "keys":
+        return lambda self: [_remote_key_map(key) for key in self._values["keys"]]
     if field == "sky_cells":
         return lambda self: [_sky_cell_map(cell) for cell in self._values["sky_cells"]]
     if field == "nodes":
@@ -559,6 +572,7 @@ class CardProxy(QObject):
     skyDiscsChanged = Signal()  # noqa: N815
     skyLitChanged = Signal()  # noqa: N815
     skyCellsChanged = Signal()  # noqa: N815
+    remoteKeysChanged = Signal()  # noqa: N815
     flowNodesChanged = Signal()  # noqa: N815
     flowEdgesChanged = Signal()  # noqa: N815
     radarMessageChanged = Signal()  # noqa: N815
@@ -686,6 +700,7 @@ class CardProxy(QObject):
     skyDiscs = Property(list, _getter("sky_discs"), notify=skyDiscsChanged)  # noqa: N815
     skyLit = Property(list, _getter("sky_lit"), notify=skyLitChanged)  # noqa: N815
     skyCells = Property(list, _getter("sky_cells"), notify=skyCellsChanged)  # noqa: N815
+    remoteKeys = Property(list, _getter("keys"), notify=remoteKeysChanged)  # noqa: N815
     flowNodes = Property(list, _getter("nodes"), notify=flowNodesChanged)  # noqa: N815
     flowEdges = Property(list, _getter("edges"), notify=flowEdgesChanged)  # noqa: N815
     radarMessage = Property(str, _getter("message"), notify=radarMessageChanged)  # noqa: N815

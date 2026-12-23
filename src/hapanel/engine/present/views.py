@@ -701,21 +701,6 @@ def merge_structure(
     return merge_deltas(kept, new_deltas), (*subtrees, *new_subtrees)
 
 
-def _control_details(state: EntityState) -> list[str]:
-    """What else a control card says: the measured value, or what a media player plays."""
-    attributes = state.attributes
-    out: list[str] = []
-    for key, unit in (("current_temperature", "\u00b0"), ("current_humidity", "%")):
-        value = attributes.get(key)
-        if isinstance(value, int | float) and not isinstance(value, bool):
-            out.append(f"now {value:g}{unit}")
-    for key in ("media_title", "media_artist"):
-        value = attributes.get(key)
-        if isinstance(value, str) and value and state.state not in ("off", "idle", "standby"):
-            out.append(value)
-    return out
-
-
 def tile_view(
     node: CardNode,
     rect: Rect,
@@ -737,8 +722,6 @@ def tile_view(
         style = card_style(store_state, tokens)
         text = state_text(store_state, registries.entities.get(entity_id), translations)
     own = is_control_card(node)
-    if own and store_state is not None:
-        text = clean_text(" - ".join([text, *_control_details(store_state)]), MAX_NAME)
     configured = node.fields.get("icon")
     icon = icon_for(
         configured if isinstance(configured, str) else None,

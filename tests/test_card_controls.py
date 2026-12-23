@@ -201,11 +201,9 @@ def test_a_plain_bubble_button_and_a_tile_are_no_control_cards() -> None:
     assert not is_control_card(card("light.a"))
 
 
-def test_a_control_card_is_drawn_as_a_tile_with_what_it_measures() -> None:
-    node = any_card({"type": "thermostat", "entity": "climate.hall", "name": "Hall"})
-    state = EntityState("climate.hall", "heat", {
-        "temperature": 70, "min_temp": 50, "max_temp": 90, "current_temperature": 68.5,
-    })
+def test_an_alarm_panel_is_drawn_as_a_tile_with_its_controls() -> None:
+    node = any_card({"type": "alarm-panel", "entity": "alarm_control_panel.elk", "name": "Elk"})
+    state = EntityState("alarm_control_panel.elk", "disarmed", {})
     view = tile_view(node, Rect(0, 0, 400, 110), True, state, Registries(), ThemeTokens())
-    assert view.type == "tile" and not view.interactive and view.name == "Hall"
-    assert view.state_text.endswith(" - now 68.5\u00b0") and len(view.controls) == 1
+    assert view.type == "tile" and not view.interactive and view.name == "Elk"
+    assert view.state_text == "disarmed" and len(view.controls) == 3
