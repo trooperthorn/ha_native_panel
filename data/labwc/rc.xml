@@ -33,4 +33,5 @@
       <action name="Maximize"/>
     </windowRule>
   </windowRules>
+  <touch mapToOutput="HDMI-A-1"/>
 </labwc_config>
