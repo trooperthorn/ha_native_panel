@@ -22,7 +22,7 @@ and both come before the token and enable.
    curl -fsSLo /tmp/hapanel.asc https://trooperthorn.github.io/ha_native_panel/hapanel-archive-keyring.asc
    gpg --show-keys /tmp/hapanel.asc
    sudo gpg --dearmor -o /usr/share/keyrings/hapanel-archive-keyring.gpg /tmp/hapanel.asc
-   printf 'Types: deb\nURIs: https://trooperthorn.github.io/ha_native_panel/\nSuites: trixie\nComponents: main\nSigned-By: /usr/share/keyrings/hapanel-archive-keyring.gpg\n' | sudo tee /etc/apt/sources.list.d/hapanel.sources
+   printf 'Types: deb\nURIs: https://trooperthorn.github.io/ha_native_panel/\nSuites: trixie\nComponents: main\nArchitectures: arm64\nSigned-By: /usr/share/keyrings/hapanel-archive-keyring.gpg\n' | sudo tee /etc/apt/sources.list.d/hapanel.sources
    ```
 
    Stop if the fingerprint differs. apt checks every later update against
@@ -377,6 +377,23 @@ removing its file or line, then
    ```
    [cameras]
    allowlist = ["camera.<name>", "camera.<name>"]
+   ```
+
+   **Radar.** In Home Assistant add one Generic Camera for each radar card (Settings, Devices &
+   services, Add integration, Generic Camera). The still image URL below is the public National
+   Weather Service radar with county lines, state lines and warnings; put your own corners in
+   `bbox` as west, south, east, north, about 1.2 times as wide as high on the ground:
+
+   ```
+   https://opengeo.ncep.noaa.gov/geoserver/ows?service=WMS&version=1.1.1&request=GetMap&srs=EPSG:4326&width=480&height=400&format=image/jpeg&bgcolor=0x1c1c1c&layers=nws:us_counties,nws:state_boundary,conus:conus_bref_qcd,wwa:warnings&styles=boundary_gray,boundary_gray,,&bbox=<west>,<south>,<east>,<north>
+   ```
+
+   Then name them in the order of the radar cards on the screen, in the allowlist too:
+
+   ```
+   [cameras]
+   allowlist = ["camera.<name>", "camera.<state_radar>", "camera.<metro_radar>"]
+   radar = ["camera.<state_radar>", "camera.<metro_radar>"]
    ```
 
 2. **Actions.** First make the Home Assistant changes H2, H2b and H4 of the plan: they protect

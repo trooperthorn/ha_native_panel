@@ -15,7 +15,7 @@ What the panel does:
 | Display | Blanking with a wake-only first touch | `[display] idle_off_seconds` |
 | Pushed pop-ups | Browser Mod commands from Home Assistant | `HAPANEL_BRIDGE=on` with `[bridge] browser_id` |
 
-Not built: two-way audio (Talk). The rain radar is a fixed notice with a forecast.
+Not built: two-way audio (Talk). The rain radar needs a radar camera in Home Assistant (`docs/BENCH.md` section 7); without one the card is a notice with a forecast.
 
 Install, tests on the Pi, turning features on and rollback are in [docs/BENCH.md](docs/BENCH.md).
 

@@ -220,6 +220,9 @@ ENERGY_TYPE: Final = "energy"
 CALENDAR_TYPE: Final = "calendar"
 RADAR_TYPE: Final = "radar"
 RADAR_MESSAGE: Final = "Radar not available on this display"  # fixed words; the frame's text
+RADAR_MESSAGE_WAITING: Final = "Waiting for the radar picture"
+RADAR_MESSAGE_OLD: Final = "Radar picture is out of date"
+RADAR_OLD_SECONDS: Final = 900.0  # a picture fetched longer ago than this says so
 RADAR_LABELS: Final = {  # the kind of forecast the strip shows
     "hourly": "Hourly forecast", "twice_daily": "Twice daily forecast", "daily": "Daily forecast",
 }
@@ -560,10 +563,12 @@ class ForecastSlot:
 @dataclass(frozen=True, slots=True)
 class RadarView(CardView):
     title: str
-    message: str  # `RADAR_MESSAGE`
+    message: str  # one of the fixed `RADAR_MESSAGE*`, or "" with a current picture
     strip_label: str  # one of `RADAR_LABELS`, or "" when no kind is known or there is no strip
     slots: tuple[ForecastSlot, ...]
     note: str  # one of the fixed `RADAR_NOTE_*` words, or ""
+    slot: int = -1  # the still slot of the radar picture, `NO_SLOT` without a camera
+    generation: int = 0  # 0 until the first picture
 
 
 @dataclass(frozen=True, slots=True)
@@ -824,10 +829,15 @@ def radar_view(
     now: datetime | None,
     time_zone: str | None,
     codepoints: Mapping[str, int] | None = None,
+    *,
+    slot: int = NO_SLOT,
+    generation: int = 0,
+    age: float = 0.0,
 ) -> RadarView:
-    """The view of the weatherwise card: a frame, the title, the fixed `RADAR_MESSAGE` and, when
-    the card shows the hourly strip (D17), the forecast of `entity_id` (the first live
-    weather-forecast card's entity, default, open to change).
+    """The view of the weatherwise card: a frame, the title, the picture of its camera (`slot`, from
+    `[cameras] radar`) or a fixed message and, when the card shows the hourly strip (D17), the
+    forecast of `entity_id` (the first live weather-forecast card's entity, default, open to
+    change).
 
     The kind comes from the forecast held, else from the entity's `supported_features`
     (`forecast_type`); the label says which. Entries whose period has ended before `now` are
@@ -875,10 +885,17 @@ def radar_view(
             note = RADAR_NOTE_UNAVAILABLE
         else:
             note = RADAR_NOTE_WAITING
+    if slot == NO_SLOT:
+        message = RADAR_MESSAGE
+    elif not generation:
+        message = RADAR_MESSAGE_WAITING
+    else:
+        message = RADAR_MESSAGE_OLD if age > RADAR_OLD_SECONDS else ""
     return RadarView(
         path=node.path, type=RADAR_TYPE, rect=rect, visible=visible, interactive=False,
-        style=style, title=title, message=RADAR_MESSAGE, strip_label=label, slots=slots,
-        note=note,
+        style=style, title=title,
+        message=message,
+        strip_label=label, slots=slots, note=note, slot=slot, generation=generation,
     )
 
 

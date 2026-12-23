@@ -340,11 +340,13 @@ def test_the_calendar_card_is_plain_one_line_text_with_no_touch() -> None:
     assert text.count("Text {") == text.count("maximumLineCount: 1")
 
 
-def test_the_radar_card_is_plain_one_line_text_with_no_touch_and_no_picture() -> None:
+def test_the_radar_card_is_plain_one_line_text_with_no_touch() -> None:
     text = _text("cards/Radar.qml")
     assert "Handler" not in text and "MouseArea" not in text and "Timer" not in text
-    assert "PathSvg" not in text and "Image" not in text
+    assert "PathSvg" not in text
+    assert text.count("source:") == 1 and "source: 'image://stills/'" in text
     for name in (
+        "radarLoader", "radarImage",
         "radarBody", "radarTitle", "radarMessage", "stripLabel", "forecastStrip", "forecastSlot",
         "slotTime", "slotGlyph", "slotTemperature", "slotLow", "slotPrecipitation", "noteText",
         "staleMark",

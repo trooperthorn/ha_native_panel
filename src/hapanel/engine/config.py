@@ -41,7 +41,7 @@ _SCHEMA: dict[str, frozenset[str]] = {
     "touch": frozenset({"ids"}),
     "offline": frozenset({"limited_after_seconds"}),
     "bridge": frozenset({"browser_id"}),
-    "cameras": frozenset({"allowlist"}),
+    "cameras": frozenset({"allowlist", "radar"}),
     "audio": frozenset({"cameras", "device"}),
     "actions": frozenset({"remap", "confirm", "pin", "keypad"}),
 }
@@ -69,6 +69,8 @@ class Config:
     limited_after_seconds: int | None = DEFAULT_LIMITED_AFTER_SECONDS  # None means never
     browser_id: str | None = None
     camera_allowlist: tuple[str, ...] = ()
+    # The pictures of the radar cards, in the order the cards come in; allowlisted too.
+    radar_cameras: tuple[str, ...] = ()
     sound_cameras: tuple[str, ...] = ()  # their live picture comes with sound; allowlisted too
     audio_device: str = "default"  # the ALSA name of the speaker
     # Shape only in M1: H9 is pending, so nothing applies the table. (key, input_button target).
@@ -127,6 +129,7 @@ def load_config(path: Path) -> Config:
     take("offline", "limited_after_seconds", _check_offline, "limited_after_seconds")
     take("bridge", "browser_id", _check_name, "browser_id")
     take("cameras", "allowlist", _check_cameras, "camera_allowlist")
+    take("cameras", "radar", _check_cameras, "radar_cameras")
     take("audio", "cameras", _check_cameras, "sound_cameras")
     take("audio", "device", _check_device, "audio_device")
     take("actions", "remap", _check_remap, "action_remap")
@@ -136,6 +139,8 @@ def load_config(path: Path) -> Config:
 
     if not set(out.get("sound_cameras", ())) <= set(out.get("camera_allowlist", ())):
         bad.append("audio.cameras (each must be in cameras.allowlist)")
+    if not set(out.get("radar_cameras", ())) <= set(out.get("camera_allowlist", ())):
+        bad.append("cameras.radar (each must be in cameras.allowlist)")
 
     if bad:
         raise ConfigError(f"invalid config {path.name}: " + ", ".join(bad))
