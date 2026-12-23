@@ -161,15 +161,18 @@ def receiver_view(
         ("TV", _said(tv, "source").upper()),
     ]
     shown = [entry for entry in shown if entry[1]]
-    each = max(0.0, room - READOUT_GAP * (len(shown) - 1)) / len(shown)
+    spare = max(0.0, room - READOUT_GAP * (len(shown) - 1))
+    # A long mode gets more of the row than a short type, within limits.
+    shares = [min(16, max(4, len(value))) for _label, value in shown]
+    widths = [spare * share / sum(shares) for share in shares]
     return ReceiverView(
         path=node.path, type=RECEIVER_TYPE, rect=rect, visible=visible, interactive=False,
         style=style, state_text="", title=_said(state, "source", "TV Audio"),
         note=_said(state, "sound_mode_raw", mode).upper(), text_width=round(room, 2),
         readouts=tuple(
             Readout(
-                label, value, round(PADDING + i * (each + READOUT_GAP), 2), READOUT_TOP,
-                round(each, 2),
+                label, value, round(PADDING + sum(widths[:i]) + i * READOUT_GAP, 2), READOUT_TOP,
+                round(widths[i], 2),
             )
             for i, (label, value) in enumerate(shown)
         ),

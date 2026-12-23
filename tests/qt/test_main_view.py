@@ -3606,13 +3606,17 @@ def test_an_alarm_card_shows_each_arm_mode_with_its_icon_and_word(card: Any) -> 
         assert not any(t.property("truncated") for t in words)
 
 
-@pytest.mark.parametrize("width", [536.0, 340.0])
-def test_a_receiver_shows_its_source_and_volume_and_goes_dark(card: Any, width: float) -> None:
+@pytest.mark.parametrize(
+    ("width", "mode"), [(536.0, "Surround Decoder"), (400.0, "Surround Decoder"), (300.0, "Straight")]
+)
+def test_a_receiver_shows_its_source_and_volume_and_goes_dark(
+    card: Any, width: float, mode: str
+) -> None:
     from hapanel.ui.app import use_text_font
     from test_present_receiver import drawn
 
     use_text_font()
-    view = drawn(width=width)
+    view = drawn(width=width, sound_mode=mode)
     panel = card("Receiver.qml", view)
     _drain()
     assert panel.messages == []

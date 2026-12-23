@@ -113,6 +113,12 @@ def test_everything_stays_inside_and_the_volume_clear_of_the_words(
     assert min(b.x for b in view.digits) >= words
 
 
+def test_a_long_mode_takes_more_of_the_row() -> None:
+    mode, kind, tv = drawn(sound_mode="Surround Decoder").readouts
+    assert mode.width > 2 * kind.width and kind.width > tv.width
+    assert mode.x + mode.width < kind.x and kind.x + kind.width < tv.x
+
+
 @pytest.mark.parametrize(
     "change",
     [
