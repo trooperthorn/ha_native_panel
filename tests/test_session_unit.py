@@ -88,6 +88,15 @@ def _actions(root: ET.Element) -> list[str]:
     return [a.get("name", "") for a in root.iter("action")]
 
 
+def test_rc_xml_maps_touch_to_the_output_the_rotation_example_names() -> None:
+    # Unmapped touch does not follow the wlr-randr transform (seen on the Pi).
+    root = ET.parse(LABWC / "rc.xml").getroot()  # noqa: S314 - repo file
+    touches = root.findall("touch")
+    assert [t.attrib for t in touches] == [{"mapToOutput": "HDMI-A-1"}]
+    example = LABWC.parent / "examples" / "labwc-output.sh.example"
+    assert "wlr-randr --output HDMI-A-1 " in example.read_text(encoding="ascii")
+
+
 def test_rc_xml_has_one_harmless_keybind_and_no_escape_action() -> None:
     root = ET.parse(LABWC / "rc.xml").getroot()  # noqa: S314 - repo file
     assert root.tag == "labwc_config"

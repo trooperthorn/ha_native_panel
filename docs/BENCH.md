@@ -229,7 +229,10 @@ unless the by-hand start in step 6 showed it is needed, and never before step 6.
   restart a running session with `sudo systemctl try-restart hapanel-session`
   (`restart` would start a stopped session, which takes tty1). The labwc
   autostart sources it only when it exists. Rotation comes from this file and not yet
-  from `config.toml`. Undo: `sudo rm /etc/hapanel/labwc-output.sh`, then
+  from `config.toml`. Transform `270` was right for the wall mounting on 2026-12-23.
+  Touch follows the rotation because `/etc/hapanel/labwc/rc.xml` maps it to `HDMI-A-1`;
+  on another connector, change `mapToOutput` there too. Undo:
+  `sudo rm /etc/hapanel/labwc-output.sh`, then
   `sudo systemctl try-restart hapanel-session` if the session is running.
 - `logind-hapanel.conf.example`, a logind drop-in that sets `NAutoVTs=0` and
   `ReserveVT=0` so logind starts no login prompt of its own on the virtual terminals.
