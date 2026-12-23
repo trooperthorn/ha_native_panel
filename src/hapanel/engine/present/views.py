@@ -1946,6 +1946,7 @@ def _y_ticks(
 
 def _graph_box(width: float, height: float, has_title: bool, legend: bool) -> ChartBox:
     top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if has_title else 0.0)
+    # `has_title`: a title or an age note, which stands on the same line.
     bottom = GRAPH_PAD + GRAPH_X_LABEL_HEIGHT + (GRAPH_LEGEND_HEIGHT if legend else 0.0)
     return ChartBox(
         GRAPH_PAD + GRAPH_Y_LABEL_WIDTH,
@@ -1965,6 +1966,7 @@ def graph_view(
     fetched_at: float | None,
     time_zone: str | None,
     registries: Registries | None = None,
+    note: str = "",
 ) -> GraphView:
     """The view of a statistics-graph card from the fetched series (C56, E20).
 
@@ -1980,7 +1982,7 @@ def graph_view(
     title_raw = config.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     legend = config.get("hide_legend") is not True
-    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title), legend)))
+    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title or note), legend)))
     plot = Rect(box.x, box.y, box.width, box.height)
     picked: list[tuple[str, tuple[StatPoint, ...]]] = []
     for sid, configured in card_entities(config):
@@ -2028,6 +2030,7 @@ def graph_view(
         ),
         title=title, plot=plot, series=tuple(series) if has_data else (),
         y_labels=y_labels, x_ticks=x_ticks, show_legend=legend, has_data=has_data,
+        note=note,
     )
 
 
@@ -2075,6 +2078,7 @@ def energy_view(
     snapshot: EnergySnapshot | None,
     time_zone: str | None,
     now: datetime | None = None,
+    note: str = "",
 ) -> EnergyView:
     """The view of an energy-usage-graph card from today's energy statistics (C56, E18).
 
@@ -2090,7 +2094,7 @@ def energy_view(
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     show_legend = node.fields.get("show_legend") is not False
-    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title), show_legend)))
+    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title or note), show_legend)))
     plot = Rect(box.x, box.y, box.width, box.height)
     bars: tuple[Bar, ...] = ()
     legend: tuple[EnergyLegendEntry, ...] = ()
@@ -2142,7 +2146,7 @@ def energy_view(
             tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
         ),
         title=title, plot=plot, bars=bars, legend=legend, y_labels=y_labels, x_ticks=x_ticks,
-        show_legend=show_legend, has_data=bool(bars),
+        show_legend=show_legend, has_data=bool(bars), note=note,
     )
 
 

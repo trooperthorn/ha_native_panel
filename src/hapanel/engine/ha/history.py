@@ -16,6 +16,7 @@ from collections.abc import Awaitable, Callable, Collection, Mapping
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
+from time import monotonic as monotonic_time
 from typing import Any, Protocol
 
 from hapanel.engine.clocktext import load_zone
@@ -705,14 +706,16 @@ class StatisticsFetcher:
         timeout_factory: Callable[
             [float], AbstractAsyncContextManager[object]
         ] = asyncio.timeout,
+        monotonic: Callable[[], float] = monotonic_time,
     ) -> None:
         self._sink = sink
         self._now = now
+        self._monotonic = monotonic
         self._sleep = sleep
         self._timeout_factory = timeout_factory
         self._requests: tuple[StatRequest, ...] = ()
         self._results: dict[StatRequest, Snapshot] = {}
-        self._good: dict[StatRequest, float] = {}  # epoch seconds of each last good answer
+        self._good: dict[StatRequest, float] = {}  # monotonic time of each last good answer
         self._published: Snapshot = {}
         self._codes: set[str] = set()
         self._wake = asyncio.Event()
@@ -729,12 +732,12 @@ class StatisticsFetcher:
         if self._connected:
             self._wake.set()
 
-    def good_at(self, statistic_ids: Collection[str]) -> float | None:
-        """The oldest last good answer (epoch seconds) of the requests that hold these ids."""
+    def data_age(self, statistic_ids: Collection[str]) -> float | None:
+        """Seconds since the oldest last good answer of the requests that hold these ids; not
+        moved by a change of the wall clock."""
         ids = set(statistic_ids)
-        return min(
-            (t for r, t in self._good.items() if not ids.isdisjoint(r.statistic_ids)), default=None
-        )
+        good = [t for r, t in self._good.items() if not ids.isdisjoint(r.statistic_ids)]
+        return self._monotonic() - min(good) if good else None
 
     def _interval(self) -> float:
         return fetch_interval(self._requests, self._now())
@@ -793,7 +796,7 @@ class StatisticsFetcher:
                 _log_once("statistics result malformed")
                 continue
             self._results[request] = parse_statistics(result, request)
-            self._good[request] = self._now().timestamp()
+            self._good[request] = self._monotonic()
 
     def _log_code(self, code: str) -> None:
         text = code if _CODE.fullmatch(code) else "unknown"
@@ -951,18 +954,24 @@ class EnergyFetcher:
             [float], AbstractAsyncContextManager[object]
         ] = asyncio.timeout,
         time_zone: Callable[[], str | None] = lambda: None,
+        monotonic: Callable[[], float] = monotonic_time,
     ) -> None:
         self._sink = sink
         self._now = now
+        self._monotonic = monotonic
         self._sleep = sleep
         self._timeout_factory = timeout_factory
         self._time_zone = time_zone
         self._enabled = False
         self._published: EnergySnapshot | None = None
-        self.good_at: float | None = None  # epoch seconds of the last good answer
+        self._good: float | None = None  # monotonic time of the last good answer
         self._codes: set[str] = set()
         self._wake = asyncio.Event()
         self._connected = False
+
+    def data_age(self) -> float | None:
+        """Seconds since the last good answer; not moved by a change of the wall clock."""
+        return None if self._good is None else self._monotonic() - self._good
 
     def set_enabled(self, enabled: bool) -> None:
         enabled = bool(enabled)
@@ -1033,7 +1042,7 @@ class EnergyFetcher:
             request = StatRequest(tuple(command["statistic_ids"]), "hour", ("change",), 1)
             series = parse_statistics(result, request)
         snapshot = EnergySnapshot(prefs, series, window[0], window[1])
-        self.good_at = self._now().timestamp()
+        self._good = self._monotonic()
         if snapshot != self._published:
             self._published = snapshot
             try:
@@ -1167,15 +1176,17 @@ class HistoryFetcher:
         timeout_factory: Callable[
             [float], AbstractAsyncContextManager[object]
         ] = asyncio.timeout,
+        monotonic: Callable[[], float] = monotonic_time,
     ) -> None:
         self._sink = sink
         self._now = now
+        self._monotonic = monotonic
         self._sleep = sleep
         self._timeout_factory = timeout_factory
         self._requests: tuple[HistoryRequest, ...] = ()
         self._results: dict[HistoryRequest, HistorySeries] = {}
         self._published: HistorySnapshot | None = None
-        self._good: dict[HistoryRequest, float] = {}  # epoch seconds of each last good answer
+        self._good: dict[HistoryRequest, float] = {}  # monotonic time of each last good answer
         self._codes: set[str] = set()
         self._wake = asyncio.Event()
         self._connected = False
@@ -1231,12 +1242,13 @@ class HistoryFetcher:
             if series is None:
                 continue  # malformed: parse_history logged it, the last series stays
             self._results[request] = series
-            self._good[request] = self._now().timestamp()
+            self._good[request] = self._monotonic()
 
-    @property
-    def good_at(self) -> float | None:
-        """The oldest last good answer (epoch seconds) of the current requests."""
-        return min(self._good.values(), default=None)
+    def data_age(self, entity_ids: Collection[str]) -> float | None:
+        """Seconds since the oldest last good answer for these entities; not moved by a change of
+        the wall clock."""
+        good = [t for r, t in self._good.items() if r.entity_id in entity_ids]
+        return self._monotonic() - min(good) if good else None
 
     def _log_code(self, code: str) -> None:
         text = code if _CODE.fullmatch(code) else "unknown"

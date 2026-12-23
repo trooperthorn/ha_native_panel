@@ -575,7 +575,7 @@ class PanelRuntime:
             camera_allowlist=self._config.camera_allowlist,
             radar_cameras=self._config.radar_cameras,
             first_slot=first_slot,
-            good_at=self._good_at,
+            data_age=self._data_age,
         )
         if self._statistics is not None:  # a rebuilt presenter keeps the series already fetched
             presenter.set_statistics(*self._statistics)
@@ -589,12 +589,12 @@ class PanelRuntime:
             presenter.set_forecast(self._forecast)
         return presenter
 
-    def _good_at(self, node: CardNode) -> float | None:
-        """When the fetched data of a graph card last had a good answer (live mode only)."""
+    def _data_age(self, node: CardNode) -> float | None:
+        """Seconds since the fetched data of a graph card was last confirmed (live mode only)."""
         sequence = self._sequence
         if sequence is None:
             return None
-        return sequence.good_at(node)
+        return sequence.data_age(node)
 
     def _template_lookup(self) -> Callable[[CardNode], TemplateResult | None] | None:
         if self._scenario is not None:

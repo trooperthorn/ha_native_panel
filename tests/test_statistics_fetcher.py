@@ -82,6 +82,7 @@ class Rig:
     tmp_path: Path
     sink: Sink = field(default_factory=Sink)
     clock: list[datetime] = field(default_factory=lambda: [START])
+    mono: list[float] = field(default_factory=lambda: [100.0])
     delays: list[float] = field(default_factory=list)
     gates: list[asyncio.Event] = field(default_factory=list)
     conns: list[HAConnection] = field(default_factory=list)
@@ -96,7 +97,9 @@ class Rig:
             self.gates.append(gate)
             await gate.wait()
 
-        self.fetcher = StatisticsFetcher(self.sink, lambda: self.clock[0], sleep)
+        self.fetcher = StatisticsFetcher(
+            self.sink, lambda: self.clock[0], sleep, monotonic=lambda: self.mono[0]
+        )
         self.entities = EntitySession(EntityStore(), Changes())
 
     def sequence(self) -> StartupSequence:
@@ -346,20 +349,22 @@ def test_fake_statistics_move_their_newest_entry_to_the_current_hour() -> None:
     assert data["sensor.a"][1] == {"start": old, "mean": 2.0}  # the fixture is not changed
 
 
-async def test_the_last_good_answer_is_known_per_card_and_stops_at_a_refusal(rig: Rig) -> None:
+async def test_the_age_of_the_data_is_known_per_card_and_grows_while_refused(rig: Rig) -> None:
     seq = rig.sequence()
     await rig.start(seq)
     await rig.settled(1)
-    assert rig.fetcher.good_at(["sensor.power"]) == START.timestamp()
-    assert rig.fetcher.good_at([SENTINEL]) is None
+    assert rig.fetcher.data_age(["sensor.power"]) == 0
+    assert rig.fetcher.data_age([SENTINEL]) is None
     rig.fake.reject = lambda d: ("unknown_error", "x") if d["type"] == STATISTICS_COMMAND else None
     for n in (2, 3):
-        rig.clock[0] += timedelta(hours=1)
+        rig.mono[0] += 3600
         rig.gates[-1].set()
         await rig.settled(n)
-    assert rig.fetcher.good_at(["sensor.power"]) == START.timestamp()
+    assert rig.fetcher.data_age(["sensor.power"]) == 7200
+    rig.clock[0] += timedelta(hours=5)  # the wall clock steps (no real-time clock on the Pi)
+    assert rig.fetcher.data_age(["sensor.power"]) == 7200
     rig.fake.reject = None
     rig.gates[-1].set()
     await rig.settled(4)  # the same series again: nothing published, but confirmed
     assert len(rig.sink.snapshots) == 1
-    assert rig.fetcher.good_at(["sensor.power"]) == START.timestamp() + 7200
+    assert rig.fetcher.data_age(["sensor.power"]) == 0

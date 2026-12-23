@@ -257,8 +257,10 @@ def test_hour_ticks_survive_dst_spring_forward(chicago) -> None:
 
 def test_a_narrow_chart_has_room_for_every_time_label() -> None:
     for width in (40.0, 60.0, 110.0, 150.0):
-        xs = [x for x, _ in time_ticks((0.0, 86400.0), ChartBox(0.0, 0.0, width, 100.0), "UTC")]
-        assert xs and all(b - a >= charts.TICK_PX for a, b in zip(xs, xs[1:], strict=False))
+        ticks = time_ticks((0.0, 86400.0), ChartBox(0.0, 0.0, width, 100.0), "UTC")
+        xs = [x for x, _ in ticks]
+        room = charts.HOUR_TICK_PX if "M" in ticks[0][1] else charts.TICK_PX  # "12 AM" or "Thu"
+        assert xs and all(b - a >= room for a, b in zip(xs, xs[1:], strict=False))
 
 
 def test_midnight_names_the_day_when_the_chart_shows_several() -> None:
@@ -470,3 +472,15 @@ def test_a_box_off_the_pixel_grid_keeps_every_coordinate_rounded_and_inside() ->
         for seg in bar.segments:
             assert round(seg.y, 2) == seg.y and round(seg.height, 2) == seg.height
             assert box.y <= seg.y and seg.y + seg.height <= box.y + box.height
+
+
+@pytest.mark.parametrize("width", [260.0, 300.0, 348.0, 380.0, 420.0, 600.0])
+def test_twelve_hour_labels_keep_apart(width: float) -> None:
+    """At 11 px a label is about 6.4 px per character; the GUI keeps the first inside the plot."""
+    ticks = time_ticks((0.0, 86400.0), ChartBox(60.0, 0.0, width, 100.0), "UTC")
+    end = 0.0
+    for x, text in ticks:
+        half = len(text) * 6.4 / 2
+        left = max(60.0, x - half)
+        assert left > end + 2
+        end = left + 2 * half

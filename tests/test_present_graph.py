@@ -302,18 +302,34 @@ def test_a_graph_says_how_old_its_data_is_after_two_missed_refreshes() -> None:
         {"type": "grid", "cards": [card, energy, {"type": "tile", "entity": "sensor.a"}]}]}]}
     model, digest = _import(raw, Registries(), {})
     updates: list[PresenterUpdate] = []
-    good, now = [NOW], [datetime.fromtimestamp(NOW, UTC)]
+    age, now = [0.0], [datetime.fromtimestamp(NOW, UTC)]
+    asked: list[str] = []
+
+    def data_age(node: CardNode) -> float:
+        asked.append(node.type)
+        return age[0]
+
     presenter = Presenter(
         _store(), Registries(), TOKENS, 1000.0, updates.append, now=lambda: now[0],
-        good_at=lambda _node: good[0],
+        data_age=data_age,
     )
     presenter.on_model(model, digest)
     assert [getattr(v, "note", "") for v in updates[-1].views] == ["", "", ""]
+    plots = [v.plot.y for v in updates[-1].views[:2]]
+    age[0] = 7200.0
     now[0] += timedelta(hours=2)
     assert not presenter.tick_clock()
+    age[0] = 10800.0
     now[0] += timedelta(hours=1)
     assert presenter.tick_clock()
-    assert [d.changes for d in updates[-1].deltas] == [(("note", "Last update 3 hours ago"),)] * 2
-    good[0] = now[0].timestamp()
+    changes = [dict(d.changes) for d in updates[-1].deltas]
+    assert [c["note"] for c in changes] == ["Last update 3 hours ago"] * 2
+    # These cards have no title: the plot makes room for the note.
+    assert [c["plot"].y for c in changes] == [y + 32 for y in plots]
+    asked.clear()
+    now[0] += timedelta(seconds=1)
+    assert not presenter.tick_clock() and asked == []  # a clock with seconds costs no redraw
+    age[0] = 0.0
+    now[0] += timedelta(minutes=1)
     assert presenter.tick_clock()
-    assert [d.changes for d in updates[-1].deltas] == [(("note", ""),)] * 2
+    assert [dict(d.changes)["note"] for d in updates[-1].deltas] == ["", ""]

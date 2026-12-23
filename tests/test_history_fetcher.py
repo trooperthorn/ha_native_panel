@@ -58,6 +58,7 @@ class Rig:
     tmp_path: Path
     sink: Sink = field(default_factory=Sink)
     clock: list[datetime] = field(default_factory=lambda: [START])
+    mono: list[float] = field(default_factory=lambda: [100.0])
     delays: list[float] = field(default_factory=list)
     gates: list[asyncio.Event] = field(default_factory=list)
     conns: list[HAConnection] = field(default_factory=list)
@@ -71,7 +72,9 @@ class Rig:
             self.gates.append(gate)
             await gate.wait()
 
-        self.fetcher = HistoryFetcher(self.sink, lambda: self.clock[0], sleep)
+        self.fetcher = HistoryFetcher(
+            self.sink, lambda: self.clock[0], sleep, monotonic=lambda: self.mono[0]
+        )
 
     async def start(self) -> HAConnection:
         self.fake.connected.clear()
@@ -395,15 +398,30 @@ async def test_fake_history_run_uses_the_900_second_schedule() -> None:
     assert len(sink.snapshots) == 1
 
 
-async def test_the_last_good_answer_stays_put_while_requests_are_refused(rig: Rig) -> None:
+async def test_the_age_of_the_data_grows_while_requests_are_refused(rig: Rig) -> None:
     rig.fetcher.set_requests((DIR, SPD))
-    assert rig.fetcher.good_at is None
+    assert rig.fetcher.data_age([DIR.entity_id]) is None
     await rig.start()
     await rig.settled(1)
-    first = rig.fetcher.good_at
-    assert first == rig.clock[0].timestamp()
+    assert rig.fetcher.data_age([DIR.entity_id]) == 0
     rig.fake.reject = lambda d: ("not_found", "x") if d["type"] == HISTORY_COMMAND else None
-    rig.clock[0] += timedelta(hours=1)
+    rig.mono[0] += 3600
+    rig.clock[0] += timedelta(hours=9)  # a step of the wall clock does not count
     rig.gates[-1].set()
     await rig.settled(2)
-    assert rig.fetcher.good_at == first
+    assert rig.fetcher.data_age([DIR.entity_id]) == 3600
+
+
+async def test_one_failing_request_does_not_age_the_others(rig: Rig) -> None:
+    rig.fetcher.set_requests((DIR, SPD))
+    await rig.start()
+    await rig.settled(1)
+    rig.fake.reject = lambda d: (
+        ("not_found", "x")
+        if d["type"] == HISTORY_COMMAND and DIR.entity_id in d["entity_ids"] else None
+    )
+    rig.mono[0] += 3600
+    rig.gates[-1].set()
+    await rig.settled(2)
+    assert rig.fetcher.data_age([SPD.entity_id]) == 0
+    assert rig.fetcher.data_age([DIR.entity_id, SPD.entity_id]) == 3600

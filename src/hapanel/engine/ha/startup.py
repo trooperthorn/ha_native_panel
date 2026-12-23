@@ -94,6 +94,8 @@ from hapanel.engine.ha.history import (
     collect_history,
     collect_statistics,
     needs_energy,
+    rose_entities,
+    rose_speeds,
 )
 from hapanel.engine.ha.logtext import escape_log_text
 from hapanel.engine.ha.registries import Registries
@@ -168,7 +170,7 @@ class StatisticsSource(Protocol):
 
     def set_requests(self, requests: tuple[StatRequest, ...]) -> None: ...
 
-    def good_at(self, statistic_ids: Collection[str]) -> float | None: ...
+    def data_age(self, statistic_ids: Collection[str]) -> float | None: ...
 
     async def on_connected(self, conn: HAConnection) -> None: ...
 
@@ -176,8 +178,7 @@ class StatisticsSource(Protocol):
 class EnergySource(Protocol):
     """The energy fetcher as the sequence sees it (M3.9; the M2 shadow passes none)."""
 
-    @property
-    def good_at(self) -> float | None: ...
+    def data_age(self) -> float | None: ...
 
     def set_enabled(self, enabled: bool) -> None: ...
 
@@ -189,8 +190,7 @@ class HistorySource(Protocol):
 
     def set_requests(self, requests: tuple[HistoryRequest, ...]) -> None: ...
 
-    @property
-    def good_at(self) -> float | None: ...
+    def data_age(self, entity_ids: Collection[str]) -> float | None: ...
 
     async def on_connected(self, conn: HAConnection) -> None: ...
 
@@ -332,15 +332,16 @@ class StartupSequence:
         """
         return self._user_id
 
-    def good_at(self, node: CardNode) -> float | None:
-        """When the statistics, energy or history behind a card last had a good answer (epoch
-        seconds); None for any other card and before the first answer."""
+    def data_age(self, node: CardNode) -> float | None:
+        """Seconds since the statistics, energy or history behind a card last had a good answer;
+        None for any other card and before the first answer."""
         if node.type == "statistics-graph" and self._statistics is not None:
-            return self._statistics.good_at([sid for sid, _name in card_entities(node.fields)])
+            return self._statistics.data_age([sid for sid, _name in card_entities(node.fields)])
         if node.type == "energy-usage-graph" and self._energy is not None:
-            return self._energy.good_at
+            return self._energy.data_age()
         if node.type == "custom:windrose-card" and self._history is not None:
-            return self._history.good_at
+            wanted = {*rose_entities(node.fields), *(eid for eid, _ in rose_speeds(node.fields))}
+            return self._history.data_age({eid for eid in wanted if eid is not None})
         return None
 
     def template_result(self, node: CardNode) -> TemplateResult | None:

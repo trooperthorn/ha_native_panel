@@ -508,9 +508,10 @@ class Presenter:
         camera_allowlist: Iterable[str] = (),
         radar_cameras: Iterable[str] = (),
         first_slot: int = 0,
-        good_at: Callable[[CardNode], float | None] | None = None,
+        data_age: Callable[[CardNode], float | None] | None = None,
     ) -> None:
-        self._good_at = good_at  # when the fetched data of a graph card was last confirmed
+        self._data_age = data_age  # seconds since a graph card's data was last confirmed
+        self._aged_minute: int | None = None
         self._first_slot = first_slot  # so that two presenters never share a still slot
         self._cameras = frozenset(camera_allowlist)
         self._radar_cameras = tuple(radar_cameras)
@@ -634,18 +635,15 @@ class Presenter:
         return self._aged
 
     def _fetched_paths(self) -> tuple[str, ...]:
-        if self._good_at is None:
+        if self._data_age is None:
             return ()
         return tuple(p for p, n in self._nodes.items() if self._view_type(n) in _FETCHED_LIMITS)
 
     def _data_note(self, node: CardNode) -> str:
         """"Last update 3 hours ago" once a graph card's data has missed about two refreshes;
         "" while it is fresh or nothing was ever fetched."""
-        if self._good_at is None or self._now is None:
-            return ""
-        good = self._good_at(node)
-        age = 0.0 if good is None else self._now().timestamp() - good
-        if age <= _FETCHED_LIMITS[self._view_type(node)]:
+        age = self._data_age(node) if self._data_age is not None else None
+        if age is None or age <= _FETCHED_LIMITS[self._view_type(node)]:
             return ""
         return f"Last update {age_text(age)}"
 
@@ -669,8 +667,12 @@ class Presenter:
         # the day.
         paths = (
             self._clock_paths() + self._radar_paths() + self._horizon_paths()
-            + self._calendar_paths() + self._aged_paths() + self._fetched_paths()
+            + self._calendar_paths()
         )
+        minute = int(self._now().timestamp() // 60)
+        if minute != self._aged_minute:  # an age changes once a minute; a clock ticks each second
+            self._aged_minute = minute
+            paths += self._aged_paths() + self._fetched_paths()
         before = {p: self._sent.get(p) for p in paths}
         self._refresh(paths, self._hash)
         return any(self._sent.get(p) is not before[p] for p in paths)
@@ -1545,26 +1547,20 @@ class Presenter:
                 self._registries, self._tokens,
             )
         if self._view_type(node) == GRAPH_TYPE:
-            return dataclasses.replace(
-                graph_view(
-                    node, rect, visible, self._store, self._tokens, self._stats, self._stats_at,
-                    self._time_zone, self._registries,
-                ),
-                note=self._data_note(node),
+            return graph_view(
+                node, rect, visible, self._store, self._tokens, self._stats, self._stats_at,
+                self._time_zone, self._registries, self._data_note(node),
             )
         if self._view_type(node) == ENERGY_TYPE:
-            return dataclasses.replace(
-                energy_view(
-                    node, rect, visible, self._tokens, self._energy, self._time_zone,
-                    self._now() if self._now is not None else None,
-                ),
-                note=self._data_note(node),
+            return energy_view(
+                node, rect, visible, self._tokens, self._energy, self._time_zone,
+                self._now() if self._now is not None else None, self._data_note(node),
             )
         if self._view_type(node) == WINDROSE_TYPE:
             rose = windrose_view(
                 node, rect, visible, self._store, self._tokens, self._history, self._rose_cache
             )
-            return dataclasses.replace(rose, note=rose.note or self._data_note(node))
+            return dataclasses.replace(rose, note=self._data_note(node) or rose.note)
         if self._view_type(node) == HORIZON_TYPE:
             return horizon_view(
                 node, rect, visible, self._store, self._tokens, self._time_zone,

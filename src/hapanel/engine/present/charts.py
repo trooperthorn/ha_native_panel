@@ -15,7 +15,8 @@ from zoneinfo import ZoneInfo
 MAX_ABS_VALUE = 1e12  # a value beyond this is clamped to it (default, open to change)
 MAX_CHART_POINTS = 1024  # points per series after downsampling (default, open to change)
 MAX_POLYLINES = 64  # polylines per series; the most recent are kept (default, open to change)
-TICK_PX = 36.0  # the least room for one time label (UNVERIFIED)
+TICK_PX = 36.0  # the least room for one weekday label (UNVERIFIED)
+HOUR_TICK_PX = 48.0  # and for one like "12 AM", which starts at the left edge (UNVERIFIED)
 Y_STEPS = 4  # the y axis aims for this many steps, and never has more labels than MAX_Y_LABELS
 MAX_Y_LABELS = 12
 MAX_TICKS = 8  # time labels per axis (default, open to change)
@@ -352,8 +353,9 @@ def time_ticks(
     bx, _by, bw, _bh = sane_box(box)
     span = t1 - t0
     most = max(1, min(MAX_TICKS, int(bw / TICK_PX)))
+    most_hours = max(1, min(MAX_TICKS, int(bw / HOUR_TICK_PX)))
     step = next(
-        (s for s in _TICK_STEPS if span / s <= most),
+        (s for s in _TICK_STEPS if span / s <= (most_hours if s < _DAY else most)),
         math.ceil(span / most / _TICK_STEPS[-1]) * _TICK_STEPS[-1],
     )
     zone = _zone(tz)
