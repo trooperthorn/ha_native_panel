@@ -3265,3 +3265,8 @@ def test_a_radar_picture_fills_what_the_texts_leave(card: Any) -> None:
     bottom = radar.find("forecastStrip")
     assert bottom.y() + bottom.height() <= radar.item.property("height")
     assert radar.messages == []
+    folder = os.environ.get("HAPANEL_SHOTS")
+    shown = _Shown(radar)
+    with shown:
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/radar.png")
