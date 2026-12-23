@@ -247,7 +247,9 @@ from hapanel.engine.present.views import (
     picture_view,
     placeholder_view,
     radar_view,
+    tile_picture,
     tile_view,
+    wants_picture,
     weather_view,
     windrose_view,
 )
@@ -265,7 +267,7 @@ _Entry = tuple[str, str, str]  # a tree entry: path, type, parent
 MAX_CONDITIONAL_DEPTH = 8  # wrappers followed down to the drawn card; a deeper one is a placeholder
 MAX_MEASURED_HEIGHT = 20000.0  # UNVERIFIED, default open to change: a taller report is ignored
 MAX_STILL_SLOTS = 8  # default, open to change: at most this many cameras are polled at once
-MAX_IMAGE_SLOTS = 4  # default, open to change: at most this many uploaded images are wanted
+MAX_IMAGE_SLOTS = 6  # default, open to change: at most this many uploaded images are wanted
 REASON_TOO_DEEP = "nested too deep"  # the fixed reason of a container past MAX_CONTAINER_DEPTH
 
 
@@ -504,7 +506,7 @@ class Presenter:
         self._cameras = frozenset(camera_allowlist)
         self._radar_cameras = tuple(radar_cameras)
         self._radars: dict[str, str] = {}  # radar card path -> its camera, set with each model
-        self._slots: dict[str, int] = {}  # picture card path -> slot, per model hash
+        self._slots: dict[str, int] = {}  # `_slot_key` -> slot, per model hash
         self._stills: dict[int, tuple[int, float]] = {}  # slot -> (generation, age seconds)
         self._now = now
         self._template_lookup = template_lookup
@@ -1058,20 +1060,34 @@ class Presenter:
             raise
         return any(self._sent.get(p) is not sent[p] for p in paths)
 
-    def _slot_of(self, path: str) -> int:
+    def _slot_key(self, node: CardNode) -> str:
+        """What a slot belongs to: the card, and for a tile also the photo it shows now, so a tile
+        whose person or photo changes never keeps the face of the one before."""
+        if not wants_picture(node):
+            return node.path
+        return f"{node.path}\n{self._tile_picture(node)}"
+
+    def _tile_picture(self, node: CardNode) -> str | None:
+        entity = node.fields.get("entity")
+        return tile_picture(node, self._store.get(entity) if isinstance(entity, str) else None)
+
+    def _slot_of(self, node: CardNode) -> int:
         """The slot of a picture card: the next free integer the first time it is built."""
-        slot = self._slots.get(path)
+        key = self._slot_key(node)
+        slot = self._slots.get(key)
         if slot is None:
-            slot = self._slots[path] = self._first_slot + len(self._slots)
+            slot = self._slots[key] = self._first_slot + len(self._slots)
         return slot
 
     def _picture_nodes(self) -> dict[int, CardNode]:
-        return {
-            self._slots[path]: node
-            for path, node in self._nodes.items()
-            if path in self._slots
-            and self._view_type(node) in (PICTURE_TYPE, PICTURE_GLANCE_TYPE, RADAR_TYPE)
-        }
+        found: dict[int, CardNode] = {}
+        for node in self._nodes.values():
+            slot = self._slots.get(self._slot_key(node))
+            if slot is not None and self._view_type(node) in (
+                PICTURE_TYPE, PICTURE_GLANCE_TYPE, RADAR_TYPE, TILE_TYPE,
+            ):
+                found[slot] = node
+        return found
 
     def set_still(self, slot: int, generation: int, age_seconds: float) -> bool:
         """Record the still state of a slot and emit the changed `has_still`, `generation` and
@@ -1100,8 +1116,8 @@ class Presenter:
         """The (slot, entity id) pairs to poll now, in slot order, at most `MAX_STILL_SLOTS`: the
         picture cards that are shown (they have a rectangle: not hidden, not disabled), on the
         camera allowlist and whose rectangle intersects the logical window `[top, top + height)`;
-        then the uploaded image paths of shown picture-glance cards in the window, at most
-        `MAX_IMAGE_SLOTS`, whatever the camera allowlist says."""
+        then the uploaded image paths of shown picture-glance cards and tiles in the window, at
+        most `MAX_IMAGE_SLOTS`, whatever the camera allowlist says."""
         if not (math.isfinite(top) and math.isfinite(height)) or height <= 0:
             return ()
         wanted: list[tuple[int, str]] = []
@@ -1117,8 +1133,11 @@ class Presenter:
                 or rect.y + rect.height <= top
             ):
                 continue
-            if self._view_type(node) == PICTURE_GLANCE_TYPE:
-                source = picture_glance_image(node)
+            if self._view_type(node) in (PICTURE_GLANCE_TYPE, TILE_TYPE):
+                source = (
+                    self._tile_picture(node) if self._view_type(node) == TILE_TYPE
+                    else picture_glance_image(node)
+                )
                 if source is not None and len(images) < MAX_IMAGE_SLOTS:
                     images.append((slot, source))
                 continue
@@ -1438,7 +1457,7 @@ class Presenter:
             )
         if self._view_type(node) == PICTURE_GLANCE_TYPE:
             image = picture_glance_image(node)
-            slot = NO_SLOT if image is None else self._slot_of(path)
+            slot = NO_SLOT if image is None else self._slot_of(node)
             generation, _age = self._stills.get(slot, (0, 0.0))
             return picture_glance_view(
                 node, rect, visible, self._store, self._registries, self._tokens,
@@ -1447,7 +1466,7 @@ class Presenter:
         if self._view_type(node) == PICTURE_TYPE:
             entity = node.fields.get("entity")
             entity_id = entity if isinstance(entity, str) else ""
-            slot = self._slot_of(path)
+            slot = self._slot_of(node)
             generation, age = self._stills.get(slot, (0, 0.0))
             return picture_view(
                 node, rect, visible, self._store.get(entity_id), self._registries, self._tokens,
@@ -1506,7 +1525,7 @@ class Presenter:
             )
         if self._view_type(node) == RADAR_TYPE:
             entity = self._forecast_id
-            slot = self._slot_of(path) if path in self._radars else NO_SLOT
+            slot = self._slot_of(node) if path in self._radars else NO_SLOT
             generation, age = self._stills.get(slot, (0, 0.0))
             return radar_view(
                 node, rect, visible, self._tokens, entity,
@@ -1534,6 +1553,7 @@ class Presenter:
         if self._view_type(node) == TILE_TYPE:
             entity = node.fields.get("entity")
             state = self._store.get(entity) if isinstance(entity, str) else None
+            slot = NO_SLOT if self._tile_picture(node) is None else self._slot_of(node)
             return tile_view(
                 node,
                 rect,
@@ -1543,6 +1563,8 @@ class Presenter:
                 self._tokens,
                 self._translations,
                 self._codepoints,
+                slot=slot,
+                generation=self._stills.get(slot, (0, 0.0))[0],
             )
         if self._view_type(node) == BUBBLE_TYPE:
             return bubble_button_view(

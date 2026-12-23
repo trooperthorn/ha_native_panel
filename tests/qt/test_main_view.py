@@ -3530,3 +3530,39 @@ def test_a_vertical_tile_centres_its_icon_above_its_name(card: Any) -> None:
         assert name.mapToItem(tile.item, 0, 0).y() >= icon.y() + icon.height()
         assert state.mapToItem(tile.item, 0, 0).y() + state.height() <= 114
         assert _qml_true(name, "horizontalAlignment === Text.AlignHCenter")
+
+
+def test_a_person_tile_shows_its_photo_round_in_place_of_the_icon(card: Any) -> None:
+    from PySide6.QtGui import QColor, QImage
+
+    from hapanel.ui.stills import StillsProvider
+
+    view = replace(
+        _tile_view(glyph="A"), rect=Rect(0.0, 0.0, 124.0, 114.0), vertical=True, slot=4,
+        has_still=True,
+    )
+    tile = card("Tile.qml", view)
+    assert tile.find("stillImage") is None  # the provider is not asked before a decode
+    provider = StillsProvider()
+    photo = QImage(64, 64, QImage.Format.Format_RGB32)
+    photo.fill(QColor("#336699"))
+    provider.put(4, 2, photo)
+    tile.engine.addImageProvider("stills", provider)
+    assert tile.proxy.set_still_generation(2)
+    _drain()
+    assert tile.messages == []
+    shown = _Shown(tile)
+    with shown:
+        image = shown.window.grabWindow()
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert image.save(f"{folder}/tile-photo.png")
+        assert not tile.find("iconGlyph").property("visible")
+        assert image.pixelColor(62, 32).name() == "#336699"  # the middle of the photo
+        assert image.pixelColor(39, 9).name() == "#242424"  # its corner is the card's colour
+        state = tile.find("stateText")
+        assert state.mapToItem(tile.item, 0, 0).y() + state.height() <= 114
+        tile.proxy.apply((("slot", 5),))  # another photo: never this one until it is decoded
+        assert tile.proxy.stillGeneration == 0
+        _drain()
+        assert tile.find("stillImage") is None and tile.find("iconGlyph").property("visible")

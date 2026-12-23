@@ -379,6 +379,8 @@ class TileView(CardView):
     state_text: str
     controls: tuple[ControlView, ...] = ()  # its features, drawn by the tile
     vertical: bool = False  # the icon above the centred name
+    slot: int = NO_SLOT  # the still slot of its entity picture
+    has_still: bool = False  # that picture is shown in place of the icon
 
 
 @dataclass(frozen=True, slots=True)
@@ -711,6 +713,9 @@ def tile_view(
     tokens: ThemeTokens,
     translations: Translations | None = None,
     codepoints: Mapping[str, int] | None = None,
+    *,
+    slot: int = NO_SLOT,
+    generation: int = 0,
 ) -> TileView:
     """The view of a tile, or of a card drawn as one with its controls (`is_control_card`), which
     takes a touch on its controls only. A missing entity reads as unavailable and inert."""
@@ -743,7 +748,23 @@ def tile_view(
         state_text=text,
         controls=tuple(control.view for control in build_controls(node, store_state)),
         vertical=node.type == TILE_TYPE and node.fields.get("vertical") is True,
+        slot=slot,
+        has_still=slot != NO_SLOT and generation > 0,
     )
+
+
+def wants_picture(node: CardNode) -> bool:
+    """True for a tile set to show its entity's picture."""
+    return node.type == TILE_TYPE and node.fields.get("show_entity_picture") is True
+
+
+def tile_picture(node: CardNode, store_state: EntityState | None) -> str | None:
+    """The uploaded image a tile shows for its entity (a person's photo), else None. Only a strict
+    /api/image/serve/ path passes (`image_path`); any other picture leaves the icon."""
+    if store_state is None or not wants_picture(node):
+        return None
+    picture = store_state.attributes.get("entity_picture")
+    return image_path(picture) if isinstance(picture, str) else None
 
 
 def placeholder_view(

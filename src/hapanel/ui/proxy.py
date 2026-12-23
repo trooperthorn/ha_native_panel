@@ -738,6 +738,9 @@ class CardProxy(QObject):
             if names is None or self._values.get(field) == value:
                 continue
             self._values[field] = value
+            if field == "slot" and self._still_generation:  # that picture was another slot's
+                self._still_generation = 0
+                self.stillGenerationChanged.emit()
             getattr(self, names[1]).emit()
             fired.append(names[0])
         return fired
