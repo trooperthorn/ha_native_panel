@@ -21,6 +21,7 @@ from hapanel.engine.ha.stills import (
 )
 from test_stills_fetcher import CAMERA, GOOD, PNG, Rig, jpeg
 from test_stills_fetcher import rig as rig  # the fixture, re-exported for pytest
+from test_stills_validate import png
 
 IMAGE_ID = "0123456789abcdef0123456789abcdef"
 PATH = f"/api/image/serve/{IMAGE_ID}/512x512"
@@ -121,8 +122,18 @@ async def test_png_labelled_jpeg_refused(rig: Rig) -> None:
 
 async def test_wrong_type_refused(rig: Rig) -> None:
     await rig.connect()
-    rig.fake.still_headers = {"Content-Type": "image/png"}
+    rig.fake.still_headers = {"Content-Type": "image/gif"}
     assert await rig.fetcher.fetch_image(PATH) is None
+
+
+async def test_a_png_is_taken_for_an_upload_and_never_for_a_camera(rig: Rig) -> None:
+    await rig.connect()
+    rig.fake.still_headers = {"Content-Type": "image/png"}
+    rig.fake.still_body = png(12, 9)
+    assert await rig.fetcher.fetch_source(PATH) == png(12, 9)
+    assert await rig.fetcher.fetch_source(CAMERA) is None
+    rig.fake.still_body = GOOD  # a JPEG that says it is a PNG
+    assert await rig.fetcher.fetch_source(PATH) is None
 
 
 async def test_gzip_refused(rig: Rig) -> None:
@@ -241,6 +252,12 @@ async def test_fake_refuses_bad_path_and_missing_file(tmp_path: Path) -> None:
     fake = FakeStills(root, (CAMERA,))
     assert await fake.fetch_image(f"{PATH}?x=1") is None
     assert await fake.fetch_image(PATH) is None  # no such file
+
+
+async def test_fake_takes_a_png(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    (root / "images" / f"{IMAGE_ID}.png").write_bytes(png(5, 5))
+    assert await FakeStills(root, ()).fetch_image(PATH) == png(5, 5)
 
 
 async def test_fake_refuses_bad_bytes(tmp_path: Path) -> None:

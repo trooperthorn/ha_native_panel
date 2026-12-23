@@ -4,7 +4,7 @@ The validation functions are pure. `StillsFetcher` is the only part that touches
 requests `GET /api/camera_proxy/<entity>`, or an uploaded image's `/api/image/serve/` path without
 the token, on the Home Assistant host, runs `check_headers` and `validate_body` and hands back
 bytes that passed; it never decodes. `FakeStills` gives the same bytes from `stills/<entity>.jpg`
-or `images/<id>.jpg` under a scenario root, through the same two checks.
+or `images/<id>.jpg` (or `.png`) under a scenario root, through the same two checks.
 
 `StillsPoller` decides what to fetch and when (M3.7, GUI-DESIGN.md 3.4). It is driven by an
 injected clock and sleep, one tick per second, and takes its inputs as callables: the wanted
@@ -70,6 +70,10 @@ _STANDALONE_MARKERS = frozenset({0x01, 0xD0, 0xD1, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6,
 _SOS = 0xDA
 _EOI = 0xD9
 _MAX_LENGTH_DIGITS = 10
+_PNG_START = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"  # the signature and the first chunk's head
+_PNG_HEADER_BYTES = 33  # the signature and the whole IHDR chunk with its checksum
+_JPEG_TYPE = "image/jpeg"
+_PNG_TYPE = "image/png"
 
 
 class StillRefusal(StrEnum):
@@ -82,6 +86,7 @@ class StillRefusal(StrEnum):
     DUPLICATE_HEADER = "duplicate_header"
     TOO_LARGE = "too_large"
     NOT_JPEG = "not_jpeg"
+    NOT_PNG = "not_png"
     DIMENSIONS = "dimensions"
 
 
@@ -121,15 +126,24 @@ def jpeg_size(data: bytes) -> tuple[int, int] | None:
     return None
 
 
+def png_size(data: bytes) -> tuple[int, int] | None:
+    """(width, height) from the IHDR chunk, which must come first, or None."""
+    if data[:16] != _PNG_START or len(data) < _PNG_HEADER_BYTES:
+        return None
+    width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    return (width, height) if width and height else None
+
+
 def _pairs(headers: Mapping[str, str] | Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
     items = headers.items() if isinstance(headers, Mapping) else headers
     return [(name.lower(), value) for name, value in items]
 
 
 def check_headers(
-    status: int, headers: Mapping[str, str] | Iterable[tuple[str, str]]
+    status: int, headers: Mapping[str, str] | Iterable[tuple[str, str]], *, png: bool = False
 ) -> StillRefusal | None:
-    """Refusal for a response's status and headers, or None. Only a plain 200 passes."""
+    """Refusal for a response's status and headers, or None. Only a plain 200 passes, and only a
+    JPEG, or with `png` (an uploaded image, never a camera) also a PNG."""
     if status != 200:
         return StillRefusal.STATUS
     pairs = _pairs(headers)
@@ -137,7 +151,8 @@ def check_headers(
     lengths = [v for n, v in pairs if n == "content-length"]
     if len(types) > 1 or len(lengths) > 1:
         return StillRefusal.DUPLICATE_HEADER
-    if not types or types[0].split(";", 1)[0].strip().lower() != "image/jpeg":
+    allowed = (_JPEG_TYPE, _PNG_TYPE) if png else (_JPEG_TYPE,)
+    if not types or types[0].split(";", 1)[0].strip().lower() not in allowed:
         return StillRefusal.CONTENT_TYPE
     for n, v in pairs:
         if n == "content-encoding" and v.strip().lower() not in ("", "identity"):
@@ -151,13 +166,14 @@ def check_headers(
     return None
 
 
-def validate_body(body: bytes) -> StillRefusal | None:
-    """Refusal for a still's bytes (size, then the JPEG header's dimensions), or None."""
+def validate_body(body: bytes, *, png: bool = False) -> StillRefusal | None:
+    """Refusal for a still's bytes (size, then the header's dimensions), or None. The bytes must
+    be a JPEG, or with `png` (the response said so) a PNG: never either one."""
     if len(body) > MAX_STILL_BYTES:
         return StillRefusal.TOO_LARGE
-    dims = jpeg_size(body)
+    dims = png_size(body) if png else jpeg_size(body)
     if dims is None:
-        return StillRefusal.NOT_JPEG
+        return StillRefusal.NOT_PNG if png else StillRefusal.NOT_JPEG
     if dims[0] > MAX_STILL_DIMENSION or dims[1] > MAX_STILL_DIMENSION:
         return StillRefusal.DIMENSIONS
     return None
@@ -320,7 +336,7 @@ class StillsFetcher:
         return await self.fetch(source)
 
     async def fetch_image(self, path: str) -> bytes | None:
-        """The validated JPEG bytes of an uploaded image, or None. Sends no token (M3.11).
+        """The validated JPEG or PNG bytes of an uploaded image, or None. Sends no token (M3.11).
 
         Home Assistant serves /api/image/serve/ without authentication, so a 401 or 403 here is
         an empty area, never a token verdict: it neither calls `on_auth_failure` nor stops
@@ -336,7 +352,7 @@ class StillsFetcher:
             except StillUrlRefused:
                 self._note("not_allowed")
                 return None
-            return await self._get(url, authorized=False)
+            return await self._get(url, authorized=False, png=True)
 
     async def _fetch_locked(self, entity_id: str) -> bytes | None:
         try:
@@ -346,8 +362,9 @@ class StillsFetcher:
             return None
         return await self._get(url, authorized=True)
 
-    async def _get(self, url: str, *, authorized: bool) -> bytes | None:
+    async def _get(self, url: str, *, authorized: bool, png: bool = False) -> bytes | None:
         status = 0
+        is_png = False
         body = b""
         try:
             async with self._timeout_factory(self._timeout):
@@ -359,10 +376,11 @@ class StillsFetcher:
                     if status in (_HTTP_UNAUTHORIZED, _HTTP_FORBIDDEN):
                         pass
                     else:
-                        refusal = check_headers(status, resp.headers.items())
+                        refusal = check_headers(status, resp.headers.items(), png=png)
                         if refusal is not None:
                             self._note(refusal.value)
                             return None
+                        is_png = png and resp.content_type == _PNG_TYPE
                         body = await self._read(resp)
         except TimeoutError:
             self._note("timeout")
@@ -380,7 +398,7 @@ class StillsFetcher:
             self._forbidden = True
             self._note("forbidden")
             return None
-        refusal = validate_body(body)
+        refusal = validate_body(body, png=is_png)
         if refusal is not None:
             self._note(refusal.value)
             return None
@@ -418,7 +436,6 @@ class StillsFetcher:
 
 FAKE_STILLS_DIR = "stills"
 FAKE_IMAGES_DIR = "images"
-_FAKE_JPEG_HEADERS = {"Content-Type": "image/jpeg"}
 
 
 class FakeStills:
@@ -426,7 +443,7 @@ class FakeStills:
 
     The path must resolve inside the root (a link or `..` that leaves it is refused, the rule of
     the offline YAML loader), be a regular file, and its size is checked before the read. The
-    bytes then go through `check_headers` (as a plain 200 image/jpeg) and `validate_body`. Only
+    bytes then go through `check_headers` (as a plain 200) and `validate_body`. Only
     allowlisted camera entities are read. A refusal returns None and is logged with a fixed word
     at most once per kind.
     """
@@ -443,12 +460,13 @@ class FakeStills:
         return self._checked(FAKE_STILLS_DIR, f"{entity_id}.jpg")
 
     async def fetch_image(self, path: str) -> bytes | None:
-        """`images/<id>.jpg` under the root for a strict image path, through the same checks."""
+        """`images/<id>.jpg`, or `.png` when there is one, for a strict image path; same checks."""
         if image_path(path) is None:
             self._note("not_allowed")
             return None
         image_id = path[len(_IMAGE_PREFIX) :].split("/", 1)[0]
-        return self._checked(FAKE_IMAGES_DIR, f"{image_id}.jpg")
+        png = (self._root / FAKE_IMAGES_DIR / f"{image_id}.png").is_file()
+        return self._checked(FAKE_IMAGES_DIR, f"{image_id}.{'png' if png else 'jpg'}", png=png)
 
     async def fetch_source(self, source: str) -> bytes | None:
         """An image path goes to `fetch_image`, anything else to `fetch` (a camera entity)."""
@@ -456,15 +474,16 @@ class FakeStills:
             return await self.fetch_image(source)
         return await self.fetch(source)
 
-    def _checked(self, subdir: str, name: str) -> bytes | None:
-        refusal = check_headers(200, _FAKE_JPEG_HEADERS)
+    def _checked(self, subdir: str, name: str, *, png: bool = False) -> bytes | None:
+        headers = {"Content-Type": _PNG_TYPE if png else _JPEG_TYPE}
+        refusal = check_headers(200, headers, png=png)
         if refusal is not None:  # cannot happen; the same call as a live still makes
             self._note(refusal.value)
             return None
         body = self._read(subdir, name)
         if body is None:
             return None
-        refusal = validate_body(body)
+        refusal = validate_body(body, png=png)
         if refusal is not None:
             self._note(refusal.value)
             return None
@@ -556,6 +575,11 @@ class StillsPoller:
     def forget(self) -> None:
         """Drop every held still now (the gate closed); attempt times stay."""
         self._held.clear()
+
+    def uploaded(self, slot: int) -> bool:
+        """True when the still held for `slot` is an uploaded image, not a camera's."""
+        held = self._held.get(slot)
+        return held is not None and image_path(held.entity) is not None
 
     def _wanted_now(self) -> list[tuple[int, str]]:
         return list(self._wanted())[:MAX_POLLED_SLOTS]

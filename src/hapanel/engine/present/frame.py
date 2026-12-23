@@ -79,8 +79,9 @@ class StillDelta:
 
     slot: int
     generation: int
-    data: bytes | None = field(repr=False)  # validated JPEG bytes, or None for an age update
+    data: bytes | None = field(repr=False)  # validated bytes, or None for an age update
     age: float  # seconds since the still was fetched
+    upload: bool = False  # an uploaded image, which may be a PNG; a camera's is always a JPEG
 
 
 @dataclass(frozen=True, slots=True)

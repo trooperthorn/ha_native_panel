@@ -66,6 +66,7 @@ from hapanel.engine.runtime import (
     Viewport,
 )
 from hapanel.engine.switches import Switches
+from test_stills_validate import png
 
 SCENARIO = Path(__file__).parent / "fixtures" / "scenarios" / "overview-synthetic"
 WAIT = 10.0
@@ -1213,6 +1214,7 @@ def test_a_fake_scenario_still_arrives_as_a_still_delta(
         frames = list(sink.frames)
     still = next(f for f in frames if f.stills).stills[0]
     assert still.data == data and still.generation >= 1 and still.age == 0.0
+    assert not still.upload  # a camera's: the GUI takes only a JPEG
     assert all(f.layer.content is Content.FULL for f in frames if f.stills)
     tree = next(f for f in frames if f.tree is not None)
     picture = next(v for v in tree.views if getattr(v, "slot", None) == still.slot)
@@ -2215,6 +2217,24 @@ def test_a_picture_glance_image_arrives_as_a_still_delta(
     assert tree.tree is not None
     card = next(v for v in tree.views if getattr(v, "slot", None) == still.slot)
     assert tree.tree.types[tree.tree.paths.index(card.path)] == "picture_glance"
+
+
+def test_an_uploaded_png_arrives_marked_as_an_upload(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    data = png(16, 9)
+    sink = Recorder()
+    scenario = _glance_image_scenario(tmp_path, GLANCE_IMAGE, None)
+    (scenario / "images").mkdir()
+    (scenario / "images" / f"{GLANCE_IMAGE_ID}.png").write_bytes(data)
+    runtime = _stills_runtime(made, clock, scenario, tmp_path, sink, allowlist=())
+    runtime.start()
+    assert sink.wait_frame(lambda f: f.tree is not None)
+    assert runtime.ui_input(WINDOW)
+    assert sink.wait_frame(lambda f: bool(f.stills))
+    runtime.stop()
+    still = next(f for f in sink.frames if f.stills).stills[0]
+    assert still.data == data and still.upload
 
 
 @pytest.mark.parametrize("case", ["media_off", "local_image", "no_file"])

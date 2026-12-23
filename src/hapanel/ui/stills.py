@@ -1,13 +1,16 @@
-"""Camera stills in the GUI: explicit-JPEG decode, a decode worker and the image provider.
+"""Stills in the GUI: decode with an explicit format, a decode worker and the image provider.
 
 GUI-DESIGN.md 3.4 and 2.5, PLAN.md C36 and C57. The engine has already fetched the bytes and
-checked the headers, the size and the JPEG frame size; this module is the second gate and the only
-place a still becomes pixels.
+checked the headers, the size and the picture's own size; this module is the second gate and the
+only place a still becomes pixels.
 
 `decode_jpeg(data)` accepts bytes that start with the JPEG signature `FF D8 FF` and reads them
 through a `QImageReader` that is told the format (`jpeg`) and told never to guess another one
 (`setAutoDetectImageFormat(False)`, `setDecideFormatFromContent(False)`), under an allocation
 limit. A PNG, an SVG or any other bytes, even when the engine labelled them JPEG, give None.
+`decode_upload(data)` is for an image uploaded to Home Assistant (`StillDelta.upload`): it also
+takes bytes that start with the PNG signature, under the same rules with the format `png`. A
+camera's still never reaches it.
 `QImage.fromData` and `loadFromData` are never used: they sniff the content (C57); a source test
 (`tests/test_stills_ui_source.py`) keeps it so.
 
@@ -55,6 +58,8 @@ log = logging.getLogger(__name__)
 
 JPEG_SIGNATURE = b"\xff\xd8\xff"
 JPEG_FORMAT = b"jpeg"
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PNG_FORMAT = b"png"
 MAX_SIDE = 4096  # pixels per side, the engine's own bound (C36)
 ALLOCATION_LIMIT_MB = 64  # UNVERIFIED: Qt's per-image allocation limit for the reader
 MAX_RESULT_AGE = 2.0  # seconds: a decoded still older than this is dropped (GUI-DESIGN 3.4)
@@ -67,13 +72,24 @@ _ID = re.compile(r"^([0-9]{1,6})/([0-9]{1,12})$")
 
 def decode_jpeg(data: object) -> QImage | None:
     """The image of explicit JPEG bytes, or None for anything else. Never guesses a format."""
-    if not isinstance(data, bytes) or not data.startswith(JPEG_SIGNATURE):
+    return _decode(data, JPEG_SIGNATURE, JPEG_FORMAT)
+
+
+def decode_upload(data: object) -> QImage | None:
+    """The image of an uploaded picture's JPEG or PNG bytes, or None for anything else."""
+    if isinstance(data, bytes) and data.startswith(PNG_SIGNATURE):
+        return _decode(data, PNG_SIGNATURE, PNG_FORMAT)
+    return decode_jpeg(data)
+
+
+def _decode(data: object, signature: bytes, name: bytes) -> QImage | None:
+    if not isinstance(data, bytes) or not data.startswith(signature):
         return None
     payload = QByteArray(data)
     buffer = QBuffer(payload)
     if not buffer.open(QIODevice.OpenModeFlag.ReadOnly):
         return None
-    reader = QImageReader(buffer, QByteArray(JPEG_FORMAT))
+    reader = QImageReader(buffer, QByteArray(name))
     reader.setAutoDetectImageFormat(False)
     reader.setDecideFormatFromContent(False)
     reader.setAllocationLimit(ALLOCATION_LIMIT_MB)
@@ -154,15 +170,18 @@ class StillResult:
 
 
 class _Job(QRunnable):
-    def __init__(self, decoder: "StillDecoder", result: StillResult, data: bytes) -> None:
+    def __init__(
+        self, decoder: "StillDecoder", result: StillResult, data: bytes, upload: bool
+    ) -> None:
         super().__init__()
         self._decoder = decoder
         self._result = result
         self._data = data
+        self._decode = decode_upload if upload else decode_jpeg
 
     def run(self) -> None:
         r = self._result
-        image = decode_jpeg(self._data) if self._decoder.current(r.slot, r) else None
+        image = self._decode(self._data) if self._decoder.current(r.slot, r) else None
         self._data = b""
         self._decoder.finished.emit(StillResult(r.slot, r.generation, r.epoch, r.submitted, image))
 
@@ -209,9 +228,9 @@ class StillDecoder(QObject):
             self.reset()
         for still in frame.stills:
             if still.data is not None:
-                self.submit(still.slot, still.generation, still.data)
+                self.submit(still.slot, still.generation, still.data, still.upload)
 
-    def submit(self, slot: int, generation: int, data: bytes) -> bool:
+    def submit(self, slot: int, generation: int, data: bytes, upload: bool = False) -> bool:
         """Queue one decode; False when it is refused (stale, bad values or too many pending)."""
         if not (isinstance(slot, int) and isinstance(generation, int)) or slot < 0:
             return False
@@ -223,7 +242,7 @@ class StillDecoder(QObject):
         self._newest[slot] = generation
         self._pending += 1
         result = StillResult(slot, generation, self._epoch, self._clock(), None)
-        self._pool.start(_Job(self, result, data))
+        self._pool.start(_Job(self, result, data, upload))
         return True
 
     @Slot(object)

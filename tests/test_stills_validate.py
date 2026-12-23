@@ -146,5 +146,40 @@ def test_headers_accepted(headers: object) -> None:
 def test_refusal_words_are_fixed() -> None:
     assert {r.value for r in StillRefusal} == {
         "status", "content_type", "content_encoding", "content_length",
-        "duplicate_header", "too_large", "not_jpeg", "dimensions",
+        "duplicate_header", "too_large", "not_jpeg", "not_png", "dimensions",
     }  # fmt: skip
+
+
+def png(width: int, height: int) -> bytes:
+    return (
+        PNG[:8] + b"\x00\x00\x00\rIHDR" + width.to_bytes(4, "big") + height.to_bytes(4, "big")
+        + b"\x08\x02\x00\x00\x00" + b"\x00" * 4
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("body", "why"),
+    [
+        (png(4096, 4096), None),
+        (png(4097, 10), StillRefusal.DIMENSIONS),
+        (png(10, 4097), StillRefusal.DIMENSIONS),
+        (png(2**31, 1), StillRefusal.DIMENSIONS),
+        (png(0, 10), StillRefusal.NOT_PNG),
+        (png(10, 0), StillRefusal.NOT_PNG),
+        (png(10, 10)[:-1], StillRefusal.NOT_PNG),
+        (PNG, StillRefusal.NOT_PNG),
+        (png(10, 10).replace(b"IHDR", b"CgBI"), StillRefusal.NOT_PNG),
+        (jpeg(10, 10), StillRefusal.NOT_PNG),
+        (png(10, 10) + b"\x00" * MAX_STILL_BYTES, StillRefusal.TOO_LARGE),
+    ],
+)
+def test_a_png_body(body: bytes, why: StillRefusal | None) -> None:
+    assert validate_body(body, png=True) is why
+
+
+def test_a_png_passes_only_when_asked_for() -> None:
+    assert validate_body(png(10, 10)) is StillRefusal.NOT_JPEG
+    headers = {"Content-Type": "image/png"}
+    assert check_headers(200, headers) is StillRefusal.CONTENT_TYPE
+    assert check_headers(200, headers, png=True) is None
+    assert check_headers(200, {"Content-Type": "image/gif"}, png=True) is StillRefusal.CONTENT_TYPE
