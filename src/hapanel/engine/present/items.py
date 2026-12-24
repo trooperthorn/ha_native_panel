@@ -49,10 +49,7 @@ UNAVAILABLE_TEXT: Final = "Unavailable"
 _INACTIVE: Final = frozenset({"off", "unavailable"})
 MAX_NAME_ITEMS: Final = 8
 MAX_PLAIN_NUMBER: Final = 1e15
-_AGES: Final = (
-    ("year", 31557600), ("month", 2629800), ("week", 604800), ("day", 86400), ("hour", 3600),
-    ("minute", 60),
-)
+_AGES: Final = (("year", 31557600), ("month", 2629800), ("week", 604800), ("day", 86400))
 _TIME_KEYS: Final = frozenset({
     "last_changed", "last_updated", "last-changed", "last-updated",
     "last_triggered", "last-triggered",
@@ -187,12 +184,22 @@ def _log_once(kind: str) -> None:
 
 
 def age_text(seconds: float) -> str:
-    """A time in the past in words, e.g. "5 minutes ago"; under a minute "Just now"."""
-    for word, size in _AGES:
-        count = int(seconds // size) if seconds >= size else 0
-        if count:
-            return f"{count} {word}{'' if count == 1 else 's'} ago"
-    return "Just now"
+    """A time in the past in words, e.g. "5 minutes ago"; under 59 seconds "Just now"."""
+    # The frontend's select-unit.ts: minutes from 59 s, hours from 59 min and days from 22 h,
+    # minutes and hours rounded as Math.round rounds the negative difference (half goes down).
+    # From 22 h it counts calendar days ("yesterday"), which needs the local date; here whole
+    # units stay, so 22 h up to 48 h is "1 day ago" (never "24 hours ago" or "0 days ago").
+    if seconds >= 22 * 3600:
+        whole = max(seconds, 86400)
+        word, size = next((word, size) for word, size in _AGES if whole >= size)
+        count = int(whole // size)
+    elif seconds >= 59 * 60:
+        word, count = "hour", math.ceil(seconds / 3600 - 0.5)
+    elif seconds >= 59:
+        word, count = "minute", math.ceil(seconds / 60 - 0.5)
+    else:
+        return "Just now"
+    return f"{count} {word}{'' if count == 1 else 's'} ago"
 
 
 def shows_age(value: object, depth: int = 0) -> bool:

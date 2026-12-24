@@ -339,9 +339,13 @@ def test_the_badges_row_reuses_the_item_badge_and_is_centred() -> None:
     assert 'objectName: card ? "card:" + card.path : "card"' in text
 
 
-def test_the_container_holds_no_data_draws_nothing_and_takes_no_touch() -> None:
+def test_the_container_draws_only_its_title_and_takes_no_touch() -> None:
     text = _text("cards/Container.qml")
-    assert "Text {" not in text and "Rectangle {" not in text and "Image" not in text
+    assert "Rectangle {" not in text and "Image" not in text
+    (title,) = _text_blocks(text)
+    assert "text: root.card ? root.card.title : \"\"" in title
+    assert "textFormat: Text.PlainText" in title and "wrapMode" not in title
+    assert "maximumLineCount: 1" in title and "elide: Text.ElideRight" in title
     assert "Handler" not in text and "MouseArea" not in text
     assert "property alias body: bodyItem" in text
     # The body is shifted back by the container's own position, so a nested card keeps the
