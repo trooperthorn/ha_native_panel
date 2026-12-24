@@ -120,7 +120,9 @@ whose rectangle intersects the logical window `[top, top + height)`, at most `MA
 paths after the cameras, at most `MAX_IMAGE_SLOTS` (default, open to change) and whatever the
 camera allowlist says; `set_still` covers both card kinds. Album art (`faces.media_art`) is listed
 with those images. A media player keeps one slot whatever it plays, so its still counts only while
-its source is the one it was recorded for. The presenter never touches the network or image bytes.
+its source is the one it was recorded for. A map card (`MapView`) has one slot too, and with
+`map_tiles` its tile is listed with those images; its still counts only while the entity is on the
+tile it was recorded for. The presenter never touches the network or image bytes.
 
 The presenter runs on the engine thread only and calls `emit` on that thread.
 """
@@ -226,6 +228,7 @@ from hapanel.engine.present.views import (
     GRAPH_TYPE,
     HEADING_TYPE,
     HORIZON_TYPE,
+    MAP_TYPE,
     MARKDOWN_TYPE,
     NO_RECT,
     NO_SLOT,
@@ -239,6 +242,7 @@ from hapanel.engine.present.views import (
     CardDelta,
     CardTree,
     CardView,
+    MapSpot,
     Rect,
     RoseCache,
     SubtreeUpdate,
@@ -257,6 +261,9 @@ from hapanel.engine.present.views import (
     graph_view,
     heading_view,
     horizon_view,
+    map_entity,
+    map_spot,
+    map_view,
     markdown_view,
     picture_glance_image,
     picture_glance_view,
@@ -519,7 +526,11 @@ class Presenter:
         first_slot: int = 0,
         data_age: Callable[[CardNode], float | None] | None = None,
         forecast_entity: str | None = None,
+        map_tiles: bool = False,
+        miles: bool = False,
     ) -> None:
+        self._map_tiles = map_tiles  # `[map] tiles`: the tile of a map card may be fetched
+        self._miles = miles  # distances in miles, as Home Assistant's unit system
         self._data_age = data_age  # seconds since a graph card's data was last confirmed
         self._aged_minute: int | None = None
         self._first_slot = first_slot  # so that two presenters never share a still slot
@@ -528,11 +539,12 @@ class Presenter:
         self._radars: dict[str, str] = {}  # radar card path -> its camera, set with each model
         self._slots: dict[str, int] = {}  # `_slot_key` -> slot, per model hash
         self._stills: dict[int, tuple[int, float]] = {}  # slot -> (generation, age seconds)
-        self._art_held: dict[int, str | None] = {}  # slot -> the art its still was recorded for
+        # slot -> the art or the map tile its still was recorded for
+        self._art_held: dict[int, str | None] = {}
         self._now = now
         self._template_lookup = template_lookup
         self._time_zone = time_zone
-        self._home = place  # Home Assistant's location, for the horizon card only
+        self._home = place  # Home Assistant's location, for the horizon and map cards
         self._stats: Mapping[tuple[str, str], tuple[StatPoint, ...]] = {}  # fetched series
         self._stats_at: float | None = None  # epoch seconds of the fetch that made them
         self._energy: EnergySnapshot | None = None  # today's energy prefs and statistics
@@ -640,7 +652,7 @@ class Presenter:
             self._aged_nodes = self._nodes
             self._aged = tuple(
                 path for path, node in self._nodes.items()
-                if shows_age(node.fields) or (
+                if shows_age(node.fields) or self._view_type(node) == MAP_TYPE or (
                     node.type == BADGES_TYPE and any(shows_age(b.fields) for b in node.children)
                 )
             )
@@ -1142,6 +1154,15 @@ class Presenter:
         entity = node.fields.get("entity")
         return media_art(node, self._store.get(entity) if isinstance(entity, str) else None)
 
+    def _map_spot(self, node: CardNode) -> MapSpot | None:
+        """Where the entity of a map card is now."""
+        return map_spot(self._store.get(map_entity(node)))
+
+    def _map_tile(self, node: CardNode) -> str | None:
+        """The source of the tile that entity is on now."""
+        spot = self._map_spot(node)
+        return None if spot is None else spot.source
+
     def _slot_of(self, node: CardNode) -> int:
         """The slot of a picture card: the next free integer the first time it is built."""
         key = self._slot_key(node)
@@ -1155,7 +1176,7 @@ class Presenter:
         for node in self._nodes.values():
             slot = self._slots.get(self._slot_key(node))
             if slot is not None and self._view_type(node) in (
-                PICTURE_TYPE, PICTURE_GLANCE_TYPE, RADAR_TYPE, TILE_TYPE, MEDIA_TYPE,
+                PICTURE_TYPE, PICTURE_GLANCE_TYPE, RADAR_TYPE, TILE_TYPE, MEDIA_TYPE, MAP_TYPE,
             ):
                 found[slot] = node
         return found
@@ -1174,6 +1195,8 @@ class Presenter:
         self._stills[slot] = (generation, float(age_seconds))
         if self._view_type(node) == MEDIA_TYPE:
             self._art_held[slot] = self._art(node)
+        if self._view_type(node) == MAP_TYPE:
+            self._art_held[slot] = self._map_tile(node)
         sent = self._sent.get(node.path)
         try:
             self._refresh((node.path,), self._hash)
@@ -1189,9 +1212,9 @@ class Presenter:
         """The (slot, entity id) pairs to poll now, in slot order, at most `MAX_STILL_SLOTS`: the
         picture cards that are shown (they have a rectangle: not hidden, not disabled), on the
         camera allowlist and whose rectangle intersects the logical window `[top, top + height)`;
-        then the uploaded image paths of shown picture-glance cards and tiles and the album art of
-        shown media players in the window, at most `MAX_IMAGE_SLOTS`, whatever the camera
-        allowlist says."""
+        then the uploaded image paths of shown picture-glance cards and tiles, the album art of
+        shown media players and the tiles of shown map cards in the window, at most
+        `MAX_IMAGE_SLOTS`, whatever the camera allowlist says."""
         if not (math.isfinite(top) and math.isfinite(height)) or height <= 0:
             return ()
         wanted: list[tuple[int, str]] = []
@@ -1207,10 +1230,11 @@ class Presenter:
                 or rect.y + rect.height <= top
             ):
                 continue
-            if self._view_type(node) in (PICTURE_GLANCE_TYPE, TILE_TYPE, MEDIA_TYPE):
+            if self._view_type(node) in (PICTURE_GLANCE_TYPE, TILE_TYPE, MEDIA_TYPE, MAP_TYPE):
                 source = (
                     self._tile_picture(node) if self._view_type(node) == TILE_TYPE
                     else self._art(node) if self._view_type(node) == MEDIA_TYPE
+                    else self._map_tile(node) if self._view_type(node) == MAP_TYPE
                     else picture_glance_image(node)
                 )
                 if source is not None and len(images) < MAX_IMAGE_SLOTS:
@@ -1642,6 +1666,17 @@ class Presenter:
                 self._registries, self._tokens, self._translations, self._codepoints,
                 slot=slot, generation=self._stills.get(slot, (0, 0.0))[0] if held else 0,
             )
+        if self._view_type(node) == MAP_TYPE:
+            spot = self._map_spot(node)
+            slot = self._slot_of(node) if self._map_tiles and spot is not None else NO_SLOT
+            held = spot is not None and self._art_held.get(slot) == spot.source
+            return map_view(
+                node, rect, visible, self._store.get(map_entity(node)), spot, self._registries,
+                self._tokens, self._translations,
+                slot=slot, generation=self._stills.get(slot, (0, 0.0))[0] if held else 0,
+                home=self._home, miles=self._miles,
+                now=self._now() if self._now is not None else None,
+            )
         if self._view_type(node) == TILE_TYPE:
             entity = node.fields.get("entity")
             state = self._store.get(entity) if isinstance(entity, str) else None
@@ -1784,6 +1819,7 @@ _DRAWN_TYPES = {
     "weather-forecast": WEATHER_TYPE,
     "picture-entity": PICTURE_TYPE,
     "gauge": GAUGE_TYPE,
+    "map": MAP_TYPE,
     "statistics-graph": GRAPH_TYPE,
     "energy-usage-graph": ENERGY_TYPE,
     "calendar": CALENDAR_TYPE,

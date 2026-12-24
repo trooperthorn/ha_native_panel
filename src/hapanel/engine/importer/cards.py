@@ -249,6 +249,13 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
         collection_key=STR, title=STR, show_legend=BOOL, expand_legend=BOOL, combine_sources=BOOL,
     ),
     "alarm-panel": _schema(entity=ENTITY, name=NAME, states=LIST, theme=STR),
+    # The frontend's hui-map-card options (UNVERIFIED against its source); only the first of
+    # `entities` is drawn.
+    "map": _schema(
+        entities=LIST, title=STR, aspect_ratio=STR, default_zoom=NUM, hours_to_show=NUM,
+        theme_mode=STR, dark_mode=BOOL, auto_fit=BOOL, fit_zones=BOOL,
+        geo_location_sources=LIST, cluster=BOOL,
+    ),
     "calendar": _schema(
         entities=_req(LIST), initial_view=STR, title=STR, theme=STR, show_add_event=BOOL,
         add_event_style=STR, add_event_size=STR,
@@ -669,6 +676,7 @@ _ENTRIES: tuple[RegistryEntry, ...] = (
     _entry("statistics-graph", _N),
     _entry("energy-usage-graph", _N),
     _entry("calendar", _D, "week list without the view switcher"),
+    _entry("map", _D, "one map tile around the first entity, no pan or zoom"),
     _entry("alarm-panel", _N),
     _entry("thermostat", _D, "set-point steppers and mode list instead of the round control"),
     _entry("humidifier", _D, "set-point steppers and mode list instead of the round control"),

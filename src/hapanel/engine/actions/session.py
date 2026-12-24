@@ -234,8 +234,10 @@ class ActionSession:
         keypad: bool = False,
         navigate: Callable[[str], bool] = lambda _path: False,
         show_camera: Callable[[CardNode], bool] = lambda _node: False,
+        show_map: Callable[[str], bool] = lambda _entity_id: False,
     ) -> None:
         self._show_camera = show_camera  # shows a camera card alone; False when it may not
+        self._show_map = show_map  # shows where an entity is; False when it has no location
         self._navigate = navigate  # opens a pop-up or a view; False when there is none
         self._store = store
         self._config = config
@@ -322,7 +324,8 @@ class ActionSession:
 
     def _run(self, spec: ActionSpec, path: str, seconds: float) -> None:
         if spec.kind == "more_info" and spec.entity_id is not None:
-            self._open_info(spec.entity_id, path)
+            if not self._show_map(spec.entity_id):
+                self._open_info(spec.entity_id, path)
         elif spec.kind in ("toggle", "perform_action"):
             self._call(spec, path, seconds)
         elif spec.kind == "navigate":

@@ -182,6 +182,7 @@ The engine's registry (`hapanel.engine.importer.cards.REGISTRY`) already holds t
 | markdown | native | Allowlist renderer (PLAN.md 5.8, C16), plain-text runs | `TemplateSession` results |
 | picture-entity (camera) | native | Validated still, age marker; a tap shows the camera alone in a pop-up (still, or live video when it is on) | stills (section 3.4) |
 | picture-glance | native | Uploaded image only if it passes the stills validation, else an empty image area; three entity icons coloured by state, with the state text only when `show_state` is true, as Home Assistant does; the height follows `aspect_ratio` (16:9 without a valid one); `fit_mode` `contain` shows the whole picture, `fill` stretches it, anything else crops it to cover | stills fetcher on `/api/image/serve/` (Q10), store |
+| map | degraded | One map tile around the first entity with a pin and its accuracy or zone circle, the source line, then state, distance from home and time of the last change; no pan, zoom, history or other entities. Used by the location pop-up that a more-info tap on a person, device tracker or zone opens. "Map not available" without `[map] tiles` | store, `get_config` (home, units), stills (section 3.4) |
 | statistics-graph | native | Line chart with time axis in Shapes (`PathPolyline`, C56) | `recorder/statistics_during_period` |
 | energy-usage-graph | native | Stacked hourly bars for today | `energy/get_prefs`, then statistics |
 | custom:bubble-card, button | native | Room button: icon, name, state, sub-button icons with their visibility; tap and hold inert | store, visibility |
@@ -280,6 +281,7 @@ A test proves steps 3 to 6 (M3.2): in the Qt CI job, a signal spy on every `Card
 3. The bytes travel in a `StillDelta` keyed by a slot id that the engine assigns per card (an integer, not an entity id).
 4. The GUI decodes in a `QThreadPool` worker with `QImage.loadFromData(data, "JPEG")`, the format named explicitly (C57), and discards a result that arrives after 2 s. A failure keeps the last good image.
 5. QML shows it through a `QQuickImageProvider` registered under a fixed id: `image://stills/<slot>/<generation>`. The provider returns only images the decode worker produced, so the `Image` source never names an HA URL, and the QML network access manager factory refuses every request anyway (C55, as in the spike's `RefusingNamFactory`).
+6. A map card's tile takes the same path with `[map] tiles = true`: `GET /api/map_tiles/raster/<zoom>/<column>/<row>.png` on the HA host, PNG only, fetched once per tile like an uploaded image. A refused tile (403, 404, 502) stops nothing else, and the card shows a tile only when it is the one its pin was placed on.
 
 ## 4. Persistent state and the fake-store switch
 

@@ -303,6 +303,7 @@ class StartupSequence:
         self._user_name: str | None = None  # never logged, not in repr
         self._time_zone: str | None = None
         self._location: tuple[object, object, object] = (None, None, None)
+        self._miles = False
         self._theme: ThemeTokens | None = None
         self._pending: set[str] = set()
         self._wake = asyncio.Event()
@@ -369,6 +370,11 @@ class StartupSequence:
         """Latitude, longitude and elevation from the latest `get_config`, unchecked and never
         logged; None each before the first."""
         return self._location
+
+    @property
+    def miles(self) -> bool:
+        """True when the latest `get_config` gave a unit system that measures length in miles."""
+        return self._miles
 
     @property
     def model_unreadable(self) -> bool:
@@ -472,6 +478,8 @@ class StartupSequence:
             self._location = (
                 result.get("latitude"), result.get("longitude"), result.get("elevation")
             )
+            units = result.get("unit_system")
+            self._miles = isinstance(units, Mapping) and units.get("length") == "mi"
             log.info(
                 "get_config: time_zone=%s unit_system=%s version=%s",
                 _safe_text(result.get("time_zone")),

@@ -473,6 +473,7 @@ class _Sequence:
         self.user_id = user_id
         self.time_zone: str | None = None
         self.location = (None, None, None)
+        self.miles = False
 
 
 def test_the_live_presenter_takes_the_sequence_user_id_and_rebuilds_when_it_changes(
