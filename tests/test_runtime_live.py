@@ -641,6 +641,51 @@ async def test_the_first_full_frame_after_the_translation_fetch_holds_translated
         ]
 
 
+async def test_a_live_theme_gives_cards_its_page_colour_and_off_rooms_its_card_off(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    room = {"type": "custom:bubble-card", "card_type": "button", "button_type": "state"}
+    fake.results["lovelace/config"] = lambda _d: {
+        "views": [{
+            "path": "home", "type": "sections",
+            "sections": [{"cards": [
+                {"type": "tile", "entity": "light.kitchen"},
+                {"type": "tile", "entity": "light.den"},
+                {"type": "markdown", "content": "x"},
+                {**room, "entity": "light.kitchen"},
+                {**room, "entity": "light.den"},
+            ]}],
+        }]
+    }
+    fake.results["frontend/get_themes"] = lambda _d: {
+        "themes": {"night": {
+            "primary-background-color": "#102030", "card-background-color": "#405060",
+            "card-on": "#708090", "card-off": "#0a0b0c",
+        }},
+        "default_theme": "night", "default_dark_theme": None, "theme": "night",
+    }
+    async with running(fake, tmp_path, creds) as live:
+        await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+        sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+        await live.fake.push(sub_id, {"a": {
+            CONSOLE_STATE_ENTITY: rec("normal"),
+            "light.kitchen": rec("on"), "light.den": rec("off"),
+        }})
+
+        def themed() -> list[UiFrame]:
+            return [f for f in live.frames.frames
+                    if f.tree is not None and f.theme is not None
+                    and f.theme.page_background == "#102030"
+                    and f.layer.content is Content.FULL]
+
+        await live.until(lambda: bool(themed()))
+        full = themed()[-1]
+        assert (full.theme.card_background, full.theme.card_on) == ("#102030", "#102030")
+        assert [view.style.background for view in full.views] == [
+            "#102030", "#102030", "#102030", "#102030", "#0a0b0c",
+        ]
+
+
 # -- stills (M3.7 stills-poll) --------------------------------------------------------------
 
 STILL = (

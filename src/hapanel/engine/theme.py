@@ -14,19 +14,24 @@ values are never read into the result; a key that is not a plain variable name i
 named. `select_theme(payload)` picks the variables out of a `frontend/get_themes` result.
 
 `card_style(entity_state, tokens)` is the card-mod rule of `themes/optimized.yaml:44-77`: `off`
-gives the `card-off` background with disabled-grey text, `unavailable` gives `card-unavailable`
+gives the card colour (`card-off` only with `room=True`, the bubble-card room button) with
+disabled-grey text, `unavailable` gives `card-unavailable`
 with red text and red icon and `interactive` False (the rule's `pointer-events: none`), and any
 other state, numeric ones included, gives `card-on` with the state colour (`primary-color`) as
 text. The icon is the state colour only when `on`, red when unavailable and grey otherwise. The
 rule's key names and the choice of grey and red variables are UNVERIFIED (agents do not read
 ha-config); the fingerprint check in `importer.coverage` forces a review when the rule changes.
+
+`flat_cards(tokens)` is the panel's own look, a deliberate departure from the theme: the card
+colour and `card-on` become the page colour. The runtime applies it to every token set it takes,
+so the only grey card left is a room that is off and the only red one is an unavailable card.
 """
 
 import colorsys
 import logging
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -327,13 +332,21 @@ def named_colour(value: object, tokens: ThemeTokens) -> str | None:
     return _NAMED.get(name) or parse_colour(value, "") or None
 
 
-def card_style(entity_state: Any, tokens: ThemeTokens) -> CardStyle:
-    """The card-mod rule for one entity state (an `EntityState`, a state string or None)."""
+def flat_cards(tokens: ThemeTokens) -> ThemeTokens:
+    """The panel's own look: every card on the page colour. `card_off` stays for rooms."""
+    page = tokens.page_background
+    return replace(tokens, card_background=page, card_on=page)
+
+
+def card_style(entity_state: Any, tokens: ThemeTokens, *, room: bool = False) -> CardStyle:
+    """The card-mod rule for one entity state (an `EntityState`, a state string or None).
+
+    `room` is a bubble-card room button: the only card that keeps `card_off` while it is off."""
     raw = getattr(entity_state, "state", entity_state)
     state = raw if isinstance(raw, str) else "unknown"
     if state == "off":
         return CardStyle(
-            tokens.card_off,
+            tokens.card_off if room else tokens.card_background,
             tokens.disabled_text,
             tokens.state_icon,
             dimmed=True,

@@ -95,7 +95,8 @@ show_icon true. Each badge's `CardNode.visibility` is evaluated with its entity 
 badge is skipped and one fixed line is logged. The row is transparent; its badges take a tap.
 
 `BubbleButtonView` (M3.5 part 3) is the inert bubble-card room button (`card_type: button`, not a
-slider): icon with glyph, name, state line, the card-mod colours of the tile (D40) and
+slider): icon with glyph, name, state line, the card-mod colours of the tile (D40), except that it
+alone keeps the `card-off` grey while it is off (`card_style(..., room=True)`), and
 `sub_buttons`, a bounded tuple of `SubButtonView(icon, icon_glyph, state_text, shown)`. Field rules,
 cited to the local fork `ha_card_bubble` src/: name and icon default to shown (components/base-card/
 changes.js:64-65); the state line shows only what `state_content` or the legacy keys `show_state`,
@@ -1515,7 +1516,7 @@ def bubble_button_view(
     state = store.get(entity_id) if entity_id else None
     entry = registries.entities.get(entity_id)
     style = card_style(state if entity_id and state is not None else
-                       UNAVAILABLE if entity_id else "unknown", tokens)
+                       UNAVAILABLE if entity_id else "unknown", tokens, room=True)
     name = entity_name(fields_.get("name"), state, entity_id, registries)
     configured = fields_.get("icon")
     icon = icon_for(configured if isinstance(configured, str) else None, state, entry, entity_id)

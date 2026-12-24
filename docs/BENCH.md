@@ -72,6 +72,12 @@ until the soak ends. The version shows the CI run and the commit, for example
 `0.0.1+ci812.g6b07b99`. The repository keeps the last 10 versions; to go back
 to one, `apt list -a hapanel`, then `sudo apt install hapanel=<version>`.
 
+Card colours: the panel draws every card on the page colour. Only a room
+button (bubble-card) that is off is grey and only an unavailable card is dark
+red. There is no switch for it. Manual step: none, the upgrade brings it.
+Undo: install the version before it, as above. The look on the panel is
+UNVERIFIED.
+
 ## 2. Soak evidence (D21, D37)
 
 The journal on Raspberry Pi OS is in RAM, so a reset would lose the seven days.
