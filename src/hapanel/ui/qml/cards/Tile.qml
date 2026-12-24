@@ -130,7 +130,9 @@ Rectangle {
             font.pixelSize: 12
             horizontalAlignment: root.stacked ? Text.AlignHCenter : Text.AlignLeft
             elide: Text.ElideRight
-            maximumLineCount: 1
+            // A text too long for one line takes a second; three lines do not fit a tile.
+            wrapMode: Text.WordWrap
+            maximumLineCount: root.stacked ? 1 : 2
             textFormat: Text.PlainText
         }
     }

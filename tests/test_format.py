@@ -178,3 +178,13 @@ def test_a_thousand_watts_and_more_are_shown_in_kilowatts(state: str, unit: str,
     held = EntityState("sensor.power", state, {"unit_of_measurement": unit})
     assert state_text(held) == text
     assert measure_text(state, unit) == text
+
+
+@pytest.mark.parametrize(("raw", "attributes", "text"), [
+    ("Solar -0.0 kW", {}, "Solar 0.0 kW"), ("-0", {}, "0"), ("-0.00", {}, "0.00"),
+    ("-0.0", {"unit_of_measurement": "W"}, "0.0 W"), ("Solar -0.05 kW", {}, "Solar -0.05 kW"),
+    ("UTC -00:30", {}, "UTC -00:30"), ("unit-0", {}, "unit-0"),
+    ("Low -0, high 3", {}, "Low 0, high 3"),
+])
+def test_a_zero_has_no_minus_sign(raw: str, attributes: dict[str, Any], text: str) -> None:
+    assert state_text(EntityState("sensor.power", raw, attributes)) == text

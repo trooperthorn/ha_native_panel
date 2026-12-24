@@ -32,6 +32,7 @@ from hapanel.engine.present.views import (
     RadarView,
 )
 from hapanel.engine.theme import ThemeTokens
+from hapanel.engine.translations import Translations
 from test_presenter import _import
 from tzfile import chicago, utc
 
@@ -99,6 +100,7 @@ class Rig:
         self, cards: tuple[dict[str, Any], ...] = (WEATHER, RADAR),
         state: EntityState | None = None, wall: Wall | None = None, zone: str | None = "UTC",
         width: float = 4000.0, radar_cameras: tuple[str, ...] = (),
+        translations: Translations | None = None,
     ) -> None:
         raw = {"views": [{"type": "sections", "max_columns": 1,
                           "sections": [{"type": "grid", "cards": list(cards)}]}]}
@@ -111,7 +113,7 @@ class Rig:
         self.presenter = Presenter(
             self.store, Registries(), TOKENS, width, self.updates.append, now=self.wall,
             time_zone=zone, codepoints=CODEPOINTS, camera_allowlist=radar_cameras,
-            radar_cameras=radar_cameras,
+            radar_cameras=radar_cameras, translations=translations,
         )
         self.presenter.on_model(self.model, self.digest)
 
@@ -295,7 +297,7 @@ def test_markup_stays_literal() -> None:
 
 def test_no_slot_is_built_from_nan() -> None:
     entries = (
-        ForecastEntry(NOW.isoformat(), "sunny", math.nan, math.nan, math.inf),
+        ForecastEntry(NOW.isoformat(), None, math.nan, math.nan, math.inf),
         ForecastEntry("not a time", "sunny", 1.0),
         ForecastEntry(NOW.isoformat(), "sunny", 2.0, math.nan, math.nan),
     )
@@ -484,3 +486,27 @@ def test_a_radar_card_with_a_camera_is_taller_and_one_without_keeps_its_height()
     assert drawn["Metro"].rect.height == plain["Metro"].rect.height
     assert (drawn["Metro"].slot, drawn["Metro"].message) == (views.NO_SLOT, RADAR_MESSAGE)
     assert [e for _s, e in rig.presenter.wanted_stills(0.0, 1e6)] == ["camera.wide"]
+
+
+def test_an_outlook_without_a_temperature_shows_its_condition() -> None:
+    # A Davis station forecasts one entry: the next 12 hours, a condition and nothing else.
+    outlook = (ForecastEntry((NOW - timedelta(hours=1)).isoformat(), "partlycloudy", None, None,
+                             None, True),)
+    view = _radar(_snap(outlook, "twice_daily"), _state(4))
+    assert view.note == "" and view.strip_label == ""
+    (slot,) = view.slots
+    assert slot.time_text == "Next 12 hours" and slot.temperature_text == "partlycloudy"
+    assert slot.icon_glyph == chr(CODEPOINTS["weather-partly-cloudy"])
+    assert slot.low_text == slot.precipitation_text == ""
+    stale = _radar(_snap(outlook, "twice_daily"), _state(4), wall=Wall(NOW + timedelta(hours=12)))
+    assert stale.slots == () and stale.note == RADAR_NOTE_UNAVAILABLE
+
+
+def test_an_outlook_takes_the_translated_condition() -> None:
+    rig = Rig(state=_state(4), translations=Translations(
+        {"component.weather.entity_component._.state.partlycloudy": "Partly cloudy"}
+    ))
+    rig.presenter.set_forecast(
+        _snap((ForecastEntry(NOW.isoformat(), "partlycloudy"),), "twice_daily")
+    )
+    assert rig.view().slots[0].temperature_text == "Partly cloudy"
