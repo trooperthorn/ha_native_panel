@@ -183,7 +183,7 @@ jobs:
             test -e "$path" || { echo "trigger path missing: $path"; exit 1; }
           done < "$RUNNER_TEMP/trigger-paths.txt"
           # Only the shadow may be enabled; the package must not enable the panel units.
-          for unit in hapanel.service hapanel-session.service; do
+          for unit in hapanel.service hapanel-session.service hapanel-recovery.service hapanel-retry.service; do
             if [ -e "/etc/systemd/system/multi-user.target.wants/$unit" ]; then
               echo "$unit is enabled by the package"
               exit 1
@@ -226,7 +226,7 @@ jobs:
         run: |
           set -eu
           failed=0
-          for unit in hapanel.service hapanel-session.service; do
+          for unit in hapanel.service hapanel-session.service hapanel-recovery.service hapanel-retry.service; do
             set +e
             out=$(systemd-analyze verify "/usr/lib/systemd/system/$unit" 2>&1)
             status=$?

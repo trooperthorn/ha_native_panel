@@ -12,6 +12,8 @@ execute_before_dh_installsystemd:
 	cp data/systemd/hapanel.service debian/hapanel.hapanel.service
 	cp data/systemd/hapanel-shadow.service debian/hapanel.hapanel-shadow.service
 	cp data/systemd/hapanel-session.service debian/hapanel.hapanel-session.service
+	cp data/systemd/hapanel-recovery.service debian/hapanel.hapanel-recovery.service
+	cp data/systemd/hapanel-retry.service debian/hapanel.hapanel-retry.service
 
 # dh_installsysusers did not run in the compat 13 dh sequence (debhelper 13.24, CI run
 # 49381569053), so it is called here; without it the hapanel user is never
@@ -19,12 +21,16 @@ execute_before_dh_installsystemd:
 # depend on hook behaviour around an overridden target.
 #
 # --no-start with --restart-after-upgrade: first install stays stopped, an
-# upgrade try-restarts a running unit. One call per --name; the session unit has
-# no [Install] section, so --no-enable only states what is already true.
+# upgrade try-restarts a running unit. One call per --name; the session,
+# recovery and retry units have no [Install] section, so --no-enable only states what
+# is already true. The retry is left alone by an upgrade: a restart would begin its wait
+# again and take the recovery screen away.
 override_dh_installsystemd:
 	dh_installsystemd --name=hapanel --no-enable --no-start --restart-after-upgrade
 	dh_installsystemd --name=hapanel-shadow --no-enable --no-start --restart-after-upgrade
 	dh_installsystemd --name=hapanel-session --no-enable --no-start --restart-after-upgrade
+	dh_installsystemd --name=hapanel-recovery --no-enable --no-start --restart-after-upgrade
+	dh_installsystemd --name=hapanel-retry --no-enable --no-start --no-stop-on-upgrade
 	cp data/sysusers.d/hapanel.conf debian/hapanel.sysusers
 	dh_installsysusers
 
@@ -35,4 +41,4 @@ override_dh_auto_install:
 	mv debian/hapanel/usr/bin/hapanel-set-pin debian/hapanel/usr/sbin/hapanel-set-pin
 
 execute_after_dh_clean:
-	rm -f debian/hapanel.hapanel.service debian/hapanel.hapanel-shadow.service debian/hapanel.hapanel-session.service debian/hapanel.sysusers
+	rm -f debian/hapanel.hapanel.service debian/hapanel.hapanel-shadow.service debian/hapanel.hapanel-session.service debian/hapanel.hapanel-recovery.service debian/hapanel.hapanel-retry.service debian/hapanel.sysusers

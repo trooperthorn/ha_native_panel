@@ -22,6 +22,12 @@
 # socket (50 tries of 0.2 s, 10 s); if it never appears the start fails and
 # Restart=always tries again. (A doubled dollar is a literal dollar for systemd.)
 #
+# After 5 failed starts in 300 s the unit is failed: OnFailure= then starts the recovery
+# screen and hapanel-retry.service, which starts this unit again after 5 minutes.
+# RestartMode=direct is needed for that: in the default mode each automatic restart goes
+# through the failed state (systemd.service(5)), and OnFailure= could fire at every crash.
+# UNVERIFIED on the Pi.
+#
 # Sandbox: the headless subset of the shadow unit with three differences for a GUI
 # client. No PrivateDevices (the GPU must be reachable): DevicePolicy=closed with
 # DeviceAllow=char-drm rw instead, plus SupplementaryGroups=video render. No
@@ -43,6 +49,7 @@ Wants=network-online.target
 Conflicts=hapanel-shadow.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
+OnFailure=hapanel-recovery.service hapanel-retry.service
 
 [Service]
 Type=notify
@@ -66,6 +73,7 @@ CacheDirectory=hapanel
 WatchdogSec=30s
 Restart=always
 RestartSec=5
+RestartMode=direct
 
 NoNewPrivileges=yes
 CapabilityBoundingSet=

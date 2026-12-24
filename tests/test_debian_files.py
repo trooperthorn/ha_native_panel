@@ -99,7 +99,10 @@ def test_control_basics() -> None:
 def test_rules() -> None:
     text = _text("rules")
     assert "--no-enable --no-start --restart-after-upgrade" in text
-    assert "--no-stop-on-upgrade" not in text
+    # The retry holds the screen while it waits, so an upgrade must not restart it.
+    assert text.count("--no-stop-on-upgrade") == 1
+    retry = "\tdh_installsystemd --name=hapanel-retry --no-enable --no-start --no-stop-on-upgrade\n"
+    assert retry in text
     assert "/usr/sbin" in text
     assert "hapanel-set-token" in text
     assert "ln -s" not in text
@@ -107,13 +110,15 @@ def test_rules() -> None:
     assert "systemctl" not in text
     assert "cp data/systemd/hapanel-shadow.service debian/hapanel.hapanel-shadow.service" in text
     assert "cp data/sysusers.d/hapanel.conf debian/hapanel.sysusers" in text
-    assert "cp data/systemd/hapanel-session.service debian/hapanel.hapanel-session.service" in text
     assert "cp data/systemd/hapanel.service debian/hapanel.hapanel.service" in text
-    for name in ("hapanel", "hapanel-shadow", "hapanel-session"):
+    for name in ("hapanel", "hapanel-shadow", "hapanel-session", "hapanel-recovery"):
         call = f"\tdh_installsystemd --name={name} --no-enable --no-start --restart-after-upgrade\n"
         assert call in text
-    assert text.count("dh_installsystemd --name=") == 3
-    assert "debian/hapanel.hapanel-session.service" in text.split("execute_after_dh_clean:\n", 1)[1]
+    assert text.count("dh_installsystemd --name=") == 5
+    for name in ("hapanel-session", "hapanel-recovery", "hapanel-retry"):
+        assert f"cp data/systemd/{name}.service debian/hapanel.{name}.service" in text
+        clean = text.split("execute_after_dh_clean:\n", 1)[1]
+        assert f"debian/hapanel.{name}.service" in clean
     # dh_installsysusers is not in the compat 13 sequence, so the override must call it.
     override = text.split("override_dh_installsystemd:\n", 1)[1].split("\n\n", 1)[0]
     assert "\tdh_installsysusers" in override
@@ -163,6 +168,8 @@ def test_sources_exist() -> None:
         "data/config.toml",
         "data/systemd/hapanel-shadow.service.d/ha-address.conf.example",
         "data/systemd/hapanel-session.service",
+        "data/systemd/hapanel-recovery.service",
+        "data/systemd/hapanel-retry.service",
         "data/systemd/hapanel.service",
         "data/systemd/hapanel.service.d/panel-ha-address.conf.example",
         "data/systemd/hapanel.service.d/panel-live-video.conf.example",
@@ -374,6 +381,8 @@ def test_gitignore_lists_debian_build_outputs() -> None:
         "debian/debhelper-build-stamp",
         "debian/hapanel.hapanel-shadow.service",
         "debian/hapanel.hapanel-session.service",
+        "debian/hapanel.hapanel-recovery.service",
+        "debian/hapanel.hapanel-retry.service",
         "debian/hapanel.sysusers",
     ):
         assert entry in lines

@@ -22,6 +22,8 @@ debian/debhelper-build-stamp
 debian/hapanel.hapanel.service
 debian/hapanel.hapanel-shadow.service
 debian/hapanel.hapanel-session.service
+debian/hapanel.hapanel-recovery.service
+debian/hapanel.hapanel-retry.service
 debian/hapanel.sysusers
 debian/*.debhelper.log
 .pybuild/
