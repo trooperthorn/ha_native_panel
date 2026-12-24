@@ -722,3 +722,59 @@ async def test_many_popups_do_not_stop_the_age_of_a_main_view_picture() -> None:
     rig.events.clear()
     await _run(rig, 2, (A,))
     assert rig.events and rig.events[-1][0] == 0
+
+
+# --- album art ----------------------------------------------------------------------------------
+
+ART, ART2 = "media_player.den#" + "a" * 16, "media_player.den#" + "b" * 16
+
+
+async def test_art_is_fetched_once_and_again_only_when_it_changes() -> None:
+    rig = Rig()
+    rig.wanted = [(0, ART)]
+    for _ in range(int(IMAGE_REFRESH_SECONDS) * 2):
+        await rig.tick()
+    assert [s for _, s in rig.fetches] == [ART]
+    assert rig.poller.uploaded(0)  # the GUI may take a PNG too
+    rig.wanted = [(0, ART2)]
+    await rig.tick()
+    await rig.tick()
+    assert [s for _, s in rig.fetches] == [ART, ART2]
+    assert [gen for _, gen in rig.images()] == [1, 2]
+
+
+async def test_art_that_changes_during_its_fetch_is_dropped() -> None:
+    rig = Rig()
+    rig.wanted = [(0, ART)]
+    rig.on_fetch = lambda: setattr(rig, "wanted", [(0, ART2)])
+    await rig.tick()
+    assert rig.images() == []
+    await rig.tick()
+    assert [s for _, s in rig.fetches] == [ART, ART2] and len(rig.images()) == 1
+
+
+async def test_a_camera_goes_before_art_and_missing_art_is_retried_seldom() -> None:
+    rig = Rig()
+    rig.wanted = [(0, A), (1, ART)]
+    rig.results[ART] = None
+    await rig.tick()
+    await rig.tick()
+    assert [s for _, s in rig.fetches] == [A, ART]
+    for _ in range(int(IMAGE_RETRY_SECONDS) - 1):
+        await rig.tick()
+    assert len(_by(rig, ART)) == 1
+    for _ in range(3):
+        await rig.tick()
+    assert len(_by(rig, ART)) == 2
+
+
+async def test_the_pictures_of_a_long_evening_are_not_remembered() -> None:
+    rig = Rig()
+    for n in range(20):
+        rig.wanted = [(0, f"media_player.den#{n:016x}")]
+        rig.results[rig.wanted[0][1]] = None
+        await rig.tick()
+        await rig.tick(IMAGE_RETRY_SECONDS)
+    assert len(rig.fetches) > 20
+    assert len(rig.poller._attempts) <= 2  # noqa: SLF001
+    assert len(rig.poller._image_failed) <= 2  # noqa: SLF001

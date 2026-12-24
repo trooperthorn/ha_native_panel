@@ -109,6 +109,7 @@ FIELDS: dict[str, tuple[str, str]] = {
     "time_size": ("timeSize", "timeSizeChanged"),
     "date_size": ("dateSize", "dateSizeChanged"),
     "note": ("noteText", "noteTextChanged"),
+    "source_text": ("sourceText", "sourceTextChanged"),
     "sunrise_text": ("sunriseText", "sunriseTextChanged"),
     "sunset_text": ("sunsetText", "sunsetTextChanged"),
     "next_text": ("nextText", "nextTextChanged"),
@@ -200,6 +201,7 @@ _DEFAULTS: dict[str, Any] = {
     "calm_text_color": "transparent",
     "speed_bars": (),
     "note": "",
+    "source_text": "",
     "bar_level": -1.0,
     "bar_color": "",
     "bar_inline": False,
@@ -600,6 +602,7 @@ class CardProxy(QObject):
     calmTextColorChanged = Signal()  # noqa: N815
     speedBarsChanged = Signal()  # noqa: N815
     noteTextChanged = Signal()  # noqa: N815
+    sourceTextChanged = Signal()  # noqa: N815
     sunriseTextChanged = Signal()  # noqa: N815
     sunsetTextChanged = Signal()  # noqa: N815
     nextTextChanged = Signal()  # noqa: N815
@@ -737,6 +740,7 @@ class CardProxy(QObject):
     timeSize = Property(float, _getter("time_size"), notify=timeSizeChanged)  # noqa: N815
     dateSize = Property(float, _getter("date_size"), notify=dateSizeChanged)  # noqa: N815
     noteText = Property(str, _getter("note"), notify=noteTextChanged)  # noqa: N815
+    sourceText = Property(str, _getter("source_text"), notify=sourceTextChanged)  # noqa: N815
     sunriseText = Property(str, _getter("sunrise_text"), notify=sunriseTextChanged)  # noqa: N815
     sunsetText = Property(str, _getter("sunset_text"), notify=sunsetTextChanged)  # noqa: N815
     nextText = Property(str, _getter("next_text"), notify=nextTextChanged)  # noqa: N815

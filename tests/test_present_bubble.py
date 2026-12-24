@@ -102,7 +102,9 @@ def _reset_log_once() -> None:
 
 
 def test_a_room_button_has_icon_name_and_no_state_line_by_default() -> None:
-    view = button({"entity": "light.lamp", "name": "Room 1", "tap_action": NAVIGATE})
+    view = button({
+        "entity": "light.lamp", "name": "Room 1", "button_type": "name", "tap_action": NAVIGATE,
+    })
     assert (view.type, view.path) == ("bubble", "views[0].sections[0].cards[0]")
     assert (view.icon, view.icon_glyph) == ("mdi:lightbulb", chr(0xF0335))
     assert (view.name, view.state_text, view.sub_buttons) == ("Room 1", "", ())
@@ -353,14 +355,31 @@ class BubbleRig:
         return {d.path: dict(d.changes) for u in self.updates for d in u.deltas}
 
 
-def test_the_card_is_drawn_as_a_bubble_view_and_a_slider_as_a_tile() -> None:
+def test_the_card_is_drawn_as_a_bubble_view_and_so_is_a_slider() -> None:
     rig = BubbleRig()
     view = next(v for v in rig.full.views if v.path == CARD)
     assert isinstance(view, BubbleButtonView)
     assert [s.shown for s in view.sub_buttons] == [False, True]
     assert rig.full.tree is not None and rig.full.tree.types[0] == "bubble"
     slider = BubbleRig({"card_type": "slider"})
-    assert next(v for v in slider.full.views if v.path == CARD).type == "tile"
+    assert next(v for v in slider.full.views if v.path == CARD).type == "bubble"
+
+
+def test_a_slider_fills_the_button_and_shows_its_value_and_sub_buttons() -> None:
+    store = EntityStore()
+    store._set(EntityState("input_number.rate", "24", {
+        "min": 0, "max": 48, "step": 1, "unit_of_measurement": "A",
+    }))
+    view = button({
+        "button_type": "slider", "entity": "input_number.rate", "name": "Rate",
+        "sub_button": [{"icon": "mdi:home"}],
+    }, store)
+    assert (view.name, view.state_text, view.interactive) == ("Rate", "24 A", False)
+    (control,) = view.controls
+    assert (control.kind, control.value, control.low, control.high) == ("slider", 24, 0, 48)
+    assert [s.icon for s in view.sub_buttons] == ["mdi:home"]
+    assert view.style.background == TOKENS.card_on
+    assert button({"entity": "light.lamp"}).controls == ()
 
 
 def test_a_sub_button_visibility_flip_is_one_delta_of_one_field() -> None:
@@ -500,3 +519,50 @@ def test_ui_input_for_a_room_button_sends_no_call_service_or_execute_script(
     assert [r.message for r in runtime.inputs] == messages
     assert sent == []
     assert SCENARIO.is_dir()
+
+
+@pytest.mark.parametrize(("entity_id", "state", "config", "fill"), [
+    ("switch.a", "on", {}, TOKENS.accent_color),
+    ("light.a", "on", {"button_type": "switch"}, TOKENS.accent_color),
+    ("lock.a", "unlocked", {}, TOKENS.error),
+    ("sensor.a", "12.5", {}, TOKENS.accent_color),
+    ("sensor.a", "0", {}, None),
+    ("switch.a", "off", {}, None),
+    ("switch.a", "unavailable", {}, None),
+    ("switch.a", "on", {"button_type": "state"}, None),
+])
+def test_a_switch_button_is_filled_while_it_is_on(
+    entity_id: str, state: str, config: dict[str, Any], fill: str | None
+) -> None:
+    store = EntityStore()
+    store._set(EntityState(entity_id, state, {}))
+    style = raw_button({"entity": entity_id, **config}, store).style
+    if fill is None:
+        assert style.background not in (TOKENS.accent_color, TOKENS.error)
+    else:
+        assert style.background == fill
+        assert {style.icon_color, style.name_color, style.state_color} == {TOKENS.primary_text}
+
+
+@pytest.mark.parametrize(("entity_id", "state", "unit", "filled"), [
+    ("water_heater.a", "eco", None, True), ("water_heater.a", "off", None, False),
+    ("sensor.a", "0", "\u00b0C", True), ("sensor.a", "unavailable", "\u00b0C", False),
+])
+def test_water_heaters_and_temperatures_count_as_on(
+    entity_id: str, state: str, unit: str | None, filled: bool
+) -> None:
+    store = EntityStore()
+    store._set(EntityState(entity_id, state, {"unit_of_measurement": unit}))
+    style = raw_button({"entity": entity_id}, store).style
+    assert (style.background == TOKENS.accent_color) is filled
+
+
+def test_a_climate_slider_is_its_temperature_and_a_lit_one_has_a_readable_icon() -> None:
+    store = EntityStore()
+    store._set(EntityState("climate.a", "heat", {
+        "temperature": 21, "min_temp": 7, "max_temp": 35, "supported_features": 385,
+    }))
+    view = button({"button_type": "slider", "entity": "climate.a"}, store)
+    assert [c.kind for c in view.controls] == ["slider"]
+    lit = button({"button_type": "slider", "entity": "light.lamp"})
+    assert lit.style.icon_color == TOKENS.primary_text

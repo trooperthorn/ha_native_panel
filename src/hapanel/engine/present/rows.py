@@ -46,7 +46,7 @@ from hapanel.engine.present.items import (
     MAX_ITEMS,
     MAX_NAME,
     ItemView,
-    _attribute_text,
+    attribute_text,
     entity_item,
     entity_name,
     state_content_text,
@@ -140,6 +140,7 @@ def _attribute_row(
     store: EntityStore,
     registries: Registries,
     tokens: ThemeTokens,
+    translations: Translations | None,
     codepoints: Mapping[str, int] | None,
 ) -> ItemView:
     entity_id = _entity_id(config)
@@ -147,7 +148,9 @@ def _attribute_row(
     state = store.get(entity_id) if entity_id else None
     value = None
     if state is not None and isinstance(attribute, str):
-        value = _attribute_text(state.attributes.get(attribute))
+        value = attribute_text(  # a suffix of its own takes the place of the unit
+            state, attribute, registries, translations, unit=not config.get("suffix")
+        )
     if value is None:
         value = MISSING_ATTRIBUTE
     prefix = config.get("prefix")
@@ -303,7 +306,7 @@ def _row(
         return _unsupported(tokens)
     if kind == "attribute":
         if is_entity_id(_entity_id(config)):
-            item = _attribute_row(config, store, registries, tokens, codepoints)
+            item = _attribute_row(config, store, registries, tokens, translations, codepoints)
             return replace(item, secondary=_secondary(
                 config, item.name, store, registries, translations, now
             ))

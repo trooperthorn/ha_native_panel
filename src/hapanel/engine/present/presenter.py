@@ -118,8 +118,9 @@ whose rectangle intersects the logical window `[top, top + height)`, at most `MA
 (default, open to change), in slot order. Picture-glance (M3.11): a card whose `image` is a strict
 /api/image/serve/ path (`picture_glance_image`) also gets a slot, and `wanted_stills` lists those
 paths after the cameras, at most `MAX_IMAGE_SLOTS` (default, open to change) and whatever the
-camera allowlist says; `set_still` covers both card kinds. The presenter never touches the network
-or image bytes.
+camera allowlist says; `set_still` covers both card kinds. Album art (`faces.media_art`) is listed
+with those images. A media player keeps one slot whatever it plays, so its still counts only while
+its source is the one it was recorded for. The presenter never touches the network or image bytes.
 
 The presenter runs on the engine thread only and calls `emit` on that thread.
 """
@@ -183,11 +184,18 @@ from hapanel.engine.present.astro import Place
 from hapanel.engine.present.charts import StatPoint
 from hapanel.engine.present.controls import (
     control_rows,
+    is_bubble_slider,
     is_climate_card,
     is_control_card,
     is_media_card,
 )
-from hapanel.engine.present.faces import CLIMATE_TYPE, MEDIA_TYPE, climate_view, media_view
+from hapanel.engine.present.faces import (
+    CLIMATE_TYPE,
+    MEDIA_TYPE,
+    climate_view,
+    media_art,
+    media_view,
+)
 from hapanel.engine.present.foreach import drawable
 from hapanel.engine.present.items import age_text, shows_age
 from hapanel.engine.present.measure import MEASURE_EPSILON, WIDTH_EPSILON
@@ -519,6 +527,7 @@ class Presenter:
         self._radars: dict[str, str] = {}  # radar card path -> its camera, set with each model
         self._slots: dict[str, int] = {}  # `_slot_key` -> slot, per model hash
         self._stills: dict[int, tuple[int, float]] = {}  # slot -> (generation, age seconds)
+        self._art_held: dict[int, str | None] = {}  # slot -> the art its still was recorded for
         self._now = now
         self._template_lookup = template_lookup
         self._time_zone = time_zone
@@ -1120,6 +1129,11 @@ class Presenter:
         entity = node.fields.get("entity")
         return tile_picture(node, self._store.get(entity) if isinstance(entity, str) else None)
 
+    def _art(self, node: CardNode) -> str | None:
+        """The source of a media player's album art now."""
+        entity = node.fields.get("entity")
+        return media_art(node, self._store.get(entity) if isinstance(entity, str) else None)
+
     def _slot_of(self, node: CardNode) -> int:
         """The slot of a picture card: the next free integer the first time it is built."""
         key = self._slot_key(node)
@@ -1133,7 +1147,7 @@ class Presenter:
         for node in self._nodes.values():
             slot = self._slots.get(self._slot_key(node))
             if slot is not None and self._view_type(node) in (
-                PICTURE_TYPE, PICTURE_GLANCE_TYPE, RADAR_TYPE, TILE_TYPE,
+                PICTURE_TYPE, PICTURE_GLANCE_TYPE, RADAR_TYPE, TILE_TYPE, MEDIA_TYPE,
             ):
                 found[slot] = node
         return found
@@ -1150,6 +1164,8 @@ class Presenter:
             return False
         before = self._stills.get(slot)
         self._stills[slot] = (generation, float(age_seconds))
+        if self._view_type(node) == MEDIA_TYPE:
+            self._art_held[slot] = self._art(node)
         sent = self._sent.get(node.path)
         try:
             self._refresh((node.path,), self._hash)
@@ -1165,8 +1181,9 @@ class Presenter:
         """The (slot, entity id) pairs to poll now, in slot order, at most `MAX_STILL_SLOTS`: the
         picture cards that are shown (they have a rectangle: not hidden, not disabled), on the
         camera allowlist and whose rectangle intersects the logical window `[top, top + height)`;
-        then the uploaded image paths of shown picture-glance cards and tiles in the window, at
-        most `MAX_IMAGE_SLOTS`, whatever the camera allowlist says."""
+        then the uploaded image paths of shown picture-glance cards and tiles and the album art of
+        shown media players in the window, at most `MAX_IMAGE_SLOTS`, whatever the camera
+        allowlist says."""
         if not (math.isfinite(top) and math.isfinite(height)) or height <= 0:
             return ()
         wanted: list[tuple[int, str]] = []
@@ -1182,9 +1199,10 @@ class Presenter:
                 or rect.y + rect.height <= top
             ):
                 continue
-            if self._view_type(node) in (PICTURE_GLANCE_TYPE, TILE_TYPE):
+            if self._view_type(node) in (PICTURE_GLANCE_TYPE, TILE_TYPE, MEDIA_TYPE):
                 source = (
                     self._tile_picture(node) if self._view_type(node) == TILE_TYPE
+                    else self._art(node) if self._view_type(node) == MEDIA_TYPE
                     else picture_glance_image(node)
                 )
                 if source is not None and len(images) < MAX_IMAGE_SLOTS:
@@ -1475,6 +1493,8 @@ class Presenter:
             return CLIMATE_TYPE
         if is_media_card(node):
             return MEDIA_TYPE
+        if is_bubble_slider(node):
+            return BUBBLE_TYPE
         if is_control_card(node):
             return TILE_TYPE
         if node.type == "custom:bubble-card":
@@ -1601,11 +1621,19 @@ class Presenter:
                 node, remote, rect, visible, self._store, self._registries, self._tokens,
                 self._translations, self._codepoints,
             )
-        if self._view_type(node) in (CLIMATE_TYPE, MEDIA_TYPE):
-            face = climate_view if self._view_type(node) == CLIMATE_TYPE else media_view
-            return face(
+        if self._view_type(node) == CLIMATE_TYPE:
+            return climate_view(
                 node, rect, visible, self._store.get(str(node.fields.get("entity"))),
                 self._registries, self._tokens, self._translations, self._codepoints,
+            )
+        if self._view_type(node) == MEDIA_TYPE:
+            art = self._art(node)
+            slot = NO_SLOT if art is None else self._slot_of(node)
+            held = art is not None and self._art_held.get(slot) == art
+            return media_view(
+                node, rect, visible, self._store.get(str(node.fields.get("entity"))),
+                self._registries, self._tokens, self._translations, self._codepoints,
+                slot=slot, generation=self._stills.get(slot, (0, 0.0))[0] if held else 0,
             )
         if self._view_type(node) == TILE_TYPE:
             entity = node.fields.get("entity")

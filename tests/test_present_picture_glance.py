@@ -334,3 +334,54 @@ def test_a_list_that_moves_up_does_not_show_the_leavers_face_beside_the_next_nam
     assert source == _image(2) and slot not in wanted
     (moved,) = [dict(d.changes) for d in rig.updates[-1].deltas if "name" in dict(d.changes)]
     assert moved["has_still"] is False and moved["slot"] == slot
+
+
+# --- album art on a media player -----------------------------------------------------------------
+
+PLAYER = {"type": "custom:mini-media-player", "entity": "media_player.den"}
+
+
+def _playing(store: EntityStore, song: str | None, state: str = "playing") -> None:
+    url = f"/api/media_player_proxy/media_player.den?token=secret&cache={song}"
+    store.apply({"a": {"media_player.den": {
+        "s": state, "a": {} if song is None else {"entity_picture": url}, "lc": 1.0}}})
+
+
+def _changed(rig: Rig) -> dict[str, Any]:
+    rig.updates.clear()
+    rig.presenter.on_changes([Change("media_player.den", ChangeKind.CHANGED)])
+    return dict(rig.updates[-1].deltas[0].changes) if rig.updates else {}
+
+
+def test_a_player_wants_its_art_and_a_new_song_never_keeps_the_old_one() -> None:
+    store = EntityStore()
+    _playing(store, "1")
+    rig = Rig([PLAYER], store)
+    ((slot, first),) = rig.presenter.wanted_stills(0.0, 100000.0)
+    assert first.startswith("media_player.den#") and "secret" not in first
+    assert rig.presenter.set_still(slot, 3, 0.0)
+    assert dict(rig.updates[-1].deltas[0].changes) == {"has_still": True, "generation": 3}
+    assert _changed(rig) == {}  # the same picture
+
+    _playing(store, "2")
+    assert _changed(rig) == {"has_still": False, "generation": 0}
+    ((same, second),) = rig.presenter.wanted_stills(0.0, 100000.0)
+    assert same == slot and second != first  # a long evening uses one slot
+    assert rig.presenter.set_still(slot, 4, 0.0)
+    assert dict(rig.updates[-1].deltas[0].changes) == {"has_still": True, "generation": 4}
+
+    _playing(store, "2", "off")
+    assert _changed(rig)["has_still"] is False
+    assert rig.presenter.wanted_stills(0.0, 100000.0) == ()
+    _playing(store, None)
+    _changed(rig)
+    assert rig.presenter.wanted_stills(0.0, 100000.0) == ()
+
+
+def test_only_a_shown_player_wants_its_art() -> None:
+    store = EntityStore()
+    _playing(store, "1")
+    hidden = {**PLAYER, "visibility": [
+        {"condition": "state", "entity": "media_player.den", "state": "off"}]}
+    assert Rig([hidden], store).presenter.wanted_stills(0.0, 100000.0) == ()
+    assert Rig([PLAYER], store).presenter.wanted_stills(5000.0, 100.0) == ()

@@ -1,7 +1,8 @@
 import QtQuick
 
-// A media player: its icon, its name and state, what plays and from where, and the controls
-// below. `card` is a CardProxy. The face takes no touch; the controls are a ControlStrip. All
+// A media player: its album art or its icon, its name and state, what plays, the source and sound
+// mode, and the controls below. The art is drawn only when the decoder has finished the very
+// picture the engine means, so a new song never shows the art of the one before. `card` is a CardProxy. The face takes no touch; the controls are a ControlStrip. All
 // text is plain text.
 Rectangle {
     id: root
@@ -11,6 +12,9 @@ Rectangle {
     signal control(int index, string label, real value)
 
     readonly property real textX: 88
+    readonly property string slash: "/"
+    readonly property bool hasArt: card
+        ? card.hasStill && card.stillGeneration === card.engineGeneration : false
 
     objectName: card ? "card:" + card.path : "card"
     x: card ? card.rect.x : 0
@@ -29,17 +33,39 @@ Rectangle {
         height: 64
         radius: 8
         color: "#333333"
+        clip: true
+        visible: iconGlyph.text !== "" || root.hasArt
 
         Text {
+            id: iconGlyph
+
             objectName: "iconGlyph"
             anchors.fill: parent
+            visible: !root.hasArt
             text: root.card ? root.card.iconGlyph : ""
             color: root.card ? root.card.valueColor : "transparent"
             font.family: "Material Design Icons"
             font.pixelSize: 38
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
+            maximumLineCount: 1
             textFormat: Text.PlainText
+        }
+
+        Loader {
+            objectName: "artLoader"
+            anchors.fill: parent
+            active: root.hasArt
+            sourceComponent: Component {
+                Image {
+                    objectName: "stillImage"
+                    source: 'image://stills/' + root.card.stillSlot + root.slash + root.card.stillGeneration
+                    fillMode: Image.PreserveAspectFit
+                    cache: false
+                    smooth: true
+                    mipmap: true
+                }
+            }
         }
     }
 
@@ -63,12 +89,12 @@ Rectangle {
 
         objectName: "stateText"
         x: root.width - width - 20
-        y: 12
+        y: 10
         width: Math.min(implicitWidth, root.width / 3)
-        height: 18
+        height: 22
         text: root.card ? root.card.stateText : ""
         color: root.card ? root.card.valueColor : "transparent"
-        font.pixelSize: 13
+        font.pixelSize: 16
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
         maximumLineCount: 1
@@ -97,6 +123,21 @@ Rectangle {
         width: root.width - x - 16
         height: 18
         text: root.card ? root.card.noteText : ""
+        color: root.card ? root.card.stateColor : "transparent"
+        font.pixelSize: 14
+        verticalAlignment: Text.AlignVCenter
+        elide: Text.ElideRight
+        maximumLineCount: 1
+        textFormat: Text.PlainText
+    }
+
+    Text {
+        objectName: "sourceText"
+        x: root.textX
+        y: 78
+        width: root.width - x - 16
+        height: 18
+        text: root.card ? root.card.sourceText : ""
         color: root.card ? root.card.stateColor : "transparent"
         font.pixelSize: 14
         verticalAlignment: Text.AlignVCenter

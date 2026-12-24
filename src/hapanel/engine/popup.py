@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from hapanel.engine.importer.model import CardNode, Dashboard, PopupDef, Section, View
 from hapanel.engine.layer import Content
-from hapanel.engine.present.controls import is_climate_card
+from hapanel.engine.present.controls import is_climate_card, is_media_card
 from hapanel.engine.present.frame import (
     FRAME_INTERVAL,
     ConnView,
@@ -32,7 +32,7 @@ from hapanel.engine.present.frame import (
     UiFrame,
 )
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
-from hapanel.engine.present.views import merge_structure
+from hapanel.engine.present.views import content_keys, merge_structure, sub_button_configs
 
 log = logging.getLogger(__name__)
 
@@ -81,12 +81,12 @@ def _one_section(
 
 
 def _full_width(card: CardNode) -> CardNode:
-    """A pop-up stacks its cards, whatever columns a sections grid would give them. A thermostat
-    or humidifier is as tall as its dial and controls need, not the grid's five rows."""
+    """A pop-up stacks its cards, whatever columns a sections grid would give them. A thermostat,
+    humidifier or media player is as tall as its face and controls need, not its grid rows."""
     options = dataclasses.replace(
         card.grid_options, columns="full", min_columns=None, max_columns=None
     )
-    if is_climate_card(card):
+    if is_climate_card(card) or is_media_card(card):
         options = dataclasses.replace(options, rows="auto")
     return dataclasses.replace(card, grid_options=options)
 
@@ -101,11 +101,16 @@ def camera_model(card: CardNode, model: Dashboard) -> Dashboard:
 
 
 def popup_model(popup: PopupDef, model: Dashboard) -> Dashboard:
-    """The pop-up's header, drawn as the button it is in the browser when it names an entity, and
-    its cards, one below the other."""
+    """The pop-up's header, when it names an entity and has a state or sub-buttons to show, and
+    its cards, one below the other. The title bar has the name, so the header has none."""
     cards = [_full_width(card) for card in popup.cards]
-    if popup.header.fields.get("entity") is not None:
-        fields = {**popup.header.fields, "card_type": "button"}
+    header = popup.header.fields
+    if header.get("entity") is not None and (
+        content_keys(header, str(header["entity"]), card=True)
+        or sub_button_configs(header.get("sub_button"))
+        or header.get("button_type") == "slider"
+    ):
+        fields = {**header, "card_type": "button", "show_name": False}
         cards.insert(0, _full_width(dataclasses.replace(popup.header, fields=fields)))
     return _one_section(popup.hash, popup.path, tuple(cards), model)
 
@@ -144,7 +149,7 @@ class PopupSurface:
         self._pump: asyncio.Future[None] | None = None
         self._expiry: asyncio.Future[None] | None = None
         self.window: tuple[float, float] | None = None  # the logical scroll window
-        self._then: Callable[[], object] | None = None
+        self.then: Callable[[], object] | None = None  # runs after `leave`, not after `close`
         self.tag = ""
         self.key = ""  # what is open: a hash, a view path or a pushed pop-up's own key
 
@@ -173,7 +178,7 @@ class PopupSurface:
         then: Callable[[], object] | None = None,
     ) -> bool:
         """Show `model`; False, with nothing open, when it cannot be presented. `then` runs after
-        the close key or the time limit has closed it, and after nothing else."""
+        `leave`: the close key, the time limit or a pushed close."""
         self.close()
         self._last_id += 1
         slot = FIRST_SLOT + (self._last_id * SLOT_STEP) % (LAST_SLOT - FIRST_SLOT)
@@ -185,7 +190,7 @@ class PopupSurface:
             log.error("a pop-up was not shown: the presenter raised %s", type(error).__name__)
             return False
         self._presenter, self._model = presenter, model
-        self.key, self.tag, self._then = key, tag, then
+        self.key, self.tag, self.then = key, tag, then
         self._view = PopupView(self._last_id, title, kind, dismissable)
         self._show(self._view)
         self._send()
@@ -201,13 +206,13 @@ class PopupSurface:
         self._presenter = self._model = self._outbox = self.window = None
         self._stills = {}
         self.key = self.tag = ""
-        self._then = None
+        self.then = None
         if self._view is not None:
             self._view = None
             self._show(None)
 
-    def _leave(self) -> None:
-        then = self._then
+    def leave(self) -> None:
+        then = self.then
         self.close()
         if then is not None:
             then()
@@ -216,7 +221,7 @@ class PopupSurface:
         """The close key: nothing for another surface, or for one that may not be dismissed."""
         view = self._view
         if view is not None and view.id == message.id and view.dismissable:
-            self._leave()
+            self.leave()
 
     def feed(self, change: Callable[[Presenter], object]) -> None:
         """Give the presenter new data. A presenter that raises closes the surface."""
@@ -250,7 +255,7 @@ class PopupSurface:
         await self._sleep(seconds)
         if self._view is not None and self._view.id == surface_id:
             self._expiry = None  # this task: closing must not cancel it
-            self._leave()
+            self.leave()
 
     def _on_present(self, update: PresenterUpdate) -> None:
         held = self._outbox

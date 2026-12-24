@@ -15,15 +15,16 @@ from dataclasses import dataclass, replace
 
 from hapanel.engine.format import clean_text, state_text
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.store import EntityState
+from hapanel.engine.ha.stills import art_source
+from hapanel.engine.ha.store import ENTITY_PICTURE_DIGEST, EntityState
 from hapanel.engine.icons import glyph_for, icon_for
 from hapanel.engine.importer.model import CardNode
 from hapanel.engine.layout import CONTROL_ROW_HEIGHT
-from hapanel.engine.present.controls import ControlView, build_controls
+from hapanel.engine.present.controls import ControlView, build_controls, hidden_parts
 from hapanel.engine.present.items import entity_name
 from hapanel.engine.present.rose import RoseSegment
 from hapanel.engine.present.sky import SkyDisc
-from hapanel.engine.present.views import CardView, Rect, ViewStyle
+from hapanel.engine.present.views import NO_SLOT, CardView, Rect, ViewStyle
 from hapanel.engine.theme import ThemeTokens, card_style
 from hapanel.engine.translations import Translations
 
@@ -42,7 +43,8 @@ _MODE_COLOURS = {
     "heat": HEAT, "cool": COOL, "heat_cool": HEAT, "auto": "#4caf50", "dry": "#efbd07",
     "fan_only": IDLE, "off": IDLE,
 }
-_NOT_PLAYING = frozenset({"off", "idle", "standby", "unavailable", "unknown"})
+_AWAY = frozenset({"off", "standby", "unavailable", "unknown"})
+_NOT_PLAYING = _AWAY | {"idle"}
 MAX_LINE = 80
 
 
@@ -68,9 +70,13 @@ class MediaView(CardView):
     name: str
     state_text: str  # "" when the title already says it
     title: str  # what plays, else the state
-    note: str  # the artist, the source and "Muted", as far as they are known
+    note: str  # the artist, the app and "Muted", as far as they are known
     value_color: str  # the icon's colour: the accent while it plays
     controls: tuple[ControlView, ...] = ()
+    source_text: str = ""  # the source and the sound mode, in every state that reports them
+    slot: int = NO_SLOT  # the still slot of its album art
+    generation: int = 0  # of the art of what plays now, 0 until it arrived
+    has_still: bool = False
 
 
 def _num(value: object) -> float | None:
@@ -199,18 +205,33 @@ def climate_view(
     )  # fmt: skip
 
 
+def media_art(node: CardNode, state: EntityState | None) -> str | None:
+    """The still source of the album art the card shows now; None for a player that is off or has
+    none, and for a card that shows neither art nor icon."""
+    if (
+        state is None or state.state in _AWAY or "icon" in hidden_parts(node)
+        or node.fields.get("artwork") == "none" or node.fields.get("show_icon") is False
+    ):
+        return None
+    return art_source(state.entity_id, state.attributes.get(ENTITY_PICTURE_DIGEST))
+
+
 def media_view(
     node: CardNode, rect: Rect, visible: bool, state: EntityState | None,
     registries: Registries, tokens: ThemeTokens, translations: Translations | None = None,
-    codepoints: Mapping[str, int] | None = None,
+    codepoints: Mapping[str, int] | None = None, slot: int = NO_SLOT, generation: int = 0,
 ) -> MediaView:
-    """What a media player plays. Its cover art is not shown: the panel fetches camera pictures
-    only."""
+    """What a media player plays, without the parts its `hide` names. Its art is the still of
+    `slot`, over the icon."""
     entity_id = _entity_id(node)
     entry = registries.entities.get(entity_id)
     text = "Unavailable" if state is None else state_text(state, entry, translations)
+    text = text[:1].upper() + text[1:]
     raw = "unavailable" if state is None else state.state
     attributes: Mapping[str, object] = {} if state is None else state.attributes
+    hide = hidden_parts(node)
+    if "state_label" in hide:
+        text = ""
 
     def said(*keys: str) -> str:
         for key in keys:
@@ -220,28 +241,36 @@ def media_view(
         return ""
 
     title = note = ""
-    if raw not in _NOT_PLAYING:
+    if raw not in _NOT_PLAYING and "info" not in hide:
         title = said("media_title")
         parts = [
             said("media_artist", "media_series_title", "media_channel"),
-            said("source", "app_name"),
+            said("app_name"),
             "Muted" if attributes.get("is_volume_muted") is True else "",
         ]
         note = " \u00b7 ".join(dict.fromkeys(p for p in parts if p and p != title))
+    source = " \u00b7 ".join(
+        f"{label}: {said(key)}" for label, key in (("Source", "source"), ("Sound", "sound_mode"))
+        if said(key) and key not in hide
+    )
     configured = node.fields.get("icon")
     icon = icon_for(configured if isinstance(configured, str) else None, state, entry, entity_id)
+    if "icon" in hide or node.fields.get("show_icon") is False:
+        icon = ""
     style = _style(state, tokens)
+    name = entity_name(node.fields.get("name"), state, entity_id, registries)
     return MediaView(
         path=node.path, type=MEDIA_TYPE, rect=rect, visible=visible, interactive=False,
         style=style, icon=icon, icon_glyph=glyph_for(icon, codepoints or {}),
-        name=entity_name(node.fields.get("name"), state, entity_id, registries),
+        name="" if "name" in hide else name,
         state_text=text if title else "", title=title or text, note=note,
         value_color=tokens.primary_color if raw == "playing" else style.icon_color,
-        controls=_controls(node, state, codepoints),
+        controls=_controls(node, state, codepoints), source_text=source,
+        slot=slot, generation=generation, has_still=generation > 0,
     )  # fmt: skip
 
 
 __all__ = [
     "CLIMATE_TYPE", "MEDIA_TYPE", "ClimateView", "MediaView", "climate_view",
-    "media_view",
+    "media_art", "media_view",
 ]

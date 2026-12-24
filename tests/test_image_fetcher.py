@@ -16,6 +16,8 @@ from fakeha import TIMEOUT, TOKEN
 from hapanel.engine.ha.stills import (
     FakeStills,
     StillUrlRefused,
+    art_source,
+    art_url,
     image_path,
     image_url,
 )
@@ -226,6 +228,80 @@ async def test_path_and_id_never_in_logs_or_repr(
     assert IMAGE_ID not in text
     assert "image/serve" not in text
     assert TOKEN not in text
+
+
+# Album art ----------------------------------------------------------------------------------
+
+ART = "media_player.den#0123456789abcdef"
+ART_PATH = "/api/media_player_proxy/media_player.den"
+
+
+@pytest.mark.parametrize(("entity", "digest"), [
+    ("media_player.den", None), ("media_player.den", "0123"), ("media_player.den", ""),
+    ("media_player.den/../x", "0" * 16), ("media_player.den?a=b", "0" * 16),
+    ("media_player.Den", "0" * 16), ("media_player.den\n", "0" * 16), ("camera.a", "0" * 16),
+    ("media_player.den", "0" * 16 + "\n"),
+])
+def test_art_source_refuses(entity: str, digest: object) -> None:
+    assert art_source(entity, digest) is None
+
+
+def test_the_art_url_is_the_fixed_path_of_the_player_on_the_configured_host() -> None:
+    assert art_source("media_player.den", "0123456789abcdef") == ART
+    assert art_url("ws://10.0.0.5:8123/api/websocket", ART) == f"http://10.0.0.5:8123{ART_PATH}"
+    for source in ("media_player.den", ART_PATH, f"{ART}?token=x", "camera.a#" + "0" * 16):
+        with pytest.raises(StillUrlRefused):
+            art_url("ws://10.0.0.5:8123/api/websocket", source)
+    with pytest.raises(StillUrlRefused):
+        art_url("http://10.0.0.5:8123/api/websocket", ART)
+
+
+async def test_art_is_asked_for_with_the_token_in_the_header_only(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert await rig.fetcher.fetch_source(ART) is None  # not yet authenticated
+    await rig.connect()
+    assert await rig.fetcher.fetch_source(ART) == GOOD
+    assert rig.fake.still_requests == [{"path": ART_PATH, "query": "", "has_auth": True}]
+    rig.fake.still_headers = {"Content-Type": "image/png"}
+    rig.fake.still_body = png(12, 9)
+    assert await rig.fetcher.fetch_source(ART) == png(12, 9)
+    caplog.clear()
+    rig.fake.still_status = 404
+    assert await rig.fetcher.fetch_source(ART) is None
+    assert "media_player" not in caplog.text and TOKEN not in caplog.text
+
+
+@pytest.mark.parametrize("knobs", [
+    {"still_status": 302, "still_headers": {"Location": "/api/camera_proxy/camera.x"}},
+    {"still_headers": {"Content-Type": "image/webp"}},
+    {"still_body": GOOD + b"\x00" * (2 * 1024 * 1024)},
+    {"still_body": jpeg(4097, 8)},
+    {"still_body": PNG},
+])
+async def test_art_has_the_limits_of_an_uploaded_image(rig: Rig, knobs: dict[str, object]) -> None:
+    await rig.connect()
+    for name, value in knobs.items():
+        setattr(rig.fake, name, value)
+    assert await rig.fetcher.fetch_source(ART) is None
+    assert len(rig.fake.still_requests) == 1 and rig.fetcher.active
+
+
+async def test_a_token_refused_for_art_is_refused_for_good(rig: Rig) -> None:
+    await rig.connect()
+    rig.fake.still_status = 401
+    assert await rig.fetcher.fetch_source(ART) is None
+    assert not rig.fetcher.active and rig.auth_failures == 1
+    assert await rig.fetcher.fetch_source(ART) is None
+    assert len(rig.fake.still_requests) == 1
+
+
+async def test_fake_art_is_a_file_named_after_the_player(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    fake = FakeStills(root, ())
+    assert await fake.fetch_source(ART) is None
+    (root / "images" / "media_player.den.jpg").write_bytes(GOOD)
+    assert await fake.fetch_source(ART) == GOOD
 
 
 # FakeStills ---------------------------------------------------------------------------------

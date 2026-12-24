@@ -120,7 +120,7 @@ visible part of the scroll area with `ScrollWindow(top, height)` (physical pixel
 `[display] scale` on the loop thread; a non-finite or negative value is dropped); until it does,
 no card is wanted. The poller's gate is open only while the layer is FULL, the connection is
 CONNECTED with a fresh snapshot and (live) the fetcher is active, so a 401 on
-a camera still (never one on an uploaded image, which is requested without the token), which the
+a camera still or album art (never one on an uploaded image, requested without the token), which the
 fetcher reports through `ConnectionSupervisor.latch_and_stop`, ends all polling and shows the
 TOKEN_REJECTED screen. A fetched still goes to `Presenter.set_still` and into the next frame as a
 `StillDelta`; a tree frame (first FULL, resync, new model) first resends the latest good still of
@@ -133,6 +133,7 @@ stills are allowed. The fetcher is told about each connection (`authenticated` o
 import asyncio
 import atexit
 import collections
+import dataclasses
 import functools
 import logging
 import math
@@ -295,6 +296,8 @@ MAX_POPUP_TITLE = 120
 CAMERA_KEY = "camera"  # the key of a surface that shows one tapped camera
 CAMERA_SECONDS = 180.0  # it closes itself: live video is not for leaving on
 PUSHED = "pushed"  # the key of a surface the bridge opened
+DOORBELL_TAG = "doorbell_intercom"  # other pushed pop-ups wait for this one
+BROADCAST_TAG = "security_broadcast"  # but not this one
 RELOAD_FILE = "force-reload.json"
 FAKE_VIEWPORT_WIDTH = 1920.0  # physical pixels; the panel size is not known yet (Q2)
 
@@ -490,6 +493,7 @@ class PanelRuntime:
             on_frame=on_popup_frame if on_popup_frame is not None else _ignore,
             new_presenter=self._popup_presenter, clock=clock, sleep=sleep,
         )
+        self._waiting_tag = ""  # of the pop-up that waits for the doorbell in `_popup.then`
         self._bridge: Bridge | None = None
         self._reload: ForcedReload | None = None
         self._gui_size = (0, 0)
@@ -992,8 +996,11 @@ class PanelRuntime:
                 self._power.screen_off()
             self._apply_power()
         elif isinstance(command, ClosePushed):
-            if self._popup.key == PUSHED and command.tag in ("", self._popup.tag):
-                self._popup.close()
+            if self._popup.key == PUSHED:
+                if command.tag in ("", self._waiting_tag):
+                    self._popup.then = None
+                if command.tag in ("", self._popup.tag):
+                    self._popup.leave()
         elif isinstance(command, Refresh):
             task = asyncio.ensure_future(self._forced_reload())
             self._reloads.add(task)
@@ -1017,7 +1024,8 @@ class PanelRuntime:
     def _open_pushed(self, command: PushPopup) -> None:
         """A pushed pop-up, built by the importer like a card of the dashboard. It lights a dark
         panel, replaces whatever surface is open, and is refused when it names an entity the
-        panel does not subscribe to."""
+        panel does not subscribe to. While a pushed doorbell is open the newest other pop-up
+        waits as its `then`, which every way of closing the doorbell but `leave` drops."""
         config = {"views": [{"path": PUSHED, "type": "sections", "sections": [
             {"type": "grid", "cards": [{**command.card, "grid_options": {"columns": "full"}}]},
         ]}]}
@@ -1030,12 +1038,30 @@ class PanelRuntime:
             log.warning("bridge: refused a pop-up: unknown entity")
             self._actions.toast("A pop-up was refused: it names an unknown entity", 5.0)
             return
+        then = None
+        if self._popup.key == PUSHED and self._popup.tag == DOORBELL_TAG:
+            if command.tag == DOORBELL_TAG:
+                then = self._popup.then  # a second ring: what waits goes on waiting
+            elif command.tag != BROADCAST_TAG:
+                until = None if command.seconds is None else self._clock() + command.seconds
+                self._waiting_tag = command.tag
+                self._popup.then = lambda: self._open_waiting(command, until)
+                return
         self._power.screen_on()
         self._apply_power()
         self._popup.open(
             model, PUSHED, command.title, kind=VIEW if command.full_screen else POPUP,
-            dismissable=command.dismissable, seconds=command.seconds, tag=command.tag,
+            dismissable=command.dismissable, seconds=command.seconds, tag=command.tag, then=then,
         )
+
+    def _open_waiting(self, command: PushPopup, until: float | None) -> None:
+        """The doorbell has closed: open what waited, as if it were pushed now, for its rest."""
+        if until is not None:
+            left = until - self._clock()
+            if left <= 0:
+                return
+            command = dataclasses.replace(command, seconds=left)
+        self._on_pushed(command)
 
     async def _forced_reload(self) -> None:
         conn, reload = self._conn_now, self._reload

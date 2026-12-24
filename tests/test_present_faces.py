@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.store import EntityState
+from hapanel.engine.ha.store import ENTITY_PICTURE_DIGEST, EntityState
 from hapanel.engine.layout import CONTROL_ROW_HEIGHT, DIAL_FACE_HEIGHT, MEDIA_FACE_HEIGHT
 from hapanel.engine.present.controls import build_controls, control_rows
 from hapanel.engine.present.faces import (
@@ -18,6 +18,7 @@ from hapanel.engine.present.faces import (
     ClimateView,
     MediaView,
     climate_view,
+    media_art,
     media_view,
 )
 from hapanel.engine.present.views import Rect
@@ -171,12 +172,13 @@ def test_a_tile_keeps_its_modes_on_one_row() -> None:
     ("state", "attributes", "title", "note", "text"),
     [  # a state word is Home Assistant's own; without its translations most are raw
         ("playing", {"media_title": "Song", "media_artist": "Band", "source": "Net"},
-         "Song", "Band \u00b7 Net", "playing"),
-        ("playing", {"media_title": "Song", "is_volume_muted": True}, "Song", "Muted", "playing"),
-        ("playing", {"media_title": "TV", "source": "TV"}, "TV", "", "playing"),
-        ("on", {"source": "HDMI 1"}, "On", "HDMI 1", ""),
+         "Song", "Band", "Playing"),
+        ("playing", {"media_title": "Song", "is_volume_muted": True}, "Song", "Muted", "Playing"),
+        ("playing", {"media_title": "TV", "app_name": "TV"}, "TV", "", "Playing"),
+        ("on", {"source": "HDMI 1"}, "On", "", ""),
         ("off", {"media_title": "Old", "source": "TV"}, "Off", "", ""),
-        ("paused", {"media_title": 7, "app_name": "Radio"}, "paused", "Radio", ""),
+        ("idle", {"media_title": "Old"}, "Idle", "", ""),
+        ("paused", {"media_title": 7, "app_name": "Radio"}, "Paused", "Radio", ""),
         ("unavailable", {}, "Unavailable", "", ""),
         (None, {}, "Unavailable", "", ""),
     ],
@@ -190,7 +192,65 @@ def test_what_a_player_says(
 
 def test_a_player_has_glyphs_on_its_keys_and_the_accent_only_while_it_plays() -> None:
     playing = player("playing", {"volume_level": 0.4})
-    assert [c.glyph for c in playing.controls][:2] == [chr(GLYPHS["play"]), chr(GLYPHS["pause"])]
+    assert playing.controls[0].glyph == chr(GLYPHS["pause"])
+    assert player("paused", {}).controls[0].glyph == chr(GLYPHS["play"])
     assert playing.value_color == ThemeTokens().primary_color
     assert player("paused", {}).value_color != playing.value_color
-    assert MEDIA_FACE_HEIGHT > 76  # the icon and its margin
+    assert MEDIA_FACE_HEIGHT > 95  # the last line of text
+
+
+@pytest.mark.parametrize("state", ["playing", "idle", "off"])
+@pytest.mark.parametrize(("attributes", "hide", "text"), [
+    ({"source": "TV", "sound_mode": "Movie"}, {}, "Source: TV \u00b7 Sound: Movie"),
+    ({"source": "TV", "source_list": ["TV", "CD"]}, {}, "Source: TV"),
+    ({"sound_mode": "Movie"}, {}, "Sound: Movie"),
+    ({"source": "TV", "sound_mode": "Movie"}, {"source": True}, "Sound: Movie"),
+    ({"source": "TV", "sound_mode": "Movie"}, {"sound_mode": True}, "Source: TV"),
+    ({"source": 7, "sound_mode": " "}, {}, ""),
+])
+def test_the_source_and_the_sound_mode_are_one_line_in_every_state(
+    state: str, attributes: dict[str, Any], hide: dict[str, Any], text: str
+) -> None:
+    assert player(state, attributes, hide=hide).source_text == text
+
+
+def test_a_player_leaves_out_the_parts_its_card_hides() -> None:
+    attributes = {"media_title": "Song", "media_artist": "Band"}
+
+    def said(state: str = "playing", **hide: Any) -> tuple[str, str, str, str]:
+        view = player(state, attributes, hide=hide)
+        return view.name, view.title, view.note, view.state_text
+
+    assert said() == ("Den", "Song", "Band", "Playing")
+    assert said(name=True) == ("", "Song", "Band", "Playing")
+    assert said(info=True) == ("Den", "Playing", "", "")
+    assert said(state_label=True) == ("Den", "Song", "Band", "")
+    assert said("off", state_label=True) == ("Den", "", "", "")
+    assert said(name="yes", info=1) == said()  # only true hides
+    assert player("on", {}).icon and not player("on", {}, hide={"icon": True}).icon
+
+
+ART = "media_player.den#0123456789abcdef"
+
+
+@pytest.mark.parametrize(("state", "digest", "config", "source"), [
+    ("playing", "0123456789abcdef", {}, ART),
+    ("idle", "0123456789abcdef", {}, ART),
+    ("off", "0123456789abcdef", {}, None),
+    ("standby", "0123456789abcdef", {}, None),
+    ("unavailable", "0123456789abcdef", {}, None),
+    ("playing", None, {}, None),
+    ("playing", "/api/x?token=1", {}, None),
+    ("playing", "0123456789abcdef", {"artwork": "none"}, None),
+    ("playing", "0123456789abcdef", {"hide": {"icon": True}}, None),
+])
+def test_the_art_of_a_player(
+    state: str, digest: str | None, config: dict[str, Any], source: str | None
+) -> None:
+    entity = "media_player.den"
+    held = EntityState(entity, state, {} if digest is None else {ENTITY_PICTURE_DIGEST: digest})
+    node = any_card({"type": "custom:mini-media-player", "entity": entity, **config})
+    assert media_art(node, held) == source
+    assert media_art(node, None) is None
+    bubble = {"type": "custom:bubble-card", "card_type": "media-player", "entity": entity}
+    assert media_art(any_card({**bubble, "show_icon": False}), held) is None
