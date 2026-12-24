@@ -13,15 +13,20 @@ from hapanel.engine.present.rose import (
     DIRECTIONS,
     MAX_RINGS,
     MAX_SEGMENTS,
+    MAX_SPEED_RANGES,
     RoseBins,
+    SpeedScale,
     beaufort_class,
     beaufort_color,
     bin_wind,
     circle_percentages,
+    count_ranges,
     direction_index,
     empty_bins,
     rose_bar,
     rose_geometry,
+    speed_scale,
+    step_bar,
 )
 
 BOX = ChartBox(10.0, 20.0, 300.0, 240.0)
@@ -180,8 +185,8 @@ def _outer(seg):
     return seg.radius + seg.width / 2
 
 
-def _check(g, box):
-    assert len(g.segments) <= MAX_SEGMENTS
+def _check(g, box, most=MAX_SEGMENTS):
+    assert len(g.segments) <= most
     assert len(g.rings) <= MAX_RINGS
     nums = [g.cx, g.cy, g.radius, g.hole, g.calm_percent]
     for r in g.rings:
@@ -375,3 +380,188 @@ def test_a_narrow_bar_leaves_out_the_class_numbers_that_would_touch() -> None:
     assert len(shown) < 13
     for (a, n), (b, m) in zip(shown, shown[1:], strict=False):
         assert b - a >= 6.4 * (n + m) / 2
+
+
+# The card's Beaufort lower limits of classes 1 to 12 per output unit, each with the sensor unit
+# Home Assistant reports for it (SpeedRangeFactory.ts).
+CARD_BEAUFORT = {
+    "mps": ("m/s", (0.5, 1.6, 3.4, 5.5, 8.0, 10.8, 13.9, 17.2, 20.8, 24.5, 28.5, 32.7)),
+    "kph": ("km/h", (1, 6, 12, 20, 29, 39, 50, 62, 75, 89, 103, 118)),
+    "mph": ("mph", (1, 4, 8, 13, 19, 25, 32, 39, 47, 55, 64, 73)),
+    "fps": ("ft/s", (1.6, 5.2, 11.2, 18, 26.2, 35.4, 45.6, 56.4, 68.2, 80.4, 93.5, 107)),
+    "knots": ("kn", (1, 4, 7, 11, 17, 22, 28, 34, 41, 48, 56, 64)),
+}
+
+
+def test_beaufort_limits_follow_the_output_unit():
+    assert beaufort_class(1, "mph") == 0 and beaufort_class(18, "mph") == 5
+    assert beaufort_class(1, "mph", output_unit="mph") == 1
+    assert beaufort_class(18, "mph", output_unit="mph") == 4
+
+
+@pytest.mark.parametrize("output", sorted(CARD_BEAUFORT))
+def test_each_output_unit_has_the_cards_table(output):
+    unit, limits = CARD_BEAUFORT[output]
+    for klass, limit in enumerate(limits, start=1):
+        assert beaufort_class(limit - 0.01, unit, output_unit=output) == klass - 1
+        assert beaufort_class(limit + 0.01, unit, output_unit=output) == klass
+        # The card takes mph through m/s even from an mph sensor (its name for the unit is
+        # "m/h"), and 73 / 2.2369 * 2.2369 is just below 73.
+        below = output == "mph" and limit == 73
+        assert beaufort_class(limit, unit, output_unit=output) == klass - below
+
+
+def test_another_output_unit_uses_the_cards_factors():
+    assert beaufort_class(10, "m/s", output_unit="kph") == 5  # 36 km/h
+    assert beaufort_class(3.57633, "m/s", output_unit="mph") == 2  # 7.9999 by the card's factor
+    assert beaufort_class(16, "m/s", output_unit="knots") == 7
+
+
+def test_an_unknown_output_unit_is_the_cards_default():
+    for output in (None, "", "km/h", "MPH", "bft", 7, ["mph"]):
+        assert beaufort_class(18, "mph", output_unit=output) == beaufort_class(18, "mph")
+
+
+def test_a_beaufort_sensor_keeps_its_number_in_any_output_unit():
+    assert beaufort_class(6, "bft", output_unit="mph") == 6
+    assert beaufort_class(6, "parsecs", output_unit="mph") is None
+
+
+def test_bins_and_bar_follow_the_output_unit():
+    d, s = [(1.0, 0)], [(0.0, 18)]
+    bins = bin_wind(d, s, "mph", output_unit="mph")
+    assert bins is not None and bins.counts[0][4] == 1
+    bar = rose_bar(bins, "Wind", 0.0, 0.0, 600.0, output_unit="mph")
+    assert bar.unit == "Beaufort"
+    # windspeed_relative: the cells are as wide as the mph ranges (class 12 takes a 13th).
+    assert bar.cells[0].width == pytest.approx(1 * (600 - 600 / 13) / 73, abs=0.01)
+    assert bar.cells[4].width == pytest.approx(6 * (600 - 600 / 13) / 73, abs=0.01)
+
+
+# The rose of step ranges and the colours of the ranges
+
+
+def _ranges(pairs, step, top, unit="m/s", output="mps"):
+    """As `_bins`, counted into the step ranges of `output`."""
+    d = [(float(i + 1), p[0]) for i, p in enumerate(pairs)]
+    s = [(float(i + 1), p[1]) for i, p in enumerate(pairs)]
+    return count_ranges(d, s, unit, 0.0, SpeedScale(output, step, top))
+
+
+def test_a_rose_of_step_ranges_has_range_0_in_the_centre():
+    # N at 2 and 12 m/s, E at 7, S at 3, in ranges of 5 up to 30: range 0 twice.
+    r = _ranges([(0, 2), (0, 12), (90, 7), (180, 3)], 5.0, 30.0)
+    g = rose_geometry(r, BOX)
+    assert g.calm_percent == 50.0
+    # A leaf part has the colour of its range's cell in the bar.
+    bar = step_bar(r, "", 0.0, 0.0, 340.0)
+    assert [(s.start, s.color) for s in g.segments] == [
+        (-97.75, bar.cells[2].color), (-7.75, bar.cells[1].color)
+    ]
+    # Range 0 is in no leaf: N and E are 25 percent each.
+    assert [ring.percent for ring in g.rings] == [5.0, 10.0, 15.0, 20.0, 25.0]
+    assert g.segments[0].width == pytest.approx(g.segments[1].width, abs=0.03)
+    assert g.segments[0].radius + g.segments[0].width / 2 == pytest.approx(g.radius, abs=0.03)
+    _check(g, BOX)
+
+
+def test_the_ranges_of_a_direction_stack_outward_from_the_centre():
+    g = rose_geometry(_ranges([(0, 7), (0, 7), (0, 12), (90, 22)], 5.0, 30.0), BOX)
+    north = [s for s in g.segments if s.start == -97.75]
+    assert [s.color for s in north] == ["#33bbff", "#33ffbb"]  # ranges 1 and 2 of 7
+    assert north[0].width == pytest.approx(2 * north[1].width, abs=0.08)
+    assert north[0].radius - north[0].width / 2 == pytest.approx(g.hole, abs=0.03)
+    assert north[1].radius - north[1].width / 2 == pytest.approx(
+        north[0].radius + north[0].width / 2, abs=0.03
+    )
+
+
+def test_one_range_is_a_rose_with_no_petal():
+    g = rose_geometry(_ranges([(0, 7), (90, 60)], 50.0, 40.0), BOX)  # a step above the maximum
+    assert g.segments == () and g.calm_percent == 100.0 and len(g.rings) == 4
+
+
+@pytest.mark.parametrize(
+    "box",
+    [ChartBox(0, 0, 0, 0), ChartBox(5, 5, 3, 3), ChartBox(0, 0, 40, 400), BOX,
+     ChartBox(-50, -50, 1e9, 1e9), ChartBox(math.nan, 0, 100, 100),
+     ChartBox(0.123, 0.456, 99.987, 123.321)],
+)  # fmt: skip
+def test_a_full_rose_of_step_ranges_stays_inside_every_bound(box):
+    # Every direction in each of the 40 ranges of 0 to 39 by 1.
+    pairs = [(j * 22.5, k + 0.5) for j in range(16) for k in range(MAX_SPEED_RANGES)]
+    r = _ranges(pairs, 1.0, 39.0)
+    assert r is not None and len(r.lowers) == MAX_SPEED_RANGES
+    most = DIRECTIONS * (MAX_SPEED_RANGES - 1)  # range 0 is the centre
+    g = rose_geometry(r, box)
+    _check(g, ChartBox(*rose.sane_box(box)), most)
+    if box == BOX:
+        assert len(g.segments) == most == 624
+        assert len({(s.start, s.color) for s in g.segments}) == most
+    assert rose.MAX_STEP_SEGMENTS == most
+
+
+def test_huge_counts_and_too_many_ranges_stay_bounded():
+    # Not what `count_ranges` gives: 50 ranges, each direction 10**30 times in every one.
+    n = MAX_SPEED_RANGES + 10
+    rows = tuple((10**30,) * n for _ in range(DIRECTIONS))
+    g = rose_geometry(
+        rose.RangeCounts(
+            "mps", tuple(float(k) for k in range(n)), (16 * 10**30,) * n, 16 * n * 10**30, rows, n
+        ),
+        BOX,
+    )
+    _check(g, BOX, rose.MAX_STEP_SEGMENTS)
+    assert len(g.segments) == rose.MAX_STEP_SEGMENTS
+
+
+def _cells(step, top, output="mps"):
+    scale = speed_scale({
+        "speed_range_beaufort": False, "output_speed_unit": output, "speed_range_step": step,
+        "speed_range_max": top,
+    })
+    r = count_ranges([], [], "m/s", 0.0, scale)
+    assert r is not None
+    return step_bar(r, "", 0.0, 0.0, 800.0).cells
+
+
+def test_step_colours_run_over_the_cards_number_of_colours():
+    # The card makes floor(max / step) + 1 colours and uses the first of them. 0.1 added up ends
+    # its loop one range early: 20 ranges of 21 colours.
+    cells = _cells(0.1, 2)
+    assert len(cells) == 20
+    assert [c.color for c in cells[-3:]] == ["#ffad33", "#ff8533", "#ff5c33"]
+    # The card has 61 ranges here: the 40 drawn keep its first 40 colours.
+    cells = _cells(1, 60, "knots")
+    assert len(cells) == MAX_SPEED_RANGES
+    assert [c.color for c in cells[-2:]] == ["#a0ff33", "#adff33"]
+    assert cells[0].color == "#3333ff"
+
+
+def test_whole_number_steps_keep_the_ramp_over_their_ranges():
+    for step in range(1, 21):
+        for top in range(1, 121):
+            ranges = top // step + 1
+            if ranges > MAX_SPEED_RANGES:
+                continue
+            cells = _cells(step, top)
+            assert len(cells) == ranges
+            assert cells[0].color == "#3333ff"
+            assert cells[-1].color == ("#ff3333" if ranges > 1 else "#3333ff")
+    assert [c.color for c in _cells(5, 20)] == [
+        "#3333ff", "#33ffff", "#33ff33", "#ffff33", "#ff3333"
+    ]
+
+
+def test_a_step_far_below_the_maximum_gives_finite_colours():
+    # 1000 / 5e-324 is inf: the number of colours is cut, and every range drawn is blue.
+    scale = speed_scale({
+        "speed_range_beaufort": False, "speed_range_step": 5e-324, "speed_range_max": 1e308,
+    })
+    r = count_ranges([(1.0, 0)], [(1.0, 5)], "m/s", 0.0, scale)
+    assert r is not None
+    cells = step_bar(r, "", 0.0, 0.0, 800.0).cells
+    assert len(cells) == MAX_SPEED_RANGES and {c.color for c in cells} == {"#3333ff"}
+    g = rose_geometry(r, BOX)
+    _check(g, BOX, rose.MAX_STEP_SEGMENTS)
+    assert [s.color for s in g.segments] == ["#3333ff"]
