@@ -171,7 +171,7 @@ The engine's registry (`hapanel.engine.importer.cards.REGISTRY`) already holds t
 |---|---|---|---|
 | tile | native | Icon, name, state text, card-mod background; features drawn as working controls since M4.4 (`cards/ControlStrip.qml`) | store, formatter, icons |
 | heading | native | Title or subtitle, icon, entity badges with their own visibility | store, visibility |
-| clock | native | Local time in HA's time zone (`get_config`), 12 h, long date | engine clock, one tick per minute unless seconds are shown |
+| clock | native | Local time in HA's time zone (`get_config`), 12 h, the date by `date_format` (none without it) | engine clock, one tick per minute unless seconds are shown |
 | conditional | native | Child shown or destroyed by the engine's visibility result | visibility |
 | glance | native | Grid of states, no icons as configured | store, formatter |
 | weather-forecast | native | Current condition, temperature, humidity attribute (`show_forecast: false`) | store, formatter, weather icons |

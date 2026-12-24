@@ -99,6 +99,7 @@ Cards that are drawn simpler than in the browser. Build only what is missed on t
       the browser card scrolls through 12 tiles.
 - [ ] Radar forecast strip: the rain chance line stays empty for a weather service that gives
       none.
+- [ ] Clock: the date is always English and one line; `separator-new-line` is drawn as a space.
 
 Larger, after the panel has replaced the browser kiosk:
 

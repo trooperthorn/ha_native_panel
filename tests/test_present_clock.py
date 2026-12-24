@@ -1,12 +1,19 @@
 """The clock card: text table across a DST change and a zone override, and the minute tick."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from hapanel.engine import clocktext
-from hapanel.engine.clocktext import date_text, load_zone, resolve_zone, time_text
+from hapanel.engine.clocktext import (
+    MAX_DATE_PARTS,
+    load_zone,
+    parts_date_text,
+    resolve_zone,
+    time_text,
+)
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.importer.model import CardNode
@@ -53,45 +60,48 @@ def _raw(fields: dict[str, Any]) -> dict[str, Any]:
         {"type": "grid", "cards": [card]}]}]}
 
 
+LONG = ["weekday-long", "separator-dash", "month-long", "day-numeric"]  # "Sunday-March 8"
+
+
 def _view(now: datetime, ha_zone: str | None = None, **fields: Any) -> ClockView:
     return clock_view(_node(**fields), NO_RECT, True, TOKENS, now, ha_zone)
 
 
-# (UTC instant, HA zone, card fields, time text, date text)
+# (UTC instant, HA zone, card fields beside date_format LONG, time text, date text)
 TABLE = [
     # Chicago springs forward on 2026-03-08: 01:59 CST, then 03:00 CDT.
-    ("2026-03-08T07:59:00", "America/Chicago", {}, "1:59 AM", "Sunday, March 8"),
-    ("2026-03-08T08:00:00", "America/Chicago", {}, "3:00 AM", "Sunday, March 8"),
+    ("2026-03-08T07:59:00", "America/Chicago", {}, "1:59 AM", "Sunday-March 8"),
+    ("2026-03-08T08:00:00", "America/Chicago", {}, "3:00 AM", "Sunday-March 8"),
     # and falls back on 2026-11-01: 01:59 CDT, then 01:00 CST again.
-    ("2026-11-01T06:59:00", "America/Chicago", {}, "1:59 AM", "Sunday, November 1"),
-    ("2026-11-01T07:00:00", "America/Chicago", {}, "1:00 AM", "Sunday, November 1"),
-    ("2026-12-20T18:05:09", "America/Chicago", {}, "12:05 PM", "Sunday, December 20"),
-    ("2026-12-20T06:05:09", "America/Chicago", {}, "12:05 AM", "Sunday, December 20"),
+    ("2026-11-01T06:59:00", "America/Chicago", {}, "1:59 AM", "Sunday-November 1"),
+    ("2026-11-01T07:00:00", "America/Chicago", {}, "1:00 AM", "Sunday-November 1"),
+    ("2026-12-20T18:05:09", "America/Chicago", {}, "12:05 PM", "Sunday-December 20"),
+    ("2026-12-20T06:05:09", "America/Chicago", {}, "12:05 AM", "Sunday-December 20"),
     ("2026-12-20T23:05:09", "America/Chicago", {"time_format": "24"}, "17:05",
-     "Sunday, December 20"),
+     "Sunday-December 20"),
     ("2026-12-20T18:05:09", "America/Chicago", {"show_seconds": True}, "12:05:09 PM",
-     "Sunday, December 20"),
+     "Sunday-December 20"),
     ("2026-12-20T18:05:09", "America/Chicago", {"time_format": "24", "show_seconds": True},
-     "12:05:09", "Sunday, December 20"),
+     "12:05:09", "Sunday-December 20"),
     ("2026-12-20T18:05:09", "America/Chicago", {"time_format": "language"}, "12:05 PM",
-     "Sunday, December 20"),
+     "Sunday-December 20"),
     # The card's own zone wins over Home Assistant's; the date follows the zone.
     ("2026-12-20T18:05:00", "America/Chicago", {"time_zone": "Asia/Kolkata"}, "11:35 PM",
-     "Sunday, December 20"),
+     "Sunday-December 20"),
     ("2026-12-20T20:00:00", "America/Chicago", {"time_zone": "Asia/Kolkata"}, "1:30 AM",
-     "Monday, December 21"),
+     "Monday-December 21"),
     # An unknown card zone falls to Home Assistant's; an unknown HA zone to the host's.
     ("2026-12-20T18:05:00", "America/Chicago", {"time_zone": "Mars/Base"}, "12:05 PM",
-     "Sunday, December 20"),
+     "Sunday-December 20"),
     ("2026-12-20T18:05:00", "UTC", {"time_zone": "../etc/passwd"}, "6:05 PM",
-     "Sunday, December 20"),
+     "Sunday-December 20"),
 ]
 
 
 @pytest.mark.parametrize(("instant", "ha_zone", "fields", "time", "date"), TABLE)
 def test_the_text_table(instant: str, ha_zone: str, fields: dict[str, Any], time: str,
                         date: str) -> None:
-    view = _view(_utc(instant), ha_zone, **fields)
+    view = _view(_utc(instant), ha_zone, date_format=LONG, **fields)
     assert (view.time_text, view.date_text) == (time, date)
     assert view.show_seconds is (fields.get("show_seconds") is True)
     assert view.interactive is False and view.type == "clock"
@@ -99,9 +109,9 @@ def test_the_text_table(instant: str, ha_zone: str, fields: dict[str, Any], time
 
 def test_without_any_zone_the_host_zone_is_used() -> None:
     now = _utc("2026-12-20T18:05:09")
-    view = _view(now, None)
+    view = _view(now, None, date_format=LONG)
     local = now.astimezone()
-    assert (view.time_text, view.date_text) == (time_text(local), date_text(local))
+    assert (view.time_text, view.date_text) == (time_text(local), parts_date_text(local, LONG))
     assert resolve_zone(None, None) is None
     assert resolve_zone("", "Not/AZone") is None
 
@@ -129,8 +139,47 @@ def test_an_unknown_card_zone_is_logged_once_with_fixed_words(
 
 
 def test_without_now_the_text_is_empty() -> None:
-    view = clock_view(_node(), NO_RECT, True, TOKENS, None)
+    view = clock_view(_node(date_format=LONG), NO_RECT, True, TOKENS, None)
     assert (view.time_text, view.date_text) == ("", "")
+
+
+WEDNESDAY = "2026-12-24T03:39:00"  # Wednesday 23 December, 21:39 in Chicago
+
+
+@pytest.mark.parametrize(("parts", "text"), [
+    (["weekday-long", "day-2-digit", "month-long"], "Wednesday 23 December"),
+    (["weekday-short", "month-short", "day-numeric", "year-numeric"], "Wed Dec 23 2026"),
+    (["day-2-digit", "separator-dot", "month-2-digit", "separator-dot", "year-2-digit"],
+     "23.12.26"),
+    (["month-numeric", "separator-slash", "day-numeric"], "12/23"),
+    (["year-numeric", "separator-dash", "month-2-digit"], "2026-12"),
+    # A new line is drawn as a space: the date is one line.
+    (["weekday-long", "separator-new-line", "month-long"], "Wednesday December"),
+    # Unknown tokens and values that are not text are left out, as in the frontend.
+    (["weekday-long", "era", 5, None, "day-numeric"], "Wednesday 23"),
+])
+def test_the_date_follows_the_date_format_tokens(parts: list[Any], text: str) -> None:
+    view = _view(_utc(WEDNESDAY), "America/Chicago", date_format=parts)
+    assert view.date_text == text
+
+
+def test_single_digits_are_padded_only_by_the_two_digit_tokens() -> None:
+    local = datetime(2009, 3, 8, tzinfo=UTC)
+    assert parts_date_text(local, ["day-numeric", "month-numeric", "year-2-digit"]) == "8 3 09"
+    assert parts_date_text(local, ["day-2-digit", "month-2-digit"]) == "08 03"
+
+
+@pytest.mark.parametrize("value", [None, [], "weekday-long", ["era"], 5, {"a": 1}])
+def test_a_clock_without_date_tokens_shows_no_date(value: Any) -> None:
+    fields = {} if value is None else {"date_format": value}
+    node = replace(_node(), fields=fields)  # also what the importer would refuse
+    assert clock_view(node, NO_RECT, True, TOKENS, _utc(WEDNESDAY), "UTC").date_text == ""
+
+
+def test_only_the_first_tokens_of_a_long_list_are_read() -> None:
+    local = datetime(2026, 12, 23, tzinfo=UTC)
+    text = parts_date_text(local, ["day-numeric"] * 1000)
+    assert text == " ".join(["23"] * MAX_DATE_PARTS)
 
 
 # --- the tick --------------------------------------------------------------------------------
@@ -187,12 +236,12 @@ def test_a_tick_across_a_dst_change_moves_the_hour_with_the_zone() -> None:
 
 def test_the_date_changes_in_the_cards_zone_at_its_midnight() -> None:
     wall = Wall("2026-12-20T18:29:00")
-    presenter, updates = _rig(wall, time_zone="Asia/Kolkata")  # 23:59 local
+    presenter, updates = _rig(wall, time_zone="Asia/Kolkata", date_format=LONG)  # 23:59 local
     updates.clear()
     wall.now += timedelta(minutes=1)
     presenter.tick_clock()
     assert dict(updates[-1].deltas[0].changes) == {
-        "time_text": "12:00 AM", "date_text": "Monday, December 21",
+        "time_text": "12:00 AM", "date_text": "Monday-December 21",
     }
 
 
