@@ -512,6 +512,7 @@ class PanelRuntime:
         self._translations = Translations()
         self._codepoints: Mapping[str, int] = codepoints or {}
         self._presenter_registries: Registries | None = None
+        self._radar_warned: set[tuple[int, int]] = set()  # count pairs already in the journal
         self._presenter: Presenter | None = None
         self._sequence: StartupSequence | None = None
         self._presenter_user_id: str | None = None  # fake mode has none; never logged
@@ -589,6 +590,7 @@ class PanelRuntime:
             template_lookup=self._template_lookup(),
             camera_allowlist=self._config.camera_allowlist,
             radar_cameras=self._config.radar_cameras,
+            radar_warned=self._radar_warned,
             forecast_entity=self._config.forecast_entity,
             first_slot=first_slot,
             data_age=self._data_age,

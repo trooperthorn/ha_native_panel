@@ -415,6 +415,24 @@ removing its file or line, then
    `sudo journalctl -u hapanel -b`: a mistake in the `radar` list turns the pictures off and
    says why. Keep one `[cameras]` section; a second one is not valid TOML and stops the panel.
 
+   What a radar card says tells the two other causes apart:
+
+   - `Radar not available on this display` on one card while another shows a picture: the
+     `radar` list is shorter than the number of radar cards on that one screen (a view or a
+     pop-up; each starts at the first camera of the list). The journal says so once for each
+     start, with the counts only: `sudo journalctl -u hapanel -b | grep "cameras.radar has"`.
+   - `Waiting for the radar picture`: the camera is listed, but Home Assistant gives no image
+     for it. Open the camera in Home Assistant and check its still image URL.
+
+   **A second camera for the metro radar card.** Manual step: in Home Assistant add another
+   Generic Camera with the same still image URL and its own `bbox`,
+   `<west>,<south>,<east>,<north>`: centre the box on the latitude and longitude of the metro
+   card in the dashboard, and keep it 1.2 times as wide as high. Leave the stream source empty.
+   Then add the id Home Assistant gave the camera to the end of both lists, as
+   `camera.<metro_radar>` stands above, and restart hapanel. The card says
+   `Waiting for the radar picture` and then shows the picture. Undo: take the id out of both
+   lists, restart hapanel, and delete the Generic Camera in Home Assistant.
+
    **Forecast strip of the metro radar card.** The strip uses the weather entity of the first
    weather card on the screen. A weather station without hourly data gives one 12-hour outlook
    there. To use another weather entity, one with hourly data, add its id (`weather.hourly`
