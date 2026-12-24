@@ -3588,6 +3588,36 @@ def test_a_vertical_tile_centres_its_icon_above_its_name(card: Any) -> None:
         assert _qml_true(name, "horizontalAlignment === Text.AlignHCenter")
 
 
+def test_a_long_tile_state_takes_a_second_line_inside_the_tile(card: Any) -> None:
+    long = "1.4 kW from ERCOT \u00b7 Solar 0.0 kW"
+    tile = card("Tile.qml", replace(_tile_view(glyph="A"), state_text=long))
+    shown = _Shown(tile)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/tile-long.png")
+        name, state = tile.find("nameText"), tile.find("stateText")
+        assert state.property("lineCount") == 2 and not state.property("truncated")
+        assert name.mapToItem(tile.item, 0, 0).y() >= 0
+        assert state.mapToItem(tile.item, 0, 0).y() + state.height() <= 56
+        tile.proxy.apply((("state_text", "On"),))
+        assert state.property("lineCount") == 1
+    assert tile.messages == []
+
+
+def test_a_radar_outlook_shows_its_condition_in_words(card: Any) -> None:
+    outlook = ForecastSlot("Next 12 hours", chr(0xF0595), "Partly cloudy", "", "")
+    radar = card("Radar.qml", replace(_radar_view(), strip_label="", slots=(outlook,)))
+    shown = _Shown(radar)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/radar-outlook.png")
+        for name in ("slotTime", "slotTemperature"):
+            assert radar.find(name).isVisible() and not radar.find(name).property("truncated")
+    assert radar.messages == []
+
+
 def test_a_person_tile_shows_its_photo_round_in_place_of_the_icon(card: Any) -> None:
     from PySide6.QtGui import QColor, QImage
 

@@ -246,6 +246,7 @@ RADAR_OLD_SECONDS: Final = 900.0  # a picture fetched longer ago than this says 
 RADAR_LABELS: Final = {  # the kind of forecast the strip shows
     "hourly": "Hourly forecast", "twice_daily": "Twice daily forecast", "daily": "Daily forecast",
 }
+RADAR_NEXT_HOURS: Final = "Next 12 hours"  # the time of an outlook with no temperature
 RADAR_NOTE_NO_ENTITY: Final = "No weather entity"  # no live weather-forecast card names one
 RADAR_NOTE_UNSUPPORTED: Final = "Forecast not supported"  # the entity has no forecast feature
 RADAR_NOTE_UNAVAILABLE: Final = "Forecast not available"  # refused, malformed, past or gone
@@ -940,6 +941,7 @@ def radar_view(
     slot: int = NO_SLOT,
     generation: int = 0,
     age: float = 0.0,
+    translations: Translations | None = None,
 ) -> RadarView:
     """The view of the weatherwise card: a frame, the title, the picture of its camera (`slot`, from
     `[cameras] radar`) or a fixed message and, when the card shows the hourly strip (D17), the
@@ -982,7 +984,11 @@ def radar_view(
         if entity_id is None or state is None:  # no card names one, or Home Assistant lacks it
             note = RADAR_NOTE_NO_ENTITY
         elif held is not None and kind in _RADAR_PERIODS:
-            slots = _radar_slots(node, rect, held, state, now, time_zone, codepoints or {})
+            slots = _radar_slots(
+                node, rect, held, state, now, time_zone, codepoints or {}, translations
+            )
+            if any(shown.time_text == RADAR_NEXT_HOURS for shown in slots):
+                label = ""  # the slot says it
             note = "" if slots else RADAR_NOTE_UNAVAILABLE
         elif (
             snapshot is not None and entity_id in snapshot.unsupported
@@ -1014,6 +1020,7 @@ def _radar_slots(
     now: datetime | None,
     time_zone: str | None,
     codepoints: Mapping[str, int],
+    translations: Translations | None,
 ) -> tuple[ForecastSlot, ...]:
     zone = load_zone(time_zone) or UTC
     unit = state.attributes.get("temperature_unit") if state is not None else None
@@ -1027,16 +1034,24 @@ def _radar_slots(
             ended = _ended(start, period, now)
             if ended is None or ended:
                 continue
-        if measure_text(entry.temperature, unit, 0) == "":  # no usable temperature, no slot
+        # Neither a usable temperature nor a condition: no slot.
+        if measure_text(entry.temperature, unit, 0) == "" and entry.condition is None:
             continue
         dated.append((start, entry))
     dated.sort(key=lambda pair: pair[0])
     out: list[ForecastSlot] = []
     for start, entry in dated[: _radar_count(node, rect.width)]:
         base = _radar_slot(entry, start, held.forecast_type, codepoints)
+        temperature = measure_text(entry.temperature, unit, 0)
+        if temperature == "" and entry.condition is not None:  # the condition in words instead
+            temperature = state_text(
+                EntityState("weather.forecast", entry.condition), None, translations
+            )
+            if held.forecast_type == "twice_daily" and len(held.entries) == 1:
+                base = replace(base, time_text=RADAR_NEXT_HOURS)
         out.append(replace(
             base,
-            temperature_text=measure_text(entry.temperature, unit, 0),
+            temperature_text=temperature,
             low_text=measure_text(entry.templow, unit, 0),
             precipitation_text=measure_text(entry.precipitation_probability, "%", 0),
         ))

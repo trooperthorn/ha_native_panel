@@ -1605,7 +1605,7 @@ class Presenter:
                 self._store.get(entity) if entity is not None else None,
                 self._forecast, self._now() if self._now is not None else None,
                 self._time_zone, self._codepoints, slot=slot, generation=generation,
-                age=age,
+                age=age, translations=self._translations,
             )
         if self._view_type(node) == CONTAINER_TYPE:
             return container_view(
