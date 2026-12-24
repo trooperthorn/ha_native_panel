@@ -20,8 +20,11 @@ Differences, on purpose: a needed value that is unavailable, not a number, witho
 unit, or of the other kind makes home `Unknown` and stops the dots of the source split (the card
 counts it as 0); devices keep their configured order, so they do not swap places; the flow between
 grid and battery is counted but not drawn; every flow rate model is read as `duration`. Not read:
-`state_of_charge`, `secondary_info`, the power outage options, `visibility` and
-`clickable_entities`.
+`state_of_charge`, `secondary_info`, `visibility` and `clickable_entities`.
+
+`grid.power_outage` (its options are in the README; what the card draws is UNVERIFIED): while its
+`entity` is in `state_alert` ("on"), nothing flows to or from the grid but what `entity_generator`
+gives, and the grid has `icon_alert`, `color_alert` and, without a generator, `label_alert`.
 
 `flow_geometry` places the nodes in a box (solar on top, grid, home and battery in the middle, the
 devices along the bottom; without a battery home is on the right) and joins them with straight lines
@@ -77,6 +80,8 @@ _SPLIT: Final = (
     ("grid", "battery"), ("solar", "battery"), ("solar", "grid"), ("battery", "grid"),
     ("grid", "battery"), ("solar", "home"), ("battery", "home"), ("grid", "home"),
 )
+OUTAGE_ICON: Final = "mdi:transmission-tower-off"
+OUTAGE_LABEL: Final = "Power outage"
 _DEFAULT_NAMES: Final = {"grid": "Grid", "solar": "Solar", "battery": "Battery", "home": "Home"}
 
 
@@ -325,6 +330,38 @@ def _source(
     )
 
 
+def _outage(
+    config: Mapping[str, Any], store: EntityStore, registries: Registries,
+    balance: _Balance, units: _Units,
+) -> FlowNode | None:
+    """The grid while its power is out, None at any other time."""
+    options = config.get("power_outage")
+    ident = _entity_id(options.get("entity")) if isinstance(options, Mapping) else None
+    state = store.get(ident) if ident is not None else None
+    if not isinstance(options, Mapping) or state is None:
+        return None
+    alert = options.get("state_alert", "on")
+    if state.state != ("on" if alert is True else "off" if alert is False else alert):
+        return None
+    label = options.get("label_alert")
+    text = clean_text(label.strip(), MAX_TEXT) if isinstance(label, str) else ""
+    text = text or OUTAGE_LABEL
+    power = 0.0
+    balance.sinks["grid"] = 0.0
+    generator = _entity_id(options.get("entity_generator"))
+    if generator is not None:
+        reading = _read(generator, store, registries)
+        power = max(balance.take(reading), 0.0)
+        text = reading.text if reading.amount is None else units.text(power, reading.kind)
+    balance.sources["grid"] = power
+    icon = options.get("icon_alert")
+    return FlowNode(
+        "grid", _name(config, _DEFAULT_NAMES["grid"]), text, "", True,
+        color=_color(options.get("color_alert"), _source_colors("grid", config)[0]),
+        icon=icon if isinstance(icon, str) and 0 < len(icon) <= MAX_NAME else OUTAGE_ICON,
+    )
+
+
 def _source_colors(key: str, config: Mapping[str, Any]) -> tuple[str, str]:
     """The colours of a grid's or battery's flow towards the home and away from it."""
     raw = config.get("color")
@@ -384,7 +421,8 @@ def read_flow(fields: Mapping[str, Any], store: EntityStore, registries: Registr
         if not isinstance(config, Mapping):
             balance.broken = True  # configured but not an option map
             continue
-        node = _source(key, config, store, registries, balance, units)
+        node = _outage(config, store, registries, balance, units) if key == "grid" else None
+        node = node or _source(key, config, store, registries, balance, units)
         if node is not None:
             nodes[key] = node
 

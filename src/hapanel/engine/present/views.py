@@ -188,6 +188,7 @@ from hapanel.engine.present.items import (
     ItemView,
     entity_item,
     entity_name,
+    state_active,
     state_content_text,
     visible_items,
 )
@@ -762,6 +763,9 @@ def tile_view(
     own = is_control_card(node)
     if not own and node.fields.get("hide_state") is True:
         text = ""
+    colour = None  # a configured colour wins over the theme's rule while the entity is active
+    if store_state is not None and state_active(store_state):
+        colour = named_colour(node.fields.get("color"), tokens)
     bar = bar_gauge(node, store_state, tokens)
     configured = node.fields.get("icon")
     icon = icon_for(
@@ -776,7 +780,7 @@ def tile_view(
         rect=rect,
         visible=visible,
         interactive=style.interactive and not own,
-        style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
+        style=ViewStyle(style.background, colour or style.icon, style.name_text, style.state_text),
         icon=icon,
         icon_glyph=glyph_for(icon, codepoints or {}),
         name=entity_name(node.fields.get("name"), store_state, entity_id, registries),
@@ -1327,7 +1331,7 @@ def _opt(config: Mapping[str, Any], key: str, default: object) -> object:
     return default if value is None else value
 
 
-def _content_keys(config: Mapping[str, Any], entity_id: str, *, card: bool) -> list[str]:
+def content_keys(config: Mapping[str, Any], entity_id: str, *, card: bool) -> list[str]:
     """The state line keys of a card or sub-button config, as tools/state-content.js
     `resolveStateContent` (:134-146): `state_content` wins, else the legacy `show_*` keys, else a
     `button_type: state` card shows what Home Assistant does for the domain.
@@ -1368,7 +1372,7 @@ def _line(
     card: bool,
     now: datetime | None,
 ) -> str:
-    keys = _content_keys(config, entity_id, card=card)
+    keys = content_keys(config, entity_id, card=card)
     if not keys or not entity_id:
         return ""
     state = store.get(entity_id)
@@ -1403,6 +1407,31 @@ def _sub_button_configs(raw: object) -> list[tuple[str, Mapping[str, Any]]]:
 def _acts(node: CardNode) -> bool:
     """Whether any action of the card is something other than `none` or `refused`."""
     return any(entry.spec.kind not in ("none", "refused") for entry in node.actions)
+
+
+# tools/utils.js isStateOn and isStateRequiringAttention of the fork.
+_BUBBLE_ON: Final = frozenset({
+    "on", "open", "opening", "closing", "cleaning", "true", "home", "playing", "locked",
+    "unlocked", "occupied", "available", "running", "active", "connected", "online", "mowing",
+    "edgecut", "starting", "heat", "cool", "dry", "heat_cool", "fan_only", "auto", "alarm",
+    "error",
+})
+
+
+def _bubble_fill(
+    fields_: Mapping[str, Any], state: EntityState | None, tokens: ThemeTokens
+) -> str | None:
+    """The fill of a `button_type: switch` button (the default with an entity) while it is on, as
+    changes.js changeButton; None otherwise. A light takes the accent colour too."""
+    if state is None or (fields_.get("button_type") or "switch") != "switch":
+        return None
+    raw = state.state.lower()
+    if raw in ("unlocked", "error"):
+        return tokens.error
+    number = _finite(raw)
+    if raw not in _BUBBLE_ON and not number:
+        return None
+    return tokens.accent_color
 
 
 def bubble_button_view(
@@ -1462,13 +1491,17 @@ def bubble_button_view(
             )
         )
     show_icon = _flag(fields_.get("show_icon"))
+    drawn = ViewStyle(style.background, style.icon, style.name_text, style.state_text)
+    fill = _bubble_fill(fields_, state, tokens)
+    if fill is not None:  # the icon has the accent colour otherwise
+        drawn = ViewStyle(fill, *(tokens.primary_text,) * 3)
     return BubbleButtonView(
         path=node.path,
         type=BUBBLE_TYPE,
         rect=rect,
         visible=visible,
         interactive=style.interactive and _acts(node),
-        style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
+        style=drawn,
         icon=icon if show_icon else "",
         icon_glyph=glyph_for(icon, codepoints or {}) if show_icon else "",
         name=name if _flag(fields_.get("show_name")) else "",
