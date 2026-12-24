@@ -86,7 +86,10 @@ def test_deb_job_checks_the_installed_files_and_the_new_units() -> None:
     for fragment in ("logind", "udev", "boot/"):
         assert fragment in script
     verify = str(_step("Verify the panel units")["run"])
-    for unit in ("hapanel.service", "hapanel-session.service"):
+    for unit in (
+        "hapanel.service", "hapanel-session.service",
+        "hapanel-recovery.service", "hapanel-retry.service",
+    ):
         assert unit in verify
     assert "grep -q 'hapanel'" in verify
     # The shadow check stays as it was.

@@ -1,0 +1,54 @@
+# Recovery screen: one fixed text on the wall while hapanel.service is down (PLAN.md
+# 12.6). Started by OnFailure= of hapanel.service together with hapanel-retry.service,
+# which stops it again; docs/BENCH.md section 8.
+#
+# It has no [Install] section, so it cannot start at boot. It holds no credential and
+# no address, and it has no network.
+#
+# No Conflicts=hapanel.service here, on purpose: starting this unit would then queue a
+# stop of hapanel.service, and PartOf= passes that stop on to hapanel-retry.service.
+#
+# UNVERIFIED until seen on the Pi: the whole unit, that a painted window needs no GPU
+# device under labwc, and that wlopm takes * for every output (a panel that crashed
+# while dark leaves the output off).
+
+[Unit]
+Description=Home Assistant panel, recovery screen
+Documentation=man:hapanel(1)
+Requires=hapanel-session.service
+After=hapanel-session.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStartPre=/bin/sh -c 'i=0; while [ ! -S /run/hapanel-session/wayland-0 ] && [ $$i -lt 50 ]; do sleep 0.2; i=$$((i+1)); done; [ -S /run/hapanel-session/wayland-0 ]'
+ExecStartPre=-/usr/bin/wlopm --on *
+ExecStart=/usr/bin/python3 -I -m hapanel.ui.recovery
+User=hapanel
+Environment=QT_QPA_PLATFORM=wayland XDG_RUNTIME_DIR=/run/hapanel-session WAYLAND_DISPLAY=wayland-0
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+UMask=0077
