@@ -411,11 +411,12 @@ def _container_view(
     path: str = "c0",
     rect: Rect | None = None,
     children: tuple[str, ...] = (),
+    title: str = "",
 ) -> ContainerView:
     return ContainerView(
         path, "container", rect or Rect(100.0, 200.0, 300.0, 120.0), True, False,
         ViewStyle("transparent", "#44739e", "#f0f0f0", "#b0b0b0"),
-        children,
+        children, title,
     )  # fmt: skip
 
 
@@ -1955,7 +1956,7 @@ def test_every_registry_key_loads_with_a_dummy_view_and_no_qml_warning(
 # --- containers ------------------------------------------------------------------------------
 
 
-def test_a_container_draws_nothing_takes_its_rectangle_and_has_no_touch_handler(card: Any) -> None:
+def test_a_container_without_a_title_draws_nothing_and_has_no_touch_handler(card: Any) -> None:
     container = card("Container.qml", _container_view())
     assert container.messages == []
     item = container.item
@@ -1965,11 +1966,27 @@ def test_a_container_draws_nothing_takes_its_rectangle_and_has_no_touch_handler(
     # The body sits at the origin of the card layer, so a nested card's own rectangle is its place.
     assert (body.property("x"), body.property("y")) == (-100.0, -200.0)
     assert container.find_all("typeText") == []
-    assert [i.objectName() for i in container.items()] == ["card:c0", "containerBody"]
+    names = [i.objectName() for i in container.items()]
+    assert names == ["card:c0", "containerTitle", "containerBody"]
+    assert bool(container.find("containerTitle").property("visible")) is False
     text = (QML_DIR / "cards" / "Container.qml").read_text(encoding="utf-8")
-    assert "Handler" not in text and "MouseArea" not in text and "Text {" not in text
+    assert "Handler" not in text and "MouseArea" not in text
     assert container.proxy.apply([("visible", False)]) == ["visible"]
     assert bool(item.property("visible")) is False
+
+
+def test_a_container_draws_its_title_as_plain_text_in_the_header(card: Any) -> None:
+    from hapanel.engine import layout
+
+    container = card("Container.qml", _container_view(title="Batteries <b>t</b>"))
+    assert container.messages == []
+    title = container.find("containerTitle")
+    assert title.property("text") == "Batteries <b>t</b>"
+    assert bool(title.property("visible")) is True
+    assert _qml_true(title, "textFormat === Text.PlainText")
+    assert title.y() + title.height() <= layout.CONTAINER_TITLE_HEIGHT
+    assert container.proxy.apply([("title", "")]) == ["title"]
+    assert bool(title.property("visible")) is False
 
 
 def _nested_tile(path: str, y: float) -> TileView:

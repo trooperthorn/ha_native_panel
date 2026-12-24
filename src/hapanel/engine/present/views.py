@@ -21,13 +21,13 @@ paths, types and parent paths (a section path for a top-level card, the containe
 card nested in a stack, grid or vertical-stack-in-card).
 
 `ContainerView` (M3.5 part 2) is a stack, grid or vertical-stack-in-card: its rectangle, no frame
-(transparent), inert, and `child_paths`, the paths of its direct children in config order (at most
-`layout.MAX_CONTAINER_CHILDREN`). It holds no store data: each child has its own view with its own
-absolute rectangle, so the GUI positions nothing itself. `SubtreeUpdate(root, removed, tree, views)`
-is the additive structural update of M3.5 part 2 (D42): the paths below `root` that left the tree,
-and the `CardTree` entries and views of those that joined it, parents first. The root itself stays;
-its own field changes ride as a delta. The receiver removes `removed`, adds `views` (each with its
-parent from `tree`), then applies the frame's deltas.
+(transparent), inert, `child_paths`, the paths of its direct children in config order (at most
+`layout.MAX_CONTAINER_CHILDREN`), and the cleaned `title` of its header. It holds no store data:
+each child has its own view with its own absolute rectangle, so the GUI positions no card itself.
+`SubtreeUpdate(root, removed, tree, views)` is the additive structural update of M3.5 part 2 (D42):
+the paths below `root` that left the tree, and the `CardTree` entries and views of those that joined
+it, parents first. The root itself stays; its own field changes ride as a delta. The receiver
+removes `removed`, adds `views` (each with its parent from `tree`), then applies the frame's deltas.
 
 `HorizonView` (M3.10, horizon-view slice) is the horizon card. With Home Assistant's location it
 carries the drawing and the texts of `present.sky`: the sun's curve, the sun, the moon with its lit
@@ -447,6 +447,7 @@ class EntitiesView(CardView):
 @dataclass(frozen=True, slots=True)
 class ContainerView(CardView):
     child_paths: tuple[str, ...]  # the direct children's paths, in config order
+    title: str  # cleaned and capped, or "" for none
 
 
 @dataclass(frozen=True, slots=True)
@@ -1062,7 +1063,8 @@ def container_view(
     node: CardNode, rect: Rect, visible: bool, tokens: ThemeTokens, child_paths: tuple[str, ...]
 ) -> ContainerView:
     """The view of a stack, grid or vertical-stack-in-card: a transparent, inert rectangle that
-    names its children. Nothing from the store or the config reaches it."""
+    names its children. Nothing from the store reaches it; from the config only its `title`."""
+    title = node.fields.get("title")
     return ContainerView(
         path=node.path,
         type=CONTAINER_TYPE,
@@ -1071,6 +1073,7 @@ def container_view(
         interactive=False,
         style=ViewStyle(TRANSPARENT, tokens.state_icon, tokens.primary_text, tokens.secondary_text),
         child_paths=child_paths,
+        title=clean_text(title.strip(), MAX_NAME) if isinstance(title, str) else "",
     )
 
 
