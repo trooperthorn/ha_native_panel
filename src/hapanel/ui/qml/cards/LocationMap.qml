@@ -24,8 +24,11 @@ Rectangle {
     readonly property real markSize: 8
     readonly property color pinColor: "#2196f3"
     readonly property color circleColor: "#332196f3"
+    // Generation 0 is no picture: without that test the first tile would be asked for as 0
+    // between the two changes of one update (hasStill, then the engine's generation).
     readonly property bool hasImage: card
-        ? card.hasStill && card.stillGeneration === card.engineGeneration : false
+        ? card.stillGeneration > 0
+            && card.hasStill && card.stillGeneration === card.engineGeneration : false
 
     objectName: card ? "card:" + card.path : "card"
     x: card ? card.rect.x : 0
