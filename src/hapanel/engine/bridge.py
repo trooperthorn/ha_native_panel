@@ -308,8 +308,10 @@ class Bridge:
     async def run(self, conn: Conn) -> None:
         try:
             self._stored = self._registered = False
+            # Set before subscribing: Browser Mod sends the store straight after the result.
+            self._deciding = self._may_register and not self._tried
             sub = await conn.subscribe("browser_mod/connect", self._on_event, browserID=self._id)
-            if self._may_register and not self._tried and await self._register(conn):
+            if self._deciding and await self._register(conn):
                 await conn.unsubscribe(sub)
                 await conn.subscribe("browser_mod/connect", self._on_event, browserID=self._id)
             log.info("bridge: connected to Browser Mod")
@@ -330,8 +332,7 @@ class Bridge:
     async def _register(self, conn: Conn) -> bool:
         """Register the id if the store shows that it is not. True when it was registered just
         now: the caller connects again. A browser deleted in Browser Mod later stays deleted
-        until the panel starts again."""
-        self._deciding = True
+        until the panel starts again. `run` has set `_deciding`."""
         try:
             if not await self._wait_store(lambda: self._stored):
                 log.warning("bridge: Browser Mod sent no store; not registering")

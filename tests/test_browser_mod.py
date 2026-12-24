@@ -1,5 +1,6 @@
 """Pushed commands through Browser Mod (engine/bridge.py) and what the runtime does with them."""
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -10,6 +11,7 @@ import pytest
 from fakeha import FakeHA
 from hapanel.engine.bridge import (
     STORE_SECONDS,
+    Bridge,
     ClosePushed,
     Delay,
     MoreInfo,
@@ -17,6 +19,7 @@ from hapanel.engine.bridge import (
     PushPopup,
     Refresh,
     Refused,
+    Report,
     Screen,
     Sequence,
     Toast,
@@ -500,6 +503,58 @@ async def test_an_unregistered_id_is_registered_and_the_panel_connects_again(
         assert len(fake.of_type("browser_mod/register")) == 1
         sent = {c["type"] for c in fake.commands if c["type"].startswith("browser_mod/")}
         assert sent == {"browser_mod/connect", "browser_mod/register", "browser_mod/update"}
+
+
+class _SameFrame:
+    """A connection that delivers the store before `subscribe` returns, as Browser Mod does: it
+    sends the store straight after the connect result."""
+
+    def __init__(self, locked: bool) -> None:
+        self.sent: list[str] = []
+        self.locked = locked
+        self.registered = False
+        self.callback: Any = None
+
+    def _push(self) -> None:
+        browsers = {"panel": {"registered": True}} if self.registered else {}
+        self.callback({"result": {
+            "browsers": browsers, "settings": {"lockRegister": self.locked},
+        }})
+
+    async def subscribe(self, type_: str, callback: Any, **fields: Any) -> int:
+        self.sent.append(type_)
+        self.callback = callback
+        self._push()
+        return len(self.sent)
+
+    async def send_only(self, type_: str, **fields: Any) -> None:
+        self.sent.append(type_)
+        if type_ == "browser_mod/register":
+            self.registered = True
+            asyncio.get_running_loop().call_soon(self._push)
+
+    async def unsubscribe(self, sub_id: int) -> None:
+        self.sent.append("unsubscribe")
+
+
+@pytest.mark.parametrize("locked", [False, True])
+async def test_a_store_that_comes_with_the_connect_result_is_not_reported_missing(
+    locked: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    conn = _SameFrame(locked)
+    bridge = Bridge("panel", lambda step: None, asyncio.sleep, may_register=True)
+    bridge.report(Report("normal", "disarmed", True))
+    task = asyncio.ensure_future(bridge.run(conn))
+    try:
+        async with asyncio.timeout(5):
+            while "browser_mod/update" not in conn.sent:
+                await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    connect, register = "browser_mod/connect", "browser_mod/register"
+    assert conn.sent[:-1] == ([connect] if locked else [connect, register, "unsubscribe", connect])
+    assert caplog.text.count(NOT_REGISTERED) == (1 if locked else 0)  # the locked line names it
 
 
 async def test_a_registered_id_is_not_registered_again(
