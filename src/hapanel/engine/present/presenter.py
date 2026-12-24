@@ -868,7 +868,8 @@ class Presenter:
         self._radars = self._pair_radars(model)
         self._view_model, self._live, self._nodes, self._tree = view, live, nodes, tree
         try:
-            self._reevaluate(tuple(self._nodes), model_hash, structure)
+            # A new template can change a height input that no other check sees (a title).
+            self._reevaluate(tuple(self._nodes), model_hash, structure, place=True)
         except Exception:
             (self._model, self._index, self._view_model, self._live, self._nodes,
              self._tree) = old
@@ -967,10 +968,12 @@ class Presenter:
         paths: tuple[str, ...],
         model_hash: str,
         structure: tuple[_Restructure, ...] = (),
+        *,
+        place: bool = False,
     ) -> None:
-        """Evaluate visibility and the drawn row kinds again; place again when the hidden set, a
-        height input or the tree below a container differs (a conditional row that appears or goes
-        changes its card's height, so does a stack that gains a child),
+        """Evaluate visibility and the drawn row kinds again; place again when `place` is set or
+        the hidden set, a height input or the tree below a container differs (a conditional row
+        that appears or goes changes its card's height, so does a stack that gains a child),
         then refresh the given cards plus the ones that moved. `structure` names the subtrees whose
         paths changed (already in `_nodes` and `_tree`): their added cards are sent as views in
         a `SubtreeUpdate`, the others as deltas. A raise restores the old rectangles, hidden set
@@ -980,7 +983,7 @@ class Presenter:
             hidden = self._evaluate_hidden(self._view_model)
             # Only the cards that read a changed entity can change their rows; the rest keep theirs.
             kinds = {**old_kinds, **self._row_kinds({p: self._nodes[p] for p in paths})}
-            if hidden != old_hidden or kinds != old_kinds or structure:
+            if place or hidden != old_hidden or kinds != old_kinds or structure:
                 self._hidden, self._kinds = hidden, kinds
                 self._rects = self._place(self._view_model)
                 moved = {p for p in self._nodes if old_rects.get(p) != self._rects.get(p)}

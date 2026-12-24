@@ -1,13 +1,14 @@
 import QtQuick
 
-// A picture-glance card: the uploaded image scaled to cover the card, and a dim strip along the
-// bottom with the title and one icon with its state text per entity. `card` is a CardProxy. The
-// image comes only from the `stills` image provider, by the card's slot and the generation the
-// decoder has finished (`stillGeneration`, 0 until the first one), so its source never names a
-// host or a file; the Loader makes the Image only once there is one. Until then, and when a decode
-// is refused, the image area stays empty (the engine's empty-area glyph on the card background).
-// A tap on an entity icon is `itemPicked` (see ItemPress.qml); the image takes none. All text is
-// plain text. Pixel sizes the design does not give are UNVERIFIED.
+// A picture-glance card: the uploaded image, and a dim strip along the bottom with the title and
+// one icon with its state text per entity. `card` is a CardProxy. Its `fitMode` scales the image:
+// "cover" covers the card (cropped), "contain" shows it whole with the card background in the
+// bands, "fill" stretches it. The image comes only from the `stills` image provider, by the card's
+// slot and the generation the decoder has finished (`stillGeneration`, 0 until the first one), so
+// its source never names a host or a file; the Loader makes the Image only once there is one.
+// Until then, and when a decode is refused, the image area stays empty (the engine's empty-area
+// glyph on the card background). A tap on an entity icon is `itemPicked` (see ItemPress.qml); the
+// image takes none. All text is plain text. Pixel sizes the design does not give are UNVERIFIED.
 Rectangle {
     id: root
 
@@ -76,7 +77,8 @@ Rectangle {
             Image {
                 objectName: "stillImage"
                 source: 'image://stills/' + root.card.stillSlot + root.slash + root.card.stillGeneration
-                fillMode: Image.PreserveAspectCrop
+                fillMode: root.card.fitMode === "contain" ? Image.PreserveAspectFit
+                    : root.card.fitMode === "fill" ? Image.Stretch : Image.PreserveAspectCrop
                 cache: false
                 smooth: true
             }

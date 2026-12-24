@@ -1,15 +1,15 @@
-"""Calendar ids, the week window and a bounded `calendar/event/subscribe` parser (E19, M3.9).
+"""Calendar ids, the seven-day window and a bounded `calendar/event/subscribe` parser (E19, M3.9).
 
 Pure part, no network and no Qt. `collect_calendars(model)` names only the calendars a live,
-non-placeholder calendar card lists; `week_window` is the local week the card shows;
-`subscribe_fields` builds the read-only subscribe fields; `parse_events` turns an event payload
-into frozen `CalendarEvent`s. Text is plain: summary and location are cleaned and capped, a tag
-stays literal text, and description, uid, rrule and recurrence_id are never kept. Skips log a
-fixed word once and never a value.
+non-placeholder calendar card lists; `week_window` is the seven local days the card shows, today
+and the next six, as the frontend's `listWeek` view; `subscribe_fields` builds the read-only
+subscribe fields; `parse_events` turns an event payload into frozen `CalendarEvent`s. Text is
+plain: summary and location are cleaned and capped, a tag stays literal text, and description,
+uid, rrule and recurrence_id are never kept. Skips log a fixed word once and never a value.
 
 `CalendarSession` is the live part (E19): `calendar/event/subscribe` for the calendars the model
-names and no others, one subscription per calendar for the local week, renewed at the week
-boundary of the injected clock. Subscribes go one at a time, each under its own timeout; an
+names and no others, one subscription per calendar for that window, renewed at local midnight
+of the injected clock. Subscribes go one at a time, each under its own timeout; an
 unanswered one is logged once and the next calendar still goes. Events are merged into a
 `CalendarSnapshot` bounded by MAX_CALENDAR_EVENTS and sent to the sink only when it changed.
 """
@@ -47,8 +47,6 @@ MAX_LOCATION = 64  # (default, open to change)
 MAX_ENTITY_ITEMS = 32  # entries read from one card's `entities` (default, open to change)
 MAX_ID_LENGTH = 255
 MAX_TIME_LENGTH = 64
-# The en listWeek start is Sunday; UNVERIFIED (default, open to change). Monday is 0.
-DEFAULT_FIRST_WEEKDAY = 6
 
 _CODE = re.compile(r"[a-z0-9_]{1,64}")
 _ID_RE = re.compile(r"calendar\.[a-z0-9_]+")
@@ -130,22 +128,27 @@ def collect_calendars(model: Dashboard) -> tuple[str, ...]:
     return tuple(out)
 
 
-def week_window(
-    now: datetime, time_zone: str | None, first_weekday: int = DEFAULT_FIRST_WEEKDAY
-) -> tuple[datetime, datetime]:
-    """Local midnight on `first_weekday` (Monday 0 ... Sunday 6) of the current week to 7 local
-    days later, as UTC datetimes; UTC when the zone is unknown. A week over a DST change keeps
-    its real length. `now` must be aware."""
+def week_window(now: datetime, time_zone: str | None) -> tuple[datetime, datetime]:
+    """Local midnight today to 7 local days later, as UTC datetimes; UTC when the zone is
+    unknown. A window over a DST change keeps its real length. `now` must be aware."""
     if now.tzinfo is None:
         raise ValueError("now must be timezone-aware")
-    if isinstance(first_weekday, bool) or not 0 <= first_weekday <= 6:
-        raise ValueError("first_weekday must be 0 to 6")
     zone = load_zone(time_zone) or UTC
-    today = now.astimezone(zone).date()
-    first = today - timedelta(days=(today.weekday() - first_weekday) % 7)
+    first = now.astimezone(zone).date()
     start = datetime.combine(first, time(), tzinfo=zone)
     end = datetime.combine(first + timedelta(days=7), time(), tzinfo=zone)
     return start.astimezone(UTC), end.astimezone(UTC)
+
+
+def _wake_delay(
+    window: tuple[datetime, datetime], now: datetime, time_zone: str | None
+) -> float:
+    """Seconds from `now` to the local midnight that ends the first day of `window` (0 when it
+    has passed, so the window is read again at once), at most MAX_WAKE_SECONDS."""
+    zone = load_zone(time_zone) or UTC
+    tomorrow = window[0].astimezone(zone).date() + timedelta(days=1)
+    midnight = datetime.combine(tomorrow, time(), tzinfo=zone).astimezone(UTC)
+    return min(max((midnight - now).total_seconds(), 0.0), MAX_WAKE_SECONDS)
 
 
 def subscribe_fields(entity_id: str, window: tuple[datetime, datetime]) -> dict[str, str]:
@@ -216,12 +219,12 @@ def parse_events(event: object, calendar: str = "") -> tuple[CalendarEvent, ...]
 
 @dataclass(frozen=True)
 class CalendarSnapshot:
-    """The week window, the events of each subscribed calendar and the calendars in error.
+    """The window, the events of each subscribed calendar and the calendars in error.
 
     `events` pairs a calendar id with its events, in the model's calendar order, for the
     calendars that answered; `errors` lists, in the same order, the calendars whose subscribe
-    failed, timed out or pushed `events: null`. A calendar refused after a reconnect in the same
-    week is in both: its last events and the error. At most MAX_CALENDAR_EVENTS events in all.
+    failed, timed out or pushed `events: null`. A calendar refused after a reconnect on the same
+    day is in both: its last events and the error. At most MAX_CALENDAR_EVENTS events in all.
     `truncated` is true when a cap may have cut events (a calendar holding the per-calendar
     maximum, or the overall limit reached), so a calendar shown empty then is not known empty.
     """
@@ -241,16 +244,16 @@ class CalendarSink(Protocol):
 class CalendarSession:
     """Holds `calendar/event/subscribe` subscriptions on the live connection (E19, M3.9).
 
-    Only the calendars given to `set_calendars` (the model's) are subscribed, one at a time and
-    each under CALENDAR_TIMEOUT_SECONDS, for the local week of the injected clock. At the week
-    boundary every subscription is dropped and the new window subscribed. `set_calendars` while
-    connected touches only the difference. A subscription that was silent for RENEW_SECONDS is made
-    again; its events stay until the new ones arrive. A CommandError marks that calendar as an
+    Only the calendars given to `set_calendars` (the model's) are subscribed, one at a time and each
+    under CALENDAR_TIMEOUT_SECONDS, for today and the next six local days of the injected clock. At
+    local midnight every subscription is dropped and the new window subscribed. `set_calendars`
+    while connected touches only the difference. A subscription that was silent for RENEW_SECONDS is
+    made again; its events stay until the new ones arrive. A CommandError marks that calendar as an
     error and logs its code once per code; a timeout logs a fixed word once and the next calendar
-    still goes. A calendar without a subscription is tried again after RETRY_SECONDS (Home
-    Assistant may still be loading it after a restart), on the next connection and in the next
-    week. Neither ends the session; only the socket closing does. Subscription ids restart on every
-    connection, so nothing carries over. Ids, text and values are never logged.
+    still goes. A calendar without a subscription is tried again after RETRY_SECONDS (Home Assistant
+    may still be loading it after a restart), on the next connection and on the next day. Neither
+    ends the session; only the socket closing does. Subscription ids restart on every connection, so
+    nothing carries over. Ids, text and values are never logged.
     """
 
     def __init__(
@@ -289,7 +292,7 @@ class CalendarSession:
             self._wake.set()
 
     async def on_connected(self, conn: HAConnection) -> None:
-        """Supervisor-side task: subscribe, renew at the week boundary, until the socket closes."""
+        """Supervisor-side task: subscribe, renew at local midnight, until the socket closes."""
         self._connected = True
         self._errors = set()  # a calendar in error is tried again; good events stay until replaced
         self._attempted = set()
@@ -309,7 +312,7 @@ class CalendarSession:
                 except ConnectionClosed:
                     return
                 self._publish()
-                delay = min(max((window[1] - self._now()).total_seconds(), 0.0), MAX_WAKE_SECONDS)
+                delay = _wake_delay(window, self._now(), self._time_zone())
                 failed = self._errors - self._subs.keys()
                 if failed:
                     delay = min(delay, RETRY_SECONDS)
@@ -474,10 +477,10 @@ class FakeCalendar:
     `data` is `{"anchor": "YYYY-MM-DD", "calendars": {entity id: [events in the subscribe event
     shape]}}`, or None when the scenario has no such file. Only the calendars given to
     `set_calendars` (the model's) are answered; one the file does not list answers with no events.
-    Every date and datetime of the file is moved by whole local days so the anchor falls on the
-    first day of the current week window of the injected clock, so a scenario never depends on the
-    date. Events go through `parse_events`, as live ones do. `run()` answers once and again at the
-    window boundary (at least hourly, as the session), waiting on the injected sleep. The sink is
+    Every date and datetime of the file is moved by whole local days so the anchor falls on
+    today (the first day of the window) of the injected clock, so a scenario never depends on the
+    date. Events go through `parse_events`, as live ones do. `run()` answers once and again at
+    local midnight (at least hourly, as the session), waiting on the injected sleep. The sink is
     told only when the snapshot changed.
     """
 
@@ -553,5 +556,4 @@ class FakeCalendar:
         while True:
             self.fetch()
             window = week_window(self._now(), self._time_zone())
-            delay = min(max((window[1] - self._now()).total_seconds(), 0.0), MAX_WAKE_SECONDS)
-            await self._sleep(delay)
+            await self._sleep(_wake_delay(window, self._now(), self._time_zone()))

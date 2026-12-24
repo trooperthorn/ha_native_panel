@@ -1,6 +1,6 @@
 # To do and pending work
 
-State of 2026-12-23, after pull request 74. This is the one list of open work. Remove an item in
+State of 2026-12-24, after pull request 75. This is the one list of open work. Remove an item in
 the pull request that finishes it, and add new ones here. An item marked **owner** needs a decision,
 a purchase, or work on the Raspberry Pi or in Home Assistant, and cannot be finished in this
 repository alone.
@@ -18,7 +18,8 @@ no service.
       data (`docs/BENCH.md` section 7), restart, and check that the strip shows hours and
       temperatures.
 - [ ] **Look at the current version on the wall.** (owner) New since the last picture: the radar
-      pictures, kilowatts from 1,000 W, the outlook on the metro radar card, two-line tile texts.
+      pictures, kilowatts from 1,000 W, the outlook on the metro radar card, two-line tile texts,
+      the titles above grids and stacks.
 - [ ] **Today flow card shows 0 Wh for solar.** (owner) The sensor counts down, so the card needs
       `invert_state: true` under `solar` in the dashboard file. No change to the panel.
 - [ ] **Review the pop-ups.** (owner sends pictures; postponed on 2026-12-23) Not yet seen on the
@@ -37,6 +38,8 @@ Built and tested, but UNVERIFIED on the Raspberry Pi:
 - [ ] The recovery screen: `docs/BENCH.md` section 8 has a safe way to try it.
 - [ ] CPU, frame time, latency and memory: the results table in `docs/BENCH.md` section 6 is empty.
 - [ ] Card positions against the browser, within 4 px: `docs/BENCH.md` section 6, step 1.
+- [ ] The calendar card lists today and the next six days: its first day heading is `Today` when
+      today has an event. The browser's calendar page was not looked at.
 - [ ] `systemd-analyze security` for both units: `docs/BENCH.md` section 4, step 7.
 
 Two questions about the look:
@@ -66,13 +69,32 @@ Ready to build:
 
 - [ ] **Bring the README up to date.** Its status paragraph still says that nothing has run on a
       Raspberry Pi or against a real Home Assistant.
+- [ ] **A zero with a minus sign in other places.** A state line and a text attribute are written
+      without it. These can still show it: a state or attribute value with no set precision on a
+      gauge, a weather card or a flow card (`-0.0 W`), the climate dial (`-0`), and the attribute
+      list of the information panel.
 
 Cards that are drawn simpler than in the browser. Build only what is missed on the wall (P-f):
 
 - [ ] Thermostat and humidifier: buttons for the set point instead of dragging on the dial.
 - [ ] Media player: play, pause, volume and source only.
 - [ ] Remote: the keys are shown but do nothing.
-- [ ] Calendar: the week list only, without the view switcher.
+- [ ] Calendar: the seven-day list only, without the view switcher.
+- [ ] Ages of 22 hours and more: whole days, weeks, months and years. The browser counts by the
+      calendar and says "yesterday" or "last week", which needs the local date.
+- [ ] Power flow card: the `display_zero_lines` modes `transparency`, `grey_out` and `custom` are
+      drawn as `show`, a unit or dot speed option written as text is not used, and
+      `display_zero_state: false` hides the value at 0 for solar only, not for a device or the
+      fossil fuel node (which is not drawn).
+- [ ] Camera picture card: `aspect_ratio` and `fit_mode` are ignored, so it is always 16:9 with the
+      picture cropped to cover it. The picture-glance card follows both.
+- [ ] Wind rose: no custom `speed_ranges` or `dynamic_speed_ranges` (such a sensor is
+      drawn in Beaufort classes by the m/s table), no `windrose_draw_north_offset`, no
+      arrow for the current direction, always the four letters N E S W, and none of the
+      card's own colours. On a bar of step ranges the card writes each number at the left
+      edge of its cell, like an axis, and adds the upper bound when the bar is cut short;
+      the panel centres the number under the cell and writes no end value. A step config
+      with more than 40 ranges is cut to 40 cells, the last one open (in the rose too).
 - [ ] Radar forecast strip: it holds only the slots that fit the card width (72 px each), while
       the browser card scrolls through 12 tiles.
 - [ ] Radar forecast strip: the rain chance line stays empty for a weather service that gives

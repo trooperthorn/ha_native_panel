@@ -8,6 +8,21 @@ and thick arcs (centre, mid radius, stroke width, start angle, sweep, colour), s
 fill and the triangulator never runs on Home Assistant data. Every number is finite, rounded to
 0.01 px and clamped inside the box.
 
+A speed entity's `output_speed_unit` (mps, kph, mph, fps or knots as in the card; mps when absent
+or anything else) says which Beaufort table applies. For mps the sensor's speed is turned into m/s
+with the panel's own factors. For another output unit it is converted with the card's factors and
+compared with that unit's table. A speed bar with `speed_range_beaufort: false` counts into step
+ranges of the output unit instead (`count_ranges`, the card's `generateStepMax`), from
+`speed_range_step` and `speed_range_max` when both are usable, else the unit's defaults. Both
+numbers must be a finite int or float above 0 and are capped at `MAX_SPEED_RANGE_VALUE` (1000),
+and there are at most `MAX_SPEED_RANGES` (40) ranges, the last one open. When that entity is the
+one the rose is drawn from, the rose is counted into the same ranges (as the card does): range 0
+is the centre, as Beaufort 0 is, and a leaf has at most 39 arcs, so a rose at most
+`MAX_STEP_SEGMENTS` (624). The ranges are coloured from the card's ramp of
+`floor(max / step) + 1` colours, never fewer than the ranges drawn, in the bar and in the rose.
+Custom and dynamic speed ranges are not built: an entity that asks for them (`custom_ranges`) is
+Beaufort by the m/s table, whatever its output unit, in the rose as in its bar.
+
 Angles are in the Qt Shape convention: degrees, 0 at 3 o'clock, positive clockwise on screen, so
 north is -90.
 """
@@ -15,7 +30,7 @@ north is -90.
 import colorsys
 import math
 from bisect import bisect_right
-from collections.abc import Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 from hapanel.engine.present.charts import COORD_DECIMALS, ChartBox, sane_box
@@ -23,8 +38,12 @@ from hapanel.engine.present.charts import COORD_DECIMALS, ChartBox, sane_box
 DIRECTIONS = 16  # compass points, centred on north (the fork's default)
 BEAUFORT_CLASSES = 13  # classes 0 to 12; class 0 is calm
 MAX_ROSE_SAMPLES = 40000  # newest samples kept per series (default, open to change)
+MAX_SPEED_RANGES = 40  # ranges of a step bar, the open last one included
+MAX_SPEED_RANGE_VALUE = 1000.0  # `speed_range_step` and `speed_range_max` are capped here
+DEFAULT_OUTPUT_UNIT = "mps"  # the card's (GlobalConfig.ts)
 MAX_RINGS = 6  # rings drawn (the fork's calculateCirclePercentages gives at most 6)
-MAX_SEGMENTS = DIRECTIONS * (BEAUFORT_CLASSES - 1)  # 192
+MAX_SEGMENTS = DIRECTIONS * (BEAUFORT_CLASSES - 1)  # 192, the arcs of a Beaufort rose
+MAX_STEP_SEGMENTS = DIRECTIONS * (MAX_SPEED_RANGES - 1)  # 624, the arcs of a rose of step ranges
 ROSE_LABEL_PAD = 20.0  # px reserved for the N E S W labels (UNVERIFIED)
 ROSE_HOLE = 0.16  # the calm centre's share of the rose radius (UNVERIFIED)
 ROSE_PETAL_DEG = 15.5  # angular width of a petal, of 22.5 available (the fork's calcLeaveArc)
@@ -35,6 +54,7 @@ ROSE_BAR_DIGIT = 8.0  # px a character of a bar's percentage needs (UNVERIFIED)
 ROSE_EDGE = 0.01  # px kept between the outermost arc and the box edge
 _STEP = 10.0**-COORD_DECIMALS
 _SPEED_BOUND = 1e12  # a speed beyond this is class 12 in any unit
+_RAMP_BOUND = 1e9  # `max / step` of a step scale is cut here (1000 / 5e-324 is inf)
 
 # Beaufort lower limits in m/s for classes 1 to 12 (the fork's table; a limit belongs to the class
 # above it).
@@ -59,6 +79,37 @@ _UNIT_TO_MS: dict[str, float | None] = {
     "bft": None,
     "beaufort": None,
 }
+
+
+@dataclass(frozen=True)
+class _CardUnit:
+    name: str  # the card's name of the unit, also the label of its step bar
+    per_ms: float  # the card's factor from m/s (its mph factor is not the panel's)
+    step: float  # the defaults of a step bar
+    max: float
+    beaufort: tuple[float, ...]  # lower limits of classes 1 to 12
+
+
+# The card's output units (SpeedUnits.ts and SpeedRangeFactory.ts).
+_CARD_UNITS = {
+    "mps": _CardUnit("m/s", 1.0, 5.0, 30.0, _BEAUFORT_MS),
+    "kph": _CardUnit("km/h", 3.6, 10.0, 100.0,
+                     (1, 6, 12, 20, 29, 39, 50, 62, 75, 89, 103, 118)),
+    "mph": _CardUnit("m/h", 2.2369, 10.0, 70.0,
+                     (1, 4, 8, 13, 19, 25, 32, 39, 47, 55, 64, 73)),
+    "fps": _CardUnit("ft/s", 3.2808399, 10.0, 100.0,
+                     (1.6, 5.2, 11.2, 18, 26.2, 35.4, 45.6, 56.4, 68.2, 80.4, 93.5, 107)),
+    "knots": _CardUnit("knots", 1.9438444924406, 5.0, 60.0,
+                       (1, 4, 7, 11, 17, 22, 28, 34, 41, 48, 56, 64)),
+}
+# The card's unit of each speed unit of a sensor (a Beaufort sensor has none).
+_SENSOR_UNIT = {
+    "m/s": "mps", "mps": "mps", "km/h": "kph", "kph": "kph", "kmh": "kph", "mph": "mph",
+    "mi/h": "mph", "ft/s": "fps", "fps": "fps", "kn": "knots", "kt": "knots", "kts": "knots",
+    "knot": "knots", "knots": "knots",
+}  # fmt: skip
+# The card's speed in m/s of each Beaufort number (SpeedUnits.ts).
+_BFT_MS = (0.0, 0.9, 2.45, 4.4, 6.7, 9.35, 12.3, 15.5, 18.95, 22.6, 26.45, 30.55, 35.0)
 
 COMPASS = (
     "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
@@ -107,9 +158,31 @@ def direction_index(degrees: float) -> int:
     return math.ceil((deg - 11.25) / 22.5) % DIRECTIONS
 
 
-def beaufort_class(speed: object, unit: str | None) -> int | None:
-    """Beaufort 0 to 12 for a speed in `unit`, or None for an unknown unit or a speed that is
-    missing, negative or not finite."""
+def card_output_unit(value: object) -> str:
+    """The card's `output_speed_unit` (mps, kph, mph, fps or knots), else its default."""
+    return value if isinstance(value, str) and value in _CARD_UNITS else DEFAULT_OUTPUT_UNIT
+
+
+def _card_speed(value: float, unit: str, output: str) -> float:
+    """`value` of a sensor in the known `unit` as the card converts it to `output`: through m/s,
+    unless the sensor's unit is the card's own name of the output unit (WindSpeedConverter.ts)."""
+    sensor = unit.strip().lower()
+    to = _CARD_UNITS[output]
+    if sensor == to.name:
+        return value
+    if _UNIT_TO_MS[sensor] is None:
+        ms = _BFT_MS[max(0, min(12, round(value)))]
+    else:
+        ms = value / _CARD_UNITS[_SENSOR_UNIT[sensor]].per_ms
+    return ms * to.per_ms
+
+
+def beaufort_class(
+    speed: object, unit: str | None, *, output_unit: object = DEFAULT_OUTPUT_UNIT
+) -> int | None:
+    """Beaufort 0 to 12 for a speed in `unit` by the table of `output_unit`, or None for an
+    unknown unit or a speed that is missing, negative or not finite. A sensor in Beaufort gives
+    the class itself."""
     if not known_unit(unit):
         return None
     factor = _UNIT_TO_MS[unit.strip().lower()]  # type: ignore[union-attr]
@@ -119,7 +192,12 @@ def beaufort_class(speed: object, unit: str | None) -> int | None:
     value = min(value, _SPEED_BOUND)
     if factor is None:
         return max(0, min(12, round(value)))
-    return bisect_right(_BEAUFORT_MS, value * factor)
+    output = card_output_unit(output_unit)
+    if output == DEFAULT_OUTPUT_UNIT:
+        return bisect_right(_BEAUFORT_MS, value * factor)
+    return bisect_right(
+        _CARD_UNITS[output].beaufort, _card_speed(value, unit, output)  # type: ignore[arg-type]
+    )
 
 
 def known_unit(unit: object) -> bool:
@@ -132,48 +210,152 @@ def _series(samples: Sequence[tuple[float, object]]) -> list[tuple[float, object
     return rows[-MAX_ROSE_SAMPLES:]
 
 
-def bin_wind(
+def _matched(
     direction: Sequence[tuple[float, object]],
     speed: Sequence[tuple[float, object]],
-    unit: str | None,
-    compensation: float = 0.0,
-) -> RoseBins | None:
-    """Count direction samples `(t, value)` into direction and Beaufort bins.
-
-    Each direction sample takes the newest speed sample at or before its time. A direction that is
-    `None`, CALM, VRB or not a number, or a speed in force that is `None` or not usable, is not
-    counted. `compensation` degrees are added to every direction and the sum wrapped. Returns None
-    when `unit` is not a known speed unit (never a guess); empty input gives empty bins."""
-    if not known_unit(unit):
-        return None
+    compensation: float,
+) -> Iterator[tuple[float, object]]:
+    """(degrees, speed in force) of each direction sample that has both: direction first."""
     comp = _number(compensation) or 0.0
     speeds = _series(speed)
     times = [t for t, _ in speeds]
-    counts = [[0] * BEAUFORT_CLASSES for _ in range(DIRECTIONS)]
-    total = calm = 0
     for t, raw_dir in _series(direction):
         deg = _degrees(raw_dir)
         if deg is None or not math.isfinite(deg + comp):
             continue
         at = bisect_right(times, t) - 1
-        if at < 0:
-            continue
-        klass = beaufort_class(speeds[at][1], unit)
+        if at >= 0:
+            yield deg + comp, speeds[at][1]
+
+
+def bin_wind(
+    direction: Sequence[tuple[float, object]],
+    speed: Sequence[tuple[float, object]],
+    unit: str | None,
+    compensation: float = 0.0,
+    *,
+    output_unit: object = DEFAULT_OUTPUT_UNIT,
+) -> RoseBins | None:
+    """Count direction samples `(t, value)` into direction and Beaufort bins.
+
+    Each direction sample takes the newest speed sample at or before its time. A direction that is
+    `None`, CALM, VRB or not a number, or a speed in force that is `None` or not usable, is not
+    counted. `compensation` degrees are added to every direction and the sum wrapped.
+    `output_unit` chooses the Beaufort table (`beaufort_class`). Returns None when `unit` is not a
+    known speed unit (never a guess); empty input gives empty bins."""
+    if not known_unit(unit):
+        return None
+    counts = [[0] * BEAUFORT_CLASSES for _ in range(DIRECTIONS)]
+    total = calm = 0
+    for deg, value in _matched(direction, speed, compensation):
+        klass = beaufort_class(value, unit, output_unit=output_unit)
         if klass is None:
             continue
-        counts[direction_index(deg + comp)][klass] += 1
+        counts[direction_index(deg)][klass] += 1
         total += 1
         calm += klass == 0
     return RoseBins(tuple(tuple(row) for row in counts), total, calm)
 
 
-def beaufort_color(klass: int) -> str:
-    """`#rrggbb` for class 0 to 12: hue 240 (blue) to 0 (red), 100% saturation, 60% lightness
-    (the fork's colour array)."""
-    k = max(0, min(BEAUFORT_CLASSES - 1, klass))
-    hue = (240.0 - 20.0 * k) / 360.0
+@dataclass(frozen=True)
+class SpeedScale:
+    """What a speed entity asks its speed to be counted in: the Beaufort classes of its output
+    unit, or, with a `step` above 0, step ranges up to `max` in that unit."""
+
+    unit: str = DEFAULT_OUTPUT_UNIT  # mps, kph, mph, fps or knots
+    step: float = 0.0
+    max: float = 0.0
+
+
+def _range_setting(value: object) -> float | None:
+    """A step or maximum of the config: a finite int or float above 0, capped; else None."""
+    number = _number(value) if isinstance(value, int | float) else None
+    if number is None or number <= 0:
+        return None
+    return min(number, MAX_SPEED_RANGE_VALUE)
+
+
+def custom_ranges(config: Mapping[str, object]) -> bool:
+    """True for a `windspeed_entities` item with `speed_range_beaufort: false` and a non-empty
+    `speed_ranges` or `dynamic_speed_ranges`. Neither is built, so the item is read as before:
+    Beaufort by the m/s table, under the word Beaufort."""
+    return config.get("speed_range_beaufort") is False and any(
+        isinstance(ranges, list | tuple) and len(ranges) > 0
+        for ranges in (config.get("speed_ranges"), config.get("dynamic_speed_ranges"))
+    )
+
+
+def speed_scale(config: object) -> SpeedScale:
+    """The scale a `windspeed_entities` item asks for. Only `speed_range_beaufort: false` leaves
+    Beaufort; without a usable step and maximum the output unit's defaults apply. An item with
+    `custom_ranges` gets the default scale."""
+    if not isinstance(config, Mapping) or custom_ranges(config):
+        return SpeedScale()
+    unit = card_output_unit(config.get("output_speed_unit"))
+    if config.get("speed_range_beaufort") is not False:
+        return SpeedScale(unit)
+    step = _range_setting(config.get("speed_range_step"))
+    top = _range_setting(config.get("speed_range_max"))
+    if step is None or top is None:
+        step, top = _CARD_UNITS[unit].step, _CARD_UNITS[unit].max
+    return SpeedScale(unit, step, top)
+
+
+@dataclass(frozen=True)
+class RangeCounts:
+    unit: str  # the output unit
+    lowers: tuple[float, ...]  # the lower speed of each range; the last range is open
+    counts: tuple[int, ...]
+    total: int
+    by_direction: tuple[tuple[int, ...], ...]  # [direction][range], 16 rows
+    colors: int  # places of the colour ramp: the card's, never fewer than the ranges
+
+
+def count_ranges(
+    direction: Sequence[tuple[float, object]],
+    speed: Sequence[tuple[float, object]],
+    unit: str | None,
+    compensation: float,
+    scale: SpeedScale,
+) -> RangeCounts | None:
+    """The samples `bin_wind` would count, in the step ranges of `scale` (its `step` above 0):
+    `min <= speed < max` in the output unit. None when `unit` is not a known speed unit."""
+    if not known_unit(unit):
+        return None
+    # The card's generateStepMax, stopped at MAX_SPEED_RANGES.
+    lowers: list[float] = []
+    lower = 0.0
+    while lower <= scale.max - scale.step and len(lowers) < MAX_SPEED_RANGES - 1:
+        lowers.append(lower)
+        lower += scale.step
+    lowers.append(lower)
+    # The card makes this many colours and gives range i colour i (its loop can end a range
+    # early, and it has no bound on the ranges).
+    colors = max(len(lowers), math.floor(min(_RAMP_BOUND, scale.max / scale.step)) + 1)
+    rows = [[0] * len(lowers) for _ in range(DIRECTIONS)]
+    for deg, raw in _matched(direction, speed, compensation):
+        value = _number(raw)
+        if value is None or value < 0:
+            continue
+        converted = _card_speed(min(value, _SPEED_BOUND), unit, scale.unit)  # type: ignore[arg-type]
+        rows[direction_index(deg)][bisect_right(lowers, converted) - 1] += 1
+    counts = tuple(sum(row[k] for row in rows) for k in range(len(lowers)))
+    return RangeCounts(
+        scale.unit, tuple(lowers), counts, sum(counts), tuple(tuple(row) for row in rows), colors
+    )
+
+
+def _ramp(index: int, count: int) -> str:
+    """`#rrggbb` for place `index` of `count`: hue 240 (blue) to 0 (red), 100% saturation, 60%
+    lightness (the fork's `getColorArray`). A single place is blue."""
+    hue = (240.0 - (240.0 / (count - 1) * index if count > 1 else 0.0)) / 360.0
     r, g, b = colorsys.hls_to_rgb(hue, 0.6, 1.0)
     return f"#{round(r * 255):02x}{round(g * 255):02x}{round(b * 255):02x}"
+
+
+def beaufort_color(klass: int) -> str:
+    """The colour of class 0 to 12 (the fork's colour array of 13)."""
+    return _ramp(max(0, min(BEAUFORT_CLASSES - 1, klass)), BEAUFORT_CLASSES)
 
 
 @dataclass(frozen=True)
@@ -191,7 +373,7 @@ class RoseLabel:
 
 @dataclass(frozen=True)
 class RoseSegment:
-    """One Beaufort class of one direction, drawn as a stroked arc."""
+    """One Beaufort class or speed range of one direction, drawn as a stroked arc."""
 
     cx: float
     cy: float
@@ -208,7 +390,7 @@ class RoseGeometry:
     cy: float = 0.0
     radius: float = 0.0  # the outer edge of the rose
     hole: float = 0.0  # radius of the calm centre
-    calm_percent: float = 0.0
+    calm_percent: float = 0.0  # the share of Beaufort 0, or of range 0
     rings: tuple[RoseRing, ...] = ()
     labels: tuple[RoseLabel, ...] = ()
     segments: tuple[RoseSegment, ...] = ()
@@ -217,13 +399,13 @@ class RoseGeometry:
 
 @dataclass(frozen=True)
 class RoseBarCell:
-    """One Beaufort class of a speed bar."""
+    """One Beaufort class or speed range of a speed bar."""
 
     x: float
     width: float
     color: str
     text_color: str
-    label: str  # the class number
+    label: str  # the class number, or the range's lower speed
     percent: str  # `38%`, "" when the class has no sample or the text does not fit
 
 
@@ -246,50 +428,79 @@ def text_color_on(color: str) -> str:
 
 def rose_bar(
     bins: RoseBins, name: str, x: float, y: float, width: float, full: bool = True,
-    scale: str = "windspeed_relative",
+    scale: str = "windspeed_relative", *, output_unit: object = DEFAULT_OUTPUT_UNIT,
+    unit_label: str = "",
 ) -> RoseBar:
     """The speed bar of `bins`: every Beaufort class (or, without `full`, up to the highest one
     seen) with its share of the samples. `scale` is the fork's `bar_render_scale`: a class is as
-    wide as its range of speeds (the default), as its share, or as every other (`absolute`)."""
-    shares = [
-        100.0 * sum(row[k] for row in bins.counts) / bins.total if bins.total > 0 else 0.0
-        for k in range(BEAUFORT_CLASSES)
-    ]
-    count = BEAUFORT_CLASSES
+    wide as its range of speeds in `output_unit` (the default), as its share, or as every other
+    (`absolute`). `unit_label` replaces the word Beaufort."""
+    return _speed_bar(
+        [sum(row[k] for row in bins.counts) for k in range(BEAUFORT_CLASSES)], bins.total,
+        (0.0, *_CARD_UNITS[card_output_unit(output_unit)].beaufort),
+        [str(k) for k in range(BEAUFORT_CLASSES)], BEAUFORT_CLASSES,
+        name, unit_label or ROSE_BAR_UNIT, x, y, width, full, scale,
+    )
+
+
+def step_bar(
+    ranges: RangeCounts, name: str, x: float, y: float, width: float, full: bool = True,
+    scale: str = "windspeed_relative", *, unit_label: str = "",
+) -> RoseBar:
+    """The speed bar of step `ranges`, as `rose_bar`; a cell carries its range's lower speed
+    (rounded as the fork's `Math.round`) and `unit_label` replaces the output unit's name."""
+    return _speed_bar(
+        ranges.counts, ranges.total, ranges.lowers,
+        [str(math.floor(lower + 0.5)) for lower in ranges.lowers], ranges.colors,
+        name, unit_label or _CARD_UNITS[ranges.unit].name, x, y, width, full, scale,
+    )
+
+
+def _speed_bar(
+    counts: Sequence[int], total: int, lowers: Sequence[float], labels: Sequence[str],
+    colors: int, name: str, unit: str, x: float, y: float, width: float, full: bool, scale: str,
+) -> RoseBar:
+    """A bar of the ranges that start at `lowers`, the last of them open, in the first colours
+    of a ramp of `colors`."""
+    ranges = len(lowers)
+    shares = [100.0 * n / total if total > 0 else 0.0 for n in counts]
+    count = ranges
     if not full and any(shares):
         count = 1 + max(k for k, share in enumerate(shares) if share > 0)
     shares = shares[:count]
     if scale == "absolute":
         widths = [width / count] * count
     elif scale == "percentage_relative":
-        least = width / 20  # a class without samples
-        rest = width - least * sum(share == 0 for share in shares)
+        empty = sum(share == 0 for share in shares)
+        # A range without samples takes a twentieth (the fork's). From 20 of them on, that would
+        # leave the others nothing or less than nothing, so each takes an even share instead.
+        least = width / (20 if empty < 20 else count)
+        rest = width - least * empty
         widths = [rest * share / 100 if share > 0 else least for share in shares]
     else:
-        limits = (0.0, *_BEAUFORT_MS)
-        # Class 12 has no upper limit, so it takes an even share.
-        last = width / count if count == BEAUFORT_CLASSES else 0.0
-        top = limits[min(count, BEAUFORT_CLASSES - 1)]
+        # The open last range has no upper limit, so it takes an even share.
+        last = width / count if count == ranges else 0.0
+        top = lowers[min(count, ranges - 1)]
         widths = [
-            (limits[k + 1] - limits[k]) * (width - last) / top if k + 1 < len(limits) else last
+            (lowers[k + 1] - lowers[k]) * (width - last) / top if k + 1 < ranges else last
             for k in range(count)
         ]
     cells: list[RoseBarCell] = []
     at = x
-    clear = -math.inf  # where the last class number ends; one that would touch it is left out
+    clear = -math.inf  # where the last number ends; one that would touch it is left out
     for k, (share, wide) in enumerate(zip(shares, widths, strict=True)):
-        color = beaufort_color(k)
+        color = _ramp(k, colors)
         text = f"{round(share)}%" if share > 0 else ""
         fits = len(text) * ROSE_BAR_DIGIT <= wide
-        half = len(str(k)) * ROSE_BAR_NUMBER / 2
-        number = str(k) if at + wide / 2 - half >= clear else ""
+        half = len(labels[k]) * ROSE_BAR_NUMBER / 2
+        number = labels[k] if at + wide / 2 - half >= clear else ""
         if number:
             clear = at + wide / 2 + half
         cells.append(RoseBarCell(
             _r2(at), _r2(wide), color, text_color_on(color), number, text if fits else ""
         ))
         at += wide
-    return RoseBar(name, ROSE_BAR_UNIT, _r2(x), _r2(y), _r2(width), tuple(cells))
+    return RoseBar(name, unit, _r2(x), _r2(y), _r2(width), tuple(cells))
 
 
 def circle_percentages(max_direction_percent: float) -> tuple[int, int]:
@@ -308,12 +519,19 @@ def _r2(value: float) -> float:
     return round(value, COORD_DECIMALS)
 
 
-def rose_geometry(bins: RoseBins, box: ChartBox) -> RoseGeometry:
+def rose_geometry(bins: RoseBins | RangeCounts, box: ChartBox) -> RoseGeometry:
     """Rings, labels and arcs for `bins` inside `box`; nothing for empty bins or a box too small.
 
     Beaufort 0 is not a petal: it is the calm share, shown in the centre (`calm_percent`). A
-    petal's length is proportional to its share of all samples on the ring scale."""
-    if bins.total <= 0 or len(bins.counts) != DIRECTIONS:
+    petal's length is proportional to its share of all samples on the ring scale. Step ranges
+    are drawn the same way, range 0 in the centre, each range in its bar's colour; at most
+    `MAX_SPEED_RANGES` of them are read, so a petal has at most 39 arcs."""
+    if isinstance(bins, RangeCounts):
+        rows, calm, places = bins.by_direction, bins.counts[0], bins.colors
+        classes = min(len(bins.lowers), MAX_SPEED_RANGES)
+    else:
+        rows, calm, places, classes = bins.counts, bins.calm, BEAUFORT_CLASSES, BEAUFORT_CLASSES
+    if bins.total <= 0 or len(rows) != DIRECTIONS:
         return RoseGeometry()
     x, y, w, h = sane_box(box)
     side = min(w, h)
@@ -327,9 +545,7 @@ def rose_geometry(bins: RoseBins, box: ChartBox) -> RoseGeometry:
     span = outer - hole
     total = float(bins.total)
 
-    stacks = [
-        [max(0, bins.counts[d][k]) for k in range(1, BEAUFORT_CLASSES)] for d in range(DIRECTIONS)
-    ]
+    stacks = [[max(0, rows[d][k]) for k in range(1, classes)] for d in range(DIRECTIONS)]
     peak = max(sum(s) for s in stacks) / total * 100.0
     n_rings, per = circle_percentages(peak)
     scale = float(n_rings * per)
@@ -356,7 +572,7 @@ def rose_geometry(bins: RoseBins, box: ChartBox) -> RoseGeometry:
                 continue
             segments.append(
                 RoseSegment(
-                    cx, cy, _r2((lo + hi) / 2), _r2(hi - lo), start, sweep, beaufort_color(k)
+                    cx, cy, _r2((lo + hi) / 2), _r2(hi - lo), start, sweep, _ramp(k, places)
                 )
             )
     lab = radius + pad / 2
@@ -379,6 +595,6 @@ def rose_geometry(bins: RoseBins, box: ChartBox) -> RoseGeometry:
         for i, ring in enumerate(rings, start=1) if (n_rings - i) % every == 0
     )
     return RoseGeometry(
-        cx, cy, outer, hole, round(bins.calm / total * 100.0, 1), rings, labels, tuple(segments),
+        cx, cy, outer, hole, round(calm / total * 100.0, 1), rings, labels, tuple(segments),
         ring_labels,
     )

@@ -26,6 +26,7 @@ the M3 browser dump.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -444,6 +445,11 @@ MAX_CONTAINER_DEPTH = 8
 # ofekashery/vertical-stack-in-card; the source was not found locally): UNVERIFIED. The `horizontal`
 # flag lays them out like horizontal-stack.
 IN_CARD_GAP = 0.0
+# The card header of a titled stack or grid, above its children: an h1 with 24 px above and 16 px
+# below a 24 px line at height 1.2 (hui-stack-card.ts:102-127 at tag 20260826.7; hui-grid-card
+# extends it). custom:vertical-stack-in-card takes the same height, but its header is an ha-card
+# header whose metrics were not read (no local source): UNVERIFIED.
+CONTAINER_TITLE_HEIGHT = 68.8
 
 ChildHeight = Callable[[CardNode, float], float]
 
@@ -478,11 +484,15 @@ def _arrange(
     visible: Callable[[CardNode], bool] | None,
     stretch_to: float | None,
 ) -> tuple[list[_Cell], float]:
-    """Child cells (relative to the container) and the container's own content height."""
+    """Child cells (relative to the container) and the container's own content height. The
+    header of a titled container is counted here and nowhere else: it is above the children, and
+    part of the height even when no child shows."""
     width = _finite(width)
+    title = node.fields.get("title")
+    header = CONTAINER_TITLE_HEIGHT if isinstance(title, str) and title.strip() else 0.0
     children = _shown_children(node, visible)
     if not children:
-        return [], 0.0
+        return [], header
     in_card = node.type == "custom:vertical-stack-in-card"
     horizontal = node.type == "horizontal-stack" or (
         in_card and node.fields.get("horizontal") is True
@@ -498,7 +508,7 @@ def _arrange(
     square = node.type == "grid" and node.fields.get("square") is not False
 
     cells: list[_Cell] = []
-    y = 0.0
+    y = header
     for start in range(0, len(children), columns):
         row_nodes = children[start:start + columns]
         if vertical:  # each child keeps its own height
@@ -508,7 +518,7 @@ def _arrange(
         else:
             row_h = max((child_height(c, cell_w) for c in row_nodes), default=0.0)
             if horizontal and stretch_to is not None:
-                row_h = max(row_h, stretch_to)  # flex children stretch to the container
+                row_h = max(row_h, stretch_to - header)  # flex children fill what is left
         for col, child in enumerate(row_nodes):
             cells.append((child, col * (cell_w + gap), y, cell_w, row_h, col, start // columns))
         y += row_h + gap
@@ -531,6 +541,8 @@ def place_children(
     grid: `columns` columns (default 3) of equal width with `GRID_GAP`, row-major; with `square`
     (the default) every row is as tall as a cell is wide, else as tall as its tallest cell.
     custom:vertical-stack-in-card: vertical, or horizontal with `horizontal: true`, with no gap.
+    A non-blank string `title` puts every child `CONTAINER_TITLE_HEIGHT` lower, and a horizontal
+    stack stretches its children to what is left below it.
     A hidden or disabled child takes no cell and closes the gap. A container at or beyond
     `MAX_CONTAINER_DEPTH`, a node that is not a container and a placeholder container give no
     rectangles. `visible=None` shows every enabled child."""
@@ -577,7 +589,16 @@ def place_descendants(
 
 FALLBACK_HEIGHT = ROW_HEIGHT  # an auto card nobody has measured yet
 PICTURE_ASPECT = 9 / 16  # UNVERIFIED, default open to change: height over width of a camera
-# picture-entity with auto rows (the frontend default 16:9; `aspect_ratio` parsing is a stated gap)
+# picture-entity with auto rows (the frontend default 16:9; its `aspect_ratio` is a stated gap) and
+# of a picture-glance without a valid `aspect_ratio`
+# The bounds on a height from a picture-glance `aspect_ratio`: the panel's own.
+MAX_ASPECT_TEXT = 32  # characters; a longer text is not parsed
+MIN_RATIO_HEIGHT = 48.0  # the frontend card's own min-height; room for the 36 px strip
+MAX_RATIO_HEIGHT_PER_WIDTH = 4.0  # beyond any real picture; keeps the cards below within reach
+# A number as JavaScript's parseFloat reads the start of a text; group 2 catches a "_" after it.
+_ASPECT_NUMBER = re.compile(
+    r"\s*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)(_?)"
+)
 HEADING_HEIGHT = 32.0  # UNVERIFIED against a browser dump; a track is at least ROW_HEIGHT anyway
 # The view badges row above the sections (hui-view-badges). Not checked against the frontend or a
 # browser dump (the minified hass_frontend 20260930.5 was not read for it): UNVERIFIED until the
@@ -723,6 +744,30 @@ def is_picture_glance(node: CardNode) -> bool:
     return node.type == "picture-glance" and node.card_class is not CardClass.PLACEHOLDER
 
 
+def aspect_ratio(value: object) -> float | None:
+    """Height over width of an `aspect_ratio` text, else None.
+
+    The grammar of the frontend's parseAspectRatio (common/util/parse-aspect-ratio.ts, tag
+    20260826.7): "43%", "16x9", "16:9", "1.78", each number read from the start of its part. Both
+    sides must be finite and above 0 (hui-image.ts), and so must the quotient be finite. Unlike
+    the frontend, a number followed by "_" and a text over `MAX_ASPECT_TEXT` are refused."""
+    if not isinstance(value, str) or len(value) > MAX_ASPECT_TEXT:
+        return None
+    percent = value.endswith("%")
+    parts = ["100", value[:-1]] if percent else value.replace(":", "x", 1).split("x")
+    numbers: list[float] = []
+    for part in parts[:2]:
+        match = _ASPECT_NUMBER.match(part)
+        if match is None or match[2]:
+            return None
+        numbers.append(float(match[1]))
+    w, h = numbers if len(numbers) == 2 else (numbers[0], 1.0)
+    if not (0 < w < math.inf and 0 < h < math.inf):
+        return None
+    ratio = h / w
+    return ratio if math.isfinite(ratio) else None
+
+
 RADAR_PICTURE_ASPECT = 5 / 6  # height over width of a radar picture (UNVERIFIED)
 RADAR_TYPE = "custom:weatherwise-card"
 RADAR_GAP = "radar not available on this display"  # the registry gap text of the radar card
@@ -766,16 +811,19 @@ def content_height(
     Every other type takes the height the GUI measured for it (its `implicitHeight`) when one was
     reported, else `FALLBACK_HEIGHT`. A drawn entities card does not use this: the presenter takes
     `rows_height` of its rows and ignores a measurement. A measured value that is not a finite
-    number of at least 0 is ignored. A camera `picture-entity` and a drawn `picture-glance` are
-    `width * PICTURE_ASPECT` tall (they ignore `measured`; UNVERIFIED for the picture-glance).
-    `width` is part of the contract (the GUI measures for a width) and does not change a fixed
-    height.
+    number of at least 0 is ignored. A camera `picture-entity` is `width * PICTURE_ASPECT` tall.
+    A drawn `picture-glance` is `width` times the ratio `aspect_ratio()` reads from the card, at
+    least `MIN_RATIO_HEIGHT` and at most `MAX_RATIO_HEIGHT_PER_WIDTH` widths, and without a valid
+    one `width * PICTURE_ASPECT` (the browser then takes the loaded image's own shape); both
+    ignore `measured`. `width` is part of the contract (the GUI measures for a width) and does not
+    change a fixed height.
 
     A container (`CONTAINER_TYPES`) is the sum (vertical stack) or the tallest row (horizontal
     stack, grid) of its visible children's own heights, recursively, and ignores `measured`. A
     child that is a placeholder keeps `ROW_HEIGHT`. A container nested `MAX_CONTAINER_DEPTH`
     deep is not expanded and keeps `ROW_HEIGHT`. `visible` says whether a child shows; a
-    disabled child never does. An empty container is 0 tall. `leaf_height(child, width)`, when
+    disabled child never does. A non-blank string `title` adds `CONTAINER_TITLE_HEIGHT`, once per
+    container. An empty container without one is 0 tall. `leaf_height(child, width)`, when
     given, is the height of every child that is not itself a drawn container (the presenter knows
     the row heights of an entities card); containers inside still follow this rule."""
     if is_radar_card(node) and radar_has_strip(node):
@@ -808,8 +856,14 @@ def content_height(
         return _bubble_height(node)
     if node.type == "glance":
         return _r(_glance_height(node.fields))
-    if is_camera_picture(node) or is_picture_glance(node):
+    if is_camera_picture(node):
         return _r(width * PICTURE_ASPECT)
+    if is_picture_glance(node):
+        ratio = aspect_ratio(node.fields.get("aspect_ratio"))
+        if ratio is None:
+            return _r(width * PICTURE_ASPECT)
+        height = min(width * ratio, width * MAX_RATIO_HEIGHT_PER_WIDTH)
+        return _r(max(MIN_RATIO_HEIGHT, height))
     if node.type == "gauge":
         return GAUGE_HEIGHT
     if node.type == "statistics-graph":
