@@ -17,7 +17,7 @@ What the panel does:
 
 Not built: two-way audio (Talk). The rain radar needs a radar camera in Home Assistant (`docs/BENCH.md` section 7); without one the card is a notice with a forecast.
 
-Install, tests on the Pi, turning features on and rollback are in [docs/BENCH.md](docs/BENCH.md).
+Install, tests on the Pi, turning features on and rollback are in [docs/BENCH.md](docs/BENCH.md). Open and pending work is in [docs/TODO.md](docs/TODO.md).
 
 Licensed under the Apache License, Version 2.0 (see `LICENSE`).
 

@@ -1,0 +1,100 @@
+# To do and pending work
+
+State of 2026-12-23, after pull request 74. This is the one list of open work. Remove an item in
+the pull request that finishes it, and add new ones here. An item marked **owner** needs a decision,
+a purchase, or work on the Raspberry Pi or in Home Assistant, and cannot be finished in this
+repository alone.
+
+"Hn" and "P-x" are the numbers of the private plan. This repository is public, so the details of
+the Home Assistant changes stay in that plan.
+
+The panel runs on the wall, **read-only on purpose**: it shows the dashboard and stills and calls
+no service.
+
+## 1. Next
+
+- [ ] **Look at the current version on the wall.** (owner) New since the last picture: the radar
+      pictures, kilowatts from 1,000 W, the outlook on the metro radar card, two-line tile texts.
+- [ ] **Today flow card shows 0 Wh for solar.** (owner) The sensor counts down, so the card needs
+      `invert_state: true` under `solar` in the dashboard file. No change to the panel.
+- [ ] **Review the pop-ups.** (owner sends pictures; postponed on 2026-12-23) Not yet seen on the
+      real panel: thermostat, humidifier, media players with album art, the vehicle slider,
+      remotes, the receiver display. Most of the remaining look fixes are expected here.
+- [ ] **Leave one version running for seven days.** (owner) `docs/BENCH.md` section 2 says what to
+      record. An upgrade starts the count again. Pass: no crash, no rejected sign-in, memory
+      growing by less than 5 MB per day and staying under 600 MB.
+
+## 2. Checks on the real panel (owner)
+
+Built and tested, but UNVERIFIED on the Raspberry Pi:
+
+- [ ] A tap on a card opens the information panel, also on the small items inside cards.
+- [ ] A doorbell pop-up takes priority over another open pop-up.
+- [ ] The recovery screen: `docs/BENCH.md` section 8 has a safe way to try it.
+- [ ] CPU, frame time, latency and memory: the results table in `docs/BENCH.md` section 6 is empty.
+- [ ] Card positions against the browser, within 4 px: `docs/BENCH.md` section 6, step 1.
+- [ ] `systemd-analyze security` for both units: `docs/BENCH.md` section 4, step 7.
+
+Two questions about the look:
+
+- [ ] Are the room buttons `button_type: state` in the dashboard? If so, their fill on the panel
+      is right as it is.
+- [ ] Is the front entry tile coloured in the browser while the door is unlocked?
+
+## 3. Features that are built but off (owner)
+
+Turn on one at a time and use it for a day before the next. The steps and the undo are in
+`docs/BENCH.md` section 7. All of these were tested only against a simulated Home Assistant.
+
+| Feature | First needs |
+|---|---|
+| Actions: lights, covers, locks, climate, media | H2, H2b and H4 in Home Assistant |
+| Panel PIN | actions |
+| Alarm keypad | actions, and TLS to Home Assistant (H10), because the code would cross the network in clear text |
+| Blanking the display | nothing |
+| Pushed pop-ups (Browser Mod bridge) | H3, H5 and H6 in Home Assistant, and the old kiosk stopped |
+| Live video in pop-ups | the suggested GStreamer packages, and a look at the load on the Home Assistant host |
+| Doorbell sound (Listen) | live video |
+
+## 4. Code
+
+Ready to build:
+
+- [ ] **Forecast source for the metro radar card.** The card uses the entity of the first weather
+      card. A weather station without hourly data gives one 12-hour outlook, so there is no
+      hour-by-hour strip. Add a setting that names another weather entity. First needs a weather
+      service with hourly data in Home Assistant (owner).
+- [ ] **Bring the README up to date.** Its status paragraph still says that nothing has run on a
+      Raspberry Pi or against a real Home Assistant.
+
+Cards that are drawn simpler than in the browser. Build only what is missed on the wall (P-f):
+
+- [ ] Thermostat and humidifier: buttons for the set point instead of dragging on the dial.
+- [ ] Media player: play, pause, volume and source only.
+- [ ] Remote: the keys are shown but do nothing.
+- [ ] Calendar: the week list only, without the view switcher.
+
+Larger, after the panel has replaced the browser kiosk:
+
+- [ ] **Two-way talk at the doorbell** (P-b). First needs a microphone (owner), the media process
+      split below and H11.
+- [ ] **Media in its own process** (P-a), so that a fault in a video decoder cannot reach the token.
+- [ ] **Narrower rights for the panel's Home Assistant user** (P-c, H8, H9).
+- [ ] **A Home Assistant integration in place of the Browser Mod bridge** (P-d, H12).
+- [ ] **Engine and screen in separate processes** (P-g). Optional.
+- [ ] **The tablet and mobile dashboards** (P-h). Optional.
+
+## 5. Upkeep
+
+- [ ] **Dependabot alerts.** On 2026-12-23 there were 50 open for `aiohttp` (13 high) and 1 for
+      `idna`. The versions are pinned to what Debian trixie ships, and on the panel Debian's package
+      is used, so a higher pin here changes nothing there. To do: check in Debian's security tracker
+      which of them Debian has fixed or marked as not affected, then dismiss or act on each.
+- [ ] **Renew the Home Assistant token before it expires.** (owner) `sudo hapanel-set-token` prints
+      the days left when it installs one.
+
+## 6. Replacing the old kiosk (owner)
+
+In this order: the seven-day run, the features of section 3 that are wanted, three daytime trials
+of at least 8 hours, 14 days without a reason to go back, then removing the Chromium kiosk. Keep
+the old kiosk installed until the 14 days are over.
