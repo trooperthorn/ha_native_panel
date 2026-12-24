@@ -215,8 +215,8 @@ def test_named_colours(value: Any, colour: str | None) -> None:
 
 @pytest.mark.parametrize(
     ("raw", "attributes", "text"),
-    [("12345.6", {"unit_of_measurement": "W"}, "12,345.6 W"),
-     ("-1234", {"unit_of_measurement": "W"}, "-1,234 W"),
+    [("12345.6", {"unit_of_measurement": "lx"}, "12,345.6 lx"),
+     ("-1234", {"unit_of_measurement": "lx"}, "-1,234 lx"),
      ("999", {"unit_of_measurement": "W"}, "999 W"), ("2026", {}, "2026"),
      ("1234567", {"state_class": "total"}, "1,234,567"),
      ("1e9", {"unit_of_measurement": "W"}, "1e9 W")],
