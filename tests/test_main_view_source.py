@@ -110,7 +110,9 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
     assert "createQmlObject" not in view
 
 
-@pytest.mark.parametrize("card", ["Tile", "BubbleButton", "Weather", "PictureEntity"])
+@pytest.mark.parametrize("card", [
+    "Tile", "BubbleButton", "Weather", "PictureEntity", "Gauge", "Media", "Climate",
+])
 def test_a_card_only_names_its_gesture_and_has_no_touch_when_not_interactive(card: str) -> None:
     text = _text(f"cards/{card}.qml")
     assert "active: root.card ? root.card.interactive : false" in text

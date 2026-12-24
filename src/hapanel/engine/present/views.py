@@ -1406,9 +1406,12 @@ def sub_button_configs(raw: object) -> list[tuple[str, Mapping[str, Any]]]:
     return out
 
 
-def _acts(node: CardNode) -> bool:
-    """Whether any action of the card is something other than `none` or `refused`."""
-    return any(entry.spec.kind not in ("none", "refused") for entry in node.actions)
+def acts(node: CardNode) -> bool:
+    """Whether a press on the card, not on one of its controls, does something."""
+    return any(
+        entry.spec.kind not in ("none", "refused") and not entry.path.startswith("controls[")
+        for entry in node.actions
+    )
 
 
 # tools/utils.js isStateOn and isStateRequiringAttention of the fork.
@@ -1511,7 +1514,7 @@ def bubble_button_view(
         type=BUBBLE_TYPE,
         rect=rect,
         visible=visible,
-        interactive=style.interactive and _acts(node) and not slider,
+        interactive=style.interactive and acts(node) and not slider,
         style=drawn,
         icon=icon if show_icon else "",
         icon_glyph=glyph_for(icon, codepoints or {}) if show_icon else "",
@@ -1658,7 +1661,7 @@ def weather_view(
         type=WEATHER_TYPE,
         rect=rect,
         visible=visible,
-        interactive=style.interactive and _acts(node),
+        interactive=style.interactive and acts(node),
         style=ViewStyle(
             style.background, WEATHER_COLOURS.get(state.state if state else "", style.icon),
             style.name_text, style.state_text,
@@ -1721,7 +1724,7 @@ def picture_view(
         type=PICTURE_TYPE,
         rect=rect,
         visible=visible,
-        interactive=_acts(node),  # a tap shows the camera alone, or its information
+        interactive=acts(node),  # a tap shows the camera alone, or its information
         style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
         slot=slot,
         generation=generation,
@@ -1980,7 +1983,7 @@ def gauge_view(
     style = card_style(store_state, tokens)
     return GaugeView(
         path=node.path, type=GAUGE_TYPE, rect=rect, visible=visible,
-        interactive=False,  # inert, like every M3 card but the tile and the bubble button
+        interactive=style.interactive and acts(node),
         style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
         name=name,
         value_text=measure_text(shown, unit, precision) or "Unknown",

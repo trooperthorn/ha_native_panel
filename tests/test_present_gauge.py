@@ -291,7 +291,7 @@ def test_a_state_change_to_unavailable_changes_the_look_only() -> None:
     assert "name" not in names and "needle" not in names
 
 
-def test_a_gauge_with_a_tap_action_is_still_inert() -> None:
-    # M3.8 gauges draw only: no press feedback, whatever the configured action.
-    view = _view("50", tap_action={"action": "more-info"})
-    assert view.available and not view.interactive
+@pytest.mark.parametrize(("action", "interactive"), [("more-info", True), ("none", False)])
+def test_a_gauge_takes_touch_only_with_an_action(action: str, interactive: bool) -> None:
+    view = _view("50", tap_action={"action": action})
+    assert view.available and view.interactive is interactive

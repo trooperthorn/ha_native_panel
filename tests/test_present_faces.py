@@ -254,3 +254,11 @@ def test_the_art_of_a_player(
     assert media_art(node, None) is None
     bubble = {"type": "custom:bubble-card", "card_type": "media-player", "entity": entity}
     assert media_art(any_card({**bubble, "show_icon": False}), held) is None
+
+
+def test_a_dial_and_a_player_take_touch_unless_they_are_unavailable() -> None:
+    limits = {"min_temp": 7, "max_temp": 35, "temperature": 21}
+    assert dial("heat", limits).interactive
+    assert player("playing", {}).interactive
+    assert not player("unavailable", {}).interactive
+    assert not player("playing", {}, tap_action={"action": "none"}).interactive

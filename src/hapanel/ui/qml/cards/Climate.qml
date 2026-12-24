@@ -3,14 +3,19 @@ import QtQuick.Shapes
 
 // A thermostat or a humidifier: the name, a dial and the controls below it. `card` is a
 // CardProxy. The engine gives the arcs (`roseSegments`: the track, then the coloured parts) and
-// the discs (`skyDiscs`: the measured value, then the set points) in card pixels. The dial takes
-// no touch; the controls are a ControlStrip. All text is plain text.
+// the discs (`skyDiscs`: the measured value, then the set points) in card pixels. A press on
+// the dial is reported as a gesture name; the controls are a ControlStrip. All text is plain text.
 Rectangle {
     id: root
 
     property QtObject card: null
     property bool stale: false  // set by the main view; a small mark while the data is stale
     signal control(int index, string label, real value)
+
+    // A press on this card, for the main view (see PressArea.qml).
+    signal pressBegan()
+    signal gesture(string name, real seconds)
+    signal pressEnded()
 
     readonly property real dialRadius: card ? card.roseRadius : 0
     readonly property real centerX: card ? card.roseCx : 0
@@ -135,6 +140,8 @@ Rectangle {
     }
 
     ControlStrip {
+        id: strip
+
         x: 12
         y: root.height - height - 12
         width: root.width - 24
@@ -142,6 +149,21 @@ Rectangle {
         visible: rows > 0
         controls: root.card ? root.card.controls : []
         onPicked: (index, label, value) => root.control(index, label, value)
+    }
+
+    Loader {
+        objectName: "feedbackLoader"
+        anchors.fill: parent
+        // The face only: the controls below have a touch of their own.
+        anchors.bottomMargin: strip.visible ? strip.height + 24 : 0
+        active: root.card ? root.card.interactive : false
+        sourceComponent: Component {
+            PressArea {
+                onBegan: root.pressBegan()
+                onGesture: (name, seconds) => root.gesture(name, seconds)
+                onEnded: root.pressEnded()
+            }
+        }
     }
 
     Rectangle {

@@ -4,7 +4,7 @@ import QtQuick.Shapes
 // A gauge card: a half circle drawn with Qt Quick Shapes, the value text and the name. `card` is a
 // CardProxy. Without a needle a value arc of 180 * fraction degrees is drawn in valueColor over a
 // base arc; with a needle the level bands are arcs and a needle is rotated by 180 * fraction.
-// The gauge is inert: no touch handler. All text is plain text. The radius comes from the item
+// A press is reported as a gesture name for the main view to send. All text is plain text. The radius comes from the item
 // size. The base arc takes the page background from the `theme` context property when there is
 // one. Every pixel value here is UNVERIFIED against a browser dump.
 Rectangle {
@@ -12,6 +12,12 @@ Rectangle {
 
     property QtObject card: null
     property bool stale: false  // set by the main view; a small mark while the data is stale
+
+    // A press on this card, for the main view (see PressArea.qml).
+    signal pressBegan()
+    signal gesture(string name, real seconds)
+    signal pressEnded()
+
     readonly property real sidePadding: 12
     readonly property real topPadding: 8
     readonly property real arcWidth: 10
@@ -180,6 +186,19 @@ Rectangle {
             elide: Text.ElideRight
             maximumLineCount: 1
             textFormat: Text.PlainText
+        }
+    }
+
+    Loader {
+        objectName: "feedbackLoader"
+        anchors.fill: parent
+        active: root.card ? root.card.interactive : false
+        sourceComponent: Component {
+            PressArea {
+                onBegan: root.pressBegan()
+                onGesture: (name, seconds) => root.gesture(name, seconds)
+                onEnded: root.pressEnded()
+            }
         }
     }
 

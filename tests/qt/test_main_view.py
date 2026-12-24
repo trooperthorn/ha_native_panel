@@ -3492,6 +3492,12 @@ def test_a_climate_or_media_card_draws_its_face_and_its_controls(card: Any, name
         if not media:
             assert len(face.find_all("dialArc")) == 1 + coloured
             assert len(face.find_all("dialDisc")) == len(view.sky_discs)
+        # A press on the face is a gesture, and its area ends above the controls.
+        area, strip = face.find("feedbackLoader"), face.find("controlStrip")
+        assert (area.property("item") is not None) is view.interactive
+        assert view.interactive is (name != "climate-gone")
+        if view.controls:
+            assert area.y() + area.height() <= strip.y()
         # Every control has its glyph or its word, and lies inside the card below the face.
         cells = [face.find(f"control{i}") for i in range(len(view.controls))]
         for cell, control in zip(cells, view.controls, strict=True):

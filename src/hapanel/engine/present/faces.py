@@ -24,7 +24,7 @@ from hapanel.engine.present.controls import ControlView, build_controls, hidden_
 from hapanel.engine.present.items import entity_name
 from hapanel.engine.present.rose import RoseSegment
 from hapanel.engine.present.sky import SkyDisc
-from hapanel.engine.present.views import NO_SLOT, CardView, Rect, ViewStyle
+from hapanel.engine.present.views import NO_SLOT, CardView, Rect, ViewStyle, acts
 from hapanel.engine.theme import ThemeTokens, card_style
 from hapanel.engine.translations import Translations
 
@@ -195,7 +195,8 @@ def climate_view(
     )
     action = _words(attributes.get("action" if humidity else "hvac_action"))
     return ClimateView(
-        path=node.path, type=CLIMATE_TYPE, rect=rect, visible=visible, interactive=False,
+        path=node.path, type=CLIMATE_TYPE, rect=rect, visible=visible,
+        interactive=card_style(state, tokens).interactive and acts(node),
         style=style, name=entity_name(node.fields.get("name"), state, entity_id, registries),
         state_text=clean_text(action if live and action else text, MAX_LINE),
         value_text=value, note=note,
@@ -260,7 +261,8 @@ def media_view(
     style = _style(state, tokens)
     name = entity_name(node.fields.get("name"), state, entity_id, registries)
     return MediaView(
-        path=node.path, type=MEDIA_TYPE, rect=rect, visible=visible, interactive=False,
+        path=node.path, type=MEDIA_TYPE, rect=rect, visible=visible,
+        interactive=card_style(state, tokens).interactive and acts(node),
         style=style, icon=icon, icon_glyph=glyph_for(icon, codepoints or {}),
         name="" if "name" in hide else name,
         state_text=text if title else "", title=title or text, note=note,

@@ -2,7 +2,8 @@ import QtQuick
 
 // A media player: its album art or its icon, its name and state, what plays, the source and sound
 // mode, and the controls below. The art is drawn only when the decoder has finished the very
-// picture the engine means, so a new song never shows the art of the one before. `card` is a CardProxy. The face takes no touch; the controls are a ControlStrip. All
+// picture the engine means, so a new song never shows the art of the one before. `card` is a CardProxy. A press on the face is
+// reported as a gesture name; the controls are a ControlStrip. All
 // text is plain text.
 Rectangle {
     id: root
@@ -10,6 +11,11 @@ Rectangle {
     property QtObject card: null
     property bool stale: false  // set by the main view; a small mark while the data is stale
     signal control(int index, string label, real value)
+
+    // A press on this card, for the main view (see PressArea.qml).
+    signal pressBegan()
+    signal gesture(string name, real seconds)
+    signal pressEnded()
 
     readonly property real textX: 88
     readonly property string slash: "/"
@@ -147,6 +153,8 @@ Rectangle {
     }
 
     ControlStrip {
+        id: strip
+
         x: 12
         y: root.height - height - 12
         width: root.width - 24
@@ -154,6 +162,21 @@ Rectangle {
         visible: rows > 0
         controls: root.card ? root.card.controls : []
         onPicked: (index, label, value) => root.control(index, label, value)
+    }
+
+    Loader {
+        objectName: "feedbackLoader"
+        anchors.fill: parent
+        // The face only: the controls below have a touch of their own.
+        anchors.bottomMargin: strip.visible ? strip.height + 24 : 0
+        active: root.card ? root.card.interactive : false
+        sourceComponent: Component {
+            PressArea {
+                onBegan: root.pressBegan()
+                onGesture: (name, seconds) => root.gesture(name, seconds)
+                onEnded: root.pressEnded()
+            }
+        }
     }
 
     Rectangle {
