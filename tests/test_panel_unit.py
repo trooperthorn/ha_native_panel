@@ -64,6 +64,7 @@ def _env(unit: Sections) -> dict[str, str]:
         ("Unit", "Conflicts", "hapanel-shadow.service"),
         ("Unit", "StartLimitIntervalSec", "300"),
         ("Unit", "StartLimitBurst", "5"),
+        ("Unit", "OnFailure", "hapanel-recovery.service hapanel-retry.service"),
         ("Service", "Type", "notify"),
         ("Service", "ExecStart", "/usr/bin/hapanel panel --config /etc/hapanel/config.toml"),
         ("Service", "User", "hapanel"),
@@ -75,6 +76,8 @@ def _env(unit: Sections) -> dict[str, str]:
         ("Service", "WatchdogSec", "30s"),
         ("Service", "Restart", "always"),
         ("Service", "RestartSec", "5"),
+        # Without it OnFailure= can fire at every crash, not only at the start limit.
+        ("Service", "RestartMode", "direct"),
         ("Service", "NoNewPrivileges", "yes"),
         ("Service", "CapabilityBoundingSet", ""),
         ("Service", "AmbientCapabilities", ""),
@@ -155,7 +158,7 @@ def test_socket_wait_is_bounded(unit: Sections) -> None:
 def test_forbidden_content(unit: Sections) -> None:
     text = UNIT.read_text(encoding="ascii")
     code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
-    service, unit_section = unit["Service"], unit["Unit"]
+    service = unit["Service"]
     for key in (
         "IPAddressAllow",
         "RestartPreventExitStatus",
@@ -164,7 +167,6 @@ def test_forbidden_content(unit: Sections) -> None:
         "MemoryMax",
     ):
         assert key not in service
-    assert "OnFailure" not in unit_section
     assert "OnFailure" not in service
     for word in ("HAPANEL_HA_URL", "HAPANEL_FAKE", "%U", "%u"):
         assert word not in code

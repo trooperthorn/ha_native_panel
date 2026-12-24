@@ -1,0 +1,36 @@
+# Retry after the start limit: waits 5 minutes (60 checks, 5 s apart), then starts
+# hapanel.service again (PLAN.md 12.6). Started by OnFailure= of hapanel.service.
+#
+# It runs as root because only root may start a unit without a polkit rule; the panel
+# user gets no right for it. It has no [Install] section, so it cannot start at boot.
+#
+# - reset-failed clears the start limit, so the start is accepted. The session is in
+#   the list because the panel cannot start when labwc has hit its own limit.
+# - It ends early when the panel is running again, for example started by hand.
+# - PartOf= stops it when hapanel.service is stopped, so a panel stopped by hand is
+#   not started again.
+# - It ends at once when a running panel had to be killed after the stop timeout: that
+#   is nearly always a stop by hand that hung. The two times tell it from a start that
+#   hung (that run never became active), which must be retried.
+# - ExecStopPost= takes the recovery screen away on every way out.
+#
+# UNVERIFIED until seen on the Pi: the whole unit, the values read after a hung
+# stop, and that a stop of the already failed hapanel.service still reaches this unit
+# through PartOf=.
+
+[Unit]
+Description=Home Assistant panel, start again after a pause
+Documentation=man:hapanel(1)
+PartOf=hapanel.service
+
+[Service]
+Type=exec
+ExecStart=/bin/sh -c '[ "$$(systemctl show -P Result hapanel.service)" = timeout ] && [ "$$(systemctl show -P ActiveEnterTimestampMonotonic hapanel.service)" -gt "$$(systemctl show -P ExecMainStartTimestampMonotonic hapanel.service)" ] && exit 0; i=0; while [ $$i -lt 60 ]; do systemctl is-active --quiet hapanel.service && exit 0; sleep 5; i=$$((i+1)); done; systemctl reset-failed hapanel.service hapanel-session.service; systemctl --no-block start hapanel.service'
+ExecStopPost=-/usr/bin/systemctl --no-block stop hapanel-recovery.service
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX

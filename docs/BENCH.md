@@ -472,6 +472,51 @@ removing its file or line, then
 The alarm keypad on the locked screen is `keypad = true` in the `[actions]` table. The code then
 crosses the network in clear text until Home Assistant is reached over TLS (H10), so it is off.
 
+## 8. Recovery screen (Sean-only, UNVERIFIED until run)
+
+When the panel fails 5 starts in 300 s, systemd gives up on it. The wall then shows "Panel
+restarting" and "If this stays, check the journal: journalctl -u hapanel". After 5 minutes
+`hapanel-retry` clears the start limit and starts the panel, and the screen goes away. If the
+panel fails again, the same happens again, for as long as it takes. A fixed package or
+configuration is therefore picked up without a visit. To do it at once, run
+`sudo systemctl reset-failed hapanel && sudo systemctl restart hapanel`; without `reset-failed`
+systemd refuses the start, because the start limit also counts starts by hand. A panel that runs for about a minute before each crash never reaches the limit and
+just keeps restarting.
+
+To stop the panel while the recovery screen is up, name all three units:
+`sudo systemctl stop hapanel hapanel-retry hapanel-recovery`. Stopping `hapanel` alone should
+be enough (`PartOf=`), but that is UNVERIFIED for a unit that has already failed. If a running
+panel hangs during a stop and systemd has to kill it, the text may show for a moment, but the
+panel is not started again (UNVERIFIED). If the panel crashes or exits with an error during the
+stop, the recovery does start: the same command ends it.
+
+Try it once:
+
+1. Make the panel fail. Create `/etc/systemd/system/hapanel.service.d/crash.conf`:
+
+   ```
+   [Service]
+   ExecStart=
+   ExecStart=/bin/false
+   ```
+
+   Then `sudo systemctl daemon-reload && sudo systemctl restart hapanel`.
+2. Within a minute the text is on the wall, upright in the panel's rotation, and
+   `systemctl is-active hapanel-retry hapanel-recovery` prints `active` twice. Before that,
+   while the 5 starts are still going on, both must be `inactive`.
+3. Wait 5 minutes: `journalctl -u hapanel -u hapanel-retry -u hapanel-recovery` shows 5 new
+   starts of the panel and then the screen again.
+4. Run `sudo systemctl stop hapanel`. After a few seconds `systemctl is-active hapanel-retry
+   hapanel-recovery` must print `inactive` twice, and the panel must still be down 6 minutes
+   later. Also stop a healthy panel once, after step 5: the recovery must not start.
+5. Clean up: `sudo rm /etc/systemd/system/hapanel.service.d/crash.conf`, then
+   `sudo systemctl daemon-reload && sudo systemctl reset-failed hapanel` and
+   `sudo systemctl start hapanel`.
+
+Rollback: `sudo systemctl mask --now hapanel-retry hapanel-recovery`. The panel then stops for
+good at its start limit and leaves an empty screen, as before. Undo:
+`sudo systemctl unmask hapanel-retry hapanel-recovery`.
+
 ## Reading the panel's stop and screen lines
 
 `hapanel panel` logs one INFO line, `screen main`, `screen limited`, `screen locked` or
