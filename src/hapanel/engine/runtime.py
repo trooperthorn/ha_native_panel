@@ -1462,10 +1462,20 @@ class PanelRuntime:
     def _new_poller(self, fetch: Callable[[str], Awaitable[bytes | None]]) -> StillsPoller:
         poller = StillsPoller(
             fetch, self._wanted_stills, self._stills_open, self._on_still, self._clock, self._sleep,
-            slow=self._config.radar_cameras, surface_slot=FIRST_SLOT,
+            slow=self._config.radar_cameras, surface_slot=FIRST_SLOT, fast=self._still_fast,
         )
         self._poller = poller
         return poller
+
+    def _still_fast(self) -> bool:
+        """A camera alone in its pop-up with no live picture starting or playing: its still is
+        fetched at the pop-up rate. The poller wants only the pop-up's camera then. A view whose
+        path is the same word is not that pop-up."""
+        view = self._popup.view
+        return (
+            self._popup.key == CAMERA_KEY and view is not None and view.kind != VIEW
+            and (self._video is None or not self._video.active)
+        )
 
     def _relayout(self) -> None:
         """Place once for every geometry input handled since the last time (one per batch)."""

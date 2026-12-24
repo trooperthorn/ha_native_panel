@@ -1,5 +1,6 @@
 """Signalling of the live stream (engine/live_video.py) and when the runtime starts one."""
 
+import contextlib
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,7 @@ import pytest
 
 from fakeha import FakeHA
 from hapanel.engine.actions.session import CardAction
+from hapanel.engine.ha.stills import POPUP_REFRESH_SECONDS, STILL_REFRESH_SECONDS
 from hapanel.engine.layer import Content
 from hapanel.engine.live_video import (
     VideoAnswer,
@@ -19,11 +21,18 @@ from hapanel.engine.live_video import (
     is_host_candidate,
     usable_answer,
 )
-from hapanel.engine.popup import ClosePopup
-from hapanel.engine.runtime import CAMERA_KEY, CAMERA_SECONDS, PUSHED, PopupInput
+from hapanel.engine.popup import VIEW, ClosePopup
+from hapanel.engine.runtime import (
+    CAMERA_KEY,
+    CAMERA_SECONDS,
+    PUSHED,
+    PopupInput,
+    ScrollWindow,
+)
 from test_runtime_live import (
     CAMERA,
     CONSOLE_STATE_ENTITY,
+    STILL,
     Live,
     creds,
     fake,
@@ -317,3 +326,118 @@ async def test_a_tap_that_names_another_entity_shows_that_one(
         tap_action={"action": "more-info", "entity": "light.kitchen"},
     )
     assert surfaces == [] and orders == [] and dialogs[0].kind == "info"
+
+
+# -- the still of a camera pop-up that has no live picture --------------------------------------
+
+
+@contextlib.asynccontextmanager
+async def _camera_popup(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any], *, video: bool,  # noqa: F811
+) -> AsyncIterator[tuple[Live, list[float]]]:
+    """A tapped camera in its pop-up, both in their scroll windows, and the clock time of every
+    fetch of a still from then on. The fetch itself is replaced: it answers at once."""
+    surfaces: list[Any] = []
+    times: list[float] = []
+    fake.results["lovelace/config"] = lambda _d: {"views": [{"type": "sections", "sections": [
+        {"type": "grid", "cards": [{"type": "picture-entity", "entity": CAMERA, "name": "Gate"}]},
+    ]}]}
+    async with running(
+        fake, tmp_path, creds, stills=True, on_video=orders.append, on_popup=surfaces.append,
+        over={"media_stills": not video},
+    ) as live:
+        await _snapshot(live)
+        await live.until(lambda: any(f.views for f in live.frames.frames))
+        view = next(v for f in live.frames.frames for v in f.views if v.type == "picture")
+        window = ScrollWindow(0.0, 5000.0)
+        live.runtime.ui_input(window)
+        live.runtime.ui_input(CardAction(view.path, "tap", 0.1))
+        await live.until(lambda: bool(surfaces))
+        live.runtime.ui_input(PopupInput(surfaces[-1].id, window))
+        await live.heartbeat()
+        poller = live.runtime._poller
+        assert poller is not None and live.runtime._popup.key == CAMERA_KEY
+
+        async def fetch(entity: str) -> bytes | None:
+            assert entity == CAMERA
+            times.append(live.time.now)
+            return STILL
+
+        poller._fetch = fetch
+        yield live, times
+
+
+async def _gaps(live: Live, times: list[float], seconds: int) -> list[float]:
+    """The times between the fetches of the next `seconds` seconds, one tick at a time."""
+    del times[:]
+    for _ in range(seconds):
+        await live.time.advance(1.0)
+    return [b - a for a, b in zip(times, times[1:], strict=False)]
+
+
+async def test_a_camera_popup_without_live_video_refreshes_its_still_every_two_seconds(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any]  # noqa: F811
+) -> None:
+    async with _camera_popup(fake, tmp_path, creds, orders, video=False) as (live, times):
+        gaps = await _gaps(live, times, 12)
+        assert len(gaps) >= 4 and set(gaps) == {POPUP_REFRESH_SECONDS}
+        await live.time.advance(CAMERA_SECONDS)
+        await live.until(lambda: live.runtime._popup.view is None)
+        gaps = await _gaps(live, times, 25)  # closed: the card of the main view, as before
+        assert gaps and min(gaps) >= STILL_REFRESH_SECONDS
+        assert orders == []
+
+
+async def test_a_camera_popup_keeps_the_slow_still_under_live_video_until_it_fails(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any]  # noqa: F811
+) -> None:
+    async with _camera_popup(fake, tmp_path, creds, orders, video=True) as (live, times):
+        await live.until(lambda: any(isinstance(o, VideoStart) for o in orders))
+        stream = orders[-1].id
+        gaps = await _gaps(live, times, 12)  # starting
+        assert min(gaps, default=STILL_REFRESH_SECONDS) >= STILL_REFRESH_SECONDS
+        live.runtime.ui_input(VideoState(stream, True))
+        await live.heartbeat()
+        gaps = await _gaps(live, times, 25)  # playing
+        assert gaps and min(gaps) >= STILL_REFRESH_SECONDS
+        live.runtime.ui_input(VideoState(stream, False))
+        await live.until(lambda: orders[-1] == VideoStop(stream, failed=True))
+        gaps = await _gaps(live, times, 12)
+        assert len(gaps) >= 4 and set(gaps) == {POPUP_REFRESH_SECONDS}
+
+
+async def test_a_view_whose_path_is_the_camera_key_keeps_the_slow_still(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    surfaces: list[Any] = []
+    times: list[float] = []
+    fake.results["lovelace/config"] = lambda _d: {"views": [
+        {"type": "sections", "path": "home", "sections": [{"type": "grid", "cards": [
+            {"type": "tile", "entity": "light.kitchen",
+             "tap_action": {"action": "navigate", "navigation_path": CAMERA_KEY}},
+        ]}]},
+        {"type": "sections", "path": CAMERA_KEY, "sections": [{"type": "grid", "cards": [
+            {"type": "picture-entity", "entity": CAMERA, "name": "Gate"},
+        ]}]},
+    ]}
+    async with running(fake, tmp_path, creds, stills=True, on_popup=surfaces.append) as live:
+        await _snapshot(live)
+        await live.until(lambda: any(f.views for f in live.frames.frames))
+        view = next(v for f in live.frames.frames for v in f.views if v.type == "tile")
+        window = ScrollWindow(0.0, 5000.0)
+        live.runtime.ui_input(window)
+        live.runtime.ui_input(CardAction(view.path, "tap", 0.1))
+        await live.until(lambda: bool(surfaces))
+        assert surfaces[-1].kind == VIEW and live.runtime._popup.key == CAMERA_KEY
+        live.runtime.ui_input(PopupInput(surfaces[-1].id, window))
+        await live.heartbeat()
+        poller = live.runtime._poller
+        assert poller is not None
+
+        async def fetch(entity: str) -> bytes | None:
+            times.append(live.time.now)
+            return STILL
+
+        poller._fetch = fetch
+        gaps = await _gaps(live, times, 25)
+        assert gaps and min(gaps) >= STILL_REFRESH_SECONDS

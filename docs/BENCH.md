@@ -468,8 +468,10 @@ removing its file or line, then
    then `sudo cp /etc/hapanel/panel-live-video.conf.example /etc/systemd/system/hapanel.service.d/live-video.conf`.
    Open a camera pop-up. The journal shows `live video: starting`, `connected` and
    `first picture after N s`. "Live video unavailable" means that the still stayed; the journal
-   says why. While it plays, watch go2rtc and ffmpeg on the Home Assistant host. If together they
-   stay above 15 percent of one core, remove the drop-in. Open at most one test pop-up a minute.
+   says why. With live video off or failed, the still in a camera pop-up is fetched every 2 s
+   (UNVERIFIED: the load of this on the Home Assistant host is not measured). While it plays,
+   watch go2rtc and ffmpeg on the Home Assistant host. If together they stay above 15 percent of
+   one core, remove the drop-in. Open at most one test pop-up a minute.
 7. **Doorbell sound (Listen).** Do this after live video works, and set the speaker's volume low
    first. Install the tools with `sudo apt install gstreamer1.0-alsa alsa-utils`. Run
    `sudo aplay -L` and pick the speaker's name; for HDMI it is usually
