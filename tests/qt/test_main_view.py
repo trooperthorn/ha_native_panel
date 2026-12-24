@@ -146,9 +146,9 @@ def _picture_view(
     )  # fmt: skip
 
 
-def _picture_glance_view(generation: int = 0, count: int = 3, title: str = "Yard <b>x</b>") -> (
-    PictureGlanceView
-):
+def _picture_glance_view(
+    generation: int = 0, count: int = 3, title: str = "Yard <b>x</b>", fit_mode: str = "cover"
+) -> PictureGlanceView:
     items = tuple(
         ItemView(
             "entity", f"E{i}", f"S{i} <i>x</i>", "mdi:x", chr(0xF050F + i),
@@ -160,7 +160,7 @@ def _picture_glance_view(generation: int = 0, count: int = 3, title: str = "Yard
         path="pg0", type="picture_glance", rect=Rect(10.0, 20.0, 320.0, 180.0), visible=True,
         interactive=False, style=ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
         title=title, items=items, slot=4, generation=generation, has_still=generation > 0,
-        icon_glyph=chr(0xF0567),
+        icon_glyph=chr(0xF0567), fit_mode=fit_mode,
     )  # fmt: skip
 
 
@@ -788,6 +788,37 @@ def test_a_picture_glance_has_no_image_until_a_still_is_decoded(card: Any) -> No
     assert pic.messages == []
     text = (QML_DIR / "cards" / "PictureGlance.qml").read_text(encoding="utf-8")
     assert "Handler" not in text and "MouseArea" not in text
+
+
+@pytest.mark.parametrize(
+    ("fit_mode", "fill_mode"),
+    [("contain", "Image.PreserveAspectFit"), ("fill", "Image.Stretch")],
+)
+def test_a_picture_glance_draws_its_still_by_its_fit_mode(
+    card: Any, fit_mode: str, fill_mode: str
+) -> None:
+    pic = card("PictureGlance.qml", _picture_glance_view(fit_mode=fit_mode))
+    from PySide6.QtGui import QColor, QImage
+
+    from hapanel.ui.stills import StillsProvider
+
+    provider = StillsProvider()
+    still = QImage(8, 6, QImage.Format.Format_RGB32)
+    still.fill(QColor("#336699"))
+    provider.put(4, 2, still)
+    pic.engine.addImageProvider("stills", provider)
+    assert pic.proxy.set_still_generation(2)
+    pic.app.processEvents()
+    images = pic.find_all("stillImage")
+    assert len(images) == 1
+    assert _qml_true(images[0], f"fillMode === {fill_mode}")
+    assert _qml_true(images[0], "status === Image.Ready")
+    # The bands a contained picture leaves show the card background; the strip stays at the bottom.
+    assert pic.item.property("color").name() == "#242424"
+    strip = pic.find("infoStrip")
+    assert strip.property("height") == 36.0
+    assert strip.property("y") + strip.property("height") == pic.item.property("height")
+    assert pic.messages == []
 
 
 def test_the_press_areas_of_a_picture_glance_are_as_tall_as_its_strip(card: Any) -> None:

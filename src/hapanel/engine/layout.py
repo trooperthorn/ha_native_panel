@@ -26,6 +26,7 @@ the M3 browser dump.
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -588,7 +589,16 @@ def place_descendants(
 
 FALLBACK_HEIGHT = ROW_HEIGHT  # an auto card nobody has measured yet
 PICTURE_ASPECT = 9 / 16  # UNVERIFIED, default open to change: height over width of a camera
-# picture-entity with auto rows (the frontend default 16:9; `aspect_ratio` parsing is a stated gap)
+# picture-entity with auto rows (the frontend default 16:9; its `aspect_ratio` is a stated gap) and
+# of a picture-glance without a valid `aspect_ratio`
+# The bounds on a height from a picture-glance `aspect_ratio`: the panel's own.
+MAX_ASPECT_TEXT = 32  # characters; a longer text is not parsed
+MIN_RATIO_HEIGHT = 48.0  # the frontend card's own min-height; room for the 36 px strip
+MAX_RATIO_HEIGHT_PER_WIDTH = 4.0  # beyond any real picture; keeps the cards below within reach
+# A number as JavaScript's parseFloat reads the start of a text; group 2 catches a "_" after it.
+_ASPECT_NUMBER = re.compile(
+    r"\s*([+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)(_?)"
+)
 HEADING_HEIGHT = 32.0  # UNVERIFIED against a browser dump; a track is at least ROW_HEIGHT anyway
 # The view badges row above the sections (hui-view-badges). Not checked against the frontend or a
 # browser dump (the minified hass_frontend 20260930.5 was not read for it): UNVERIFIED until the
@@ -734,6 +744,30 @@ def is_picture_glance(node: CardNode) -> bool:
     return node.type == "picture-glance" and node.card_class is not CardClass.PLACEHOLDER
 
 
+def aspect_ratio(value: object) -> float | None:
+    """Height over width of an `aspect_ratio` text, else None.
+
+    The grammar of the frontend's parseAspectRatio (common/util/parse-aspect-ratio.ts, tag
+    20260826.7): "43%", "16x9", "16:9", "1.78", each number read from the start of its part. Both
+    sides must be finite and above 0 (hui-image.ts), and so must the quotient be finite. Unlike
+    the frontend, a number followed by "_" and a text over `MAX_ASPECT_TEXT` are refused."""
+    if not isinstance(value, str) or len(value) > MAX_ASPECT_TEXT:
+        return None
+    percent = value.endswith("%")
+    parts = ["100", value[:-1]] if percent else value.replace(":", "x", 1).split("x")
+    numbers: list[float] = []
+    for part in parts[:2]:
+        match = _ASPECT_NUMBER.match(part)
+        if match is None or match[2]:
+            return None
+        numbers.append(float(match[1]))
+    w, h = numbers if len(numbers) == 2 else (numbers[0], 1.0)
+    if not (0 < w < math.inf and 0 < h < math.inf):
+        return None
+    ratio = h / w
+    return ratio if math.isfinite(ratio) else None
+
+
 RADAR_PICTURE_ASPECT = 5 / 6  # height over width of a radar picture (UNVERIFIED)
 RADAR_TYPE = "custom:weatherwise-card"
 RADAR_GAP = "radar not available on this display"  # the registry gap text of the radar card
@@ -777,10 +811,12 @@ def content_height(
     Every other type takes the height the GUI measured for it (its `implicitHeight`) when one was
     reported, else `FALLBACK_HEIGHT`. A drawn entities card does not use this: the presenter takes
     `rows_height` of its rows and ignores a measurement. A measured value that is not a finite
-    number of at least 0 is ignored. A camera `picture-entity` and a drawn `picture-glance` are
-    `width * PICTURE_ASPECT` tall (they ignore `measured`; UNVERIFIED for the picture-glance).
-    `width` is part of the contract (the GUI measures for a width) and does not change a fixed
-    height.
+    number of at least 0 is ignored. A camera `picture-entity` is `width * PICTURE_ASPECT` tall.
+    A drawn `picture-glance` is `width` times the ratio `aspect_ratio()` reads from the card, at
+    least `MIN_RATIO_HEIGHT` and at most `MAX_RATIO_HEIGHT_PER_WIDTH` widths, and without a valid
+    one `width * PICTURE_ASPECT` (the browser then takes the loaded image's own shape); both
+    ignore `measured`. `width` is part of the contract (the GUI measures for a width) and does not
+    change a fixed height.
 
     A container (`CONTAINER_TYPES`) is the sum (vertical stack) or the tallest row (horizontal
     stack, grid) of its visible children's own heights, recursively, and ignores `measured`. A
@@ -820,8 +856,14 @@ def content_height(
         return _bubble_height(node)
     if node.type == "glance":
         return _r(_glance_height(node.fields))
-    if is_camera_picture(node) or is_picture_glance(node):
+    if is_camera_picture(node):
         return _r(width * PICTURE_ASPECT)
+    if is_picture_glance(node):
+        ratio = aspect_ratio(node.fields.get("aspect_ratio"))
+        if ratio is None:
+            return _r(width * PICTURE_ASPECT)
+        height = min(width * ratio, width * MAX_RATIO_HEIGHT_PER_WIDTH)
+        return _r(max(MIN_RATIO_HEIGHT, height))
     if node.type == "gauge":
         return GAUGE_HEIGHT
     if node.type == "statistics-graph":

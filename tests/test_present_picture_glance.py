@@ -6,6 +6,7 @@ import pytest
 
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import Change, ChangeKind, EntityState, EntityStore
+from hapanel.engine.layout import content_height
 from hapanel.engine.present.presenter import (
     MAX_IMAGE_SLOTS,
     MAX_STILL_SLOTS,
@@ -264,6 +265,94 @@ def test_an_auto_row_picture_glance_is_sixteen_by_nine() -> None:
     rig = Rig([_glance("light.a")])
     rect = rig.views()[0].rect
     assert rect.height == pytest.approx(rect.width * 9 / 16, abs=0.01)
+
+
+# --- aspect_ratio and fit_mode -----------------------------------------------------------------
+
+
+def test_the_height_follows_aspect_ratio() -> None:
+    card = _glance("light.a", image=IMAGE, aspect_ratio="43%", fit_mode="contain")
+    rig = Rig([card])
+    assert content_height(rig.node(), 375.0) == 161.25
+    rect = rig.views()[0].rect
+    assert rect.height == pytest.approx(rect.width * 0.43, abs=0.01)
+
+
+@pytest.mark.parametrize(
+    ("ratio", "height"),
+    [
+        ("16x9", 210.94),
+        ("16:9", 210.94),
+        (" 16 x 9 ", 210.94),
+        ("16:9:4", 210.94),
+        ("16x9x4", 210.94),
+        ("43%", 161.25),
+        ("1.78", 210.67),
+        ("1.78x1", 210.67),
+        ("1.78:1", 210.67),
+        ("4x3", 281.25),
+        ("1x1", 375.0),
+    ],
+)
+def test_aspect_ratio_takes_the_frontend_grammar(ratio: str, height: float) -> None:
+    assert content_height(_node(aspect_ratio=ratio), 375.0) == height
+
+
+@pytest.mark.parametrize(
+    "ratio",
+    ["", "wide", "x9", "16x", "0%", "-43%", "16x0", "0x9", "nan", "inf", "Infinity%", "1e999",
+     "1_6x9", "1" * 33, "1e-308x1e308"],
+)
+def test_an_invalid_aspect_ratio_keeps_sixteen_by_nine(ratio: str) -> None:
+    assert content_height(_node(aspect_ratio=ratio), 375.0) == 210.94
+
+
+@pytest.mark.parametrize(
+    ("ratio", "height"),
+    [
+        ("100000%", 1500.0),  # at most four times the width
+        ("1x1e308", 1500.0),
+        ("0.0001%", 48.0),  # at least the frontend card's own min-height
+        ("1e308x1e-308", 48.0),  # the quotient underflows to 0
+    ],
+)
+def test_an_absurd_aspect_ratio_stays_within_the_bounds(ratio: str, height: float) -> None:
+    assert content_height(_node(aspect_ratio=ratio), 375.0) == height
+
+
+def test_the_bounds_apply_only_to_a_parsed_aspect_ratio() -> None:
+    assert content_height(_node(), 40.0) == 22.5
+    assert content_height(_node(aspect_ratio="wide"), 40.0) == 22.5
+    assert content_height(_node(aspect_ratio="16x9"), 40.0) == 48.0
+    assert content_height(_node(aspect_ratio="16x9"), 0.0) == 48.0  # never zero
+
+
+def test_grid_rows_in_a_section_ignore_aspect_ratio() -> None:
+    card = _glance("light.a", aspect_ratio="43%", grid_options={"rows": 4})
+    assert Rig([card]).views()[0].rect.height == 230.0
+
+
+def test_a_picture_glance_in_a_stack_follows_aspect_ratio_even_with_grid_rows() -> None:
+    card = _glance("light.a", aspect_ratio="43%", grid_options={"rows": 4})
+    rig = Rig([{"type": "vertical-stack", "cards": [card]}])
+    (view,) = rig.views()
+    assert view.rect.height == pytest.approx(view.rect.width * 0.43, abs=0.01)
+
+
+@pytest.mark.parametrize(
+    ("fields", "fit_mode"),
+    [
+        ({"fit_mode": "contain"}, "contain"),
+        ({"fit_mode": "fill"}, "fill"),
+        ({"fit_mode": "cover"}, "cover"),
+        ({}, "cover"),
+        ({"fit_mode": "Contain"}, "cover"),
+        ({"fit_mode": "stretch"}, "cover"),
+    ],
+)
+def test_the_view_carries_the_fit_mode(fields: dict[str, Any], fit_mode: str) -> None:
+    (view,) = Rig([_glance("light.a", **fields)]).views()
+    assert view.fit_mode == fit_mode
 
 
 # --- a person's photo on a tile ------------------------------------------------------------------

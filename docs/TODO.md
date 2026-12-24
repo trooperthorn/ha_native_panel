@@ -86,6 +86,8 @@ Cards that are drawn simpler than in the browser. Build only what is missed on t
       drawn as `show`, a unit or dot speed option written as text is not used, and
       `display_zero_state: false` hides the value at 0 for solar only, not for a device or the
       fossil fuel node (which is not drawn).
+- [ ] Camera picture card: `aspect_ratio` and `fit_mode` are ignored, so it is always 16:9 with the
+      picture cropped to cover it. The picture-glance card follows both.
 
 Larger, after the panel has replaced the browser kiosk:
 
