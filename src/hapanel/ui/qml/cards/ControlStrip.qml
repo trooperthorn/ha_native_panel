@@ -109,6 +109,7 @@ Item {
             TapHandler {
                 id: press
 
+                enabled: !root.bare  // the card's own icon and texts lie over the fill
                 onTapped: (eventPoint) => root.picked(
                     index, cell.entry.label, cell.sliding ? cell.valueAt(eventPoint.position.x) : 0)
             }

@@ -32,7 +32,7 @@ from hapanel.engine.present.frame import (
     UiFrame,
 )
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
-from hapanel.engine.present.views import content_keys, merge_structure
+from hapanel.engine.present.views import content_keys, merge_structure, sub_button_configs
 
 log = logging.getLogger(__name__)
 
@@ -106,7 +106,9 @@ def popup_model(popup: PopupDef, model: Dashboard) -> Dashboard:
     cards = [_full_width(card) for card in popup.cards]
     header = popup.header.fields
     if header.get("entity") is not None and (
-        content_keys(header, str(header["entity"]), card=True) or header.get("sub_button")
+        content_keys(header, str(header["entity"]), card=True)
+        or sub_button_configs(header.get("sub_button"))
+        or header.get("button_type") == "slider"
     ):
         fields = {**header, "card_type": "button", "show_name": False}
         cards.insert(0, _full_width(dataclasses.replace(popup.header, fields=fields)))

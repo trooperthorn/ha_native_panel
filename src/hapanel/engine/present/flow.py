@@ -346,17 +346,17 @@ def _outage(
     label = options.get("label_alert")
     text = clean_text(label.strip(), MAX_TEXT) if isinstance(label, str) else ""
     text = text or OUTAGE_LABEL
-    power = 0.0
+    power, available = 0.0, True
     balance.sinks["grid"] = 0.0
     generator = _entity_id(options.get("entity_generator"))
     if generator is not None:
         reading = _read(generator, store, registries)
-        power = max(balance.take(reading), 0.0)
+        power, available = max(balance.take(reading), 0.0), reading.available
         text = reading.text if reading.amount is None else units.text(power, reading.kind)
     balance.sources["grid"] = power
     icon = options.get("icon_alert")
     return FlowNode(
-        "grid", _name(config, _DEFAULT_NAMES["grid"]), text, "", True,
+        "grid", _name(config, _DEFAULT_NAMES["grid"]), text, "", available,
         color=_color(options.get("color_alert"), _source_colors("grid", config)[0]),
         icon=icon if isinstance(icon, str) and 0 < len(icon) <= MAX_NAME else OUTAGE_ICON,
     )
@@ -425,6 +425,9 @@ def read_flow(fields: Mapping[str, Any], store: EntityStore, registries: Registr
         node = node or _source(key, config, store, registries, balance, units)
         if node is not None:
             nodes[key] = node
+
+    if nodes and not balance.kinds and not balance.broken:
+        balance.kinds.add("power")  # an outage with nothing else to read: the home has 0 W
 
     listed = entities.get("individual")
     unread = listed is not None and not isinstance(listed, list | tuple)  # a model freezes lists

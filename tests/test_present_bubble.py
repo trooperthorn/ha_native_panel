@@ -542,3 +542,27 @@ def test_a_switch_button_is_filled_while_it_is_on(
     else:
         assert style.background == fill
         assert {style.icon_color, style.name_color, style.state_color} == {TOKENS.primary_text}
+
+
+@pytest.mark.parametrize(("entity_id", "state", "unit", "filled"), [
+    ("water_heater.a", "eco", None, True), ("water_heater.a", "off", None, False),
+    ("sensor.a", "0", "\u00b0C", True), ("sensor.a", "unavailable", "\u00b0C", False),
+])
+def test_water_heaters_and_temperatures_count_as_on(
+    entity_id: str, state: str, unit: str | None, filled: bool
+) -> None:
+    store = EntityStore()
+    store._set(EntityState(entity_id, state, {"unit_of_measurement": unit}))
+    style = raw_button({"entity": entity_id}, store).style
+    assert (style.background == TOKENS.accent_color) is filled
+
+
+def test_a_climate_slider_is_its_temperature_and_a_lit_one_has_a_readable_icon() -> None:
+    store = EntityStore()
+    store._set(EntityState("climate.a", "heat", {
+        "temperature": 21, "min_temp": 7, "max_temp": 35, "supported_features": 385,
+    }))
+    view = button({"button_type": "slider", "entity": "climate.a"}, store)
+    assert [c.kind for c in view.controls] == ["slider"]
+    lit = button({"button_type": "slider", "entity": "light.lamp"})
+    assert lit.style.icon_color == TOKENS.primary_text
