@@ -457,7 +457,7 @@ def _second(info: object) -> str:
 
 @pytest.mark.parametrize(("info", "text"), [
     ("last-changed", "2 hours ago"), ("last_changed", "2 hours ago"), ("entity-id", "light.lamp"),
-    ("brightness", "200"), (["name", "last-changed"], "Mine \u00b7 2 hours ago"),
+    ("brightness", "78%"), (["name", "last-changed"], "Mine \u00b7 2 hours ago"),
     ("not_there", "On"), ([], "On"), ("none", ""), ("", ""), (5, ""), (None, ""),
     ({"entity": "light.x"}, ""),
 ])
@@ -474,8 +474,8 @@ USED = (NOW - timedelta(hours=3)).isoformat()
     ("automation.a", "on", {"last_triggered": None}, "last_triggered", "On"),
     ("scene.s", USED, {}, "state", "3 hours ago"),
     ("scene.s", "unknown", {}, "state", "Unknown"),
-    ("cover.c", "open", {"current_position": 40}, "position", "40"),
-    ("cover.c", "open", {"current_tilt_position": 30}, "tilt-position", "30"),
+    ("cover.c", "open", {"current_position": 40}, "position", "40%"),
+    ("cover.c", "open", {"current_tilt_position": 30}, "tilt-position", "30%"),
     ("light.off", "off", {}, "brightness", "Off"),
     ("light.off", "off", {}, "area", "Den"),
 ])

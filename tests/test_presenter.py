@@ -306,8 +306,8 @@ def test_a_last_updated_only_change_gives_no_delta(rig: Rig) -> None:
 
 
 def test_an_attribute_the_card_does_not_read_gives_no_delta(rig: Rig) -> None:
-    changes = rig.event("light.fx_beta", a={"brightness": 100}, lu=9.0)
-    assert changes and changes[0].changed_attribute_keys == {"brightness"}
+    changes = rig.event("light.fx_beta", a={"effect": "None"}, lu=9.0)
+    assert changes and changes[0].changed_attribute_keys == {"effect"}
     assert rig.updates == []
 
 
