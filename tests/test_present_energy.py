@@ -101,7 +101,7 @@ def test_grid_only_golden() -> None:
         GraphTick(240.0, "0 kWh"), GraphTick(192.0, "1 kWh"), GraphTick(144.0, "2 kWh"),
         GraphTick(96.0, "3 kWh"), GraphTick(48.0, "4 kWh"),
     )
-    assert view.x_ticks and view.x_ticks[0].text == "00:00"
+    assert view.x_ticks and view.x_ticks[0].text == "12 AM"
     assert all(60.0 <= t.pos <= 384.0 for t in view.x_ticks)
     assert view.legend == (EnergyLegendEntry("Grid", ENERGY_COLOR_USED_GRID),)
     assert _inside(view)
@@ -334,3 +334,11 @@ def test_set_energy_before_a_model_stores_it_and_sends_nothing() -> None:
 def test_an_auto_row_energy_card_is_a_fixed_height() -> None:
     node = _node()
     assert content_height(node, 320.0, 999.0) == ENERGY_HEIGHT  # the measurement is ignored
+
+
+def test_bars_of_a_day_that_has_ended_are_not_shown() -> None:
+    snap = _snap(EnergyPrefs(from_grid=("sensor.grid",)), sensor__grid={1: 2.0})
+    today = energy_view(_node(), RECT, True, TOKENS, snap, "UTC", END - timedelta(minutes=1))
+    assert today.has_data
+    after = energy_view(_node(), RECT, True, TOKENS, snap, "UTC", END)
+    assert not after.has_data and after.bars == () and after.x_ticks == ()

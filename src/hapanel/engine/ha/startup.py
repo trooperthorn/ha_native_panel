@@ -78,7 +78,7 @@ run and both sessions have been handed their sets and started; it stays set acro
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -90,9 +90,12 @@ from hapanel.engine.ha.forecast import collect_forecasts
 from hapanel.engine.ha.history import (
     HistoryRequest,
     StatRequest,
+    card_entities,
     collect_history,
     collect_statistics,
     needs_energy,
+    rose_entities,
+    rose_speeds,
 )
 from hapanel.engine.ha.logtext import escape_log_text
 from hapanel.engine.ha.registries import Registries
@@ -167,11 +170,15 @@ class StatisticsSource(Protocol):
 
     def set_requests(self, requests: tuple[StatRequest, ...]) -> None: ...
 
+    def data_age(self, statistic_ids: Collection[str]) -> float | None: ...
+
     async def on_connected(self, conn: HAConnection) -> None: ...
 
 
 class EnergySource(Protocol):
     """The energy fetcher as the sequence sees it (M3.9; the M2 shadow passes none)."""
+
+    def data_age(self) -> float | None: ...
 
     def set_enabled(self, enabled: bool) -> None: ...
 
@@ -182,6 +189,8 @@ class HistorySource(Protocol):
     """The history fetcher as the sequence sees it (M3.10; the M2 shadow passes none)."""
 
     def set_requests(self, requests: tuple[HistoryRequest, ...]) -> None: ...
+
+    def data_age(self, entity_ids: Collection[str]) -> float | None: ...
 
     async def on_connected(self, conn: HAConnection) -> None: ...
 
@@ -322,6 +331,18 @@ class StartupSequence:
         Never logged. Visibility conditions compare it with a `user` condition.
         """
         return self._user_id
+
+    def data_age(self, node: CardNode) -> float | None:
+        """Seconds since the statistics, energy or history behind a card last had a good answer;
+        None for any other card and before the first answer."""
+        if node.type == "statistics-graph" and self._statistics is not None:
+            return self._statistics.data_age([sid for sid, _name in card_entities(node.fields)])
+        if node.type == "energy-usage-graph" and self._energy is not None:
+            return self._energy.data_age()
+        if node.type == "custom:windrose-card" and self._history is not None:
+            wanted = {*rose_entities(node.fields), *(eid for eid, _ in rose_speeds(node.fields))}
+            return self._history.data_age({eid for eid in wanted if eid is not None})
+        return None
 
     def template_result(self, node: CardNode) -> TemplateResult | None:
         """The session's result for a markdown card's template; None for any other node.
