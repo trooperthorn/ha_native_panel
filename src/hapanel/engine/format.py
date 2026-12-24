@@ -67,6 +67,9 @@ def measure_text(value: object, unit: object, precision: int | None = None) -> s
 
 def _with_unit(number: str, unit: str) -> str:
     unit = clean_text(unit.strip(), MAX_UNIT)
+    # The owner's choice: the frontend keeps W.
+    if unit == "W" and "e" not in number.lower() and abs(float(number)) >= 1000:
+        number, unit = f"{float(number) / 1000:.1f}", "kW"
     return clean_text(
         _grouped(number) + ("" if unit in _NO_BLANK_UNITS else " ") + unit, MAX_TEXT
     )

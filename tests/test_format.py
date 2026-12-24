@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from hapanel.engine.format import MAX_TEXT, state_text
+from hapanel.engine.format import MAX_TEXT, measure_text, state_text
 from hapanel.engine.ha.registries import EntityEntry
 from hapanel.engine.ha.store import EntityState
 from hapanel.engine.translations import Translations
@@ -167,3 +167,14 @@ def test_hostile_translation_text_cleaned_and_capped() -> None:
 def test_non_string_device_class_ignored() -> None:
     st = _state("binary_sensor.d", "on", device_class=["door"])
     assert state_text(st, None, _tr()) == "On"
+
+
+@pytest.mark.parametrize(("state", "unit", "text"), [
+    ("13889.4", "W", "13.9 kW"), ("-12643.7", "W", "-12.6 kW"), ("1000", "W", "1.0 kW"),
+    ("999.4", "W", "999.4 W"), ("-14.0", "W", "-14.0 W"), ("0", "W", "0 W"),
+    ("13889", "Wh", "13,889 Wh"), ("1500", "W/m\u00b2", "1,500 W/m\u00b2"), ("2.5", "kW", "2.5 kW"),
+])
+def test_a_thousand_watts_and_more_are_shown_in_kilowatts(state: str, unit: str, text: str) -> None:
+    held = EntityState("sensor.power", state, {"unit_of_measurement": unit})
+    assert state_text(held) == text
+    assert measure_text(state, unit) == text
