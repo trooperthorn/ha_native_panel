@@ -165,6 +165,7 @@ from hapanel.engine.actions.session import (
 )
 from hapanel.engine.blank import Blanker, Switch, wlopm_switch
 from hapanel.engine.bridge import (
+    REGISTER_ID,
     Bridge,
     ClosePushed,
     MoreInfo,
@@ -504,7 +505,10 @@ class PanelRuntime:
         if live is not None and not switches.bridge_off:
             if config.browser_id is None:
                 raise PanelRuntimeError("HAPANEL_BRIDGE=on needs [bridge] browser_id")
-            self._bridge = Bridge(config.browser_id, self._on_pushed, sleep)
+            self._bridge = Bridge(
+                config.browser_id, self._on_pushed, sleep,
+                may_register=config.bridge_register and _may_register(config.browser_id, switches),
+            )
             self._reload = ForcedReload(switches, live.state_dir / RELOAD_FILE)
         self._throttle = FrameThrottle(sink, clock)
         self._viewport_width = logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale)
@@ -1997,6 +2001,20 @@ class _LiveHooks:
 
     def on_translations(self, translations: Translations) -> None:
         self._runtime._on_live_translations(translations)  # noqa: SLF001
+
+
+def _may_register(browser_id: str, switches: Switches) -> bool:
+    """Whether a panel with `[bridge] register` may register its id; a refusal is logged."""
+    if switches.readonly:
+        log.warning("bridge: not registering while read-only")
+        return False
+    if not REGISTER_ID.fullmatch(browser_id):
+        log.warning(
+            "bridge: not registering: [bridge] browser_id must be lowercase letters, digits "
+            "and underscores only"
+        )
+        return False
+    return True
 
 
 def _log_helper_end(task: asyncio.Future[None]) -> None:

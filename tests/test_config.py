@@ -95,6 +95,18 @@ def test_a_config_without_the_weather_table_has_no_forecast_entity(tmp_path: Pat
     assert load_config(write(tmp_path, VALID)).forecast_entity is None
 
 
+def test_the_bridge_register_flag_is_loaded_and_is_off_by_default(tmp_path: Path) -> None:
+    text = '[bridge]\nbrowser_id = "wall_panel"\nregister = true'
+    assert load_config(write(tmp_path, text)) == Config(
+        browser_id="wall_panel", bridge_register=True
+    )
+    # VALID is a file of the previous release: it loads, and the panel does not register.
+    assert load_config(write(tmp_path, VALID)).bridge_register is False
+    # The id's shape is checked only when the panel is about to register, not at load.
+    loose = '[bridge]\nbrowser_id = "Wall-Panel.1"\nregister = true'
+    assert load_config(write(tmp_path, loose)).browser_id == "Wall-Panel.1"
+
+
 def test_a_bad_forecast_entity_is_not_echoed(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as info:
         load_config(write(tmp_path, '[weather]\nforecast_entity = "light.secret_name"'))
@@ -126,6 +138,8 @@ def test_a_bad_forecast_entity_is_not_echoed(tmp_path: Path) -> None:
         ('[offline]\nlimited_after_seconds = "soon"', "offline.limited_after_seconds"),
         ("[offline]\nlimited_after_seconds = true", "offline.limited_after_seconds"),
         ("[bridge]\nbrowser_id = 3", "bridge.browser_id"),
+        ('[bridge]\nregister = "yes"', "bridge.register"),
+        ("[bridge]\nregister = 1", "bridge.register"),
         ('[cameras]\nallowlist = ["light.kitchen"]', "cameras.allowlist"),
         ('[cameras]\nallowlist = ["bad id"]', "cameras.allowlist"),
         ('[audio]\ncameras = ["camera.not_listed"]', "audio.cameras"),
