@@ -66,9 +66,10 @@ is not a list, ends the session and the supervisor reconnects. Home Assistant te
    `history/` command is sent.
 
 11. forecasts (M3.11, E19): only when `forecasts` is given, the hand-off calls its `set_entities`
-   with `collect_forecasts(model)` (empty without a model) and adds its `on_connected` as a
-   hand-off task; a re-import calls `set_entities` again, so a radar card that appears or goes
-   away changes the set. Without `forecasts` (the M2 shadow) no `weather/` command is sent.
+   with `collect_forecasts(model, config.forecast_entity)` (empty without a model) and adds
+   its `on_connected` as a hand-off task; a re-import calls `set_entities` again, so a radar
+   card that appears or goes away changes the set. Without `forecasts` (the M2 shadow) no
+   `weather/` command is sent.
 
 `on_state` fans out to `EntitySession.on_state` and an injected state logger; without it
 `EntitySession.is_stale` never turns false. `startup_complete` is set once the first import has
@@ -655,7 +656,8 @@ class StartupSequence:
             tasks.append(asyncio.ensure_future(self._history.on_connected(conn)))
         if self._forecasts is not None:
             self._forecasts.set_entities(
-                collect_forecasts(model) if model is not None else ()
+                collect_forecasts(model, self._config.forecast_entity)
+                if model is not None else ()
             )
             tasks.append(asyncio.ensure_future(self._forecasts.on_connected(conn)))
         self.startup_complete.set()
@@ -775,4 +777,6 @@ class StartupSequence:
         if self._history is not None:
             self._history.set_requests(collect_history(model))
         if self._forecasts is not None:
-            self._forecasts.set_entities(collect_forecasts(model))
+            self._forecasts.set_entities(
+                collect_forecasts(model, self._config.forecast_entity)
+            )

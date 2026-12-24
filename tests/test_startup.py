@@ -419,6 +419,37 @@ async def test_a_reimport_that_adds_or_removes_the_radar_card_changes_the_foreca
     assert forecasts.connected == 1
 
 
+async def test_the_configured_forecast_entity_is_handed_off_and_kept_on_a_reimport(
+    fake: FakeHA, make_rig: Callable[..., Rig]
+) -> None:
+    dashboard = {"value": _forecast_dashboard(True)}
+    fake.results["lovelace/config"] = lambda _d: dashboard["value"]
+    rig = make_rig()
+    forecasts = RecordingForecasts()
+
+    async def no_wait(delay: float) -> None:
+        if delay == startup.RETRY_SECONDS:
+            await asyncio.Event().wait()
+        await asyncio.sleep(0)
+
+    rig.seq = StartupSequence(
+        Config(camera_allowlist=(CAMERA,), forecast_entity="weather.hourly"), rig.entities,
+        rig.templates, rig.sink, model_path=rig.model_path, state_logger=rig.states.append,
+        sleep=no_wait, forecasts=forecasts,
+    )
+    conn, _task = await rig.start()
+    await fake.wait_command(lambda: "render_template" in types(fake))
+    strip = ("weather.hourly",)  # the strip's alone: the weather card asks for no forecast
+    assert forecasts.sets == [strip]
+    (sub,) = [c for c in fake.of_type("subscribe_events") if c["event_type"] == "lovelace_updated"]
+    for count, with_radar, expected in ((2, False, ()), (3, True, strip)):
+        dashboard["value"] = _forecast_dashboard(with_radar)
+        await fake.push(sub["id"], {"event_type": "lovelace_updated", "data": {"url_path": None}})
+        await conn.ping()
+        await until(lambda count=count: len(forecasts.sets) == count)
+        assert forecasts.sets[-1] == expected
+
+
 def _horizon_dashboard(with_card: bool) -> dict[str, Any]:
     cards: list[dict[str, Any]] = [
         {"type": "tile", "entity": "light.kitchen"}, {"type": "markdown", "content": TEMPLATE},

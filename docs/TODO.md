@@ -13,6 +13,10 @@ no service.
 
 ## 1. Next
 
+- [ ] **Set the forecast source of the metro radar card.** (owner) After the upgrade, add
+      `[weather] forecast_entity` to the panel's config with a weather entity that has hourly
+      data (`docs/BENCH.md` section 7), restart, and check that the strip shows hours and
+      temperatures.
 - [ ] **Look at the current version on the wall.** (owner) New since the last picture: the radar
       pictures, kilowatts from 1,000 W, the outlook on the metro radar card, two-line tile texts,
       the titles above grids and stacks.
@@ -63,10 +67,6 @@ Turn on one at a time and use it for a day before the next. The steps and the un
 
 Ready to build:
 
-- [ ] **Forecast source for the metro radar card.** The card uses the entity of the first weather
-      card. A weather station without hourly data gives one 12-hour outlook, so there is no
-      hour-by-hour strip. Add a setting that names another weather entity. First needs a weather
-      service with hourly data in Home Assistant (owner).
 - [ ] **Bring the README up to date.** Its status paragraph still says that nothing has run on a
       Raspberry Pi or against a real Home Assistant.
 - [ ] **A zero with a minus sign in other places.** A state line and a text attribute are written
@@ -95,6 +95,10 @@ Cards that are drawn simpler than in the browser. Build only what is missed on t
       edge of its cell, like an axis, and adds the upper bound when the bar is cut short;
       the panel centres the number under the cell and writes no end value. A step config
       with more than 40 ranges is cut to 40 cells, the last one open (in the rose too).
+- [ ] Radar forecast strip: it holds only the slots that fit the card width (72 px each), while
+      the browser card scrolls through 12 tiles.
+- [ ] Radar forecast strip: the rain chance line stays empty for a weather service that gives
+      none.
 
 Larger, after the panel has replaced the browser kiosk:
 

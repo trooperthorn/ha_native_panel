@@ -85,6 +85,22 @@ def test_empty_file_gives_defaults(tmp_path: Path) -> None:
     assert cfg.limited_after_seconds == 600
 
 
+def test_the_forecast_entity_is_loaded(tmp_path: Path) -> None:
+    text = '[weather]\nforecast_entity = "weather.hourly"'
+    assert load_config(write(tmp_path, text)) == Config(forecast_entity="weather.hourly")
+
+
+def test_a_config_without_the_weather_table_has_no_forecast_entity(tmp_path: Path) -> None:
+    # VALID is a file of the previous release: it loads, and nothing replaces the card's entity.
+    assert load_config(write(tmp_path, VALID)).forecast_entity is None
+
+
+def test_a_bad_forecast_entity_is_not_echoed(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError) as info:
+        load_config(write(tmp_path, '[weather]\nforecast_entity = "light.secret_name"'))
+    assert "secret_name" not in str(info.value)
+
+
 @pytest.mark.parametrize(
     ("text", "key"),
     [
@@ -120,6 +136,11 @@ def test_empty_file_gives_defaults(tmp_path: Path) -> None:
         ('[actions]\npin = ["lock.ok", "nope"]', "actions.pin"),
         ('[actions.remap]\n"lock.unlock" = "switch.x"', "actions.remap"),
         ('[actions]\nremap = ["input_button.x"]', "actions.remap"),
+        ("[weather]\nforecast_entity = 5", "weather.forecast_entity"),
+        ('[weather]\nforecast_entity = ["weather.hourly"]', "weather.forecast_entity"),
+        ('[weather]\nforecast_entity = "light.kitchen"', "weather.forecast_entity"),
+        ('[weather]\nforecast_entity = "bad id"', "weather.forecast_entity"),
+        ("[weather]\nextra = 1", "weather.extra"),
         ("[ha]\nextra = 1", "ha.extra"),
         ("[mystery]\nx = 1", "mystery"),
         ('token = "abc"', "token"),

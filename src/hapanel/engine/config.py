@@ -43,6 +43,7 @@ _SCHEMA: dict[str, frozenset[str]] = {
     "offline": frozenset({"limited_after_seconds"}),
     "bridge": frozenset({"browser_id"}),
     "cameras": frozenset({"allowlist", "radar"}),
+    "weather": frozenset({"forecast_entity"}),
     "audio": frozenset({"cameras", "device"}),
     "actions": frozenset({"remap", "confirm", "pin", "keypad"}),
 }
@@ -72,6 +73,9 @@ class Config:
     camera_allowlist: tuple[str, ...] = ()
     # The pictures of the radar cards, in the order the cards come in; allowlisted too.
     radar_cameras: tuple[str, ...] = ()
+    # The weather entity of the radar card's forecast strip, in place of the first weather
+    # card's.
+    forecast_entity: str | None = None
     sound_cameras: tuple[str, ...] = ()  # their live picture comes with sound; allowlisted too
     audio_device: str = "default"  # the ALSA name of the speaker
     # Shape only in M1: H9 is pending, so nothing applies the table. (key, input_button target).
@@ -130,6 +134,7 @@ def load_config(path: Path) -> Config:
     take("offline", "limited_after_seconds", _check_offline, "limited_after_seconds")
     take("bridge", "browser_id", _check_name, "browser_id")
     take("cameras", "allowlist", _check_cameras, "camera_allowlist")
+    take("weather", "forecast_entity", _check_weather, "forecast_entity")
     take("audio", "cameras", _check_cameras, "sound_cameras")
     take("audio", "device", _check_device, "audio_device")
     take("actions", "remap", _check_remap, "action_remap")
@@ -239,6 +244,13 @@ def _check_entities(value: Any) -> tuple[str, ...]:
 
 def _check_cameras(value: Any) -> tuple[str, ...]:
     return _entity_list(value, "camera")
+
+
+def _check_weather(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError
+    (checked,) = _entity_list([value], "weather")
+    return checked
 
 
 def _radar(value: Any, allowed: tuple[str, ...], name: str) -> tuple[str, ...]:

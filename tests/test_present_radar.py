@@ -1,4 +1,5 @@
-"""The radar placeholder card: fixed text and the forecast strip of the first weather card (D17)."""
+"""The radar placeholder card: fixed text and the forecast strip of the configured entity, else
+of the first weather card (D17)."""
 
 import math
 from collections.abc import Iterator
@@ -100,7 +101,7 @@ class Rig:
         self, cards: tuple[dict[str, Any], ...] = (WEATHER, RADAR),
         state: EntityState | None = None, wall: Wall | None = None, zone: str | None = "UTC",
         width: float = 4000.0, radar_cameras: tuple[str, ...] = (),
-        translations: Translations | None = None,
+        translations: Translations | None = None, forecast_entity: str | None = None,
     ) -> None:
         raw = {"views": [{"type": "sections", "max_columns": 1,
                           "sections": [{"type": "grid", "cards": list(cards)}]}]}
@@ -114,6 +115,7 @@ class Rig:
             self.store, Registries(), TOKENS, width, self.updates.append, now=self.wall,
             time_zone=zone, codepoints=CODEPOINTS, camera_allowlist=radar_cameras,
             radar_cameras=radar_cameras, translations=translations,
+            forecast_entity=forecast_entity,
         )
         self.presenter.on_model(self.model, self.digest)
 
@@ -510,3 +512,81 @@ def test_an_outlook_takes_the_translated_condition() -> None:
         _snap((ForecastEntry(NOW.isoformat(), "partlycloudy"),), "twice_daily")
     )
     assert rig.view().slots[0].temperature_text == "Partly cloudy"
+
+
+# -- [weather] forecast_entity --------------------------------------------------------------
+
+HOURLY_ID = "weather.hourly"
+STATION_ID = "weather.station"
+STATION_CARD = {"type": "weather-forecast", "entity": STATION_ID}
+
+
+def _both(*, hourly: bool = True) -> ForecastSnapshot:
+    """A snapshot that also holds the station's 12-hour outlook, which the session no longer
+    fetches when the key is set, to show it is ignored; unless off, the configured entity's
+    hourly forecast too."""
+    outlook = (ForecastEntry((NOW - timedelta(hours=1)).isoformat(), "partlycloudy"),)
+    forecasts = [EntityForecast(STATION_ID, "twice_daily", outlook)]
+    if hourly:
+        forecasts.append(EntityForecast(HOURLY_ID, "hourly", _hours(3)))
+    return ForecastSnapshot(tuple(forecasts))
+
+
+def _configured_rig(hourly: EntityState | None) -> Rig:
+    rig = Rig(
+        (STATION_CARD, RADAR),
+        EntityState(STATION_ID, "sunny", {"supported_features": 4}),
+        forecast_entity=HOURLY_ID,
+    )
+    if hourly is not None:
+        rig.store._set(hourly)
+        rig.presenter.on_changes([Change(HOURLY_ID, ChangeKind.ADDED)])
+    return rig
+
+
+def _hourly_state(features: int = 3, unit: str = "\u00b0C") -> EntityState:
+    return EntityState(
+        HOURLY_ID, "cloudy", {"temperature_unit": unit, "supported_features": features}
+    )
+
+
+def test_the_configured_entity_gives_the_hourly_strip() -> None:
+    rig = _configured_rig(_hourly_state())
+    rig.presenter.set_forecast(_both())
+    view = rig.view()
+    assert view.strip_label == "Hourly forecast" and view.note == ""
+    assert [s.time_text for s in view.slots] == ["6:00 PM", "7:00 PM", "8:00 PM"]
+    assert [s.temperature_text for s in view.slots] == ["20 \u00b0C", "21 \u00b0C", "22 \u00b0C"]
+
+
+def test_a_change_of_the_configured_entity_rebuilds_the_radar_card() -> None:
+    rig = _configured_rig(_hourly_state())
+    rig.updates.clear()
+    rig.presenter.set_forecast(_both())
+    assert [d.path for u in rig.updates for d in u.deltas] == [RADAR_PATH]
+    # A reconnect with the same dashboard keeps the configured entity.
+    rig.presenter.on_model(rig.model, rig.digest)
+    rig.updates.clear()
+    rig.store._set(_hourly_state(unit="\u00b0F"))
+    rig.presenter.on_changes([Change(HOURLY_ID, ChangeKind.CHANGED)])
+    assert [d.path for u in rig.updates for d in u.deltas] == [RADAR_PATH]
+    assert rig.view().slots[0].temperature_text == "20 \u00b0F"
+    rig.updates.clear()
+    rig.store._set(EntityState(STATION_ID, "rainy", {"supported_features": 4}))
+    rig.presenter.on_changes([Change(STATION_ID, ChangeKind.CHANGED)])
+    assert [d.path for u in rig.updates for d in u.deltas] == [PATHS[0]]
+
+
+@pytest.mark.parametrize(
+    ("state", "note"),
+    [(None, RADAR_NOTE_NO_ENTITY), (_hourly_state(features=0), RADAR_NOTE_UNSUPPORTED)],
+)
+def test_a_configured_entity_that_cannot_forecast_says_so(
+    state: EntityState | None, note: str
+) -> None:
+    rig = _configured_rig(state)
+    rig.presenter.set_forecast(_both(hourly=False))  # another entity's forecast is ignored
+    view = rig.view()
+    assert (view.slots, view.note) == ((), note)
+    if state is None:
+        assert view.style.background == TOKENS.card_unavailable
