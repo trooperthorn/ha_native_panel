@@ -69,9 +69,9 @@ class ActionPort(QObject):
             self._send(CardControl(path, index, label, float(value)))
 
     @Slot(str, int, str)
-    def cardItem(self, path: str, index: int, name: str) -> None:  # noqa: N802
+    def cardItem(self, path: str, index: int, key: str) -> None:  # noqa: N802
         if self._send is not None and len(path) <= MAX_PATH_CHARS and index >= 0:
-            self._send(CardItem(path, index, name))
+            self._send(CardItem(path, index, key))
 
     @Slot(int, str, float)
     def dialogControl(self, index: int, label: str, value: float) -> None:  # noqa: N802

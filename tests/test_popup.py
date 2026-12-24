@@ -17,6 +17,7 @@ from hapanel.engine.layout import CONTROL_ROW_HEIGHT, DIAL_FACE_HEIGHT, MEDIA_FA
 from hapanel.engine.popup import ClosePopup, PopupView, popup_model
 from hapanel.engine.present.frame import UiFrame
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
+from hapanel.engine.present.taps import item_key
 from hapanel.engine.runtime import MeasuredHeight, PopupInput, ScrollWindow, Touched, Viewport
 from hapanel.engine.theme import ThemeTokens
 from test_runtime_live import (
@@ -219,8 +220,9 @@ async def test_its_cards_act_and_the_covered_ones_do_not(live: Live, shown: Show
 async def test_a_tap_on_an_item_uses_the_card_of_the_open_surface(
     fake: FakeHA, tmp_path: Path, creds: Path, shown: Shown  # noqa: F811
 ) -> None:
-    glance = {"type": "glance", "entities": [{"entity": "light.kitchen", "name": "Under"}]}
-    over = {"type": "glance", "entities": [
+    under = {"entity": "light.kitchen", "name": "Under"}
+    glance = {"type": "glance", "entities": [under]}
+    over: dict[str, Any] = {"type": "glance", "entities": [
         {"entity": "light.kitchen", "name": "Over"},
         {"entity": "light.kitchen", "name": "Shed",
          "tap_action": {"action": "navigate", "navigation_path": "garden-shed"}},
@@ -241,7 +243,7 @@ async def test_a_tap_on_an_item_uses_the_card_of_the_open_surface(
     ) as live:
         await live.push_snapshot()
         await live.until(lambda: Content.FULL in live.frames.contents())
-        live.runtime.ui_input(CardItem(f"{CARD}[1]", 0, "Under"))
+        live.runtime.ui_input(CardItem(f"{CARD}[1]", 0, item_key(under)))
         await live.until(lambda: bool(dialogs))
         assert dialogs[-1].kind == "info"
         live.runtime.ui_input(DialogAnswer(dialogs[-1].id, False))
@@ -249,17 +251,18 @@ async def test_a_tap_on_an_item_uses_the_card_of_the_open_surface(
         first = shown.frames[0].views
         (path,) = (v.path for v in first if v.type == "glance")
         count = len(dialogs)
-        live.runtime.ui_input(CardItem(f"{CARD}[1]", 0, "Under"))  # the covered card
-        live.runtime.ui_input(PopupInput(view.id + 1, CardItem(path, 0, "Over")))
-        live.runtime.ui_input(PopupInput(view.id, CardItem(f"{CARD}[1]", 0, "Under")))
+        first_key = item_key(over["entities"][0])
+        live.runtime.ui_input(CardItem(f"{CARD}[1]", 0, item_key(under)))  # the covered card
+        live.runtime.ui_input(PopupInput(view.id + 1, CardItem(path, 0, first_key)))
+        live.runtime.ui_input(PopupInput(view.id, CardItem(f"{CARD}[1]", 0, item_key(under))))
         await live.heartbeat()
         assert len(dialogs) == count
-        live.runtime.ui_input(PopupInput(view.id, CardItem(path, 0, "Over")))
+        live.runtime.ui_input(PopupInput(view.id, CardItem(path, 0, first_key)))
         await live.until(lambda: len(dialogs) > count)
         assert dialogs[-1].kind == "info"
         live.runtime.ui_input(DialogAnswer(dialogs[-1].id, False))
         await live.until(lambda: dialogs[-1] is None)
-        live.runtime.ui_input(PopupInput(view.id, CardItem(path, 1, "Shed")))
+        live.runtime.ui_input(PopupInput(view.id, CardItem(path, 1, item_key(over["entities"][1]))))
         await live.until(lambda: shown.now is not None and shown.now.title == "Garden shed")
         assert fake.of_type("call_service") == []
 

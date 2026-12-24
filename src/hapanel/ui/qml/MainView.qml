@@ -130,9 +130,9 @@ Item {
             })
         }
         if (item.itemPicked) {
-            item.itemPicked.connect(function(index, name) {
+            item.itemPicked.connect(function(index, key) {
                 if (root.actions) {
-                    root.actions.cardItem(path, index, name)
+                    root.actions.cardItem(path, index, key)
                 }
             })
         }

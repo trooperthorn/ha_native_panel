@@ -792,7 +792,7 @@ def test_a_picture_glance_has_no_image_until_a_still_is_decoded(card: Any) -> No
 def test_the_press_areas_of_a_picture_glance_are_as_tall_as_its_strip(card: Any) -> None:
     view = _picture_glance_view()
     items = tuple(
-        dataclasses.replace(item, index=i, label=item.name) for i, item in enumerate(view.items)
+        dataclasses.replace(item, index=i, key=item.name) for i, item in enumerate(view.items)
     )
     pic = card("PictureGlance.qml", dataclasses.replace(view, items=items))
     _drain()

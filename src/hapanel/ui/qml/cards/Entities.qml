@@ -16,7 +16,7 @@ Rectangle {
 
     property QtObject card: null
     signal control(int index, string label, real value)
-    signal itemPicked(int index, string name)
+    signal itemPicked(int index, string key)
 
     property bool stale: false  // set by the main view; a small mark while the data is stale
     readonly property real titleHeight: 72.8
@@ -90,15 +90,18 @@ Rectangle {
         width: parent.width
 
         Repeater {
-            model: root.rowItems
+            model: root.card ? root.card.itemKeys : []  // see CardProxy.itemKeys
 
             Item {
                 id: row
 
-                readonly property bool isDivider: modelData.kind === "divider"
-                readonly property bool isSection: modelData.kind === "section"
-                readonly property bool isToggle: modelData.kind === "toggle"
-                readonly property var controls: modelData.controls ? modelData.controls : []
+                readonly property var entry: root.rowItems.slice(index, index + 1).pop()
+                readonly property string kind: entry ? entry.kind : ""
+                readonly property bool isDivider: kind === "divider"
+                readonly property bool isSection: kind === "section"
+                readonly property bool isToggle: kind === "toggle"
+                readonly property bool active: entry ? entry.active : false
+                readonly property var controls: entry && entry.controls ? entry.controls : []
                 readonly property bool hasStrip: !isToggle && controls.length > 0
                 readonly property bool slides: hasStrip && controls.some(
                     function(entry) { return entry.kind === "slider" })
@@ -112,8 +115,8 @@ Rectangle {
                 ItemPress {
                     width: row.isToggle ? rowToggleArea.x : row.hasStrip ? rowStrip.x : parent.width
                     height: parent.height
-                    entry: modelData
-                    onPicked: (index, name) => root.itemPicked(index, name)
+                    entry: row.entry
+                    onPicked: (index, key) => root.itemPicked(index, key)
                 }
 
                 Rectangle {
@@ -123,7 +126,7 @@ Rectangle {
                     width: row.contentWidth
                     height: 1
                     visible: row.isDivider
-                    color: modelData.iconColor
+                    color: row.entry ? row.entry.iconColor : "transparent"
                     opacity: 0.5
                 }
 
@@ -133,8 +136,8 @@ Rectangle {
                     width: row.contentWidth
                     height: parent.height
                     visible: row.isSection
-                    text: row.isSection ? modelData.name : ""
-                    color: modelData.nameColor
+                    text: row.entry && row.isSection ? row.entry.name : ""
+                    color: row.entry ? row.entry.nameColor : "transparent"
                     font.pixelSize: root.textFontSize
                     font.bold: true
                     verticalAlignment: Text.AlignVCenter
@@ -149,8 +152,8 @@ Rectangle {
                     width: root.glyphWidth
                     height: parent.height
                     visible: !row.isDivider && !row.isSection && text !== ""
-                    text: modelData.iconGlyph
-                    color: modelData.iconColor
+                    text: row.entry ? row.entry.iconGlyph : ""
+                    color: row.entry ? row.entry.iconColor : "transparent"
                     font.family: "Material Design Icons"
                     font.pixelSize: root.glyphFontSize
                     horizontalAlignment: Text.AlignHCenter
@@ -169,8 +172,8 @@ Rectangle {
                             : (rowState.visible ? rowState.width + root.stateGap : 0)))
                     height: rowSecondary.visible ? parent.height / 2 : parent.height
                     visible: !row.isDivider && !row.isSection
-                    text: row.isDivider || row.isSection ? "" : modelData.name
-                    color: modelData.nameColor
+                    text: !row.entry || row.isDivider || row.isSection ? "" : row.entry.name
+                    color: row.entry ? row.entry.nameColor : "transparent"
                     font.pixelSize: root.textFontSize
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight
@@ -188,7 +191,7 @@ Rectangle {
                     width: rowName.width
                     height: parent.height / 2
                     visible: rowName.visible && text !== ""
-                    text: modelData.secondary ? modelData.secondary : ""
+                    text: row.entry && row.entry.secondary ? row.entry.secondary : ""
                     color: root.card ? root.card.stateColor : "transparent"
                     font.pixelSize: root.textFontSize
                     verticalAlignment: Text.AlignVCenter
@@ -206,8 +209,8 @@ Rectangle {
                     height: parent.height
                     visible: !row.isDivider && !row.isSection && !row.isToggle && !row.hasStrip
                         && text !== ""
-                    text: modelData.stateText
-                    color: modelData.stateColor
+                    text: row.entry ? row.entry.stateText : ""
+                    color: row.entry ? row.entry.stateColor : "transparent"
                     font.pixelSize: root.textFontSize
                     horizontalAlignment: Text.AlignRight
                     verticalAlignment: Text.AlignVCenter
@@ -242,8 +245,8 @@ Rectangle {
 
                     TapHandler {
                         onTapped: {
-                            var entry = row.controls.slice(0, 1).pop()
-                            root.control(entry.index, entry.label, 0)
+                            var used = row.controls.slice(0, 1).pop()
+                            root.control(used.index, used.label, 0)
                         }
                     }
                 }
@@ -263,17 +266,17 @@ Rectangle {
                         width: parent.width
                         height: root.toggleTrackHeight
                         radius: height / 2
-                        color: modelData.iconColor
-                        opacity: modelData.active ? 0.6 : 0.3
+                        color: row.entry ? row.entry.iconColor : "transparent"
+                        opacity: row.active ? 0.6 : 0.3
                     }
 
                     Rectangle {
                         objectName: "toggleKnob"
-                        x: modelData.active ? parent.width - width : 0
+                        x: row.active ? parent.width - width : 0
                         width: root.toggleKnobSize
                         height: root.toggleKnobSize
                         radius: width / 2
-                        color: modelData.iconColor
+                        color: row.entry ? row.entry.iconColor : "transparent"
                     }
                 }
             }

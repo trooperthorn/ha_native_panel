@@ -276,6 +276,7 @@ from hapanel.engine.present.frame import (
 )
 from hapanel.engine.present.items import entity_name
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
+from hapanel.engine.present.taps import named_entities
 from hapanel.engine.present.views import merge_structure
 from hapanel.engine.switches import HA_URL_VAR, Switches, check_fake_switches, check_live_switches
 from hapanel.engine.theme import ThemeTokens, load_fake_tokens
@@ -1035,7 +1036,10 @@ class PanelRuntime:
             config, self._presenter_registries or Registries(),
             {s.entity_id: s for s in self._store.states()}, PolicyInputs(self._config),
         )
-        refs = {ref for node in model.live_nodes() for ref in node.entity_refs}
+        refs = {
+            ref for node in model.live_nodes()
+            for ref in (*node.entity_refs, *named_entities(node))
+        }
         if any(self._store.get(ref) is None for ref in refs):
             log.warning("bridge: refused a pop-up: unknown entity")
             self._actions.toast("A pop-up was refused: it names an unknown entity", 5.0)

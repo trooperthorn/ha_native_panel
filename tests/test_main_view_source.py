@@ -128,7 +128,7 @@ def test_an_item_that_takes_no_touch_has_no_press_area() -> None:
     assert "active: touch && entry ? entry.index >= 0 : false" in text
     assert text.count("PressArea {") == 1 and "Handler" not in text
     assert 'if (name === "tap")' in text
-    assert "root.picked(root.entry.index, root.entry.label)" in text
+    assert "root.picked(root.entry.index, root.entry.key)" in text
 
 
 @pytest.mark.parametrize(("card", "through", "count"), [
@@ -139,13 +139,16 @@ def test_a_card_with_items_passes_a_tap_on_as_one_signal(
     card: str, through: str, count: int
 ) -> None:
     text = _text(f"cards/{card}.qml")
-    assert text.count("signal itemPicked(int index, string name)") == 1
+    assert text.count("signal itemPicked(int index, string key)") == 1
     assert text.count(f"{through} {{") == count
-    assert text.count("onPicked: (index, name) => root.itemPicked(index, name)") == count
+    assert text.count("onPicked: (index, key) => root.itemPicked(index, key)") == count
+    # Not the list itself: a new value would then replace the item under the finger.
+    assert len(re.findall(r"model: .*root\.card\.itemKeys : \[\]", text)) == count
+    assert text.count(".slice(index, index + 1).pop()") >= count and "modelData" not in text
     assert "ItemPress {" in _text("cards/ItemBadge.qml")
     view = _text("MainView.qml")
-    assert "item.itemPicked.connect(function(index, name) {" in view
-    assert "root.actions.cardItem(path, index, name)" in view
+    assert "item.itemPicked.connect(function(index, key) {" in view
+    assert "root.actions.cardItem(path, index, key)" in view
 
 
 def test_the_transparent_copy_of_a_headings_badges_takes_no_touch() -> None:
@@ -332,7 +335,7 @@ def test_the_badges_row_reuses_the_item_badge_and_is_centred() -> None:
     text = _text("cards/BadgesRow.qml")
     assert "ItemBadge {" in text
     assert "anchors.horizontalCenter: parent.horizontalCenter" in text
-    assert "model: root.card ? root.card.items : []" in text
+    assert "model: root.card ? root.card.itemKeys : []" in text
     assert 'objectName: card ? "card:" + card.path : "card"' in text
 
 

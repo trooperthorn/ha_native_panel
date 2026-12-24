@@ -12,7 +12,7 @@ Rectangle {
     id: root
 
     property QtObject card: null
-    signal itemPicked(int index, string name)
+    signal itemPicked(int index, string key)
 
     // True while the connection is down and the values shown are the last ones received.
     property bool stale: false
@@ -129,10 +129,14 @@ Rectangle {
                 spacing: root.itemGap
 
                 Repeater {
-                    model: root.entries
+                    model: root.card ? root.card.itemKeys : []  // see CardProxy.itemKeys
 
                     // As tall as the strip, so a finger finds an icon.
                     Item {
+                        id: place
+
+                        readonly property var entry: root.entries.slice(index, index + 1).pop()
+
                         objectName: "entityItem" + index
                         width: face.width
                         height: root.stripHeight
@@ -141,8 +145,8 @@ Rectangle {
                             anchors.fill: parent
                             anchors.leftMargin: -root.itemGap / 2
                             anchors.rightMargin: -root.itemGap / 2
-                            entry: modelData
-                            onPicked: (index, name) => root.itemPicked(index, name)
+                            entry: place.entry
+                            onPicked: (index, key) => root.itemPicked(index, key)
                         }
 
                         Row {
@@ -154,8 +158,8 @@ Rectangle {
                             Text {
                                 objectName: "entityGlyph"
                                 visible: text !== ""
-                                text: modelData.iconGlyph
-                                color: modelData.iconColor
+                                text: place.entry ? place.entry.iconGlyph : ""
+                                color: place.entry ? place.entry.iconColor : "transparent"
                                 font.family: "Material Design Icons"
                                 font.pixelSize: root.itemGlyphSize
                                 verticalAlignment: Text.AlignVCenter
@@ -165,9 +169,9 @@ Rectangle {
                             Text {
                                 objectName: "entityState"
                                 visible: text !== ""
-                                text: modelData.stateText
+                                text: place.entry ? place.entry.stateText : ""
                                 width: Math.min(implicitWidth, root.stateMaxWidth)
-                                color: modelData.stateColor
+                                color: place.entry ? place.entry.stateColor : "transparent"
                                 font.pixelSize: 12
                                 verticalAlignment: Text.AlignVCenter
                                 elide: Text.ElideRight

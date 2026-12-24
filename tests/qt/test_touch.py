@@ -353,7 +353,7 @@ def _named(root: Any, name: str) -> list[Any]:
 
 def _touched(items: tuple[Any, ...], *indices: int) -> tuple[Any, ...]:
     return tuple(
-        dataclasses.replace(item, index=index, label=f"Item {index}")
+        dataclasses.replace(item, index=index, key=f"Item {index}")
         for item, index in zip(items, indices, strict=True)
     )
 
@@ -411,6 +411,71 @@ def test_a_press_shows_on_its_item_only_and_a_flick_picks_nothing(screen: Screen
     QTest.mouseRelease(screen.window.root, left, none, start - QPoint(0, 50))
     screen.settle()
     assert screen.sent == [] and first.property("opacity") == 0
+
+
+@pytest.mark.parametrize("name", ["badges", "heading", "glance", "picture_glance", "entities"])
+def test_a_new_value_keeps_a_press_and_another_item_ends_it(screen: Screen, name: str) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    two = tuple(_badge(f"S{n}", chr(0xF050F)) for n in range(2))
+    view = {
+        "badges": _badges_view(two),
+        "heading": _heading_view(two, "Now"),
+        "glance": _glance_view(count=2),
+        "picture_glance": _picture_glance_view(count=2),
+        "entities": _entities_view(tuple(_row("entity", f"R{n}", "1") for n in range(2))),
+    }[name]
+    first, second = _touched(view.items, 0, 1)
+    made = _draw(screen, dataclasses.replace(view, items=(first, second)))
+    proxy = screen.view_root.proxies[view.path]
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+
+    def press_and_change(items: tuple[Any, ...]) -> None:
+        place = _named(made, "pressOverlay")[1]
+        where = screen.point(place, place.width() / 2, place.height() / 2)
+        QTest.mousePress(screen.window.root, left, none, where)
+        proxy.apply([("items", items)])
+        screen.settle()
+        QTest.mouseRelease(screen.window.root, left, none, where)
+        screen.settle()
+
+    # A value of the same width, so no item moves away from the finger.
+    press_and_change((dataclasses.replace(first, state_color="#123456"), second))
+    assert screen.sent == [CardItem(view.path, 1, "Item 1")]
+    screen.sent.clear()
+    press_and_change((first, dataclasses.replace(second, key="Another")))
+    assert screen.sent == []
+
+
+def test_a_rows_control_that_became_another_one_is_not_used(screen: Screen) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from hapanel.engine.present.controls import ControlView
+
+    def rows(label: str, index: int, state: str) -> tuple[Any, ...]:
+        control = ControlView("button", label, index=index)
+        return _touched(
+            (dataclasses.replace(_row("entity", "Door", state), controls=(control,)),), 0
+        )
+
+    made = _draw(screen, _entities_view(rows("Lock", 0, "unlocked")))
+    proxy = screen.view_root.proxies["e0"]
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    for change, sent in (
+        (rows("Lock", 0, "unlocking"), [CardControl("e0", 0, "Lock", 0.0)]),
+        (rows("Unlock", 1, "locked"), []),
+    ):
+        key = _control(_named(made, "entitiesRow0")[0], 0)
+        where = screen.point(key, key.width() / 2, key.height() / 2)
+        QTest.mousePress(screen.window.root, left, none, where)
+        proxy.apply([("items", change)])
+        screen.settle()
+        QTest.mouseRelease(screen.window.root, left, none, where)
+        screen.settle()
+        assert screen.sent == sent
+        screen.sent.clear()
 
 
 def test_a_rows_controls_keep_their_own_touch(screen: Screen) -> None:

@@ -247,8 +247,16 @@ def _item_map(item: ItemView) -> dict[str, Any]:
         "controls": [control_map(control) for control in item.controls],
         "secondary": item.secondary,
         "index": item.index,
-        "label": item.label,
+        "key": item.key,
     }
+
+
+def _item_keys(items: Iterable[ItemView]) -> list[str]:
+    """What makes each item and its controls the same ones as before; a value does not count."""
+    return [
+        "|".join((item.key, *(f"{c.index}:{c.kind}:{c.label}" for c in item.controls)))
+        for item in items
+    ]
 
 
 def _sub_button_map(sub: SubButtonView) -> dict[str, Any]:
@@ -550,6 +558,7 @@ class CardProxy(QObject):
     titleChanged = Signal()  # noqa: N815
     columnsChanged = Signal()  # noqa: N815
     itemsChanged = Signal()  # noqa: N815
+    itemKeysChanged = Signal()  # noqa: N815
     childPathsChanged = Signal()  # noqa: N815
     subButtonsChanged = Signal()  # noqa: N815
     timeTextChanged = Signal()  # noqa: N815
@@ -781,6 +790,14 @@ class CardProxy(QObject):
         int, _get_still_generation, notify=stillGenerationChanged
     )
 
+    def _get_item_keys(self) -> list[str]:
+        return _item_keys(self._values["items"])
+
+    # The model of a card's items. It changes only when they are other items, so a new value
+    # updates an item in place and a press on it goes on; a list that changed is drawn anew, and
+    # a finger never ends up on another item than it went down on.
+    itemKeys = Property(list, _get_item_keys, notify=itemKeysChanged)  # noqa: N815
+
     def set_still_generation(self, generation: int) -> bool:
         """Show a newer decoded image; an equal or older generation changes nothing."""
         if generation <= self._still_generation:
@@ -796,10 +813,13 @@ class CardProxy(QObject):
             names = FIELDS.get(field)
             if names is None or self._values.get(field) == value:
                 continue
+            others = field == "items" and _item_keys(value) != self._get_item_keys()
             self._values[field] = value
             if field == "slot" and self._still_generation:  # that picture was another slot's
                 self._still_generation = 0
                 self.stillGenerationChanged.emit()
             getattr(self, names[1]).emit()
+            if others:
+                self.itemKeysChanged.emit()
             fired.append(names[0])
         return fired

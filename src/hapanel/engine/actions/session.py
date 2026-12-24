@@ -147,12 +147,12 @@ class CardControl:
 
 @dataclass(frozen=True, slots=True)
 class CardItem:
-    """GUI to engine: item `index` of the card at `path` was tapped. `name` must still be that
-    item's, so a list that changed under the finger opens nothing."""
+    """GUI to engine: item `index` of the card at `path` was tapped. `key` must still be that
+    item's (`ItemView.key`), so a list that changed under the finger opens nothing."""
 
     path: str
     index: int
-    name: str
+    key: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,10 +307,10 @@ class ActionSession:
         node = self._node(used.path)
         if node is None:
             return
-        tap = item_taps(node, self._store, self._registries).get(used.index)
-        if tap is None or tap.name != used.name:
+        tap = item_taps(node, self._store).get(used.index)
+        spec = None if tap is None or tap.key != used.key else tap.spec
+        if spec is None:
             return
-        spec = tap.spec
         if node.type != "heading":  # the importer has not judged this action
             if spec.kind in ("toggle", "perform_action"):
                 self._notice(NOT_ALLOWED)

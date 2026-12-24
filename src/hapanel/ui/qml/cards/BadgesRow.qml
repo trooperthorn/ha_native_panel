@@ -9,9 +9,10 @@ Rectangle {
     id: root
 
     property QtObject card: null
-    signal itemPicked(int index, string name)
+    signal itemPicked(int index, string key)
 
     property bool stale: false  // set by the main view; a small mark while the data is stale
+    readonly property var entries: card ? card.items : []
     readonly property real badgesHeight: 56
     // Pixel values the design does not give (UNVERIFIED against a browser dump).
     readonly property real badgeSpacing: 16
@@ -34,14 +35,14 @@ Rectangle {
         spacing: root.badgeSpacing
 
         Repeater {
-            model: root.card ? root.card.items : []
+            model: root.card ? root.card.itemKeys : []  // see CardProxy.itemKeys
 
             ItemBadge {
-                entry: modelData
+                entry: root.entries.slice(index, index + 1).pop()
                 badgeHeight: root.height
                 maxWidth: Math.max(0, root.width)
                 reach: root.badgeSpacing / 2
-                onPicked: (index, name) => root.itemPicked(index, name)
+                onPicked: (index, key) => root.itemPicked(index, key)
             }
         }
     }

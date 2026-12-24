@@ -16,6 +16,7 @@ from hapanel.engine.ha.subscriptions import subscription_ids
 from hapanel.engine.importer.model import CardNode, PolicyInputs, build_model
 from hapanel.engine.present.items import ItemView
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
+from hapanel.engine.present.taps import item_key
 from hapanel.engine.theme import ThemeTokens
 from hapanel.engine.translations import Translations
 from test_action_session import Rig, state
@@ -69,7 +70,7 @@ class Items:
 
     async def tap(self, drawn: int, path: str = CARD) -> None:
         item = self.items(path)[drawn]
-        self.session.on_item(CardItem(path, item.index, item.label))
+        self.session.on_item(CardItem(path, item.index, item.key))
         await self.rig.drain()
 
     @property
@@ -160,7 +161,7 @@ async def test_a_view_badge_opens_more_info_and_keeps_its_place_behind_a_hidden_
     ])
     drawn = made.items(BADGES)
     assert [item.index for item in drawn] == [2, 3, 4, -1]
-    assert drawn[0].name == "" and drawn[0].label == "Temp"
+    assert drawn[0].name == ""
     await made.tap(0, BADGES)
     assert made.shown == (INFO, "Temp")
     made.session.close()
@@ -258,6 +259,34 @@ def test_the_entity_a_tap_names_is_subscribed_without_changing_the_model(card: A
     assert node is not None and "sensor.temp" not in node.entity_refs
 
 
+@pytest.mark.parametrize("card", [{"type": "glance"}, {"type": "entities"}, None])
+async def test_the_entity_an_option_names_is_subscribed_while_no_item_matches(card: Any) -> None:
+    config: dict[str, Any] = {
+        "type": "custom:auto-entities", "filter": {"include": [
+            {"domain": "cover"},
+            {"domain": "light", "state": "no such state", "options": {
+                "tap_action": {"action": "more-info", "entity": "sensor.temp"}}},
+        ]},
+    }
+    if card is not None:
+        config["card"] = card
+    made = Items(config)
+    assert "sensor.temp" in subscription_ids(made.model, Config(), implicit_entities=True).ids
+    assert all("sensor.temp" not in node.entity_refs for node in made.model.live_nodes())
+    config["card"] = {"type": "tile"}  # its items' options are no taps of this panel
+    ids = subscription_ids(Items(config).model, Config(), implicit_entities=True).ids
+    assert "sensor.temp" not in ids
+
+
+def test_a_value_changes_no_key() -> None:
+    made = Items(_glance("sensor.temp", "light.lamp"))
+    before = made.items()
+    made.rig.set("sensor.temp", "unavailable")
+    made.presenter._refresh((CARD,), "h")
+    after = made.items()
+    assert before[0] != after[0] and [i.key for i in before] == [i.key for i in after]
+
+
 @ITEM_CARDS
 async def test_an_unavailable_entity_opens_and_a_missing_one_takes_no_touch(card: Any) -> None:
     made = Items(card("sensor.temp", "sensor.gone"))
@@ -266,30 +295,31 @@ async def test_an_unavailable_entity_opens_and_a_missing_one_takes_no_touch(card
     await made.tap(0)
     assert made.rig.dialog is not None and made.rig.dialog.state == "Unavailable"
     made.session.close()
-    made.session.on_item(CardItem(CARD, 1, "sensor.gone"))
+    made.session.on_item(CardItem(CARD, 1, made.items()[1].key))
     assert made.shown is None
 
 
 async def test_a_list_that_changed_under_the_finger_opens_nothing() -> None:
     made = Items({
         "type": "custom:auto-entities", "show_empty": True,
-        "filter": {"include": [{"domain": "cover"}, {"domain": "light"}]},
-        "card": {"type": "glance", "show_name": False},
+        "filter": {"include": [
+            {"domain": "cover", "options": {"name": "Door"}}, {"domain": "light"}]},
+        "card": {"type": "glance"},
     })
     path = f"{CARD}.card"
-    assert [item.label for item in made.items(path)] == ["Garage", "Shade", "Lamp"]
-    seen = made.items(path)[1]
-    assert seen.name == ""  # not drawn, and checked all the same
+    garage, seen, _lamp = made.items(path)
+    assert len({garage.key, seen.key}) == 2 and garage.name == seen.name == "Door"
     node = made.presenter.node(path)
     assert node is not None
     entities = node.fields["entities"]
     made.presenter._nodes[path] = dataclasses.replace(
         node, fields={**node.fields, "entities": entities[1:]}
     )
-    made.session.on_item(CardItem(path, seen.index, seen.label))
-    made.session.on_item(CardItem(path, 9, "Shade"))
+    made.session.on_item(CardItem(path, seen.index, seen.key))
+    made.session.on_item(CardItem(path, 0, garage.key))  # the same name, another door
+    made.session.on_item(CardItem(path, 9, seen.key))
     assert made.shown is None
-    made.session.on_item(CardItem(path, 0, "Shade"))
+    made.session.on_item(CardItem(path, 0, seen.key))
     assert made.shown == (INFO, "Shade")
 
 
@@ -322,7 +352,7 @@ async def test_nothing_opens_on_the_locked_screen_or_over_a_dialog() -> None:
 async def test_an_unknown_card_or_one_without_items_does_nothing(path: str) -> None:
     made = Items({"type": "tile", "entity": "sensor.temp"})
     for where in (path, CARD):
-        made.session.on_item(CardItem(where, 0, "Temp"))
+        made.session.on_item(CardItem(where, 0, item_key({"entity": "sensor.temp"})))
     assert made.shown is None
 
 

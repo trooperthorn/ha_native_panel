@@ -25,12 +25,11 @@ order, at most `MAX_ITEMS` elements considered. Row kinds (the `ItemView.kind` f
 
 A row carries the controls `controls` holds for its entity (`controls.row_controls`): a toggle is
 then a switch to tap, and the others are drawn in place of the state text. A tap beside them is the
-row's own (`present.taps`): `names` holds the name of each element that takes one, by its place in
-the list, and that place becomes the row's `index`.
+row's own (`present.taps`): `touch` gives a row its `index` and `key` by its place in the list.
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from types import MappingProxyType
@@ -340,7 +339,7 @@ def build_rows(
     codepoints: Mapping[str, int] | None = None,
     controls: RowControls = MappingProxyType({}),
     now: datetime | None = None,
-    names: Mapping[int, str] = MappingProxyType({}),
+    touch: Callable[[ItemView, int], ItemView] = lambda row, _index: row,
 ) -> tuple[ItemView, ...]:
     """The rows of an entities card, in order; a non-list gives no rows. Never raises."""
     if not isinstance(entities, list | tuple):
@@ -354,9 +353,7 @@ def build_rows(
             config, store, registries, tokens, ctx, translations, codepoints, controls, 0, now
         )
         if row is not None:
-            if index in names:
-                row = replace(row, index=index, label=names[index])
-            rows.append(row)
+            rows.append(touch(row, index))
     return tuple(rows)
 
 

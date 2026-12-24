@@ -1085,9 +1085,11 @@ def _bounded(value: object) -> list[object]:
 
 
 def _touch(item: ItemView, index: int, taps: Mapping[int, ItemTap]) -> ItemView:
-    """The item with what the GUI reports for a tap on it, when it takes one."""
+    """The item with its key and, when it takes a tap, the index the GUI reports."""
     tap = taps.get(index)
-    return item if tap is None else replace(item, index=index, label=tap.name)
+    if tap is None:
+        return item
+    return replace(item, index=-1 if tap.spec is None else index, key=tap.key)
 
 
 def _is_entity_badge(badge: object) -> bool:
@@ -1121,7 +1123,7 @@ def heading_view(
     `keep` names badges whose `visibility` the importer cut short (`badges[2]`, `entities[0]`, the
     index in that list): such a badge stays visible, as a card does."""
     fields_ = node.fields
-    taps = item_taps(node, store, registries)
+    taps = item_taps(node, store)
     drawn: list[tuple[int, object]] = []
     for index, (name, badge) in enumerate(heading_badges(fields_)):
         if _is_entity_badge(badge):
@@ -1204,7 +1206,7 @@ def badges_view(
     At most `MAX_ITEMS` badges are considered. A placeholder badge is skipped and one fixed line
     is logged for the process."""
     items: list[ItemView] = []
-    taps = item_taps(row, store, registries)
+    taps = item_taps(row, store)
     for index, node in enumerate(row.children[:MAX_ITEMS]):
         if node.card_class is CardClass.PLACEHOLDER:
             _log_once("view")
@@ -1261,7 +1263,7 @@ def glance_view(
     show_name = _flag(fields_.get("show_name"))
     show_state = _flag(fields_.get("show_state"))
     show_icon = _flag(fields_.get("show_icon"))
-    taps = item_taps(node, store, registries)
+    taps = item_taps(node, store)
     items = tuple(
         _touch(entity_item(
             element,
@@ -1311,6 +1313,7 @@ def entities_view(
     title = fields_.get("title")
     configured = fields_.get("icon")
     icon = icon_for(configured if isinstance(configured, str) else None, None, None, "")
+    taps = item_taps(node, store)
     return EntitiesView(
         path=node.path,
         type=ENTITIES_TYPE,
@@ -1325,7 +1328,7 @@ def entities_view(
         icon_glyph=glyph_for(icon, codepoints or {}),
         items=build_rows(fields_.get("entities"), store, registries, tokens, ctx, translations,
                          codepoints, row_controls(node, store), now,
-                         {i: tap.name for i, tap in item_taps(node, store, registries).items()}),
+                         lambda row, index: _touch(row, index, taps)),
     )
 
 
@@ -1785,7 +1788,7 @@ def picture_glance_view(
     if len(elements) > MAX_PICTURE_GLANCE_ITEMS:
         _log_once("picture_glance_cut")
     show_state = fields_.get("show_state") is True
-    taps = item_taps(node, store, registries)
+    taps = item_taps(node, store)
     items = tuple(
         _touch(entity_item(
             element, store, registries, tokens, translations, codepoints,

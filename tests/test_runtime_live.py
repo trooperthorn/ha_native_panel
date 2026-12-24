@@ -30,6 +30,7 @@ from hapanel.engine.ha.history import energy_day_window
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.layer import Content, LayerStore
 from hapanel.engine.present.frame import CONSOLE_STATE_ENTITY, UiFrame
+from hapanel.engine.present.taps import item_key
 from hapanel.engine.present.views import (
     ROW_EVENT,
     CalendarView,
@@ -1578,14 +1579,14 @@ async def test_a_locked_panel_takes_no_taps(fake: FakeHA, tmp_path: Path, creds:
 async def test_a_view_badge_opens_its_information_but_not_on_a_locked_panel(
     fake: FakeHA, tmp_path: Path, creds: Path, console: str, content: Content, kinds: list[str]
 ) -> None:
-    home = {**TILE_DASHBOARD["views"][0], "badges": [
-        {"type": "entity", "entity": "light.kitchen", "name": "Sink"}]}
+    badge = {"type": "entity", "entity": "light.kitchen", "name": "Sink"}
+    home = {**TILE_DASHBOARD["views"][0], "badges": [badge]}
     fake.results["lovelace/config"] = lambda _d: {"views": [home]}
     dialogs: list[Any] = []
     async with running(fake, tmp_path, creds, on_dialog=dialogs.append) as live:
         await live.push_snapshot(console)
         await live.until(lambda: content in live.frames.contents())
-        live.runtime.ui_input(CardItem("views[0].badges", 0, "Sink"))
+        live.runtime.ui_input(CardItem("views[0].badges", 0, item_key(badge)))
         await live.heartbeat()
         assert [d.kind for d in dialogs] == kinds
 
