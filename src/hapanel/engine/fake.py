@@ -28,7 +28,7 @@ or `..` that leaves it is refused):
 - `calendar.json` (optional): `{"anchor": "YYYY-MM-DD", "calendars": {entity id: [event, ...]}}`;
   each event is in the `calendar/event/subscribe` shape (`start`, `end`, `summary`, `location`,
   dates or datetimes as ISO text). `FakeCalendar` moves every date by whole local days so the
-  anchor falls on the first day of the current week window. At most `CALENDAR_MAX_BYTES` bytes,
+  anchor falls on today. At most `CALENDAR_MAX_BYTES` bytes,
   `MAX_CALENDARS` calendars and `MAX_EVENTS_PER_CALENDAR` events each; a file that breaks that is
   refused with a message that names the key, never a value. Absent means every calendar of the
   model is known empty.
