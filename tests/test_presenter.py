@@ -145,7 +145,7 @@ def test_tile_golden_off(rig: Rig) -> None:
     (delta,) = rig.deltas_for(ALPHA)
     assert dict(delta.changes) == {
         "state_text": "Off",
-        "background": TOKENS.card_off,
+        "background": TOKENS.card_background,  # off is grey only for a room (bubble button)
         "icon_color": TOKENS.state_icon,
         "name_color": TOKENS.disabled_text,
         "state_color": TOKENS.disabled_text,
@@ -270,7 +270,7 @@ def test_on_to_off_sends_exactly_the_changed_fields(rig: Rig) -> None:
     (delta,) = rig.deltas_for(ALPHA)
     assert dict(delta.changes) == {
         "state_text": "Off",
-        "background": TOKENS.card_off,
+        "background": TOKENS.card_background,  # off is grey only for a room (bubble button)
         "icon_color": TOKENS.state_icon,
         "name_color": TOKENS.disabled_text,
         "state_color": TOKENS.disabled_text,

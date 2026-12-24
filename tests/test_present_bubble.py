@@ -32,7 +32,7 @@ from hapanel.engine.present.views import (
     bubble_button_view,
 )
 from hapanel.engine.runtime import MeasuredHeight, PanelRuntime, UiInput, Viewport
-from hapanel.engine.theme import ThemeTokens
+from hapanel.engine.theme import ThemeTokens, flat_cards
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext
 from test_presenter import _import
@@ -200,6 +200,25 @@ def test_off_and_unavailable_use_the_disabled_colours_never_red() -> None:
         assert view.style.icon_color == TOKENS.state_icon
     assert off.state_text == "Off" and off.interactive is True
     assert gone.interactive is False  # unavailable: no press feedback
+
+
+def test_only_a_room_that_is_off_is_grey() -> None:
+    def room(entity: str, tokens: ThemeTokens) -> str:
+        full = {"type": "custom:bubble-card", "card_type": "button", "button_type": "state",
+                "entity": entity}
+        return bubble_button_view(
+            node(full), NO_RECT, True, make_store(), Registries.from_payloads(), tokens, CTX,
+            None, GLYPHS,
+        ).style.background
+
+    assert room("light.off", TOKENS) == TOKENS.card_off
+    assert room("light.lamp", TOKENS) == TOKENS.card_on
+    assert room("light.gone", TOKENS) == TOKENS.card_unavailable
+    # With the runtime's flat tokens a lit room is the page colour and an off one stays grey.
+    flat = flat_cards(ThemeTokens(page_background="#102030"))
+    assert room("light.off", flat) == "#121212"
+    assert room("light.lamp", flat) == "#102030"
+    assert room("light.gone", flat) == "#330000"
 
 
 def test_a_missing_entity_reads_unavailable_and_inert() -> None:

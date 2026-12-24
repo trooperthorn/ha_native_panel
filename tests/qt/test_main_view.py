@@ -1618,6 +1618,16 @@ def test_a_gauge_without_a_needle_sweeps_a_value_arc(card: Any) -> None:
     assert _gauge_path_property(arc, "data[0].pathElements[0].sweepAngle") == pytest.approx(45.0)
 
 
+def test_the_gauge_base_arc_shows_on_a_card_of_the_page_colour(card: Any) -> None:
+    view = _gauge_view()
+    gauge = card("Gauge.qml", replace(view, style=replace(view.style, background="#000000")))
+    assert gauge.messages == []
+    assert gauge.item.property("color").name() == "#000000"
+    # No `theme` here: the fallback is the state-inactive default, not the page colour.
+    base = gauge.find("baseArc")
+    assert _gauge_path_property(base, "data[0].strokeColor.toString()") == "#333333"
+
+
 def test_an_unavailable_gauge_draws_the_disabled_colours(card: Any) -> None:
     gauge = card("Gauge.qml", _gauge_view(fraction=0.0, available=False))
     assert gauge.messages == []

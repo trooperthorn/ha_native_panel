@@ -280,7 +280,7 @@ from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.taps import named_entities
 from hapanel.engine.present.views import merge_structure
 from hapanel.engine.switches import HA_URL_VAR, Switches, check_fake_switches, check_live_switches
-from hapanel.engine.theme import ThemeTokens, load_fake_tokens
+from hapanel.engine.theme import ThemeTokens, flat_cards, load_fake_tokens
 from hapanel.engine.translations import Translations
 
 log = logging.getLogger(__name__)
@@ -508,7 +508,7 @@ class PanelRuntime:
             self._reload = ForcedReload(switches, live.state_dir / RELOAD_FILE)
         self._throttle = FrameThrottle(sink, clock)
         self._viewport_width = logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale)
-        self._tokens = ThemeTokens()
+        self._tokens = flat_cards(ThemeTokens())
         self._translations = Translations()
         self._codepoints: Mapping[str, int] = codepoints or {}
         self._presenter_registries: Registries | None = None
@@ -522,7 +522,7 @@ class PanelRuntime:
         self._forecast: ForecastSnapshot | None = None  # latest forecast snapshot
         self._forecast_session: ForecastSession | None = None  # live only
         if self._scenario is not None:
-            self._tokens = load_fake_tokens(self._scenario.root)
+            self._tokens = flat_cards(load_fake_tokens(self._scenario.root))
             self._translations = self._scenario.translations
             self._presenter_registries = self._scenario.registries
             self._presenter = self._new_presenter(self._scenario.registries)
@@ -1679,7 +1679,7 @@ class PanelRuntime:
         self._evaluate()
 
     def _on_live_theme(self, tokens: ThemeTokens) -> None:
-        self._tokens = tokens
+        self._tokens = flat_cards(tokens)
         if self._adopt_presenter():
             self._present_model()
         self._evaluate()
