@@ -26,6 +26,13 @@ from hapanel.engine.importer.model import CardNode, PolicyInputs, build_model, i
 from hapanel.engine.switches import Switches
 from hapanel.engine.translations import Translations
 
+
+def _go(entity_id: str) -> dict[str, Any]:
+    """A tile that only opens a pop-up, as the House Secure tiles do."""
+    action = {"action": "navigate", "navigation_path": "#security"}
+    return {"type": "tile", "entity": entity_id, "tap_action": action, "hold_action": action}
+
+
 CARDS: list[dict[str, Any]] = [
     {"type": "tile", "entity": "light.lamp", "tap_action": {"action": "toggle"}},
     {"type": "tile", "entity": "cover.garage", "tap_action": {"action": "toggle"},
@@ -40,8 +47,13 @@ CARDS: list[dict[str, Any]] = [
     {"type": "tile", "entity": "lock.front", "features": [{"type": "lock-commands"}]},
     {"type": "tile", "entity": "cover.shade", "hold_action": {"action": "more-info"},
      "features": [{"type": "cover-open-close"}, {"type": "cover-position"}]},
+    {"type": "tile", "entity": "lock.side", "features": [{"type": "lock-commands"}]},
+    _go("lock.side"), _go("cover.garage"), _go("cover.shade"), _go("lock.back"),
+    _go("alarm_control_panel.home"), _go("binary_sensor.door"), _go("lock.front"),
+    {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#security", "cards": []},
     {"type": "entities", "entities": ["cover.shade", "light.lamp", "sensor.temp"]},
 ]
+GO_SIDE, GO_GARAGE, GO_SHADE, GO_BACK, GO_ALARM, GO_DOOR, GO_FRONT = range(8, 15)
 
 
 def state(entity_id: str, value: str, **attributes: Any) -> EntityState:
@@ -66,6 +78,11 @@ class Rig:
             "sensor.temp": state(
                 "sensor.temp", "21", friendly_name="Temp", unit_of_measurement="C",
                 access_token="hidden", entity_picture="/x", battery_level=90, charging=True),
+            "lock.side": state("lock.side", "locked", friendly_name="Side"),
+            "lock.back": state("lock.back", "locked", friendly_name="Back"),
+            "alarm_control_panel.home": state(
+                "alarm_control_panel.home", "disarmed", friendly_name="Alarm"),
+            "binary_sensor.door": state("binary_sensor.door", "off", friendly_name="Door"),
         }
         self.load()
         raw = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": CARDS}]}]}
@@ -75,6 +92,7 @@ class Rig:
         }
         self.now = 100.0
         self.sent: list[dict[str, Any]] = []
+        self.went: list[str] = []
         self.shown: list[Dialog | None] = []
         self.is_ready = True
         self.is_locked = False
@@ -85,6 +103,7 @@ class Rig:
             sender=self._send, clock=lambda: self.now, sleep=self._sleep,
             show=self.shown.append, node=self.nodes.get, console_state=lambda: console,
             ready=lambda: self.is_ready, locked=lambda: self.is_locked, pin=pin, keypad=keypad,
+            navigate=self._go_to,
         )
         self.sleeps: list[tuple[float, asyncio.Event]] = []
         self.session.set_model(self.model, Registries(), Translations())
@@ -93,6 +112,12 @@ class Rig:
         self.sent.append(message)
         if self.fail:
             raise RuntimeError("no")
+
+    def _go_to(self, path: str) -> bool:
+        if not path.startswith("#"):
+            return False
+        self.went.append(path)
+        return True
 
     async def _sleep(self, seconds: float) -> None:
         event = asyncio.Event()
@@ -342,7 +367,9 @@ async def test_the_right_pin_sends_and_also_confirms() -> None:
     rig = Rig(pin=pin)
     await rig.act(1)
     assert rig.dialog is not None
-    assert (rig.dialog.kind, rig.dialog.title, rig.dialog.state) == (PIN, "Close Garage?", "")
+    assert (rig.dialog.kind, rig.dialog.title, rig.dialog.state) == (
+        PIN, "Close Garage?", "Panel PIN"
+    )
     await rig.answer(True, "1111")
     assert rig.sent == []
     assert rig.dialog is not None and rig.dialog.state == "Wrong PIN"
@@ -499,8 +526,97 @@ async def test_a_code_is_asked_for_before_the_pin_and_sent_with_the_call() -> No
     await rig.drain()
     await rig.answer(True, "1234")
     assert pin.seen == [] and rig.sent == []  # the code is not tried as a PIN
-    assert rig.dialog is not None and (rig.dialog.kind, rig.dialog.state) == (PIN, "")
+    assert rig.dialog is not None and (rig.dialog.kind, rig.dialog.state) == (PIN, "Panel PIN")
     await rig.answer(True, "9999")
     assert pin.seen == ["9999"]
     assert [m["service_data"] for m in rig.sent] == [{"code": "1234"}]
     assert "1234" not in repr(rig.shown)
+
+
+async def test_a_lock_tile_that_only_navigates_asks_for_the_pin_and_operates_it() -> None:
+    pin = FakePin(PinResult.WRONG, PinResult.RIGHT)
+    rig = Rig(pin=pin)
+    await rig.act(GO_SIDE)
+    assert rig.dialog is not None
+    assert (rig.dialog.kind, rig.dialog.title, rig.dialog.state) == (
+        PIN, "Unlock Side?", "Panel PIN"
+    )
+    await rig.answer(True, "1111")
+    assert rig.sent == []
+    assert rig.dialog is not None and rig.dialog.state == "Wrong PIN"
+    rig.set("lock.side", "unlocked")  # the service was fixed when the dialog opened
+    await rig.answer(True, "2222")
+    assert rig.calls() == ["lock.unlock"]
+    assert rig.sent[0]["target"] == {"entity_id": ["lock.side"]}
+    assert rig.dialog is None and rig.went == []
+
+
+async def test_a_garage_door_tile_that_only_navigates_needs_one_keypad_and_no_question() -> None:
+    rig = Rig(pin=FakePin(PinResult.RIGHT))
+    rig.set("cover.garage", "closed")
+    await rig.act(GO_GARAGE)
+    assert rig.dialog is not None
+    assert (rig.dialog.kind, rig.dialog.title) == (PIN, "Open Garage?")
+    await rig.answer(True, "2222")
+    assert rig.calls() == ["cover.open_cover"]
+    assert rig.dialog is None and rig.went == []
+
+
+@pytest.mark.parametrize(
+    ("index", "gesture", "has_pin", "switches"),
+    [
+        (GO_SIDE, "tap", False, {}),  # no PIN installed
+        (GO_SIDE, "tap", True, {"readonly": True, "actions_off": True}),
+        (GO_SIDE, "tap", True, {"actions_off": True}),
+        (GO_SIDE, "hold", True, {}),
+        (GO_SIDE, "icon_tap", True, {}),
+        (GO_SHADE, "tap", True, {}),  # a cover that needs no PIN
+        (GO_BACK, "tap", True, {}),  # no card of the dashboard operates this lock
+        (GO_ALARM, "tap", True, {}),
+        (GO_DOOR, "tap", True, {}),
+        (GO_FRONT, "tap", True, {}),  # wants a code, and the keypad for codes is off
+    ],
+)
+async def test_every_other_navigate_tile_still_opens_its_pop_up(
+    index: int, gesture: str, has_pin: bool, switches: dict[str, bool]
+) -> None:
+    pin = FakePin(PinResult.RIGHT) if has_pin else None
+    rig = Rig(pin=pin, **switches)
+    await rig.act(index, gesture)
+    assert rig.went == ["#security"]
+    assert rig.sent == [] and rig.shown == []
+
+
+@pytest.mark.parametrize("value", ["unavailable", "unknown"])
+async def test_a_lock_tile_of_a_lock_without_a_state_still_opens_its_pop_up(value: str) -> None:
+    rig = Rig(pin=FakePin(PinResult.RIGHT))
+    rig.set("lock.side", value)
+    await rig.act(GO_SIDE)
+    assert rig.went == ["#security"]
+    assert rig.sent == [] and rig.shown == []
+
+
+async def test_a_lock_tile_still_opens_its_pop_up_while_the_pin_is_locked_out() -> None:
+    pin = FakePin(PinResult.RIGHT)
+    pin.wait = 1800.0
+    rig = Rig(pin=pin)
+    await rig.act(GO_SIDE)
+    assert rig.went == ["#security"]
+    assert rig.sent == [] and rig.shown == []
+
+
+async def test_a_lock_tile_of_a_lock_with_a_code_asks_for_the_code_then_the_pin() -> None:
+    pin = FakePin(PinResult.RIGHT)
+    rig = Rig(keypad=True, pin=pin)
+    await rig.act(GO_FRONT)
+    assert rig.dialog is not None
+    assert (rig.dialog.kind, rig.dialog.title, rig.dialog.state) == (
+        PIN, "Unlock Front?", "Alarm code"
+    )
+    await rig.answer(True, "1234")
+    assert rig.dialog is not None and (rig.dialog.kind, rig.dialog.state) == (PIN, "Panel PIN")
+    await rig.answer(True, "9999")
+    assert pin.seen == ["9999"]
+    assert rig.calls() == ["lock.unlock"]
+    assert rig.sent[0]["service_data"] == {"code": "1234"}
+    assert rig.went == []
