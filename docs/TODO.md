@@ -33,6 +33,8 @@ Built and tested, but UNVERIFIED on the Raspberry Pi:
 - [ ] The recovery screen: `docs/BENCH.md` section 8 has a safe way to try it.
 - [ ] CPU, frame time, latency and memory: the results table in `docs/BENCH.md` section 6 is empty.
 - [ ] Card positions against the browser, within 4 px: `docs/BENCH.md` section 6, step 1.
+- [ ] The calendar card lists today and the next six days: its first day heading is `Today` when
+      today has an event. The browser's calendar page was not looked at.
 - [ ] `systemd-analyze security` for both units: `docs/BENCH.md` section 4, step 7.
 
 Two questions about the look:
@@ -72,7 +74,7 @@ Cards that are drawn simpler than in the browser. Build only what is missed on t
 - [ ] Thermostat and humidifier: buttons for the set point instead of dragging on the dial.
 - [ ] Media player: play, pause, volume and source only.
 - [ ] Remote: the keys are shown but do nothing.
-- [ ] Calendar: the week list only, without the view switcher.
+- [ ] Calendar: the seven-day list only, without the view switcher.
 - [ ] Ages of 22 hours and more: whole days, weeks, months and years. The browser counts by the
       calendar and says "yesterday" or "last week", which needs the local date.
 
