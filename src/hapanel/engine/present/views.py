@@ -117,7 +117,14 @@ from dataclasses import dataclass, fields, replace
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final, cast
 
-from hapanel.engine.clocktext import date_text, load_zone, local_time, resolve_zone, time_text
+from hapanel.engine.clocktext import (
+    date_text,
+    load_zone,
+    local_time,
+    parts_date_text,
+    resolve_zone,
+    time_text,
+)
 from hapanel.engine.format import MAX_TEXT, clean_text, measure_text, state_text
 from hapanel.engine.ha.calendar import (
     MAX_CALENDARS,
@@ -471,7 +478,7 @@ class BubbleButtonView(CardView):
 @dataclass(frozen=True, slots=True)
 class ClockView(CardView):
     time_text: str  # "5:05 PM", or "17:05" for time_format "24"; seconds when show_seconds
-    date_text: str  # the long date, e.g. "Monday, December 14"
+    date_text: str  # by the card's `date_format`, e.g. "Monday 14 December"; "" without one
     show_seconds: bool  # the engine ticks once a second instead of once a minute
     time_size: float = 40.0  # pixels
     date_size: float = 14.0
@@ -1567,7 +1574,8 @@ def clock_view(
 
     The zone is the card's own `time_zone` if it names a known zone, else `ha_zone` (Home
     Assistant's, once known), else the host's local zone (D43). An unknown card zone is logged
-    once with fixed words and skipped. With no `now` the texts are empty. The card is inert."""
+    once with fixed words and skipped. The date is what the card's `date_format` tokens ask for,
+    and empty without them. With no `now` the texts are empty. The card is inert."""
     config = node.fields
     card_zone = config.get("time_zone")
     if card_zone not in (None, "") and load_zone(card_zone) is None:
@@ -1578,7 +1586,7 @@ def clock_view(
     else:
         local = local_time(now, resolve_zone(card_zone, ha_zone))
         time = time_text(local, config.get("time_format"), seconds)
-        date = date_text(local)
+        date = parts_date_text(local, config.get("date_format"))
     size = config.get("clock_size")
     time_size, date_size = CLOCK_SIZES.get(
         size if isinstance(size, str) else "", CLOCK_SIZES["small"]

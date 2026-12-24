@@ -73,6 +73,7 @@ Cards that are drawn simpler than in the browser. Build only what is missed on t
 - [ ] Media player: play, pause, volume and source only.
 - [ ] Remote: the keys are shown but do nothing.
 - [ ] Calendar: the week list only, without the view switcher.
+- [ ] Clock: the date is always English and one line; `separator-new-line` is drawn as a space.
 
 Larger, after the panel has replaced the browser kiosk:
 
