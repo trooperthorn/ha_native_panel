@@ -32,6 +32,7 @@ Window {
                     // A question, an information panel or a pop-up takes every touch.
                     enabled: !actionPort.modal && !popupPort.shown
                     reconnectText: layerModel.reconnectText
+                    notices: layerModel.notices
                     dataStale: layerModel.stale
                     // A full-size pop-up covers all of it.
                     lit: !power.dark && !(popupPort.shown && popupPort.wide)
@@ -49,6 +50,7 @@ Window {
             active: layerModel.screen === "main" && layerModel.consoleText === "owner_override"
             sourceComponent: Component {
                 OverrideBar {
+                    message: layerModel.overrideText
                     enabled: !actionPort.modal && !popupPort.shown
                     onEnded: actionPort.endOverride()
                 }
@@ -63,6 +65,7 @@ Window {
                 PopupPanel {
                     port: popupPort
                     enabled: !actionPort.modal
+                    reconnectText: layerModel.reconnectText
                     dataStale: layerModel.stale
                     lit: !power.dark
                 }
@@ -89,7 +92,7 @@ Window {
                 LimitedScreen {
                     clockText: layerModel.clockText
                     dateText: layerModel.dateText
-                    connText: layerModel.connText
+                    connLine: layerModel.connLine
                     consoleText: layerModel.consoleText
                 }
             }
@@ -103,6 +106,7 @@ Window {
                 LockedScreen {
                     threat: layerModel.lockedKind === "threat"
                     threatTest: layerModel.threatTest
+                    note: layerModel.lockedNote
                     keypad: actionPort.keypad
                     notice: actionPort.kind === "notice" ? actionPort.title : ""
                     onCodeEntered: (code) => actionPort.enterAlarmCode(code)

@@ -7,6 +7,7 @@ Home Assistant text reaches QML. QML never decides the layer; it reads `screen`.
 """
 
 import logging
+import math
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -14,6 +15,7 @@ from datetime import datetime, timedelta
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from hapanel.engine import clocktext
+from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.layer import Content
 from hapanel.engine.present.frame import CONSOLE_UNKNOWN, UiFrame
 
@@ -60,6 +62,30 @@ def reconnect_text(since: str | None) -> str:
     return "reconnecting" if since is None else f"reconnecting since {since}"
 
 
+def override_text(until: float | None, now: float) -> str:
+    """The override bar: with the time left while its end is known and ahead."""
+    left = 0 if until is None else math.ceil(until - now)
+    if left <= 0:
+        return "Owner override"
+    hours, rest = divmod(left, 3600)
+    clock = f"{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
+    return f"Owner override, {f'{hours}:' if hours else ''}{clock} left"
+
+
+def token_text(days: int | None) -> str:
+    """The token line; "" while the end is far away or unknown."""
+    if days is None:
+        return ""
+    if days < 0:
+        return "Home Assistant token has expired"
+    if days == 0:
+        return "Home Assistant token expires today"
+    return f"Home Assistant token expires in {days} day{'' if days == 1 else 's'}"
+
+
+IMPORT_FAILED_TEXT = "Dashboard not loaded, this layout may be old"
+
+
 def _local_now() -> datetime:
     return datetime.now().astimezone()
 
@@ -85,6 +111,11 @@ class LayerModel(QObject):
         self._locked_kind = ""
         self._threat_test = False
         self._conn_text = "connecting"
+        self._conn_line = "Home Assistant: connecting"
+        self._locked_note = ""
+        self._notices: list[str] = []
+        self._override_until: float | None = None
+        self._override_text = override_text(None, 0.0)
         self._console_text = CONSOLE_UNKNOWN
         self._clock_text = ""
         self._date_text = ""
@@ -104,6 +135,21 @@ class LayerModel(QObject):
         self._threat_test = layer.threat_test
         self._conn_text = layer.conn_state
         self._console_text = layer.console_text
+        since = (
+            self._since_for(frame.conn.last_fresh)
+            if layer.conn_state == ConnState.RECONNECTING.value else None
+        )
+        self._conn_line = f"Home Assistant: {layer.conn_state}{f' since {since}' if since else ''}"
+        if layer.conn_state != ConnState.CONNECTED.value or frame.conn.stale:
+            self._locked_note = self._conn_line
+        elif layer.console_text in (CONSOLE_UNKNOWN, "unavailable"):
+            self._locked_note = "Console state unknown"
+        else:
+            self._locked_note = ""
+        failed = IMPORT_FAILED_TEXT if layer.import_failed else ""
+        self._notices = [text for text in (token_text(layer.token_days), failed) if text]
+        self._override_until = layer.override_until
+        self._override_text = override_text(self._override_until, self._now().timestamp())
         self._stale = frame.conn.stale and layer.content is Content.FULL
         self._reconnect_text = (
             reconnect_text(self._since_for(frame.conn.last_fresh))
@@ -126,6 +172,7 @@ class LayerModel(QObject):
         now = self._now()
         self._clock_text = clock_text(now)
         self._date_text = date_text(now)
+        self._override_text = override_text(self._override_until, now.timestamp())
         self.changed.emit()
 
     def _get_screen(self) -> str:
@@ -152,6 +199,18 @@ class LayerModel(QObject):
     def _get_reconnect_text(self) -> str:
         return self._reconnect_text
 
+    def _get_conn_line(self) -> str:
+        return self._conn_line
+
+    def _get_locked_note(self) -> str:
+        return self._locked_note
+
+    def _get_notices(self) -> list[str]:
+        return self._notices
+
+    def _get_override_text(self) -> str:
+        return self._override_text
+
     def _get_clock_text(self) -> str:
         return self._clock_text
 
@@ -166,5 +225,9 @@ class LayerModel(QObject):
     consoleText = Property(str, _get_console_text, notify=changed)  # noqa: N815
     clockText = Property(str, _get_clock_text, notify=changed)  # noqa: N815
     dateText = Property(str, _get_date_text, notify=changed)  # noqa: N815
+    connLine = Property(str, _get_conn_line, notify=changed)  # noqa: N815
+    lockedNote = Property(str, _get_locked_note, notify=changed)  # noqa: N815
+    notices = Property(list, _get_notices, notify=changed)
+    overrideText = Property(str, _get_override_text, notify=changed)  # noqa: N815
     stale = Property(bool, _get_stale, notify=changed)
     reconnectText = Property(str, _get_reconnect_text, notify=changed)  # noqa: N815
