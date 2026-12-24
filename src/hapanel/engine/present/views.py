@@ -177,6 +177,7 @@ from hapanel.engine.present.controls import (
     ALARM_CARDS,
     ControlView,
     build_controls,
+    is_bubble_slider,
     is_control_card,
     row_controls,
 )
@@ -460,6 +461,7 @@ class BubbleButtonView(CardView):
     name: str  # "" when `show_name` is false
     state_text: str  # "" when the card shows no state line
     sub_buttons: tuple[SubButtonView, ...]  # at most MAX_SUB_BUTTONS, config order
+    controls: tuple[ControlView, ...] = ()  # of a slider: the one that fills the button
 
 
 @dataclass(frozen=True, slots=True)
@@ -1492,7 +1494,8 @@ def bubble_button_view(
         )
     show_icon = _flag(fields_.get("show_icon"))
     drawn = ViewStyle(style.background, style.icon, style.name_text, style.state_text)
-    fill = _bubble_fill(fields_, state, tokens)
+    slider = is_bubble_slider(node)
+    fill = None if slider else _bubble_fill(fields_, state, tokens)
     if fill is not None:  # the icon has the accent colour otherwise
         drawn = ViewStyle(fill, *(tokens.primary_text,) * 3)
     return BubbleButtonView(
@@ -1500,15 +1503,17 @@ def bubble_button_view(
         type=BUBBLE_TYPE,
         rect=rect,
         visible=visible,
-        interactive=style.interactive and _acts(node),
+        interactive=style.interactive and _acts(node) and not slider,
         style=drawn,
         icon=icon if show_icon else "",
         icon_glyph=glyph_for(icon, codepoints or {}) if show_icon else "",
         name=name if _flag(fields_.get("show_name")) else "",
         state_text=_line(
-            fields_, entity_id, store, registries, translations, name, card=True, now=now
+            {**fields_, "button_type": "state"} if slider else fields_,
+            entity_id, store, registries, translations, name, card=True, now=now,
         ),
         sub_buttons=tuple(subs),
+        controls=tuple(c.view for c in build_controls(node, state)[:1]) if slider else (),
     )
 
 

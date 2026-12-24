@@ -355,14 +355,31 @@ class BubbleRig:
         return {d.path: dict(d.changes) for u in self.updates for d in u.deltas}
 
 
-def test_the_card_is_drawn_as_a_bubble_view_and_a_slider_as_a_tile() -> None:
+def test_the_card_is_drawn_as_a_bubble_view_and_so_is_a_slider() -> None:
     rig = BubbleRig()
     view = next(v for v in rig.full.views if v.path == CARD)
     assert isinstance(view, BubbleButtonView)
     assert [s.shown for s in view.sub_buttons] == [False, True]
     assert rig.full.tree is not None and rig.full.tree.types[0] == "bubble"
     slider = BubbleRig({"card_type": "slider"})
-    assert next(v for v in slider.full.views if v.path == CARD).type == "tile"
+    assert next(v for v in slider.full.views if v.path == CARD).type == "bubble"
+
+
+def test_a_slider_fills_the_button_and_shows_its_value_and_sub_buttons() -> None:
+    store = EntityStore()
+    store._set(EntityState("input_number.rate", "24", {
+        "min": 0, "max": 48, "step": 1, "unit_of_measurement": "A",
+    }))
+    view = button({
+        "button_type": "slider", "entity": "input_number.rate", "name": "Rate",
+        "sub_button": [{"icon": "mdi:home"}],
+    }, store)
+    assert (view.name, view.state_text, view.interactive) == ("Rate", "24 A", False)
+    (control,) = view.controls
+    assert (control.kind, control.value, control.low, control.high) == ("slider", 24, 0, 48)
+    assert [s.icon for s in view.sub_buttons] == ["mdi:home"]
+    assert view.style.background == TOKENS.card_on
+    assert button({"entity": "light.lamp"}).controls == ()
 
 
 def test_a_sub_button_visibility_flip_is_one_delta_of_one_field() -> None:
