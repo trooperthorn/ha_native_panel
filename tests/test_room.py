@@ -41,6 +41,8 @@ ENTITIES: list[dict[str, Any]] = [
     {"entity_id": "light.kitchen_disabled", "area_id": "kitchen", "disabled_by": "user"},
     {"entity_id": "switch.kitchen_led", "area_id": "kitchen", "entity_category": "config"},
     {"entity_id": "light.nowhere"},
+    {"entity_id": "binary_sensor.den_motion", "area_id": "den"},
+    {"entity_id": "binary_sensor.den_door", "area_id": "den"},
 ]
 AREAS: list[dict[str, Any]] = [
     {
@@ -50,6 +52,7 @@ AREAS: list[dict[str, Any]] = [
     },
     {"area_id": "hall", "name": "Hall"},
     {"area_id": "attic", "name": "Attic"},
+    {"area_id": "den", "name": "Den"},
 ]
 REGS = Registries.from_payloads(
     entities=ENTITIES, devices=[{"id": "d1", "area_id": "kitchen"}], areas=AREAS,
@@ -94,6 +97,10 @@ def spec(path: str) -> Any:
     ("/lovelace/media?room=kitchen", None),
     ("#room=kitchen", None),
     ("//[x/homescape?room=kitchen", None),
+    ("/\t/[homescape?room=kitchen", None),  # urlsplit drops the tab and would raise
+    ("/\thomescape?room=kitchen", None),
+    ("/homescape?room=kit\nchen", None),
+    ("/homescape?room=kit chen", None),
 ])
 def test_a_room_link_is_read_from_the_query_or_the_hash(path: str, area: str | None) -> None:
     assert room_link(path) == area
@@ -112,7 +119,9 @@ def test_a_room_link_to_a_known_area_is_kept_and_any_other_is_refused() -> None:
 def test_every_other_navigate_is_judged_as_before() -> None:
     for kept in ("media", "/lovelace/media"):
         assert spec(kept).kind == "navigate"
-    for refused in ("/media", "/other/media", "/homescape", "/homescape/plan?room=kitchen"):
+    for refused in (
+        "/media", "/other/media", "/homescape", "/homescape/plan?room=kitchen", "/\t/[x",
+    ):
         found = spec(refused)
         assert (found.kind, found.reason) == ("refused", REASON_NAVIGATE_UNKNOWN)
     assert spec("#room=kitchen").reason == "unknown pop-up"
@@ -163,6 +172,22 @@ def test_a_room_with_nothing_to_show_says_so() -> None:
     assert view["sections"][0]["cards"] == [
         {"type": "heading", "heading": ROOM_EMPTY, "heading_style": "subtitle"},
     ]
+
+
+def test_a_room_with_only_binary_sensors_says_so_while_all_are_off() -> None:
+    sensors = ("binary_sensor.den_door", "binary_sensor.den_motion")
+    (view,) = room_config("den", REGS)["views"]
+    assert view["sections"][0]["cards"] == [
+        *({"type": "tile", "entity": entity, "visibility": [
+            {"condition": "state", "entity": entity, "state": "on"},
+        ]} for entity in sensors),
+        {"type": "heading", "heading": ROOM_EMPTY, "heading_style": "subtitle", "visibility": [
+            {"condition": "state", "entity": entity, "state_not": "on"} for entity in sensors
+        ]},
+    ]
+    model = build_model(room_config("den", REGS), REGS, {}, INPUTS)
+    assert [n.type for n in model.live_nodes()] == ["tile", "tile", "heading"]
+    assert not [n for n in model.live_nodes() if n.reason] and model.side_table == ()
 
 
 def test_the_panel_subscribes_to_what_a_room_link_would_show() -> None:

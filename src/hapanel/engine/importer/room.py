@@ -13,7 +13,8 @@ fans, covers, climate, media players, locks and binary sensors, in that order an
 inside a domain. An entity's area is its own, else its device's. A hidden or disabled entity and
 one with an entity category is left out. The list stops at `ROOM_MAX_ENTITIES`; `cut` counts the
 rest. `room_config` is the Lovelace config of the pop-up: a heading with the floor's name, a tile
-for each entity, a binary sensor's only while it is `on`, and one line when there is nothing.
+for each entity, a binary sensor's only while it is `on`, and one line when there is nothing:
+no other tile and no binary sensor that is `on`.
 """
 
 import re
@@ -41,8 +42,9 @@ class Room:
 
 def room_link(path: str) -> str | None:
     """The area id a room link names, "" when it has not the shape of an area id, and None for
-    a path that is not a room link."""
-    if not path.startswith("/") or path.startswith("//"):
+    a path that is not a room link. A path with a space or a control character is none:
+    urlsplit drops some of them and can then raise."""
+    if not path.startswith("/") or path.startswith("//") or any(c <= " " for c in path):
         return None
     parts = urlsplit(path)
     if "homescape" not in parts.path.rstrip("/").rpartition("/")[2]:
@@ -92,8 +94,16 @@ def room_config(area_id: str, registries: Registries, path: str = "room") -> dic
         if entity_id.startswith("binary_sensor."):
             card["visibility"] = [{"condition": "state", "entity": entity_id, "state": "on"}]
         cards.append(card)
-    if not room.climate and not room.entities:
-        cards.append({"type": "heading", "heading": ROOM_EMPTY, "heading_style": "subtitle"})
+    if all("visibility" in card for card in cards if card["type"] == "tile"):
+        empty: dict[str, Any] = {
+            "type": "heading", "heading": ROOM_EMPTY, "heading_style": "subtitle",
+        }
+        if room.entities:  # binary sensors only: the line shows while none is on
+            empty["visibility"] = [
+                {"condition": "state", "entity": entity_id, "state_not": "on"}
+                for entity_id in room.entities
+            ]
+        cards.append(empty)
     return {"views": [{"path": path, "type": "sections", "sections": [
         {"type": "grid", "cards": cards},
     ]}]}

@@ -45,6 +45,7 @@ RAW: dict[str, Any] = {"views": [
         {"type": "tile", "entity": "light.hall", "tap_action": {
             "action": "navigate", "navigation_path": "#rooms",
         }},
+        link("light.hall", "den"),
     ]}]},
 ]}
 ENTITIES: list[dict[str, Any]] = [
@@ -53,6 +54,7 @@ ENTITIES: list[dict[str, Any]] = [
     {"entity_id": "binary_sensor.kitchen_door", "area_id": "kitchen"},
     {"entity_id": "binary_sensor.kitchen_motion", "area_id": "kitchen"},
     {"entity_id": "light.kitchen_hidden", "area_id": "kitchen", "hidden_by": "user"},
+    {"entity_id": "binary_sensor.den_motion", "area_id": "den"},
     *({"entity_id": f"light.p{i:02}", "area_id": "pantry"} for i in range(ROOM_MAX_ENTITIES + 3)),
 ]
 AREAS: list[dict[str, Any]] = [
@@ -63,6 +65,7 @@ AREAS: list[dict[str, Any]] = [
     },
     {"area_id": "attic", "name": "Attic"},
     {"area_id": "pantry", "name": "Pantry"},
+    {"area_id": "den", "name": "Den"},
 ]
 SHOWN = [
     "sensor.kitchen_temperature", "sensor.kitchen_humidity", "light.kitchen", "switch.kettle",
@@ -108,6 +111,7 @@ async def panel(
             "switch.kettle": rec("off", friendly_name="Kettle"),
             "binary_sensor.kitchen_door": rec("on", friendly_name="Kitchen door"),
             "binary_sensor.kitchen_motion": rec("off", friendly_name="Kitchen motion"),
+            "binary_sensor.den_motion": rec("off", friendly_name="Den motion"),
         }})
         await live.until(lambda: Content.FULL in live.frames.contents())
         yield live
@@ -181,6 +185,20 @@ async def test_an_area_with_nothing_to_show_opens_with_a_notice_line(
         await live.until(lambda: any(f.views for f in seen.frames))
         (card,) = seen.views()
         assert isinstance(card, HeadingView) and card.heading == ROOM_EMPTY
+
+
+async def test_an_area_whose_binary_sensors_are_all_off_shows_the_notice_line(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    seen = Seen()
+    async with panel(fake, tmp_path, creds, seen) as live:
+        await _tap(live, seen, 6)
+        assert seen.surfaces[-1].title == "Den" and seen.dialogs == []
+        await live.until(lambda: any(f.views for f in seen.frames))
+        tile, notice = seen.views()
+        assert isinstance(tile, TileView) and not tile.visible
+        assert isinstance(notice, HeadingView) and notice.visible
+        assert notice.heading == ROOM_EMPTY
 
 
 async def test_a_link_to_an_unknown_area_was_refused_and_opens_nothing(

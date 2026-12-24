@@ -469,25 +469,28 @@ removing its file or line, then
    the `[map]` table and restart hapanel. A version of the panel without this setting does not
    start with a `[map]` table in the file, so remove the table before you downgrade.
 
-   **Room pop-up.** A dashboard button that opens Homescape at a room in a browser opens a
+   **Room pop-up.** A dashboard card that opens Homescape at a room in a browser opens a
    pop-up with that room's entities on the panel. It needs no setting and works read-only.
-   Manual step, in the dashboard in Home Assistant: give a button this action, with the id of
-   the area (Settings, Areas; `/homescape` is the integration's panel, the app has another
-   sidebar path whose last part contains `homescape`):
+   Manual step, in the dashboard in Home Assistant: give a tile card, a heading card or a
+   Bubble Card button this action, with the id of the area (Settings, Areas; `/homescape` is
+   the integration's panel, the app has another sidebar path whose last part contains
+   `homescape`). The core `button` card is not drawn on the panel and opens nothing there:
 
    ```
+   type: tile
+   entity: light.kitchen
    tap_action:
      action: navigate
      navigation_path: "/homescape?room=kitchen"
    ```
 
-   Tap the button on the panel. Look for the area's name as the title, the floor, temperature
+   Tap the card on the panel. Look for the area's name as the title, the floor, temperature
    and humidity when the area has them set, then its lights and other controls, and a binary
    sensor only while it is on. The pop-up closes itself after 3 minutes. At most 24 entities
    are listed; `room: entities cut to the bound` in `sudo journalctl -u hapanel -b` gives the
    count of the rest and never a name. A notice in place of the pop-up means that Home
-   Assistant has no area of that id. All of this is UNVERIFIED on the Raspberry Pi, and so is the same button in a
-   browser. Undo: remove the action from the button.
+   Assistant has no area of that id. All of this is UNVERIFIED on the Raspberry Pi, and so is the same card in a
+   browser. Undo: remove the action from the card.
 
 2. **Actions.** First make the Home Assistant changes H2, H2b and H4 of the plan: they protect
    the console lock from any token, this panel's included. Then create
