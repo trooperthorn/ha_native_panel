@@ -663,7 +663,7 @@ ENTITIES_DIVIDER_HEIGHT = 17.0  # UNVERIFIED: a divider row
 ENTITIES_SECTION_HEIGHT = 48.0  # UNVERIFIED: a section row with its label
 CONTROL_ROW_HEIGHT = 54.0  # ControlStrip.qml rowHeight and rowGap
 DIAL_FACE_HEIGHT = 256.0  # the name and the dial of a thermostat or humidifier
-MEDIA_FACE_HEIGHT = 92.0  # the icon and the three lines of a media player
+MEDIA_FACE_HEIGHT = 110.0  # the icon and the four lines of a media player
 # The bubble-card room button. With `rows` auto the card is as tall as its container,
 # `.bubble-container { height: 50px }` (ha_card_bubble src/components/base-card/styles.css:84);
 # whether the frontend adds padding around it is UNVERIFIED until the M3.13 browser dump.

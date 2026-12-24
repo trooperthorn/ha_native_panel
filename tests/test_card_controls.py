@@ -169,9 +169,9 @@ def test_the_rows_of_an_entities_card_show_their_controls() -> None:
          "armed_away", {}, ["Disarm"], 1),
         ({"type": "custom:mini-media-player", "entity": "media_player.den"},
          "playing", {"volume_level": 0.4, "source_list": ["Radio", "TV"], "source": "TV"},
-         ["Play", "Pause", "Volume", "Radio", "TV"], 3),
+         ["Pause", "Volume"], 2),
         ({"type": "custom:bubble-card", "card_type": "media-player", "entity": "media_player.den"},
-         "off", {}, ["Play", "Pause"], 1),
+         "off", {}, ["Play"], 1),
         ({"type": "custom:bubble-card", "card_type": "button", "button_type": "slider",
           "entity": "input_number.bed"},
          "35", {"min": 0, "max": 100, "step": 5}, ["Value"], 0),
@@ -186,6 +186,53 @@ def test_control_cards(
     assert is_control_card(node)
     assert [c.view.label for c in build_controls(node, entity)] == labels
     assert control_rows(node, entity) == rows
+
+
+MINI = {"type": "custom:mini-media-player", "entity": "media_player.den"}
+BUBBLE = {"type": "custom:bubble-card", "card_type": "media-player", "entity": "media_player.den"}
+
+
+@pytest.mark.parametrize(("state", "label"), [
+    ("playing", "Pause"), ("buffering", "Pause"), ("paused", "Play"), ("idle", "Play"),
+    ("on", "Play"), ("standby", "Play"), ("off", "Play"),
+])
+def test_a_player_has_the_one_key_its_state_calls_for(state: str, label: str) -> None:
+    for config in (MINI, BUBBLE):
+        made = build_controls(any_card(config), EntityState("media_player.den", state, {}))
+        assert [c.view.label for c in made] == [label]
+
+
+@pytest.mark.parametrize(("config", "labels"), [
+    ({**MINI, "hide": {"controls": True}}, ["Volume"]),
+    ({**MINI, "hide": {"play_pause": True}}, ["Volume"]),
+    ({**MINI, "hide": {"volume": True}}, ["Pause"]),
+    ({**MINI, "hide": {"volume": False, "power": True}}, ["Pause", "Volume"]),
+    ({**BUBBLE, "hide": {"play_pause_button": True}}, ["Volume"]),
+    ({**BUBBLE, "hide": {"volume_button": True, "power_button": True}}, ["Pause"]),
+])
+def test_a_player_leaves_out_the_controls_its_card_hides(
+    config: dict[str, Any], labels: list[str]
+) -> None:
+    state = EntityState("media_player.den", "playing", {"volume_level": 0.4})
+    assert [c.view.label for c in build_controls(any_card(config), state)] == labels
+
+
+@pytest.mark.parametrize(("limits", "level", "shown"), [
+    ({}, 0.4, (0.4, 0.0, 1.0, "40%")),
+    ({"max_volume": 50}, 0.4, (0.4, 0.0, 0.5, "40%")),
+    ({"min_volume": 10, "max_volume": 50}, 0.7, (0.5, 0.1, 0.5, "70%")),  # louder than the limit
+    ({"min_volume": 50, "max_volume": 10}, 0.4, (0.4, 0.0, 1.0, "40%")),  # no usable range
+    ({"max_volume": 500}, 0.4, (0.4, 0.0, 1.0, "40%")),
+])
+def test_the_volume_runs_between_the_cards_own_limits(
+    limits: dict[str, Any], level: float, shown: tuple[float, float, float, str]
+) -> None:
+    for config in (MINI, BUBBLE):
+        state = EntityState("media_player.den", "on", {"volume_level": level})
+        view = build_controls(any_card({**config, **limits}), state)[1].view
+        assert (view.value, view.low, view.high, view.text) == shown
+    hidden = any_card({**MINI, "hide": {"volume_level": True}})
+    assert build_controls(hidden, state)[1].view.text == ""
 
 
 def test_a_set_point_named_twice_is_one_slider() -> None:

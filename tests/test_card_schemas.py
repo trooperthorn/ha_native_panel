@@ -53,7 +53,8 @@ CASES: dict[str, tuple[dict[str, Any], str, Any]] = {
          "sub_button": SUB_BUTTONS}, "show_last_changed", "yes"),
     "custom:bubble-card/media-player": (
         {"type": "custom:bubble-card", "card_type": "media-player", "entity": "media_player.a",
-         "card_layout": "large", "hide": {"power_button": True, "volume_button": False}},
+         "card_layout": "large", "min_volume": 5, "max_volume": 60,
+         "hide": {"power_button": True, "volume_button": False}},
         "card_layout", 3),
     "custom:vertical-stack-in-card": (
         {"type": "custom:vertical-stack-in-card", "title": "T", "horizontal": False,

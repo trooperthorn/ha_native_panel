@@ -120,7 +120,7 @@ visible part of the scroll area with `ScrollWindow(top, height)` (physical pixel
 `[display] scale` on the loop thread; a non-finite or negative value is dropped); until it does,
 no card is wanted. The poller's gate is open only while the layer is FULL, the connection is
 CONNECTED with a fresh snapshot and (live) the fetcher is active, so a 401 on
-a camera still (never one on an uploaded image, which is requested without the token), which the
+a camera still or album art (never one on an uploaded image, requested without the token), which the
 fetcher reports through `ConnectionSupervisor.latch_and_stop`, ends all polling and shows the
 TOKEN_REJECTED screen. A fetched still goes to `Presenter.set_still` and into the next frame as a
 `StillDelta`; a tree frame (first FULL, resync, new model) first resends the latest good still of

@@ -353,7 +353,8 @@ _SUB_BUTTONS_ANY = FieldSpec(
 #     src/tools/state-content.js:88-90 (show_state, show_attribute, show_last_changed).
 #   media-player: src/cards/media-player/changes.js:172 (show_icon), :613-620
 #     (hide.play_pause_button, volume_button, next_button, previous_button, power_button),
-#     create.js:141 (entity), and
+#     create.js:141 (entity), src/components/slider/helpers.js:134,144 (min_volume and max_volume,
+#     in percent), and
 #     src/tools/utils.js:1036,1070 (card_layout).
 #   button, slider, pop-up: the top-level tap_action, hold_action and double_tap_action are the
 #     icon actions (src/components/base-card/create.js:138-143, src/tools/tap-actions.js:286-288,
@@ -388,6 +389,7 @@ BUBBLE_SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     "media-player": _schema(
         card_type=STR, entity=STR, name=STR, icon=STR, show_icon=BOOL, card_layout=STR,
         hide=_BUBBLE_HIDE, sub_button=_SUB_BUTTONS_ANY, columns=NUM, rows=NUM,
+        min_volume=NUM, max_volume=NUM,
     ),
 }
 
