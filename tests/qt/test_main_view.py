@@ -3788,6 +3788,31 @@ def test_the_flow_dots_stop_while_the_panel_is_dark_or_the_card_is_scrolled_away
         _drain()
 
 
+@pytest.mark.parametrize(("name", "title"), [("graph", "graphTitle"), ("energy", "energyTitle")])
+def test_a_graph_shows_how_old_its_data_is(card: Any, name: str, title: str) -> None:
+    from hapanel.ui.app import use_text_font
+
+    use_text_font()
+    made = _graph_view() if name == "graph" else _energy_view()
+    file = "StatisticsGraph.qml" if name == "graph" else "EnergyUsageGraph.qml"
+    graph = card(file, dataclasses.replace(made, note="Last update 3 hours ago"))
+    _drain()
+    assert graph.messages == []
+    shown = _Shown(graph)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/note-{name}.png")
+        note = graph.find("noteText")
+        assert note.isVisible() and not note.property("truncated")
+        assert note.y() + note.height() <= 48
+        head = graph.find(title)
+        assert head.x() + head.property("contentWidth") <= note.x()
+    fresh = card(file, made)
+    with _Shown(fresh):
+        assert not fresh.find("noteText").isVisible()
+
+
 def test_badges_that_do_not_fit_wrap_below_the_heading(card: Any) -> None:
     from hapanel.ui.app import use_text_font
 

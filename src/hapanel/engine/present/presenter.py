@@ -189,7 +189,7 @@ from hapanel.engine.present.controls import (
 )
 from hapanel.engine.present.faces import CLIMATE_TYPE, MEDIA_TYPE, climate_view, media_view
 from hapanel.engine.present.foreach import drawable
-from hapanel.engine.present.items import shows_age
+from hapanel.engine.present.items import age_text, shows_age
 from hapanel.engine.present.measure import MEASURE_EPSILON, WIDTH_EPSILON
 from hapanel.engine.present.receiver import (
     RECEIVER_TYPE,
@@ -509,7 +509,10 @@ class Presenter:
         camera_allowlist: Iterable[str] = (),
         radar_cameras: Iterable[str] = (),
         first_slot: int = 0,
+        data_age: Callable[[CardNode], float | None] | None = None,
     ) -> None:
+        self._data_age = data_age  # seconds since a graph card's data was last confirmed
+        self._aged_minute: int | None = None
         self._first_slot = first_slot  # so that two presenters never share a still slot
         self._cameras = frozenset(camera_allowlist)
         self._radar_cameras = tuple(radar_cameras)
@@ -632,6 +635,19 @@ class Presenter:
             )
         return self._aged
 
+    def _fetched_paths(self) -> tuple[str, ...]:
+        if self._data_age is None:
+            return ()
+        return tuple(p for p, n in self._nodes.items() if self._view_type(n) in _FETCHED_LIMITS)
+
+    def _data_note(self, node: CardNode) -> str:
+        """"Last update 3 hours ago" once a graph card's data has missed about two refreshes;
+        "" while it is fresh or nothing was ever fetched."""
+        age = self._data_age(node) if self._data_age is not None else None
+        if age is None or age <= _FETCHED_LIMITS[self._view_type(node)]:
+            return ""
+        return f"Last update {age_text(age)}"
+
     def clock_period(self) -> int:
         """Seconds between clock ticks: 1 while any clock card shows seconds, else 60."""
         seconds = any(
@@ -652,8 +668,12 @@ class Presenter:
         # the day.
         paths = (
             self._clock_paths() + self._radar_paths() + self._horizon_paths()
-            + self._calendar_paths() + self._aged_paths()
+            + self._calendar_paths()
         )
+        minute = int(self._now().timestamp() // 60)
+        if minute != self._aged_minute:  # an age changes once a minute; a clock ticks each second
+            self._aged_minute = minute
+            paths += self._aged_paths() + self._fetched_paths()
         before = {p: self._sent.get(p) for p in paths}
         self._refresh(paths, self._hash)
         return any(self._sent.get(p) is not before[p] for p in paths)
@@ -1531,16 +1551,18 @@ class Presenter:
         if self._view_type(node) == GRAPH_TYPE:
             return graph_view(
                 node, rect, visible, self._store, self._tokens, self._stats, self._stats_at,
-                self._time_zone, self._registries,
+                self._time_zone, self._registries, self._data_note(node),
             )
         if self._view_type(node) == ENERGY_TYPE:
             return energy_view(
-                node, rect, visible, self._tokens, self._energy, self._time_zone
+                node, rect, visible, self._tokens, self._energy, self._time_zone,
+                self._now() if self._now is not None else None, self._data_note(node),
             )
         if self._view_type(node) == WINDROSE_TYPE:
-            return windrose_view(
+            rose = windrose_view(
                 node, rect, visible, self._store, self._tokens, self._history, self._rose_cache
             )
+            return dataclasses.replace(rose, note=self._data_note(node) or rose.note)
         if self._view_type(node) == HORIZON_TYPE:
             return horizon_view(
                 node, rect, visible, self._store, self._tokens, self._time_zone,
@@ -1710,6 +1732,10 @@ _BADGE_CUT = re.compile(r"(badges|entities)\[(\d{1,4})\]\.visibility")
 # `sub_button.main[0].visibility...`. The group is the name `bubble_button_view` takes in `keep`.
 _SUB_CUT = re.compile(r"(sub_button(?:\.main|\.bottom)?\[\d{1,4}\])\.visibility")
 
+
+# Seconds without a good answer after which a graph card says so: two refreshes and a margin
+# (statistics and energy hourly, history every HISTORY_SECONDS).
+_FETCHED_LIMITS = {GRAPH_TYPE: 9000.0, ENERGY_TYPE: 9000.0, WINDROSE_TYPE: 2700.0}
 
 _DRAWN_TYPES = {
     "tile": TILE_TYPE,
