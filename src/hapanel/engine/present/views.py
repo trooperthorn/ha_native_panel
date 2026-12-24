@@ -590,7 +590,7 @@ class CalendarRow:
     time_text: str  # the date for a heading (`March 15`), the time or `All day` for an event
     location: str  # "" when none
     color: str  # `#rrggbb` from `GRAPH_PALETTE` for an event, "" for a heading
-    when: str = ""  # `today`, `past` or "" (a later day, or no clock)
+    when: str = ""  # `today` or "" (a later day, or no clock)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2275,7 +2275,7 @@ def calendar_view(
     time_zone: str | None,
     now: datetime | None = None,
 ) -> CalendarView:
-    """The view of a calendar card: the week list of its own calendars' events (E19, M3.9).
+    """The view of a calendar card: the seven-day list of its own calendars' events (E19, M3.9).
 
     Events are grouped by local day inside the snapshot's window (days without events get no
     heading); all-day events come first, then timed ones by start, then by summary (a timed
@@ -2288,9 +2288,10 @@ def calendar_view(
     registry's calendar colour option is ignored (a stated gap). A calendar of the card that
     reported an error sets the fixed `CALENDAR_ERROR`; otherwise events dropped by a bound or for
     a date that cannot be held, or a card listing more entries than are read, set the fixed
-    `CALENDAR_CUT`, so a cut list never passes for a whole one. `now` only marks each row's day as
-    today or past, so the view changes with the snapshot and at local midnight. The card is
-    inert; every text is cleaned again."""
+    `CALENDAR_CUT`, so a cut list never passes for a whole one. `now` drops the days before today
+    (an old snapshot still holds them) and marks today's rows, so the view changes with the
+    snapshot and at local midnight; a snapshot whose window has wholly passed is never called
+    empty. The card is inert; every text is cleaned again."""
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     zone = load_zone(time_zone) or UTC
@@ -2298,6 +2299,7 @@ def calendar_view(
     rows: list[CalendarRow] = []
     error = ""
     known_empty = False
+    today = now.astimezone(zone).date() if now is not None else None
     if snapshot is not None:
         error = CALENDAR_ERROR if any(c in snapshot.errors for c in calendars) else ""
         by_id = dict(snapshot.events)
@@ -2308,6 +2310,9 @@ def calendar_view(
         cut = snapshot.truncated or (len(calendars) == MAX_CALENDARS and listed > MAX_CALENDARS)
         first_day = snapshot.window[0].astimezone(zone).date()
         last_day = snapshot.window[1].astimezone(zone).date() - timedelta(days=1)
+        if today is not None:
+            first_day = max(first_day, today)
+        known_empty = known_empty and first_day <= last_day
         days: dict[date, list[tuple[Any, ...]]] = {}
         for index, calendar in enumerate(calendars):
             for event in by_id.get(calendar, ()):
@@ -2336,9 +2341,8 @@ def calendar_view(
                         (key, CalendarRow(ROW_EVENT, summary, text, location, color))
                     )
                     day += timedelta(days=1)
-        today = now.astimezone(zone).date() if now is not None else None
         for day in sorted(days):
-            when = "" if today is None or day > today else "today" if day == today else "past"
+            when = "today" if day == today else ""
             if len(rows) + 2 > MAX_CALENDAR_ROWS:
                 cut = True
                 break

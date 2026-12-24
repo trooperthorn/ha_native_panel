@@ -1,4 +1,4 @@
-"""The calendar week list card's view from the calendar snapshot (M3.9, E19)."""
+"""The calendar seven-day list card's view from the calendar snapshot (M3.9, E19)."""
 
 import logging
 from collections.abc import Iterator
@@ -113,7 +113,7 @@ WEEK = _snap(
 
 
 def test_the_window_is_the_local_dst_week() -> None:
-    assert week_window(datetime(2027, 3, 16, 12, tzinfo=UTC), ZONE) == WINDOW
+    assert week_window(datetime(2027, 3, 14, 12, tzinfo=UTC), ZONE) == WINDOW
     assert WINDOW[1] - WINDOW[0] == timedelta(hours=167)
 
 
@@ -186,6 +186,35 @@ def test_times_are_twelve_hour_in_the_local_zone() -> None:
     # 17:00 UTC is 12:00 PM CDT; 05:05 UTC is 12:05 AM CDT (daylight time began on Mar 14).
     assert [r.time_text for r in view.rows if r.kind == "event"] == [
         "12:05 AM - 1:00 AM", "12:00 PM - 12:05 PM"]
+
+
+def _view_at(now: datetime, snapshot: CalendarSnapshot) -> CalendarView:
+    return calendar_view(_node(), RECT, True, TOKENS, snapshot, ZONE, now)
+
+
+def test_no_day_before_today_is_listed() -> None:
+    now = datetime(2027, 3, 17, 17, tzinfo=UTC)  # Wednesday noon CDT
+    view = _view_at(now, _snap(home=(
+        _all_day("Gone", "2027-03-14", "2027-03-15"),
+        _all_day("Yesterday", "2027-03-16", "2027-03-17"),
+        _all_day("Running", "2027-03-15", "2027-03-18"),
+        _all_day("Now", "2027-03-17", "2027-03-18"),
+        _all_day("Last", "2027-03-20", "2027-03-21"),
+    )))
+    assert view.rows == (
+        CalendarRow("day", "Today", "March 17", "", "", "today"),
+        CalendarRow("event", "Running", "All day", "", C0, "today"),
+        CalendarRow("event", "Now", "All day", "", C0, "today"),
+        _day("Saturday, March 20"),
+        CalendarRow("event", "Last", "All day", "", C0),
+    )
+
+
+def test_a_snapshot_wholly_before_today_lists_nothing_and_claims_nothing() -> None:
+    now = datetime(2027, 3, 21, 17, tzinfo=UTC)  # the day after the window
+    for events in ((), (_all_day("Gone", "2027-03-20", "2027-03-21"),)):
+        view = _view_at(now, _snap(home=events))
+        assert view.rows == () and view.error == "" and view.empty_text == ""
 
 
 # --- bounds and text ------------------------------------------------------------------------------
@@ -408,7 +437,7 @@ def test_the_same_snapshot_twice_emits_nothing() -> None:
     assert rig.updates == []
 
 
-def test_the_clock_marks_today_and_the_past_and_moves_on_at_midnight_only() -> None:
+def test_the_clock_marks_today_and_moves_on_at_midnight_only() -> None:
     rig = _Rig()
     now = datetime(2027, 3, 17, 4, 50, tzinfo=UTC)  # Tuesday 11:50 PM CDT
     rig.presenter._now = lambda: now  # noqa: SLF001
@@ -418,19 +447,20 @@ def test_the_clock_marks_today_and_the_past_and_moves_on_at_midnight_only() -> N
         snap = rig.presenter.snapshot()
         assert snap is not None
         (view,) = [v for v in snap.views if isinstance(v, CalendarView)]
-        assert all(r.when for r in view.rows if r.kind == "event" and r.text == "Standup")
         return {r.time_text: f"{r.text} {r.when}".strip() for r in view.rows if r.kind == "day"}
 
     assert marks() == {
-        "March 14": "Sunday past", "March 15": "Monday past", "March 16": "Today today",
-        "March 17": "Wednesday", "March 18": "Thursday", "March 19": "Friday",
+        "March 16": "Today today", "March 17": "Wednesday", "March 18": "Thursday",
+        "March 19": "Friday",
     }
     rig.updates.clear()
     now += timedelta(minutes=5)
     assert rig.presenter.tick_clock() is False and rig.updates == []
     now += timedelta(minutes=6)
     assert rig.presenter.tick_clock() is True
-    assert marks()["March 16"] == "Tuesday past" and marks()["March 17"] == "Today today"
+    assert marks() == {
+        "March 17": "Today today", "March 18": "Thursday", "March 19": "Friday",
+    }
 
 
 def test_a_new_snapshot_emits_only_calendar_fields() -> None:

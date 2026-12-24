@@ -347,12 +347,12 @@ def _calendar_view(
 ) -> CalendarView:
     if rows is None:
         rows = (
-            CalendarRow("day", "Monday", "January 5", "", "", "past"),
+            CalendarRow("day", "Today", "January 5", "", "", "today"),
             CalendarRow(
                 "event", "Dentist <b>tags</b>", "9:00 AM - 10:00 AM", "Main St <i>1</i>", "#488fc2"
             ),
             CalendarRow("event", "Holiday", "All day", "", "#4db6ac"),
-            CalendarRow("day", "Today", "January 6", "", "", "today"),
+            CalendarRow("day", "Tuesday", "January 6", "", ""),
             CalendarRow("event", "Call", "Until 10:00 AM", "", "#8353d1"),
         )
     return CalendarView(
@@ -2648,10 +2648,8 @@ def test_a_calendar_card_lists_the_rows_in_order_as_plain_text_and_is_inert(card
     assert "PathSvg" not in source and "MouseArea" not in source and "Handler" not in source
 
 
-def test_a_calendar_dims_past_days_highlights_today_and_cuts_no_time(card: Any) -> None:
+def test_a_calendar_highlights_today_and_cuts_no_time(card: Any) -> None:
     rows = (
-        CalendarRow("day", "Monday", "September 28", "", "", "past"),
-        CalendarRow("event", "Bin day", "All day", "", "#488fc2", "past"),
         CalendarRow("day", "Today", "September 29", "", "", "today"),
         CalendarRow("event", "Review", "10:00 AM - 12:30 PM", "Room 4", "#f19052", "today"),
         CalendarRow("event", "Call", "Until 10:00 AM", "", "#488fc2", "today"),
@@ -2673,10 +2671,8 @@ def test_a_calendar_dims_past_days_highlights_today_and_cuts_no_time(card: Any) 
         for name in ("eventTime", "dayText", "dayDate"):
             for item in calendar.find_all(name):
                 assert not item.property("truncated"), item.property("text")
-        faded = [r.property("opacity") for r in calendar.find_all("calendarDay")]
-        assert sorted(faded) == [0.5, 1.0, 1.0]
         bands = [b.property("opacity") for b in calendar.find_all("dayBand") if b.isVisible()]
-        assert len(bands) == 3 and max(bands) > 2 * min(bands)
+        assert len(bands) == 2 and max(bands) > 2 * min(bands)
 
 
 def test_a_calendar_card_shows_the_fixed_error_and_empty_lines(card: Any) -> None:
