@@ -587,12 +587,22 @@ async def test_every_other_navigate_tile_still_opens_its_pop_up(
     assert rig.sent == [] and rig.shown == []
 
 
-async def test_a_lock_tile_of_an_unavailable_lock_says_so() -> None:
+@pytest.mark.parametrize("value", ["unavailable", "unknown"])
+async def test_a_lock_tile_of_a_lock_without_a_state_still_opens_its_pop_up(value: str) -> None:
     rig = Rig(pin=FakePin(PinResult.RIGHT))
-    rig.set("lock.side", "unavailable")
+    rig.set("lock.side", value)
     await rig.act(GO_SIDE)
-    assert rig.dialog is not None and rig.dialog.title == "Unavailable"
-    assert rig.sent == [] and rig.went == []
+    assert rig.went == ["#security"]
+    assert rig.sent == [] and rig.shown == []
+
+
+async def test_a_lock_tile_still_opens_its_pop_up_while_the_pin_is_locked_out() -> None:
+    pin = FakePin(PinResult.RIGHT)
+    pin.wait = 1800.0
+    rig = Rig(pin=pin)
+    await rig.act(GO_SIDE)
+    assert rig.went == ["#security"]
+    assert rig.sent == [] and rig.shown == []
 
 
 async def test_a_lock_tile_of_a_lock_with_a_code_asks_for_the_code_then_the_pin() -> None:

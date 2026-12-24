@@ -318,15 +318,15 @@ class ActionSession:
 
     def _guarded_toggle(self, node: CardNode, spec: ActionSpec) -> ActionSpec | None:
         """The toggle a tap on a lock or garage-door tile runs in place of its navigate, so the
-        PIN keypad comes up at once. None keeps the navigate: no PIN is installed, the gate
-        refuses one of the two services or asks no PIN for it, or the lock wants a code and the
-        keypad for codes is off."""
+        PIN keypad comes up at once. None keeps the navigate: no PIN is installed or the PIN is
+        locked out, the entity has no usable state, the gate refuses one of the two services or
+        asks no PIN for it, or the lock wants a code and the keypad for codes is off."""
         entity = node.fields.get("entity")
         gate = self._gate
         if (
             spec.kind != "navigate" or node.type != "tile" or not isinstance(entity, str)
             or entity.partition(".")[0] not in ("lock", "cover")
-            or self._pin is None or gate is None
+            or self._pin is None or self._pin.locked_for() > 0 or gate is None
             or self._switches.readonly or self._switches.actions_off  # asked here: no log line
         ):
             return None
@@ -342,7 +342,9 @@ class ActionSession:
             ):
                 return None
         state = self._store.get(entity)
-        if state is not None and _wants_code(toggle.services[0], state) and not self._keypad:
+        if state is None or state.state in _NO_STATE:
+            return None
+        if _wants_code(toggle.services[0], state) and not self._keypad:
             return None
         return toggle
 
