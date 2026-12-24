@@ -73,6 +73,10 @@ Cards that are drawn simpler than in the browser. Build only what is missed on t
 - [ ] Media player: play, pause, volume and source only.
 - [ ] Remote: the keys are shown but do nothing.
 - [ ] Calendar: the week list only, without the view switcher.
+- [ ] Power flow card: the `display_zero_lines` modes `transparency`, `grey_out` and `custom` are
+      drawn as `show`, a unit or dot speed option written as text is not used, and
+      `display_zero_state: false` hides the value at 0 for solar only, not for a device or the
+      fossil fuel node (which is not drawn).
 
 Larger, after the panel has replaced the browser kiosk:
 
