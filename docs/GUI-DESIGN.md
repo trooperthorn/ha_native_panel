@@ -196,6 +196,8 @@ The engine's registry (`hapanel.engine.importer.cards.REGISTRY`) already holds t
 
 The placeholder component exists from slice M3.2 on, so every type not yet built in an earlier slice still draws at its engine rectangle, which lets the geometry be checked from the first slice. Reasons are the model's fixed strings; type names come from the registry key set or the literal "unsupported type", so no HA-supplied text reaches the frame through a reason.
 
+The room pop-up (a navigate to `/homescape?room=<area_id>`, ARCHITECTURE.md "Room link and room pop-up") is built from these cards only: a subtitle heading with the floor's name, then one tile per entity, two to a row: temperature, humidity, then lights, switches, fans, covers, climate, media players, locks and the binary sensors that are on. An area with none of these, or with only binary sensors that are all off, shows the heading `Nothing to show for this room`. It adds no component and no QML. Its look on the panel is UNVERIFIED.
+
 ### 2.4 Theme mapping
 
 - `hapanel.engine.theme` (new) reads the theme variables from `frontend/get_themes` live, or from `themes/optimized.yaml` through the offline loader in fake mode and CI, and produces a frozen `ThemeTokens` (colours as `#rrggbb` or `#aarrggbb` strings, the 2 px gaps, square corners, no shadows, dark mode only; dashboard-inventory.md 4.2). Unknown variables are ignored and listed as key paths.

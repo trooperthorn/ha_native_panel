@@ -173,9 +173,7 @@ def _text(value: Any) -> str:
 def _resolve(entity_id: str, registries: Registries, state: EntityState) -> _Context:
     entity = registries.entity(entity_id)
     device = registries.device(entity.device_id) if entity and entity.device_id else None
-    area_id = entity.area_id if entity and entity.area_id is not None else None
-    if area_id is None and device is not None:
-        area_id = device.area_id
+    area_id = registries.entity_area(entity_id)
     area = registries.area(area_id) if area_id else None
     floor_id = area.floor_id if area else None
     floor = registries.floor(floor_id) if floor_id else None

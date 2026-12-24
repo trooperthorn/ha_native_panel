@@ -136,6 +136,12 @@ closes itself after `MAP_SECONDS`. With `[map] tiles` and stills allowed the car
 more wanted image of the poller, fetched from Home Assistant's own map_tiles proxy; else the card
 shows its text lines only. Fake tiles come from `tiles/<zoom>-<column>-<row>.png`. A location and
 a tile number are never logged.
+
+Room pop-up. A tap on a room link (`importer.room`, a navigate to "/homescape?room=<area_id>")
+opens a surface with the area's entities (`_show_room`) in place of Homescape, which needs a
+browser. It closes itself after `ROOM_SECONDS`. A navigate does not pass the action gate and the
+tap sends nothing, so it also opens on a read-only panel; the taps on its cards pass the gate like
+any other. A list cut at the bound logs a count, never an area or an entity.
 """
 
 import asyncio
@@ -243,6 +249,7 @@ from hapanel.engine.health import (
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import CardNode, Dashboard, PolicyInputs, build_model
 from hapanel.engine.importer.pipeline import import_dashboard
+from hapanel.engine.importer.room import room_config, room_entities, room_link
 from hapanel.engine.layer import (
     CONSOLE_STATES,
     Content,
@@ -309,6 +316,8 @@ CAMERA_SECONDS = 180.0  # it closes itself: live video is not for leaving on
 MAP_KEY = "map"  # the key of a surface that shows where one entity is
 MAP_SECONDS = 180.0  # it closes itself, as a camera does
 MAP_DOMAINS = ("person", "device_tracker", "zone")  # a tap on one of these opens the map
+ROOM_KEY = "room"  # the key of a surface that shows the entities of one area
+ROOM_SECONDS = 180.0  # it closes itself, as the map does
 PUSHED = "pushed"  # the key of a surface the bridge opened
 DOORBELL_TAG = "doorbell_intercom"  # other pushed pop-ups wait for this one
 BROADCAST_TAG = "security_broadcast"  # but not this one
@@ -1121,6 +1130,9 @@ class PanelRuntime:
         model = self._model
         if model is None:
             return False
+        area_id = room_link(path)
+        if area_id is not None:
+            return self._show_room(area_id)
         if path.startswith("#"):
             for popup in model.popups:
                 if popup.hash == path and popup.card_class is not CardClass.DROPPED:
@@ -1184,6 +1196,26 @@ class PanelRuntime:
         return self._popup.open(
             model, MAP_KEY, clean_text(entity_name(None, state, entity_id), MAX_POPUP_TITLE),
             seconds=MAP_SECONDS, then=(lambda: self._navigate(under)) if under else None,
+        )
+
+    def _show_room(self, area_id: str) -> bool:
+        """Open a pop-up with the entities of this area, where a browser would open Homescape.
+        False for an area the registries do not hold and in a pop-up that Home Assistant
+        pushed."""
+        registries, under = self._presenter_registries or Registries(), self._popup.key
+        area = registries.area(area_id)
+        if under == PUSHED or area is None:
+            return False
+        cut = room_entities(area_id, registries).cut
+        if cut:
+            log.info("room: entities cut to the bound; %d not drawn", cut)
+        model = build_model(
+            room_config(area_id, registries, ROOM_KEY), registries,
+            {s.entity_id: s for s in self._store.states()}, PolicyInputs(self._config),
+        )
+        return self._popup.open(
+            model, ROOM_KEY, clean_text(area.name or area_id, MAX_POPUP_TITLE),
+            seconds=ROOM_SECONDS, then=(lambda: self._navigate(under)) if under else None,
         )
 
     def _show_popup(self, view: PopupView | None) -> None:

@@ -2,7 +2,8 @@
 
 `subscription_ids(model, config)` is the union of the entity refs of every live node, the matched
 ids of every auto-entities and for_each CandidateSet on those nodes, the control set and the
-`[cameras]` allowlist. The refs of a node already hold the extractor ids and every action's
+`[cameras]` allowlist. The live panel also adds what the room pop-ups of the model's room links
+show. The refs of a node already hold the extractor ids and every action's
 entity and target ids, so a perform-action target used nowhere else is subscribed and the gate's
 bounds can read it from the store. The nodes of a DROPPED pop-up, its header included, are not
 live and add nothing. `model` may be None: the set is then the control set plus the allowlist.
@@ -17,9 +18,11 @@ from dataclasses import dataclass
 
 from hapanel.engine.config import Config
 from hapanel.engine.ha.forecast import forecast_entity
+from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import SubscriptionError, validate_entity_ids
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import CardNode, Dashboard
+from hapanel.engine.importer.room import room_entities, room_link
 from hapanel.engine.layout import is_radar_card, radar_has_strip
 from hapanel.engine.present.taps import named_entities
 
@@ -55,6 +58,19 @@ def implicit_entity_ids(node: CardNode, forecast: str | None = None) -> tuple[st
     return named_entities(node)
 
 
+def room_entity_ids(node: CardNode, registries: Registries) -> tuple[str, ...]:
+    """The entities the room pop-ups show that this card's kept room links open
+    (`room.room_entities`, so at most its bound for a link). Like the implicit ids they are not
+    in `entity_refs`."""
+    found: list[str] = []
+    for entry in node.actions:
+        area_id = room_link(entry.spec.navigation_path or "")
+        if entry.spec.kind == "navigate" and area_id:
+            room = room_entities(area_id, registries)
+            found.extend((*room.climate, *room.entities))
+    return tuple(found)
+
+
 @dataclass(frozen=True)
 class SubscriptionSet:
     ids: tuple[str, ...]
@@ -67,13 +83,15 @@ def subscription_ids(
     *,
     section_visibility: bool = False,
     implicit_entities: bool = False,
+    registries: Registries | None = None,
 ) -> SubscriptionSet:
     """Build the set for `EntitySession.set_entity_ids`.
 
     `section_visibility` also adds the entity refs of every non-disabled section of a view, the
     entities its visibility conditions name. Only the live panel passes it; the shadow does not,
     so its subscription set and wire traffic stay as they were. `implicit_entities` adds the
-    entities a live card reads without naming them (`implicit_entity_ids`), likewise opt-in.
+    entities a live card reads without naming them (`implicit_entity_ids`), likewise opt-in,
+    and with `registries` those of the room pop-ups its room links open (`room_entity_ids`).
     """
     ids: dict[str, None] = {}
     notes: list[str] = []
@@ -103,6 +121,9 @@ def subscription_ids(
             if implicit_entities:
                 for index, raw in enumerate(implicit_entity_ids(node, forecast)):
                     add(raw, f"{node.path}.implicit[{index}]")
+                if registries is not None:
+                    for index, raw in enumerate(room_entity_ids(node, registries)):
+                        add(raw, f"{node.path}.room[{index}]")
         if section_visibility:
             for view in model.views:
                 for section in view.sections:
