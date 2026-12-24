@@ -5,8 +5,8 @@ import QtQuick.Shapes
 // CardProxy. Without a needle a value arc of 180 * fraction degrees is drawn in valueColor over a
 // base arc; with a needle the level bands are arcs and a needle is rotated by 180 * fraction.
 // A press is reported as a gesture name for the main view to send. All text is plain text. The radius comes from the item
-// size. The base arc takes the page background from the `theme` context property when there is
-// one. Every pixel value here is UNVERIFIED against a browser dump.
+// size. The base arc takes the state-inactive colour from the `theme` context property when there is
+// one (the card itself is the page colour). Every pixel value here is UNVERIFIED against a browser dump.
 Rectangle {
     id: root
 
@@ -32,7 +32,7 @@ Rectangle {
     readonly property bool hasNeedle: card ? card.needle : false
     readonly property var levels: card ? card.levels : []
     readonly property string valueColor: card ? card.valueColor : "transparent"
-    readonly property string trackColor: typeof theme !== "undefined" ? theme.pageBackground : "#111111"
+    readonly property string trackColor: typeof theme !== "undefined" ? theme.stateInactive : "#333333"
     readonly property real centerX: width / 2
     readonly property real centerY: Math.max(0, height - nameHeight - valueHeight - topPadding)
     readonly property real arcRadius: Math.max(0,

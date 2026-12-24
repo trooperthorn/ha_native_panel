@@ -20,6 +20,7 @@ from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.taps import item_key
 from hapanel.engine.runtime import MeasuredHeight, PopupInput, ScrollWindow, Touched, Viewport
 from hapanel.engine.theme import ThemeTokens
+from test_pin import HASH
 from test_runtime_live import (
     CONSOLE_STATE_ENTITY,
     LIMIT,
@@ -350,3 +351,45 @@ def test_the_name_of_a_popup_stands_in_its_title_bar_only(
     cards = popup_model(model.popups[0], model).views[0].sections[0].cards
     assert [c.type for c in cards] == ["custom:bubble-card"] * kept + ["tile"]
     assert not kept or cards[0].fields["show_name"] is False
+
+
+@pytest.mark.parametrize("installed", [True, False])
+async def test_a_lock_tile_asks_for_the_pin_only_when_one_is_installed(
+    fake: FakeHA, tmp_path: Path, creds: Path, shown: Shown, installed: bool  # noqa: F811
+) -> None:
+    """The pair comes from the lock tile inside the pop-up; the tapped tile only navigates."""
+    raw = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": [
+        {"type": "tile", "entity": "lock.front",
+         "tap_action": {"action": "navigate", "navigation_path": "#security"}},
+        {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#security",
+         "name": "Security", "cards": [
+             {"type": "tile", "entity": "lock.front", "features": [{"type": "lock-commands"}]},
+         ]},
+    ]}]}]}
+    fake.results["lovelace/config"] = lambda _d: raw
+    if installed:
+        (creds / "hapanel-pin").write_text(HASH + "\n", encoding="ascii")
+    dialogs: list[Any] = []
+    async with running(
+        fake, tmp_path, creds, over={"readonly": False, "actions_off": False},
+        on_popup=shown.views.append, on_popup_frame=shown.frames.append,
+        on_dialog=dialogs.append,
+    ) as live:
+        await fake.wait_command(lambda: bool(fake.of_type("subscribe_entities")))
+        await fake.push(fake.of_type("subscribe_entities")[-1]["id"], {"a": {
+            CONSOLE_STATE_ENTITY: rec("normal"),
+            "lock.front": rec("locked", friendly_name="Front Entry"),
+        }})
+        await live.until(lambda: Content.FULL in live.frames.contents())
+        live.runtime.ui_input(CardAction(f"{CARD}[0]", "tap", 0.1))
+        if installed:
+            await live.until(lambda: bool(dialogs))
+            assert (dialogs[-1].kind, dialogs[-1].title, dialogs[-1].state) == (
+                "pin", "Unlock Front Entry?", "Panel PIN"
+            )
+            assert shown.views == []
+        else:
+            await live.until(lambda: shown.now is not None)
+            assert shown.now is not None and shown.now.title == "Security"
+            assert dialogs == []
+        assert fake.of_type("call_service") == []

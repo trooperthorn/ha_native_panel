@@ -16,7 +16,7 @@ N, D, P, X = CardClass.NATIVE, CardClass.DEGRADED, CardClass.PLACEHOLDER, CardCl
 EXPECTED = {
     "tile": N, "heading": N, "clock": N, "conditional": N, "glance": N, "weather-forecast": N,
     "horizontal-stack": N, "vertical-stack": N, "grid": N, "gauge": N, "picture-glance": N,
-    "entities": N, "markdown": N, "picture-entity": N, "statistics-graph": N,
+    "entities": N, "markdown": N, "picture-entity": N, "statistics-graph": N, "map": D,
     "energy-usage-graph": N, "calendar": D, "alarm-panel": N, "thermostat": D, "humidifier": D,
     "custom:decluttering-card": P, "custom:bubble-card": N, "custom:vertical-stack-in-card": N,
     "custom:auto-entities": N, "custom:power-flow-card-plus": D, "custom:weatherwise-card": P,
@@ -33,7 +33,7 @@ MINIMAL: dict[str, dict[str, Any]] = {
 
 
 def test_registry_has_exactly_the_expected_keys_and_classes() -> None:
-    assert len(EXPECTED) == 33
+    assert len(EXPECTED) == 34
     assert set(REGISTRY) == set(EXPECTED)
     for key, expected in EXPECTED.items():
         entry = REGISTRY[key]

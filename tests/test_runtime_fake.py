@@ -45,6 +45,8 @@ from hapanel.engine.present.views import (
     RADAR_NOTE_WAITING,
     ROW_DAY,
     ROW_EVENT,
+    TRANSPARENT,
+    BubbleButtonView,
     CalendarRow,
     CalendarView,
     EnergyView,
@@ -309,11 +311,41 @@ def test_the_first_full_frame_carries_the_tree_and_a_change_carries_one_delta(
     assert len(delta_frames) == 1
     (delta,) = [c for c in delta_frames[0].cards if c.path == "views[0].sections[1].cards[2]"]
     assert dict(delta.changes) == {
-        "state_text": "Off", "background": "#121212", "icon_color": "#666666",
+        "state_text": "Off", "icon_color": "#666666",  # the tile stays on the page colour
         "name_color": "#727272", "state_color": "#727272", "icon": "mdi:lightbulb-off",
     }
     assert delta_frames[0].tree is None
     assert sink.frames.index(delta_frames[0]) > sink.frames.index(full)
+
+
+def test_cards_are_the_page_colour_and_only_a_room_that_is_off_is_grey(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    event = {"c": {"light.fx_beta": {"+": {"s": "off", "lu": 1796205601.0}}}}
+    scenario = _scenario(tmp_path, [{"at": 1.0, "event": event}])
+    sink = Recorder()
+    runtime = _runtime(made, clock, scenario, tmp_path / "state", sink)
+    runtime.start()
+    assert sink.wait_frame(lambda f: bool(f.cards))
+    runtime.stop()
+    (full,) = [f for f in sink.frames if f.tree is not None]
+    theme = full.theme
+    assert theme is not None
+    assert (theme.page_background, theme.card_background, theme.card_on) == ("#000000",) * 3
+    assert (theme.card_off, theme.card_unavailable) == ("#121212", "#330000")
+    rooms = {v.path for v in full.views if isinstance(v, BubbleButtonView)}
+    others = [v for v in full.views if v.path not in rooms]
+    # On tiles, off tiles, graphs, lists and the rest: nothing is a grey card any more.
+    assert {type(v) for v in others} >= {TileView, MarkdownView, GraphView}
+    assert {v.state_text for v in others if isinstance(v, TileView)} >= {"On", "Off"}
+    assert {v.style.background for v in others} == {"#000000", TRANSPARENT}
+    # The lit rooms of the scenario are switch buttons, filled with the accent colour.
+    assert {v.style.background for v in full.views if v.path in rooms} == {theme.accent_color}
+    greyed = {c.path for f in sink.frames for c in f.cards
+              if dict(c.changes).get("background") == "#121212"}
+    assert greyed and greyed <= rooms
+    assert all("background" not in dict(c.changes)
+               for f in sink.frames for c in f.cards if c.path not in rooms)
 
 
 STATS_START = datetime(2026, 12, 20, 13, 19, 0, tzinfo=UTC)  # 60 s before the next HH:20
@@ -473,6 +505,7 @@ class _Sequence:
         self.user_id = user_id
         self.time_zone: str | None = None
         self.location = (None, None, None)
+        self.miles = False
 
 
 def test_the_live_presenter_takes_the_sequence_user_id_and_rebuilds_when_it_changes(
@@ -489,6 +522,11 @@ def test_the_live_presenter_takes_the_sequence_user_id_and_rebuilds_when_it_chan
     assert runtime._adopt_presenter() is True
     assert runtime._presenter is not first
     assert runtime._presenter is not None and runtime._presenter._user_id == "u-2"
+    second = runtime._presenter
+    runtime._sequence.miles = True  # Home Assistant's unit system changed
+    assert runtime._adopt_presenter() is True
+    assert runtime._presenter is not second and runtime._presenter.miles is True
+    assert runtime._adopt_presenter() is False
 
 
 def _console(state: str, at: float) -> dict[str, object]:

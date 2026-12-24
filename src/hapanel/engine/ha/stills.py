@@ -11,7 +11,9 @@ injected clock and sleep, one tick per second, and takes its inputs as callables
 (slot, entity) pairs, a gate and the fetch. A tick fetches nothing while the gate is closed, and
 at most one camera otherwise (one request in flight), the due one that has waited longest, each
 camera at most every `STILL_REFRESH_SECONDS`. One that failed `STILL_FAILURES` times in a row is
-tried only every `STILL_RETRY_SECONDS`, so that its timeouts leave room for the others. A slot
+tried only every `STILL_RETRY_SECONDS`, so that its timeouts leave room for the others. While
+the `fast` callable is true (a camera pop-up with no live picture) the interval of a camera that
+is not failing is `POPUP_REFRESH_SECONDS`; a held radar picture keeps its own. A slot
 that has no still takes one under `STILL_REUSE_SECONDS` old from
 another slot of the same camera. A slot that leaves the wanted set is forgotten at once, and all
 held bytes go when the gate closes (C30); the attempt times stay, so the rate bound survives a
@@ -33,7 +35,14 @@ Album art is a third kind of source (`art_source`): `media_player.<name>#<digest
 digest stands for the picture playing now and is never sent. It is fetched from the player's fixed
 /api/media_player_proxy/ path with the token in the header, as for a camera, and has the format
 and size limits of an uploaded image. It follows the image rules above, except that held art is
-never fetched again: a new picture is a new source. No Qt.
+never fetched again: a new picture is a new source.
+
+A map tile is a fourth kind (`tile_source`): the path of one raster tile on Home Assistant's own
+map_tiles proxy (2026.9 or newer), which fetches it from OpenStreetMap, so the panel asks nobody
+else. It is fetched with the token in the header and has the limits of an uploaded image (the
+proxy answers with a PNG). It follows the image rules above. A 403 on one only leaves the map
+empty; a 404 (no such proxy) and a 502 (no answer from the tile server) do the same. Neither a
+tile nor its numbers are ever logged: they say where somebody is. No Qt.
 """
 
 import asyncio
@@ -62,6 +71,9 @@ MAX_JPEG_MARKERS = 256
 # age is handed to another card of the same camera instead of being fetched again.
 STILL_REFRESH_SECONDS = 10.0
 STILL_REUSE_SECONDS = 2.0
+# UNVERIFIED (default, open to change; not measured on the Home Assistant host): the still of
+# a camera pop-up that has no live picture is fetched this often.
+POPUP_REFRESH_SECONDS = 2.0
 # Default, open to change: a camera that keeps failing is tried less often.
 STILL_FAILURES = 3  # in a row; a short outage keeps the normal rate
 STILL_RETRY_SECONDS = 60.0
@@ -274,9 +286,42 @@ def is_art(source: str) -> bool:
     return _ART.fullmatch(source) is not None
 
 
+# Map tiles: only this exact shape, on the configured host (homeassistant/components/map_tiles/
+# views.py, MapTilesRasterView, core 2026.12.3).
+_TILE = re.compile(
+    r"/api/map_tiles/raster/(0|[1-9]\d?)/(0|[1-9]\d{0,6})/(0|[1-9]\d{0,6})\.png"
+)
+_TILE_PREFIX = "/api/map_tiles/raster/"
+MAX_TILE_ZOOM = 19  # the proxy's RASTER_MAX_ZOOM
+
+
+def tile_source(zoom: int, column: int, row: int) -> str | None:
+    """The source name of one raster tile, which is its path, or None outside the grid."""
+    source = f"{_TILE_PREFIX}{zoom}/{column}/{row}.png"
+    return source if is_tile(source) else None
+
+
+def is_tile(source: str) -> bool:
+    match = _TILE.fullmatch(source)
+    if match is None:
+        return False
+    zoom, column, row = (int(part) for part in match.groups())
+    return zoom <= MAX_TILE_ZOOM and column < 2**zoom and row < 2**zoom
+
+
+def tile_url(ws_url: str, source: str) -> str:
+    """The map_tiles URL of a tile source, on the host of the WebSocket URL."""
+    if not is_tile(source):
+        raise StillUrlRefused("tile source not allowed")
+    if ha_url_problem(ws_url) is not None:
+        raise StillUrlRefused("bad Home Assistant url")
+    parts = urlsplit(ws_url)
+    return f"{_SCHEMES[parts.scheme]}://{parts.netloc}{source}"
+
+
 def is_image(source: str) -> bool:
-    """An uploaded image or album art: anything but a camera."""
-    return image_path(source) is not None or is_art(source)
+    """An uploaded image, album art or a map tile: anything but a camera."""
+    return image_path(source) is not None or is_art(source) or is_tile(source)
 
 
 def art_url(ws_url: str, source: str) -> str:
@@ -303,10 +348,12 @@ def make_still_session() -> aiohttp.ClientSession:
 class StillsFetcher:
     """Fetches one still at a time from Home Assistant and returns only bytes that passed C36.
 
-    Enabled only between `authenticated()` and `disconnected()`. A 401 on a camera still or on
-    album art calls
-    `on_auth_failure` once and disables the fetcher for the rest of the process. A 403 on one stops
-    stills until the next `authenticated()` (default, open to change). On an uploaded image,
+    Enabled only between `authenticated()` and `disconnected()`. A 401 on a camera still, on
+    album art or on a map tile calls
+    `on_auth_failure` once and disables the fetcher for the rest of the process. A 403 on a camera
+    still or on album art stops
+    stills until the next `authenticated()` (default, open to change); on a map tile it only
+    leaves the map empty. On an uploaded image,
     requested without the token, both only leave the area empty. Every other failure returns None
     and is logged with a fixed word at most once per kind. The token is never logged, never in an
     error and never in `repr`.
@@ -366,8 +413,8 @@ class StillsFetcher:
             await session.close()
 
     async def fetch(self, source: str) -> bytes | None:
-        """The validated bytes for a camera (a JPEG) or for album art (a JPEG or PNG), or None.
-        Never raises for a network failure."""
+        """The validated bytes for a camera (a JPEG) or for album art or a map tile (a JPEG or
+        PNG), or None. Never raises for a network failure."""
         if not self.active:
             return None
         async with self._lock:
@@ -376,7 +423,8 @@ class StillsFetcher:
             return await self._fetch_locked(source)
 
     async def fetch_source(self, source: str) -> bytes | None:
-        """An image path goes to `fetch_image`, anything else to `fetch` (a camera or art)."""
+        """An image path goes to `fetch_image`, anything else to `fetch` (a camera, art or a
+        map tile)."""
         if image_path(source) is not None:
             return await self.fetch_image(source)
         return await self.fetch(source)
@@ -401,17 +449,21 @@ class StillsFetcher:
             return await self._get(url, authorized=False, png=True)
 
     async def _fetch_locked(self, source: str) -> bytes | None:
-        art = is_art(source)
+        art, tile = is_art(source), is_tile(source)
         try:
-            url = art_url(self._url, source) if art else still_url(
-                self._url, source, self._allowlist
+            url = (
+                tile_url(self._url, source) if tile
+                else art_url(self._url, source) if art
+                else still_url(self._url, source, self._allowlist)
             )
         except StillUrlRefused:
             self._note("not_allowed")
             return None
-        return await self._get(url, authorized=True, png=art)
+        return await self._get(url, authorized=True, png=art or tile, stop_on_403=not tile)
 
-    async def _get(self, url: str, *, authorized: bool, png: bool = False) -> bytes | None:
+    async def _get(
+        self, url: str, *, authorized: bool, png: bool = False, stop_on_403: bool = True
+    ) -> bytes | None:
         status = 0
         is_png = False
         body = b""
@@ -442,6 +494,9 @@ class StillsFetcher:
             return None
         if status == _HTTP_UNAUTHORIZED:
             await self._latch()
+            return None
+        if status == _HTTP_FORBIDDEN and not stop_on_403:
+            self._note("tile_refused")
             return None
         if status == _HTTP_FORBIDDEN:
             self._forbidden = True
@@ -485,6 +540,7 @@ class StillsFetcher:
 
 FAKE_STILLS_DIR = "stills"
 FAKE_IMAGES_DIR = "images"
+FAKE_TILES_DIR = "tiles"
 
 
 class FakeStills:
@@ -510,16 +566,20 @@ class FakeStills:
 
     async def fetch_image(self, path: str) -> bytes | None:
         """`images/<id>.jpg`, or `.png` when there is one, for a strict image path; same checks.
-        The id of album art is its media player."""
+        The id of album art is its media player. A map tile is `tiles/<zoom>-<column>-<row>.png`."""
         if not is_image(path):
             self._note("not_allowed")
             return None
+        if is_tile(path):
+            name = path.removeprefix(_TILE_PREFIX).replace("/", "-")
+            return self._checked(FAKE_TILES_DIR, name, png=True)
         image_id = path.split("#")[0].removeprefix(_IMAGE_PREFIX).split("/", 1)[0]
         png = (self._root / FAKE_IMAGES_DIR / f"{image_id}.png").is_file()
         return self._checked(FAKE_IMAGES_DIR, f"{image_id}.{'png' if png else 'jpg'}", png=png)
 
     async def fetch_source(self, source: str) -> bytes | None:
-        """An image path or album art goes to `fetch_image`, anything else to `fetch`."""
+        """An image path, album art or a map tile goes to `fetch_image`, anything else to
+        `fetch`."""
         if is_image(source):
             return await self.fetch_image(source)
         return await self.fetch(source)
@@ -595,9 +655,11 @@ class StillsPoller:
         sleep: Sleep = asyncio.sleep,
         slow: Iterable[str] = (),
         surface_slot: int = 1000,
+        fast: Callable[[], bool] = lambda: False,
     ) -> None:
         self._fetch = fetch
         self._wanted = wanted
+        self._fast = fast  # true while the wanted cameras are polled at the pop-up rate
         self._slow = frozenset(slow)  # the radar cameras
         self._surface_slot = surface_slot  # slots from here on belong to pop-ups
         self._gate = gate
@@ -671,9 +733,10 @@ class StillsPoller:
         }
         now = self._clock()
         sources = {source for _slot, source in wanted}
-        self._attempts = {  # every song is a new source: the old ones go
+        self._attempts = {  # every song and every map tile is a new source: the old ones go
             source: at for source, at in self._attempts.items()
-            if source in sources or not is_art(source) or now - at < IMAGE_RETRY_SECONDS
+            if source in sources or not (is_art(source) or is_tile(source))
+            or now - at < IMAGE_RETRY_SECONDS
         }
         self._image_failed.intersection_update(self._attempts)
         for slot, held in sorted(self._held.items()):
@@ -707,8 +770,9 @@ class StillsPoller:
             return True
         if self._failures.get(entity, 0) >= STILL_FAILURES:
             return now - last >= STILL_RETRY_SECONDS
-        slow = entity in self._slow and entity in held_sources
-        return now - last >= (RADAR_REFRESH_SECONDS if slow else STILL_REFRESH_SECONDS)
+        if entity in self._slow and entity in held_sources:
+            return now - last >= RADAR_REFRESH_SECONDS
+        return now - last >= (POPUP_REFRESH_SECONDS if self._fast() else STILL_REFRESH_SECONDS)
 
     def _image_due(self, path: str, now: float, held_sources: set[str]) -> bool:
         last = self._attempts.get(path)

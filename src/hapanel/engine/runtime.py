@@ -129,6 +129,13 @@ each wanted slot. Live stills come from `StillsFetcher`; fake stills from `still
 (allowlisted cameras only) and `images/<id>.jpg` under the scenario root (`FakeStills`), only when
 stills are allowed. The fetcher is told about each connection (`authenticated` on CONNECTED,
 `disconnected` on any other state) and its session is closed on stop.
+
+Location pop-up. A more-info tap on a `person`, `device_tracker` or `zone` entity with usable
+coordinates opens a surface with one map card (`_show_map`) in place of the information dialog; it
+closes itself after `MAP_SECONDS`. With `[map] tiles` and stills allowed the card's tile is one
+more wanted image of the poller, fetched from Home Assistant's own map_tiles proxy; else the card
+shows its text lines only. Fake tiles come from `tiles/<zoom>-<column>-<row>.png`. A location and
+a tile number are never logged.
 """
 
 import asyncio
@@ -165,6 +172,7 @@ from hapanel.engine.actions.session import (
 )
 from hapanel.engine.blank import Blanker, Switch, wlopm_switch
 from hapanel.engine.bridge import (
+    REGISTER_ID,
     Bridge,
     ClosePushed,
     MoreInfo,
@@ -278,9 +286,9 @@ from hapanel.engine.present.frame import (
 from hapanel.engine.present.items import entity_name
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.taps import named_entities
-from hapanel.engine.present.views import merge_structure
+from hapanel.engine.present.views import map_spot, merge_structure
 from hapanel.engine.switches import HA_URL_VAR, Switches, check_fake_switches, check_live_switches
-from hapanel.engine.theme import ThemeTokens, load_fake_tokens
+from hapanel.engine.theme import ThemeTokens, flat_cards, load_fake_tokens
 from hapanel.engine.translations import Translations
 
 log = logging.getLogger(__name__)
@@ -298,6 +306,9 @@ THREAD_NAME = "hapanel-runtime"
 MAX_POPUP_TITLE = 120
 CAMERA_KEY = "camera"  # the key of a surface that shows one tapped camera
 CAMERA_SECONDS = 180.0  # it closes itself: live video is not for leaving on
+MAP_KEY = "map"  # the key of a surface that shows where one entity is
+MAP_SECONDS = 180.0  # it closes itself, as a camera does
+MAP_DOMAINS = ("person", "device_tracker", "zone")  # a tap on one of these opens the map
 PUSHED = "pushed"  # the key of a surface the bridge opened
 DOORBELL_TAG = "doorbell_intercom"  # other pushed pop-ups wait for this one
 BROADCAST_TAG = "security_broadcast"  # but not this one
@@ -483,6 +494,7 @@ class PanelRuntime:
             locked=self._keypad_ready, pin=_pin_guard(live, clock), keypad=config.keypad,
             navigate=self._navigate,
             show_camera=self._show_camera,
+            show_map=self._show_map,
         )
         self._on_popup = on_popup if on_popup is not None else _ignore
         self._video: LiveVideo | None = None
@@ -504,14 +516,18 @@ class PanelRuntime:
         if live is not None and not switches.bridge_off:
             if config.browser_id is None:
                 raise PanelRuntimeError("HAPANEL_BRIDGE=on needs [bridge] browser_id")
-            self._bridge = Bridge(config.browser_id, self._on_pushed, sleep)
+            self._bridge = Bridge(
+                config.browser_id, self._on_pushed, sleep,
+                may_register=config.bridge_register and _may_register(config.browser_id, switches),
+            )
             self._reload = ForcedReload(switches, live.state_dir / RELOAD_FILE)
         self._throttle = FrameThrottle(sink, clock)
         self._viewport_width = logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale)
-        self._tokens = ThemeTokens()
+        self._tokens = flat_cards(ThemeTokens())
         self._translations = Translations()
         self._codepoints: Mapping[str, int] = codepoints or {}
         self._presenter_registries: Registries | None = None
+        self._radar_warned: set[tuple[int, int]] = set()  # count pairs already in the journal
         self._presenter: Presenter | None = None
         self._sequence: StartupSequence | None = None
         self._presenter_user_id: str | None = None  # fake mode has none; never logged
@@ -522,7 +538,7 @@ class PanelRuntime:
         self._forecast: ForecastSnapshot | None = None  # latest forecast snapshot
         self._forecast_session: ForecastSession | None = None  # live only
         if self._scenario is not None:
-            self._tokens = load_fake_tokens(self._scenario.root)
+            self._tokens = flat_cards(load_fake_tokens(self._scenario.root))
             self._translations = self._scenario.translations
             self._presenter_registries = self._scenario.registries
             self._presenter = self._new_presenter(self._scenario.registries)
@@ -589,7 +605,10 @@ class PanelRuntime:
             template_lookup=self._template_lookup(),
             camera_allowlist=self._config.camera_allowlist,
             radar_cameras=self._config.radar_cameras,
+            radar_warned=self._radar_warned,
             forecast_entity=self._config.forecast_entity,
+            map_tiles=self._config.map_tiles and self._stills_allowed,
+            miles=self._sequence is not None and self._sequence.miles,
             first_slot=first_slot,
             data_age=self._data_age,
         )
@@ -1142,6 +1161,31 @@ class PanelRuntime:
             seconds=CAMERA_SECONDS, then=(lambda: self._navigate(under)) if under else None,
         )
 
+    def _show_map(self, entity_id: str) -> bool:
+        """Open a pop-up with a map of where this person, tracker or zone is. False, and the
+        caller shows the information dialog, for any other entity, for one without a location
+        and in a pop-up that Home Assistant pushed."""
+        state, under = self._store.get(entity_id), self._popup.key
+        if (
+            under == PUSHED
+            or entity_id.partition(".")[0] not in MAP_DOMAINS
+            or map_spot(state) is None
+        ):
+            return False
+        config = {"views": [{"path": MAP_KEY, "type": "sections", "sections": [
+            {"type": "grid", "cards": [
+                {"type": "map", "entities": [entity_id], "grid_options": {"columns": "full"}},
+            ]},
+        ]}]}
+        model = build_model(
+            config, self._presenter_registries or Registries(),
+            {s.entity_id: s for s in self._store.states()}, PolicyInputs(self._config),
+        )
+        return self._popup.open(
+            model, MAP_KEY, clean_text(entity_name(None, state, entity_id), MAX_POPUP_TITLE),
+            seconds=MAP_SECONDS, then=(lambda: self._navigate(under)) if under else None,
+        )
+
     def _show_popup(self, view: PopupView | None) -> None:
         """Tell the GUI what is open. The live picture of the surface before it stops first."""
         if self._video is not None:
@@ -1462,10 +1506,20 @@ class PanelRuntime:
     def _new_poller(self, fetch: Callable[[str], Awaitable[bytes | None]]) -> StillsPoller:
         poller = StillsPoller(
             fetch, self._wanted_stills, self._stills_open, self._on_still, self._clock, self._sleep,
-            slow=self._config.radar_cameras, surface_slot=FIRST_SLOT,
+            slow=self._config.radar_cameras, surface_slot=FIRST_SLOT, fast=self._still_fast,
         )
         self._poller = poller
         return poller
+
+    def _still_fast(self) -> bool:
+        """A camera alone in its pop-up with no live picture starting or playing: its still is
+        fetched at the pop-up rate. The poller wants only the pop-up's camera then. A view whose
+        path is the same word is not that pop-up."""
+        view = self._popup.view
+        return (
+            self._popup.key == CAMERA_KEY and view is not None and view.kind != VIEW
+            and (self._video is None or not self._video.active)
+        )
 
     def _relayout(self) -> None:
         """Place once for every geometry input handled since the last time (one per batch)."""
@@ -1679,7 +1733,7 @@ class PanelRuntime:
         self._evaluate()
 
     def _on_live_theme(self, tokens: ThemeTokens) -> None:
-        self._tokens = tokens
+        self._tokens = flat_cards(tokens)
         if self._adopt_presenter():
             self._present_model()
         self._evaluate()
@@ -1694,7 +1748,8 @@ class PanelRuntime:
         """Build the live presenter from the latest registries and tokens; True if it is new.
 
         The registries exist only after the first fetch, so the presenter does too. A changed
-        registry set, user id or theme replaces it; the next FULL frame then carries a fresh tree.
+        registry set, user id, theme or length unit replaces it; the next FULL frame then carries
+        a fresh tree.
         """
         sequence = self._sequence
         registries = sequence.registries if sequence is not None else None
@@ -1708,6 +1763,7 @@ class PanelRuntime:
             and self._presenter_user_id == user_id
             and presenter.tokens == self._tokens
             and presenter.translations == self._translations
+            and presenter.miles == sequence.miles
         ):
             return False
         self._popup.close()
@@ -1997,6 +2053,20 @@ class _LiveHooks:
 
     def on_translations(self, translations: Translations) -> None:
         self._runtime._on_live_translations(translations)  # noqa: SLF001
+
+
+def _may_register(browser_id: str, switches: Switches) -> bool:
+    """Whether a panel with `[bridge] register` may register its id; a refusal is logged."""
+    if switches.readonly:
+        log.warning("bridge: not registering while read-only")
+        return False
+    if not REGISTER_ID.fullmatch(browser_id):
+        log.warning(
+            "bridge: not registering: [bridge] browser_id must be lowercase letters, digits "
+            "and underscores only"
+        )
+        return False
+    return True
 
 
 def _log_helper_end(task: asyncio.Future[None]) -> None:

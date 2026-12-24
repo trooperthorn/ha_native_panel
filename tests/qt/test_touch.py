@@ -204,7 +204,8 @@ def _keys(screen: Screen, *labels: str) -> None:
 
 
 def test_the_pin_keypad_shows_dots_and_hands_the_digits_on_once(screen: Screen) -> None:
-    screen.show(Dialog(3, "pin", "Close Garage?"))
+    screen.show(Dialog(3, "pin", "Close Garage?", "Panel PIN"))
+    assert screen.window.find("dialogState").property("text") == "Panel PIN"
     keypad = screen.window.find("keypad")
     _keys(screen, "1", "2", "3", "OK")
     assert screen.sent == [] and keypad.property("digits") == "123"  # too short to send

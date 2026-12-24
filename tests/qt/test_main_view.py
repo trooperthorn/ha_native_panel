@@ -47,6 +47,7 @@ from hapanel.engine.present.views import (
     GraphView,
     HeadingView,
     HorizonView,
+    MapView,
     MarkdownView,
     PictureGlanceView,
     PictureView,
@@ -105,6 +106,7 @@ INSIDE_BY_TYPE = {
     "media": "mediaBadge",
     "remote": "remoteKey",
     "receiver": "digitBar",
+    "map": "mapArea",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
@@ -1618,6 +1620,16 @@ def test_a_gauge_without_a_needle_sweeps_a_value_arc(card: Any) -> None:
     assert _gauge_path_property(arc, "data[0].pathElements[0].sweepAngle") == pytest.approx(45.0)
 
 
+def test_the_gauge_base_arc_shows_on_a_card_of_the_page_colour(card: Any) -> None:
+    view = _gauge_view()
+    gauge = card("Gauge.qml", replace(view, style=replace(view.style, background="#000000")))
+    assert gauge.messages == []
+    assert gauge.item.property("color").name() == "#000000"
+    # No `theme` here: the fallback is the state-inactive default, not the page colour.
+    base = gauge.find("baseArc")
+    assert _gauge_path_property(base, "data[0].strokeColor.toString()") == "#333333"
+
+
 def test_an_unavailable_gauge_draws_the_disabled_colours(card: Any) -> None:
     gauge = card("Gauge.qml", _gauge_view(fraction=0.0, available=False))
     assert gauge.messages == []
@@ -1928,6 +1940,16 @@ def _registry_components() -> dict[str, str]:
 _FACE_STYLE = ViewStyle("#242424", "#44739e", "#f0f0f0", "#b0b0b0")
 
 
+def _map_view(**changes: Any) -> MapView:
+    view = MapView(
+        "mp0", "map", Rect(0.0, 0.0, 300.0, 396.0), True, False, _FACE_STYLE,
+        slot=4, generation=0, has_still=False, pin_x=0.25, pin_y=0.5, pin_radius=0.1,
+        state_text="Work <b>x</b>", distance_text="1.2 km", changed_text="5 minutes ago",
+        note="Waiting for the map",
+    )
+    return replace(view, **changes)
+
+
 def _dummy_view(key: str) -> CardView:
     return {
         "tile": _tile_view,
@@ -1967,6 +1989,7 @@ def _dummy_view(key: str) -> CardView:
             "rm0", "remote", Rect(0.0, 0.0, 300.0, 120.0), True, False, _FACE_STYLE,
             "TV", "", "View only", (RemoteKey("key", 12.0, 48.0, 52.0, 52.0, "", "Power"),),
         ),
+        "map": _map_view,
         "placeholder": _placeholder_view,
     }[key]()
 
@@ -2498,6 +2521,38 @@ def test_a_graph_without_data_draws_no_polyline_label_or_tick(card: Any) -> None
     assert graph.messages == []
     assert graph.find_all("graphLine") == []
     assert graph.find_all("yLabel") == [] and graph.find_all("xTick") == []
+
+
+def test_a_graph_with_two_axes_draws_right_labels_in_the_axis_colours(card: Any) -> None:
+    right = (GraphTick(172.0, "0 <b>W/m\u00b2</b>"), GraphTick(48.0, "1,000 W/m\u00b2"))
+    view = dataclasses.replace(
+        _graph_view(), y_labels_right=right, y_color="#4269d0", y_color_right="#f4bd4a"
+    )
+    graph = card("StatisticsGraph.qml", view)
+    assert graph.messages == []
+    labels = graph.find_all("yLabelRight")
+    assert [t.property("text") for t in labels] == [tick.text for tick in right]
+    for text in labels:
+        assert _qml_true(text, "textFormat === Text.PlainText")
+        assert text.property("color").name() == "#f4bd4a"
+        assert text.property("x") == 20.0 + 264.0 + 4.0  # right of the plot
+    assert [t.property("y") for t in labels] == [t.property("y") for t in graph.find_all("yLabel")]
+    assert [t.property("color").name() for t in graph.find_all("yLabel")] == ["#4269d0"] * 2
+    assert len(graph.find_all("gridLine")) == 2
+    # The last time tick ends at the plot edge, clear of the right labels.
+    tick = graph.find_all("xTick")[-1]
+    assert tick.property("x") + tick.property("width") <= 284.0 + 0.01
+
+
+def test_a_graph_with_one_axis_has_no_right_labels_and_the_theme_colour(card: Any) -> None:
+    graph = card("StatisticsGraph.qml", _graph_view())
+    assert graph.messages == []
+    assert graph.find_all("yLabelRight") == []
+    assert [t.property("color").name() for t in graph.find_all("yLabel")] == ["#b0b0b0"] * 2
+    fired = graph.proxy.apply([("y_labels_right", (GraphTick(48.0, "9 %"),)), ("y_color", "")])
+    assert fired == ["yLabelsRight"]
+    assert [t.property("text") for t in graph.find_all("yLabelRight")] == ["9 %"]
+    assert graph.find("yLabelRight").property("color").name() == "#b0b0b0"
 
 
 def test_every_polyline_point_lies_inside_the_item_in_a_window(card: Any) -> None:
@@ -4081,3 +4136,84 @@ def test_wrapped_badges_leave_no_empty_line_and_never_cover_the_icon(card: Any) 
     with _Shown(long):
         assert long.item.property("wraps") is True
         assert long.find("lineBadge").width() > 200
+
+
+# --- the map card ----------------------------------------------------------------------------
+
+
+def test_a_map_card_shows_its_words_until_the_tile_the_engine_means_is_decoded(
+    card: Any,
+) -> None:
+    from PySide6.QtGui import QColor, QImage
+
+    from hapanel.ui.stills import StillsProvider
+
+    made = card("LocationMap.qml", _map_view())
+    provider = StillsProvider()
+    for generation, colour in ((2, "#336699"), (3, "#996633")):
+        tile = QImage(256, 256, QImage.Format.Format_RGB32)
+        tile.fill(QColor(colour))
+        provider.put(4, generation, tile)
+    made.engine.addImageProvider("stills", provider)
+    shown = _Shown(made)
+    with shown:
+        area, note, pin = made.find("mapArea"), made.find("mapNote"), made.find("pin")
+        assert (area.width(), area.height()) == (300.0, 300.0)  # a square above the text rows
+        assert note.property("text") == "Waiting for the map" and note.property("visible")
+        assert made.find("tileImage") is None and not pin.property("visible")
+        assert not made.find("attributionBox").property("visible")
+        rows = [made.find(f"mapRow{index}") for index in range(3)]
+        assert [r.childItems()[0].property("text") for r in rows] == [
+            "State", "From home", "Last changed",
+        ]
+        assert [r.childItems()[1].property("text") for r in rows] == [
+            "Work <b>x</b>", "1.2 km", "5 minutes ago",  # markup stays literal
+        ]
+        # The tile arrived at the engine and is not decoded yet: still no picture.
+        made.proxy.apply((("has_still", True), ("generation", 2)))
+        _drain()
+        assert made.find("tileImage") is None and note.property("visible")
+        assert made.proxy.set_still_generation(2)
+        _drain()
+        image = made.find("tileImage")
+        assert image.property("source").toString() == "image://stills/4/2"
+        assert not note.property("visible") and made.find("attributionBox").property("visible")
+        assert made.find("attribution").property("text") == "(c) OpenStreetMap contributors"
+        # The pin's middle is its share of the square tile; the circle is around it.
+        assert (pin.x() + pin.width() / 2, pin.y() + pin.height() / 2) == (75.0, 150.0)
+        circle = made.find("pinCircle")
+        assert circle.property("visible") and circle.width() == 60.0
+        assert (circle.x() + 30.0, circle.y() + 30.0) == (75.0, 150.0)
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/location-map.png")
+        made.proxy.apply((("pin_x", 0.5), ("pin_radius", 0.0)))
+        _drain()
+        assert pin.x() + pin.width() / 2 == 150.0 and not circle.property("visible")
+        # A move to another tile: the old picture goes until the new one is decoded.
+        made.proxy.apply((("has_still", False), ("generation", 0)))
+        _drain()
+        assert made.find("tileImage") is None and not pin.property("visible")
+        made.proxy.apply((("has_still", True), ("generation", 3)))
+        _drain()
+        assert made.find("tileImage") is None
+        assert made.proxy.set_still_generation(3)
+        _drain()
+        assert made.find("tileImage").property("source").toString() == "image://stills/4/3"
+        # A line with nothing to say takes no room.
+        made.proxy.apply((("distance_text", ""),))
+        _settle(made.app)
+        _drain()
+        rows = [made.find(f"mapRow{index}") for index in range(3)]  # the rows are made again
+        assert not rows[1].property("visible") and rows[2].y() == rows[0].y() + rows[0].height()
+        assert not any("Handler" in i.metaObject().className() for i in made.items())
+    assert made.messages == []
+
+
+def test_a_map_card_with_fixed_rows_keeps_its_tile_square(card: Any) -> None:
+    made = card("LocationMap.qml", _map_view(rect=Rect(0.0, 0.0, 400.0, 296.0)))
+    area = made.find("mapArea")
+    assert (area.width(), area.height()) == (200.0, 200.0) and area.x() == 100.0
+    made.proxy.apply((("rect", Rect(0.0, 0.0, 400.0, 40.0)),))
+    _drain()
+    assert area.width() == 0.0 and made.messages == []

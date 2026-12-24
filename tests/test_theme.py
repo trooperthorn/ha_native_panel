@@ -17,6 +17,7 @@ from hapanel.engine.theme import (
     CardStyle,
     ThemeTokens,
     card_style,
+    flat_cards,
     load_fake_tokens,
     parse_colour,
     select_theme,
@@ -260,8 +261,9 @@ def state(value: str) -> EntityState:
     return EntityState("light.kitchen", value)
 
 
+# Off draws on the card colour (here the default); only a room keeps card-off.
 OFF = CardStyle(
-    "#222222", "#808080", "#707070", dimmed=True, interactive=True,
+    "#1a1a1a", "#808080", "#707070", dimmed=True, interactive=True,
     name_text="#808080", state_text="#808080",
 )  # fmt: skip
 ON = CardStyle(
@@ -301,6 +303,28 @@ def test_card_style_goldens(entity_state: Any, expected: CardStyle) -> None:
     assert card_style(entity_state, TOKENS) == expected
 
 
+def test_only_a_room_that_is_off_keeps_the_card_off_colour() -> None:
+    assert card_style(state("off"), TOKENS, room=True) == dataclasses.replace(
+        OFF, background=TOKENS.card_off
+    )
+    for value, expected in (("on", ON), ("unavailable", UNAVAILABLE), ("playing", OTHER)):
+        assert card_style(state(value), TOKENS, room=True) == expected
+
+
+def test_flat_cards_puts_every_card_on_the_page_colour_and_keeps_the_room_grey() -> None:
+    tokens = dataclasses.replace(TOKENS, page_background="#102030")
+    flat = flat_cards(tokens)
+    assert (flat.card_background, flat.card_on) == ("#102030", "#102030")
+    assert flat == dataclasses.replace(tokens, card_background="#102030", card_on="#102030")
+    assert (flat.card_off, flat.card_unavailable) == ("#222222", "#330000")
+    assert flat_cards(flat) == flat
+    # Through the rule: grey only for a room that is off, dark red for a fault.
+    assert card_style(state("off"), flat).background == "#102030"
+    assert card_style(state("on"), flat, room=True).background == "#102030"
+    assert card_style(state("off"), flat, room=True).background == "#222222"
+    assert card_style(state("unavailable"), flat).background == "#330000"
+
+
 def test_unavailable_style_is_not_the_error_red() -> None:
     style = card_style(state("unavailable"), TOKENS)
     assert TOKENS.error not in (style.text, style.icon, style.name_text, style.state_text)
@@ -308,8 +332,9 @@ def test_unavailable_style_is_not_the_error_red() -> None:
 
 
 def test_card_style_with_default_tokens_uses_the_theme_colours() -> None:
-    style = card_style(state("off"), ThemeTokens())
+    style = card_style(state("off"), ThemeTokens(), room=True)
     assert style.background == "#121212"
+    assert card_style(state("off"), ThemeTokens()).background == "#1a1a1a"
     assert card_style(state("unavailable"), ThemeTokens()).background == "#330000"
 
 

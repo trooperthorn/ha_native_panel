@@ -92,7 +92,7 @@ def test_the_picture_glance_card_reads_its_image_only_from_the_stills_provider()
 def test_a_decoded_still_reaches_the_picture_glance_proxies_too() -> None:
     root = Path(__file__).resolve().parents[1] / "src" / "hapanel" / "ui" / "view_root.py"
     text = root.read_text(encoding="utf-8")
-    assert 'STILL_TYPES = ("picture", "picture_glance", "radar", "tile", "media")' in text
+    assert 'STILL_TYPES = ("picture", "picture_glance", "radar", "tile", "media", "map")' in text
 
 
 def test_the_media_card_shows_only_the_picture_the_engine_means() -> None:
@@ -101,3 +101,22 @@ def test_the_media_card_shows_only_the_picture_the_engine_means() -> None:
     assert "image://stills/' + root.card.stillSlot + root.slash + root.card.stillGeneration" in text
     assert "card.hasStill && card.stillGeneration === card.engineGeneration" in text
     assert "cache: false" in text and "http" not in text and "file:" not in text
+
+
+def test_the_map_card_shows_only_the_tile_the_engine_means_and_names_its_source() -> None:
+    from hapanel.engine import layout
+
+    text = (QML_ROOT / "cards" / "LocationMap.qml").read_text(encoding="ascii")
+    assert text.count("Image {") == 1 and text.count("source:") == 1
+    assert "image://stills/' + root.card.stillSlot + root.slash + root.card.stillGeneration" in text
+    assert "card.hasStill && card.stillGeneration === card.engineGeneration" in text
+    assert "fillMode: Image.Stretch" in text and "cache: false" in text
+    assert 'text: "(c) OpenStreetMap contributors"' in text  # the tile licence asks for it
+    for word in ("Handler", "MouseArea", "Timer", "PathSvg", "http", "file:", "latitude"):
+        assert word not in text
+    assert text.count("Text {") == text.count("textFormat: Text.PlainText")
+    for name in ("mapArea", "tileLoader", "tileImage", "pinCircle", "pin", "mapNote",
+                 "attribution", "mapRow", "staleMark"):
+        assert f'objectName: "{name}' in text
+    assert f"readonly property real textHeight: {layout.MAP_TEXT_HEIGHT:g}" in text
+    assert "UNVERIFIED" in text

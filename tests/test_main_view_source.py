@@ -77,6 +77,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "Media",
         "Remote",
         "Receiver",
+        "LocationMap",
         "Placeholder",
     ]
     assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
@@ -104,6 +105,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("media", "media"),
         ("remote", "remote"),
         ("receiver", "receiver"),
+        ("map", "map"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
@@ -317,6 +319,14 @@ def test_the_reconnect_line_and_the_stale_mark_are_plain_text_and_data_free() ->
     main = _text("Main.qml")
     assert "reconnectText: layerModel.reconnectText" in main
     assert "dataStale: layerModel.stale" in main
+
+
+def test_the_gauge_base_arc_is_not_drawn_in_the_page_colour() -> None:
+    # Cards are drawn on the page colour, so a base arc of that colour could not be seen.
+    text = _text("cards/Gauge.qml")
+    assert "pageBackground" not in text
+    assert 'typeof theme !== "undefined" ? theme.stateInactive : "#333333"' in text
+    assert text.count("strokeColor: root.trackColor") == 1
 
 
 def test_the_tile_icon_glyph_is_plain_text_in_the_icon_colour_and_the_font_family() -> None:

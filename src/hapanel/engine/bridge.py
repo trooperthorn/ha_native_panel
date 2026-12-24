@@ -1,8 +1,14 @@
 """The Browser Mod bridge: pushed commands in, the panel's state out (M5.3, PLAN.md 9.2, 9.3).
 
 The panel speaks the WebSocket protocol of Browser Mod 3.4.1 under the browser id in
-`[bridge] browser_id`, and only with `HAPANEL_BRIDGE=on`. It never registers itself: the id must
-already be a registered browser (the kiosk's), or Browser Mod sends nothing, which is logged.
+`[bridge] browser_id`, and only with `HAPANEL_BRIDGE=on`. The id must be a registered browser, or
+Browser Mod sends nothing, which is logged. With `[bridge] register` the panel registers the id
+itself, once per process: `browser_mod/register` with the id alone (Browser Mod reads a rename or
+a delete of a browser from a `data` map, so none is sent), and only when Browser Mod's store shows
+the id as not registered and its `lockRegister` setting is not on. Browser Mod never answers a
+register and attaches a socket only on connect, so the panel waits for the store to show the id,
+ends its subscription and connects again. The panel never unregisters and changes no setting.
+UNVERIFIED against a running Browser Mod: this is read from the source of 3.4.1.
 
 `parse` turns one pushed message into a command or raises `Refused` with a fixed reason. Any holder
 of a Home Assistant token can push a message, so nothing in it is trusted: size, depth and types
@@ -16,6 +22,7 @@ pass the same gate and allowlist as every other card's.
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -38,6 +45,9 @@ MAX_CARDS = 60
 MAX_DELAY_SECONDS = 60.0
 ACTIVITY_SECONDS = 15.0  # as Browser Mod's own activity sensor
 LOCK_TAG = "console_lock"
+STORE_SECONDS = 10.0  # the longest wait for Browser Mod's store; UNVERIFIED how long it takes
+# An id that Home Assistant keeps as it is in the entity ids of the browser's device.
+REGISTER_ID = re.compile(r"[a-z0-9_]+")
 _REFUSED_COMMANDS = frozenset({
     "javascript", "change_browser_id", "console", "set_theme", "set_popup_style",
 })
@@ -268,15 +278,24 @@ class Conn(Protocol):
 
     async def send_only(self, type_: str, **fields: Any) -> None: ...
 
+    async def unsubscribe(self, sub_id: int) -> None: ...
+
 
 class Bridge:
     """Loop-thread only. `run(conn)` serves one connection until it is cancelled or closed."""
 
     def __init__(
         self, browser_id: str, on_command: Callable[[Step], object],
-        sleep: Callable[[float], Awaitable[None]],
+        sleep: Callable[[float], Awaitable[None]], may_register: bool = False,
     ) -> None:
         self._id = browser_id
+        self._may_register = may_register
+        self._tried = False  # one browser_mod/register per process
+        self._deciding = False  # `_register` is at work and logs for itself
+        self._stored = False  # Browser Mod's store has arrived on this connection
+        self._registered = False
+        self._locked = False
+        self._store = asyncio.Event()
         self._on_command = on_command
         self._sleep = sleep
         self._report: Report | None = None
@@ -288,7 +307,13 @@ class Bridge:
 
     async def run(self, conn: Conn) -> None:
         try:
-            await conn.subscribe("browser_mod/connect", self._on_event, browserID=self._id)
+            self._stored = self._registered = False
+            # Set before subscribing: Browser Mod sends the store straight after the result.
+            self._deciding = self._may_register and not self._tried
+            sub = await conn.subscribe("browser_mod/connect", self._on_event, browserID=self._id)
+            if self._deciding and await self._register(conn):
+                await conn.unsubscribe(sub)
+                await conn.subscribe("browser_mod/connect", self._on_event, browserID=self._id)
             log.info("bridge: connected to Browser Mod")
             sent: dict[str, Any] = {}
             while True:
@@ -303,6 +328,45 @@ class Bridge:
             log.warning("bridge: Home Assistant refused browser_mod/connect; no pushed pop-ups")
         except ConnectionClosed:
             pass  # the supervisor connects again and calls run again
+
+    async def _register(self, conn: Conn) -> bool:
+        """Register the id if the store shows that it is not. True when it was registered just
+        now: the caller connects again. A browser deleted in Browser Mod later stays deleted
+        until the panel starts again. `run` has set `_deciding`."""
+        try:
+            if not await self._wait_store(lambda: self._stored):
+                log.warning("bridge: Browser Mod sent no store; not registering")
+                return False
+            if self._registered:
+                return False
+            if self._locked:
+                log.warning("bridge: the browser id is not registered and Browser Mod's "
+                            "register is locked; not registering")
+                return False
+            self._tried = True
+            await conn.send_only("browser_mod/register", browserID=self._id)
+            if not await self._wait_store(lambda: self._registered):
+                log.warning("bridge: Browser Mod did not confirm the registration")
+                return False
+            log.info("bridge: registered the browser id in Browser Mod")
+            return True
+        finally:
+            self._deciding = False
+
+    async def _wait_store(self, done: Callable[[], bool]) -> bool:
+        """Wait for store events until `done()` holds, at most STORE_SECONDS."""
+        limit = asyncio.ensure_future(self._sleep(STORE_SECONDS))
+        try:
+            while not done() and not limit.done():
+                self._store.clear()
+                seen = asyncio.ensure_future(self._store.wait())
+                try:
+                    await asyncio.wait({seen, limit}, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    seen.cancel()
+            return done()
+        finally:
+            limit.cancel()
 
     def report(self, report: Report) -> None:
         if report != self._report:
@@ -351,9 +415,16 @@ class Bridge:
         if isinstance(result, Mapping):
             browsers = result.get("browsers")
             known = isinstance(browsers, Mapping) and self._id in browsers
-            if not known and not self._warned:
-                log.warning("bridge: the browser id is not registered in Browser Mod")
-            self._warned = not known
+            entry = browsers.get(self._id) if isinstance(browsers, Mapping) else None
+            settings = result.get("settings")
+            self._registered = isinstance(entry, Mapping) and entry.get("registered") is True
+            self._locked = isinstance(settings, Mapping) and settings.get("lockRegister") is True
+            self._stored = True
+            self._store.set()
+            if not self._deciding:
+                if not known and not self._warned:
+                    log.warning("bridge: the browser id is not registered in Browser Mod")
+                self._warned = not known
         if event.get("command") is None:
             return  # the settings, or the list of this browser's entities
         try:

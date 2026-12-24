@@ -84,6 +84,9 @@ FIELDS: dict[str, tuple[str, str]] = {
     "plot": ("plot", "plotChanged"),
     "series": ("series", "seriesChanged"),
     "y_labels": ("yLabels", "yLabelsChanged"),
+    "y_labels_right": ("yLabelsRight", "yLabelsRightChanged"),
+    "y_color": ("yColor", "yColorChanged"),
+    "y_color_right": ("yColorRight", "yColorRightChanged"),
     "x_ticks": ("xTicks", "xTicksChanged"),
     "show_legend": ("showLegend", "showLegendChanged"),
     "has_data": ("hasData", "hasDataChanged"),
@@ -133,6 +136,11 @@ FIELDS: dict[str, tuple[str, str]] = {
     "message": ("radarMessage", "radarMessageChanged"),
     "strip_label": ("stripLabel", "stripLabelChanged"),
     "slots": ("forecastSlots", "forecastSlotsChanged"),
+    "pin_x": ("pinX", "pinXChanged"),
+    "pin_y": ("pinY", "pinYChanged"),
+    "pin_radius": ("pinRadius", "pinRadiusChanged"),
+    "distance_text": ("distanceText", "distanceTextChanged"),
+    "changed_text": ("changedText", "changedTextChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -182,6 +190,9 @@ _DEFAULTS: dict[str, Any] = {
     "plot": Rect(0.0, 0.0, 0.0, 0.0),
     "series": (),
     "y_labels": (),
+    "y_labels_right": (),
+    "y_color": "",
+    "y_color_right": "",
     "x_ticks": (),
     "show_legend": True,
     "has_data": False,
@@ -231,6 +242,11 @@ _DEFAULTS: dict[str, Any] = {
     "message": "",
     "strip_label": "",
     "slots": (),
+    "pin_x": 0.0,
+    "pin_y": 0.0,
+    "pin_radius": 0.0,
+    "distance_text": "",
+    "changed_text": "",
 }
 
 
@@ -485,7 +501,7 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         )
     if field == "series":
         return lambda self: [_series_map(item) for item in self._values["series"]]
-    if field in ("y_labels", "x_ticks"):
+    if field in ("y_labels", "y_labels_right", "x_ticks"):
         return lambda self: [_tick_map(tick) for tick in self._values[field]]
     if field == "bars":
         return lambda self: [_bar_map(bar) for bar in self._values["bars"]]
@@ -590,6 +606,9 @@ class CardProxy(QObject):
     plotChanged = Signal()  # noqa: N815
     seriesChanged = Signal()  # noqa: N815
     yLabelsChanged = Signal()  # noqa: N815
+    yLabelsRightChanged = Signal()  # noqa: N815
+    yColorChanged = Signal()  # noqa: N815
+    yColorRightChanged = Signal()  # noqa: N815
     xTicksChanged = Signal()  # noqa: N815
     showLegendChanged = Signal()  # noqa: N815
     hasDataChanged = Signal()  # noqa: N815
@@ -639,6 +658,11 @@ class CardProxy(QObject):
     radarMessageChanged = Signal()  # noqa: N815
     stripLabelChanged = Signal()  # noqa: N815
     forecastSlotsChanged = Signal()  # noqa: N815
+    pinXChanged = Signal()  # noqa: N815
+    pinYChanged = Signal()  # noqa: N815
+    pinRadiusChanged = Signal()  # noqa: N815
+    distanceTextChanged = Signal()  # noqa: N815
+    changedTextChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -725,6 +749,13 @@ class CardProxy(QObject):
     plot = Property(QRectF, _getter("plot"), notify=plotChanged)
     series = Property(list, _getter("series"), notify=seriesChanged)
     yLabels = Property(list, _getter("y_labels"), notify=yLabelsChanged)  # noqa: N815
+    yLabelsRight = Property(  # noqa: N815
+        list, _getter("y_labels_right"), notify=yLabelsRightChanged
+    )
+    yColor = Property(str, _getter("y_color"), notify=yColorChanged)  # noqa: N815
+    yColorRight = Property(  # noqa: N815
+        str, _getter("y_color_right"), notify=yColorRightChanged
+    )
     xTicks = Property(list, _getter("x_ticks"), notify=xTicksChanged)  # noqa: N815
     showLegend = Property(bool, _getter("show_legend"), notify=showLegendChanged)  # noqa: N815
     hasData = Property(bool, _getter("has_data"), notify=hasDataChanged)  # noqa: N815
@@ -782,6 +813,13 @@ class CardProxy(QObject):
     radarMessage = Property(str, _getter("message"), notify=radarMessageChanged)  # noqa: N815
     stripLabel = Property(str, _getter("strip_label"), notify=stripLabelChanged)  # noqa: N815
     forecastSlots = Property(list, _getter("slots"), notify=forecastSlotsChanged)  # noqa: N815
+    pinX = Property(float, _getter("pin_x"), notify=pinXChanged)  # noqa: N815
+    pinY = Property(float, _getter("pin_y"), notify=pinYChanged)  # noqa: N815
+    pinRadius = Property(float, _getter("pin_radius"), notify=pinRadiusChanged)  # noqa: N815
+    distanceText = Property(  # noqa: N815
+        str, _getter("distance_text"), notify=distanceTextChanged
+    )
+    changedText = Property(str, _getter("changed_text"), notify=changedTextChanged)  # noqa: N815
 
     def _get_still_generation(self) -> int:
         return self._still_generation

@@ -6,6 +6,7 @@ The poller runs on an injected clock and sleep; nothing here waits on real time.
 import asyncio
 import dataclasses
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -14,8 +15,10 @@ from hapanel.engine.ha.stills import (
     IMAGE_REFRESH_SECONDS,
     IMAGE_RETRY_SECONDS,
     MAX_STILL_BYTES,
+    POPUP_REFRESH_SECONDS,
     RADAR_REFRESH_SECONDS,
     STILL_REFRESH_SECONDS,
+    STILL_RETRY_SECONDS,
     STILL_REUSE_SECONDS,
     FakeStills,
     StillsPoller,
@@ -49,7 +52,7 @@ class Clock:
 class Rig:
     """A poller with a scripted wanted set, gate and fetch; `tick(seconds)` moves the clock."""
 
-    def __init__(self) -> None:
+    def __init__(self, **options: Any) -> None:
         self.clock = Clock()
         self.wanted: list[tuple[int, str]] = []
         self.open = True
@@ -59,7 +62,7 @@ class Rig:
         self.on_fetch = None  # an optional hook that runs inside a fetch
         self.poller = StillsPoller(
             self._fetch, lambda: tuple(self.wanted), lambda: self.open,
-            lambda *event: self.events.append(event), self.clock, slow=(RADAR,),
+            lambda *event: self.events.append(event), self.clock, slow=(RADAR,), **options,
         )
 
     async def _fetch(self, entity: str) -> bytes | None:
@@ -622,6 +625,47 @@ async def test_a_held_radar_picture_is_fetched_slowly_a_missing_one_is_not() -> 
         await rig.tick()
     times = [at for at, _ in rig.fetches]
     assert times[-1] - times[-2] == RADAR_REFRESH_SECONDS
+
+
+# -- the camera pop-up without a live picture -------------------------------------------------
+
+
+def _gaps(rig: Rig) -> list[float]:
+    times = [at for at, _ in rig.fetches]
+    return [b - a for a, b in zip(times, times[1:], strict=False)]
+
+
+async def test_a_fast_camera_is_fetched_every_two_seconds_only_while_it_is_fast() -> None:
+    fast = [True]
+    rig = Rig(fast=lambda: fast[0])
+    rig.wanted = [(1000, A)]
+    for _ in range(11):
+        await rig.tick()
+    assert POPUP_REFRESH_SECONDS == 2.0 < STILL_REFRESH_SECONDS
+    assert _gaps(rig) == [POPUP_REFRESH_SECONDS] * 5
+    fast[0] = False
+    rig.fetches.clear()
+    for _ in range(25):
+        await rig.tick()
+    assert _gaps(rig) == [STILL_REFRESH_SECONDS]
+    assert [gen for _slot, gen in rig.images()] == list(range(1, 9))  # never repeats
+
+
+async def test_a_fast_camera_that_keeps_failing_is_still_tried_seldom() -> None:
+    rig = Rig(fast=lambda: True)
+    rig.wanted = [(1000, A)]
+    rig.results[A] = None
+    for _ in range(70):
+        await rig.tick()
+    assert _gaps(rig) == [POPUP_REFRESH_SECONDS, POPUP_REFRESH_SECONDS, STILL_RETRY_SECONDS]
+
+
+async def test_a_held_radar_picture_stays_slow_when_fast() -> None:
+    rig = Rig(fast=lambda: True)
+    rig.wanted = [(1000, RADAR)]
+    for _ in range(int(RADAR_REFRESH_SECONDS) + 5):
+        await rig.tick()
+    assert _gaps(rig) == [RADAR_REFRESH_SECONDS]
 
 
 # -- long unattended running ------------------------------------------------------------------

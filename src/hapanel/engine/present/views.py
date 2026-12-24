@@ -94,8 +94,18 @@ show_icon true. Each badge's `CardNode.visibility` is evaluated with its entity 
 (`badge_shown`); a badge whose visibility the importer cut short stays visible; a placeholder
 badge is skipped and one fixed line is logged. The row is transparent; its badges take a tap.
 
+`MapView` is the map card, a degraded built-in `map`: one raster tile around the first of its
+`entities` (`map_spot`, zoom by `geo.best_tile`), the place of the entity inside the tile as
+`pin_x` and `pin_y` (0 to 1), its GPS accuracy or zone radius as `pin_radius` (a share of the
+tile's width) and three texts: the state, the distance from Home Assistant's own location and
+the time since the last change. The tile is the still of `slot`; `has_still` is true only while
+the still held is the one of the tile the entity is on now, so the pin never sits on another
+tile. `note` is what the empty map area says. The coordinates themselves are in no view and in
+no log line. The card takes no tap.
+
 `BubbleButtonView` (M3.5 part 3) is the inert bubble-card room button (`card_type: button`, not a
-slider): icon with glyph, name, state line, the card-mod colours of the tile (D40) and
+slider): icon with glyph, name, state line, the card-mod colours of the tile (D40), except that it
+alone keeps the `card-off` grey while it is off (`card_style(..., room=True)`), and
 `sub_buttons`, a bounded tuple of `SubButtonView(icon, icon_glyph, state_text, shown)`. Field rules,
 cited to the local fork `ha_card_bubble` src/: name and icon default to shown (components/base-card/
 changes.js:64-65); the state line shows only what `state_content` or the legacy keys `show_state`,
@@ -154,7 +164,7 @@ from hapanel.engine.ha.history import (
     stat_params,
 )
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.stills import image_path
+from hapanel.engine.ha.stills import image_path, tile_source
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.ha.templates import TemplateResult, has_template
 from hapanel.engine.icons import glyph_for, icon_for
@@ -169,13 +179,14 @@ from hapanel.engine.layout import (
     radar_has_strip,
 )
 from hapanel.engine.markdown import MdBlock, tokenize
-from hapanel.engine.present.astro import Place
+from hapanel.engine.present.astro import Place, place_of
 from hapanel.engine.present.charts import (
     MAX_BARS,
     Bar,
     ChartBox,
     Polyline,
     StatPoint,
+    matched_axis,
     nice_axis,
     sane_box,
     series_polylines,
@@ -192,11 +203,13 @@ from hapanel.engine.present.controls import (
     row_controls,
 )
 from hapanel.engine.present.flow import FlowEdge, FlowNode, flow_geometry, read_flow
+from hapanel.engine.present.geo import best_tile, distance_m, distance_text, tile_metres
 from hapanel.engine.present.items import (
     DEFAULT_CONTENT,
     MAX_ITEMS,
     MAX_NAME,
     ItemView,
+    age_text,
     entity_item,
     entity_name,
     state_active,
@@ -248,6 +261,10 @@ PICTURE_GLANCE_TYPE: Final = "picture_glance"
 MAX_PICTURE_GLANCE_ITEMS: Final = 8  # default, open to change: entity icons drawn per card
 PICTURE_GLANCE_EMPTY_ICON: Final = "mdi:image-off-outline"  # the empty image area's glyph
 NO_SLOT: Final = -1  # a picture-glance card with no valid image path has no still slot
+MAP_TYPE: Final = "map"
+MAP_NOTE_NONE: Final = "No location"  # fixed words: the entity has no usable coordinates
+MAP_NOTE_OFF: Final = "Map not available"  # tiles are off in the config, or no picture is fetched
+MAP_NOTE_WAITING: Final = "Waiting for the map"  # shown until the tile is there
 GAUGE_TYPE: Final = "gauge"
 GRAPH_TYPE: Final = "graph"
 ENERGY_TYPE: Final = "energy"
@@ -331,6 +348,9 @@ MAX_GRAPH_SERIES: Final = 12  # series per statistics-graph card; the palette ha
 GRAPH_PAD: Final = 16.0  # padding left, right, top and bottom of the plot area
 GRAPH_TITLE_HEIGHT: Final = 32.0  # the title line, when the card has a title
 GRAPH_Y_LABEL_WIDTH: Final = 44.0  # room left of the axis box for the y labels
+# With two axes each side gets this instead, for labels that carry a unit ("15,000 W").
+GRAPH_Y_DUAL_WIDTH: Final = 60.0
+GRAPH_DUAL_MIN_PLOT: Final = 120.0  # a card too narrow to keep this plot width keeps one axis
 GRAPH_X_LABEL_HEIGHT: Final = 20.0  # room below the axis box for the time ticks
 ROSE_LEAST: Final = 120.0  # px of height a rose keeps before a speed bar is drawn
 GRAPH_LEGEND_HEIGHT: Final = 24.0  # one legend row below the time ticks
@@ -536,6 +556,31 @@ class PictureGlanceView(CardView):
 
 
 @dataclass(frozen=True, slots=True)
+class MapSpot:
+    """Where a located entity is drawn. Never logged."""
+
+    place: Place
+    source: str  # the tile it is on (`stills.tile_source`)
+    x: float  # inside that tile, 0 to 1 from its left edge
+    y: float  # and from its top edge
+    radius: float  # its accuracy or zone radius as a share of the tile's width; 0 for none
+
+
+@dataclass(frozen=True, slots=True)
+class MapView(CardView):
+    slot: int  # the still slot of its tile, else `NO_SLOT`
+    generation: int  # 0 until the tile the entity is on now arrived, then the fetcher's counter
+    has_still: bool  # generation > 0
+    pin_x: float  # `MapSpot.x`
+    pin_y: float
+    pin_radius: float
+    state_text: str  # the zone the entity is in, or its state
+    distance_text: str  # from Home Assistant's own location; "" when that is unknown
+    changed_text: str  # "5 minutes ago"; "" without a clock
+    note: str  # what the empty map area says: one of the MAP_NOTE_* words
+
+
+@dataclass(frozen=True, slots=True)
 class GaugeLevel:
     start: float  # 0..1 along the arc
     end: float  # 0..1, at least start
@@ -577,6 +622,9 @@ class GraphView(CardView):
     show_legend: bool
     has_data: bool  # at least one polyline
     note: str = ""  # how old the data is, once a refresh has been missed
+    y_labels_right: tuple[GraphTick, ...] = ()  # the second unit's labels; () with one axis
+    y_color: str = ""  # the left labels' colour; "" is the theme's
+    y_color_right: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1515,7 +1563,7 @@ def bubble_button_view(
     state = store.get(entity_id) if entity_id else None
     entry = registries.entities.get(entity_id)
     style = card_style(state if entity_id and state is not None else
-                       UNAVAILABLE if entity_id else "unknown", tokens)
+                       UNAVAILABLE if entity_id else "unknown", tokens, room=True)
     name = entity_name(fields_.get("name"), state, entity_id, registries)
     configured = fields_.get("icon")
     icon = icon_for(configured if isinstance(configured, str) else None, state, entry, entity_id)
@@ -1854,6 +1902,88 @@ def picture_glance_view(
     )
 
 
+def map_entity(node: CardNode) -> str:
+    """The entity a map card shows: the first of its `entities`, or "" for none."""
+    entities = node.fields.get("entities")
+    first = entities[0] if isinstance(entities, list | tuple) and entities else None
+    if isinstance(first, Mapping):
+        first = first.get("entity")
+    return first if isinstance(first, str) else ""
+
+
+def map_spot(state: EntityState | None) -> MapSpot | None:
+    """The tile and the spot of an entity with usable `latitude` and `longitude`, else None."""
+    if state is None:
+        return None
+    place = place_of(state.attributes.get("latitude"), state.attributes.get("longitude"))
+    if place is None:
+        return None
+    zoom, column, row, x, y = best_tile(place)
+    source = tile_source(zoom, column, row)
+    if source is None:
+        return None
+    metres = _finite(state.attributes.get("radius"))  # a zone
+    if metres is None:
+        metres = _finite(state.attributes.get("gps_accuracy"))
+    width = tile_metres(place.latitude, zoom)
+    radius = min(max(metres or 0.0, 0.0) / width, 1.0) if width > 0 else 0.0
+    return MapSpot(place, source, x, y, radius)
+
+
+def map_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    state: EntityState | None,
+    spot: MapSpot | None,
+    registries: Registries,
+    tokens: ThemeTokens,
+    translations: Translations | None = None,
+    *,
+    slot: int = NO_SLOT,
+    generation: int = 0,
+    home: Place | None = None,
+    miles: bool = False,
+    now: datetime | None = None,
+) -> MapView:
+    """The view of a map card. `spot` is `map_spot(state)`; `slot` is `NO_SLOT` when no tile is
+    fetched for it. A missing entity reads as Unavailable."""
+    generation = generation if isinstance(generation, int) and generation > 0 else 0
+    if state is None:
+        text, changed = "Unavailable", ""
+    else:
+        text = state_text(state, registries.entities.get(state.entity_id), translations)
+        changed = ""
+        if now is not None and state.last_changed > 0:
+            changed = age_text(now.timestamp() - state.last_changed)
+    if spot is None:
+        note = MAP_NOTE_NONE
+    else:
+        note = MAP_NOTE_OFF if slot == NO_SLOT else MAP_NOTE_WAITING
+    return MapView(
+        path=node.path,
+        type=MAP_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=False,
+        style=ViewStyle(tokens.card_background, tokens.state_icon, tokens.primary_text,
+                        tokens.secondary_text),
+        slot=slot,
+        generation=generation,
+        has_still=generation > 0,
+        pin_x=spot.x if spot is not None else 0.0,
+        pin_y=spot.y if spot is not None else 0.0,
+        pin_radius=spot.radius if spot is not None else 0.0,
+        state_text=text,
+        distance_text=(
+            distance_text(distance_m(home, spot.place), miles)
+            if home is not None and spot is not None else ""
+        ),
+        changed_text=changed,
+        note=note,
+    )
+
+
 _GAUGE_NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 _SEVERITY_KEYS: Final = ("green", "yellow", "red")
 
@@ -2053,14 +2183,18 @@ def _y_ticks(
     )
 
 
-def _graph_box(width: float, height: float, has_title: bool, legend: bool) -> ChartBox:
+def _graph_box(
+    width: float, height: float, has_title: bool, legend: bool, dual: bool = False
+) -> ChartBox:
     top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if has_title else 0.0)
     # `has_title`: a title or an age note, which stands on the same line.
     bottom = GRAPH_PAD + GRAPH_X_LABEL_HEIGHT + (GRAPH_LEGEND_HEIGHT if legend else 0.0)
+    left = GRAPH_Y_DUAL_WIDTH if dual else GRAPH_Y_LABEL_WIDTH
+    right = GRAPH_Y_DUAL_WIDTH if dual else 0.0
     return ChartBox(
-        GRAPH_PAD + GRAPH_Y_LABEL_WIDTH,
+        GRAPH_PAD + left,
         top,
-        max(0.0, width - 2 * GRAPH_PAD - GRAPH_Y_LABEL_WIDTH),
+        max(0.0, width - 2 * GRAPH_PAD - left - right),
         max(0.0, height - top - bottom),
     )
 
@@ -2085,15 +2219,20 @@ def graph_view(
     a name is the configured name, else the friendly name, else the id, with the stat type added
     when the card has more than one. Colours come from `GRAPH_PALETTE`. Coordinates come from
     `present.charts`, so they are finite and inside `plot`. Without a fetch time or any usable
-    point `has_data` is false and there are no polylines, labels or ticks."""
+    point `has_data` is false and there are no polylines, labels or ticks.
+
+    Two axes: when the series that draw a line have exactly two units between them, each one
+    known, the card sets no `unit`, `min_y_axis` or `max_y_axis` and the plot keeps
+    `GRAPH_DUAL_MIN_PLOT`, the first series' unit gets the left axis and the other unit the right
+    one (`y_labels_right`), each over its own values. The right labels stand on the left axis's
+    grid lines (`charts.matched_axis`). A side's labels take the series colour when that side has
+    one series (`y_color`, `y_color_right`)."""
     config = node.fields
     _period, types, days = stat_params(config)
     title_raw = config.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     legend = config.get("hide_legend") is not True
-    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title or note), legend)))
-    plot = Rect(box.x, box.y, box.width, box.height)
-    picked: list[tuple[str, tuple[StatPoint, ...]]] = []
+    picked: list[tuple[str, tuple[StatPoint, ...], str]] = []
     for sid, configured in card_entities(config):
         for stat_type in types:
             points = snapshot.get((sid, stat_type))
@@ -2102,36 +2241,79 @@ def graph_view(
             name = entity_name(configured, store.get(sid), sid, registries)
             if len(types) > 1:
                 name = clean_text(f"{name} {stat_type}", MAX_NAME)
-            picked.append((name, points))
+            picked.append((name, points, _series_unit(store.get(sid))))
     picked = picked[:MAX_GRAPH_SERIES]
     end = fetched_at if fetched_at is not None and math.isfinite(fetched_at) else None
+    t_range = (end - days * 86400.0, end) if end is not None else None
+    # Whether a series draws a line does not depend on the span or the box.
+    units = list(dict.fromkeys(
+        unit for _name, points, unit in picked
+        if t_range and series_polylines(points, t_range, (0.0, 1.0), ChartBox(0.0, 0.0, 1.0, 1.0))
+    ))
+    own = config.get("unit")
+    dual = (
+        len(units) == 2
+        and all(units)
+        and not (isinstance(own, str) and own.strip())
+        and config.get("min_y_axis") is None
+        and config.get("max_y_axis") is None
+        and rect.width - 2 * GRAPH_PAD - 2 * GRAPH_Y_DUAL_WIDTH >= GRAPH_DUAL_MIN_PLOT
+    )
+    box = ChartBox(
+        *sane_box(_graph_box(rect.width, rect.height, bool(title or note), legend, dual))
+    )
+    plot = Rect(box.x, box.y, box.width, box.height)
     series: list[GraphSeries] = []
     y_labels: tuple[GraphTick, ...] = ()
+    y_labels_right: tuple[GraphTick, ...] = ()
     x_ticks: tuple[GraphTick, ...] = ()
-    if end is not None and picked:
-        t_range = (end - days * 86400.0, end)
-        span = y_range(
-            [p.value for _name, points in picked for p in points],
-            _finite(config.get("min_y_axis")),
-            _finite(config.get("max_y_axis")),
-            config.get("fit_y_data") is True,
-        )
-        span, labels = nice_axis(
-            span, _finite(config.get("min_y_axis")) is None,
-            _finite(config.get("max_y_axis")) is None,
-        )
-        for index, (name, points) in enumerate(picked):
-            lines = series_polylines(points, t_range, span, box)
+    if t_range and picked:
+        spans: dict[str, tuple[float, float]] = {}
+        if dual:
+            left, right = (
+                y_range([p.value for _name, points, unit in picked if unit == side for p in points])
+                for side in units
+            )
+            left, labels = nice_axis(left)
+            right, right_labels = matched_axis(right, len(labels) - 1)
+            spans = {units[0]: left, units[1]: right}
+        else:
+            span = y_range(
+                [p.value for _name, points, _unit in picked for p in points],
+                _finite(config.get("min_y_axis")),
+                _finite(config.get("max_y_axis")),
+                config.get("fit_y_data") is True,
+            )
+            left, labels = nice_axis(
+                span, _finite(config.get("min_y_axis")) is None,
+                _finite(config.get("max_y_axis")) is None,
+            )
+        for index, (name, points, unit) in enumerate(picked):
+            lines = series_polylines(points, t_range, spans.get(unit, left), box)
             series.append(GraphSeries(
                 name, GRAPH_PALETTE[index % len(GRAPH_PALETTE)],
                 tuple(line.points for line in lines),
             ))
         if any(item.polylines for item in series):
-            unit = _graph_unit(config, [sid for sid, _name in card_entities(config)], store)
-            y_labels = _y_ticks(labels, span, box, unit)
+            if dual:
+                y_labels = _y_ticks(labels, left, box, _unit_suffix(units[0]))
+                suffix = _unit_suffix(units[1])
+                y_labels_right = tuple(
+                    GraphTick(tick.pos, text + suffix)
+                    for tick, (_value, text) in zip(y_labels, right_labels, strict=True)
+                )
+            else:
+                shared = _graph_unit(config, [sid for sid, _name in card_entities(config)], store)
+                y_labels = _y_ticks(labels, left, box, shared)
             x_ticks = tuple(GraphTick(x, text) for x, text in time_ticks(
                 t_range, box, time_zone or "UTC"))
     has_data = any(item.polylines for item in series)
+    y_colors = ["", ""]
+    if dual and has_data:
+        for side, unit in enumerate(units):
+            mine = [item.color for item, drawn in zip(series, picked, strict=True)
+                    if drawn[2] == unit]
+            y_colors[side] = mine[0] if len(mine) == 1 else ""
     return GraphView(
         path=node.path, type=GRAPH_TYPE, rect=rect, visible=visible, interactive=False,
         style=ViewStyle(
@@ -2139,8 +2321,18 @@ def graph_view(
         ),
         title=title, plot=plot, series=tuple(series) if has_data else (),
         y_labels=y_labels, x_ticks=x_ticks, show_legend=legend, has_data=has_data,
-        note=note,
+        note=note, y_labels_right=y_labels_right, y_color=y_colors[0], y_color_right=y_colors[1],
     )
+
+
+def _series_unit(state: EntityState | None) -> str:
+    """The entity's unit, cleaned and capped; "" when it is not known."""
+    unit = state.attributes.get("unit_of_measurement") if state else None
+    return clean_text(unit.strip(), MAX_AXIS_UNIT) if isinstance(unit, str) else ""
+
+
+def _unit_suffix(text: str) -> str:
+    return text if text in ("%", "\u00b0") else f" {text}"
 
 
 def _graph_unit(config: Mapping[str, Any], ids: list[str], store: EntityStore) -> str:
@@ -2155,8 +2347,7 @@ def _graph_unit(config: Mapping[str, Any], ids: list[str], store: EntityStore) -
     unit = units.pop() if len(units) == 1 else None
     if not isinstance(unit, str) or not unit.strip():
         return ""
-    text = clean_text(unit.strip(), MAX_AXIS_UNIT)
-    return text if text in ("%", "\u00b0") else f" {text}"
+    return _unit_suffix(clean_text(unit.strip(), MAX_AXIS_UNIT))
 
 
 def _hourly_sums(

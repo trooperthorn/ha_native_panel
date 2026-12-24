@@ -6,7 +6,9 @@ import QtQuick.Shapes
 // Every point comes from the engine in card pixels and lies inside `card.plot` (C56), so the
 // polylines are given to PathPolyline as they are: no SVG path string, no fill, so the triangulator never
 // runs on HA data. The card is inert: no touch handler. All text is plain text. Every pixel value
-// here is UNVERIFIED against a browser dump (M3.13).
+// here is UNVERIFIED against a browser dump (M3.13). A graph of two units has a second column of
+// y labels right of the plot (`card.yLabelsRight`), on the same grid lines; `card.yColor` and
+// `card.yColorRight` colour a column like its one series, and are empty for the theme colour.
 Rectangle {
     id: root
 
@@ -24,7 +26,9 @@ Rectangle {
     readonly property real labelFontSize: 11
     readonly property real titleFontSize: 14
     readonly property real plotX: card ? card.plot.x : 0
+    readonly property real plotRight: card ? card.plot.x + card.plot.width : 0
     readonly property real plotBottom: card ? card.plot.y + card.plot.height : 0
+    readonly property bool twoAxes: card ? card.yLabelsRight.length > 0 : false
     readonly property bool hasData: card ? card.hasData : false
     readonly property var series: card ? card.series : []
 
@@ -133,9 +137,29 @@ Rectangle {
                 width: Math.max(0, Math.min(root.tickWidth, root.plotX - 4))
                 height: root.labelHeight
                 text: modelData.text
-                color: root.card ? root.card.stateColor : "transparent"
+                color: root.card ? root.card.yColor || root.card.stateColor : "transparent"
                 font.pixelSize: root.labelFontSize
                 horizontalAlignment: Text.AlignRight
+                verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                textFormat: Text.PlainText
+            }
+        }
+
+        Repeater {
+            model: root.hasData && root.card ? root.card.yLabelsRight : []
+
+            Text {
+                objectName: "yLabelRight"
+                x: root.plotRight + 4
+                y: modelData.pos - root.labelHeight / 2
+                width: Math.max(0, root.width - x - 4)
+                height: root.labelHeight
+                text: modelData.text
+                color: root.card ? root.card.yColorRight || root.card.stateColor : "transparent"
+                font.pixelSize: root.labelFontSize
+                horizontalAlignment: Text.AlignLeft
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
                 maximumLineCount: 1
@@ -148,8 +172,9 @@ Rectangle {
 
             Text {
                 objectName: "xTick"
-                // Not left of the plot, where the lowest value stands.
-                x: Math.max(root.plotX, modelData.pos - width / 2)
+                // Not left of the plot, where the lowest value stands, nor right of it when
+                // the right axis has its lowest value there.
+                x: Math.max(root.plotX, Math.min(modelData.pos - width / 2, root.twoAxes ? root.plotRight - width : modelData.pos))
                 y: root.plotBottom + 2
                 width: Math.min(implicitWidth, root.tickWidth)
                 height: root.labelHeight
