@@ -134,7 +134,7 @@ def _entity(raw: Any) -> str | None:
     return entity_id
 
 
-def _toggle_services(entity_id: str) -> tuple[str, ...]:
+def toggle_services(entity_id: str) -> tuple[str, ...]:
     domain = entity_id.split(".", 1)[0]
     return _TOGGLE_PAIRS.get(domain, (f"{domain}.turn_on", f"{domain}.turn_off"))
 
@@ -206,7 +206,7 @@ def _spec(action: Any, config: Mapping[str, Any]) -> ActionSpec:
         if entity_id is None:
             return _refused("toggle without entity")
         return ActionSpec(
-            "toggle", entity_id, _toggle_services(entity_id), confirmation=confirmation
+            "toggle", entity_id, toggle_services(entity_id), confirmation=confirmation
         )
     if kind == "more-info":
         # The first JS-truthy candidate wins; if it is not a valid entity there is no fallback.
@@ -298,7 +298,7 @@ def _bubble_defaults(card_type: str, fields: Mapping[str, Any]) -> dict[str, Act
     ):
         return {}
     info = ActionSpec("more_info", entity_id)
-    toggle = ActionSpec("toggle", entity_id, _toggle_services(entity_id))
+    toggle = ActionSpec("toggle", entity_id, toggle_services(entity_id))
     button_type = fields.get("button_type") or "switch"
     if button_type == "switch":
         return {"tap_action": toggle, "hold_action": info}
@@ -322,7 +322,7 @@ def extract_actions(card_type: str, fields: Mapping[str, Any]) -> tuple[ActionEn
             domain = str(_entity(fields.get("entity"))).split(".", 1)[0]
             entity_id = str(_entity(fields.get("entity")))
             defaults["icon_tap_action"] = (
-                ActionSpec("toggle", entity_id, _toggle_services(entity_id))
+                ActionSpec("toggle", entity_id, toggle_services(entity_id))
                 if domain in _TILE_ICON_TOGGLE_DOMAINS
                 else ActionSpec("none")
             )
@@ -468,7 +468,7 @@ def _control(
 
 def _toggle_control(entity_id: str) -> ActionSpec:
     return ActionSpec(
-        "toggle", entity_id, _toggle_services(entity_id), frozenset({entity_id})
+        "toggle", entity_id, toggle_services(entity_id), frozenset({entity_id})
     )
 
 

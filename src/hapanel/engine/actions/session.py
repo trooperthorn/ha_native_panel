@@ -13,6 +13,11 @@ A toggle sends the first service of its pair when the state is `off`, `closed` o
 second otherwise (frontend STATES_OFF); it is refused when the state is missing, unavailable or
 unknown, where the frontend would guess. A one-service pair (button, scene) needs no state.
 
+A tap on a lock or garage-door tile whose `tap_action` only navigates runs that toggle instead,
+when a panel PIN is installed and the gate would ask for it: the keypad comes up at once. Without
+a PIN, with a switch off, or when another card of the dashboard does not operate the entity, the
+navigate runs. A hold and an icon tap always keep the YAML's action.
+
 A tap on one item of a card (a badge, a glance cell, a row) arrives as the item's index and key
 (`present.taps`). It opens more-info or navigates. An item that would call a service gets the
 "not allowed" notice, since items are not in the allowlist, except a heading badge: the importer
@@ -51,7 +56,7 @@ from hapanel.engine.actions.pin import PinGuard, PinResult
 from hapanel.engine.format import clean_text, state_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import Change, EntityState, EntityStore
-from hapanel.engine.importer.actions import ActionSpec
+from hapanel.engine.importer.actions import ActionSpec, toggle_services
 from hapanel.engine.importer.model import DEFAULT_DASHBOARD, CardNode, Dashboard
 from hapanel.engine.present.controls import VERBS, ControlView, build_controls, card_controls
 from hapanel.engine.present.items import entity_name
@@ -299,7 +304,47 @@ class ActionSession:
             and node.fields.get("entity") == spec.entity_id and self._show_camera(node)
         ):
             return
+        direct = None
+        if action.gesture == TAP and node is not None:
+            direct = self._guarded_toggle(node, spec)
+        if direct is not None:
+            state = self._store.get(direct.entity_id or "")
+            self._call(
+                direct, action.path, action.seconds,
+                needs_code=state is not None and _wants_code(direct.services[0], state),
+            )
+            return
         self._run(spec, action.path, action.seconds)
+
+    def _guarded_toggle(self, node: CardNode, spec: ActionSpec) -> ActionSpec | None:
+        """The toggle a tap on a lock or garage-door tile runs in place of its navigate, so the
+        PIN keypad comes up at once. None keeps the navigate: no PIN is installed, the gate
+        refuses one of the two services or asks no PIN for it, or the lock wants a code and the
+        keypad for codes is off."""
+        entity = node.fields.get("entity")
+        gate = self._gate
+        if (
+            spec.kind != "navigate" or node.type != "tile" or not isinstance(entity, str)
+            or entity.partition(".")[0] not in ("lock", "cover")
+            or self._pin is None or gate is None
+            or self._switches.readonly or self._switches.actions_off  # asked here: no log line
+        ):
+            return None
+        toggle = ActionSpec("toggle", entity, toggle_services(entity))
+        for service in toggle.services:
+            domain, _, name = service.partition(".")
+            checked = gate.check(
+                CallRequest(domain, name, {"entity_id": [entity]}, {}), self._console_state()
+            )
+            if (
+                not checked.allowed or checked.gate_class is None
+                or not checked.gate_class.pin_required
+            ):
+                return None
+        state = self._store.get(entity)
+        if state is not None and _wants_code(toggle.services[0], state) and not self._keypad:
+            return None
+        return toggle
 
     def on_item(self, used: CardItem) -> None:
         if not self._ready() or (self._dialog is not None and self._dialog.kind != NOTICE):
@@ -516,7 +561,7 @@ class ActionSession:
         self._open(Dialog(self._next_id(), PIN, self._title(call), "Alarm code"))
         self._pending, self._for_code = call, True
 
-    def _ask_pin(self, call: CallRequest, state: str = "") -> None:
+    def _ask_pin(self, call: CallRequest, state: str = "Panel PIN") -> None:
         """The PIN dialog; a right PIN also confirms the call its title names."""
         wait = 0.0 if self._pin is None else self._pin.locked_for()
         self.close()

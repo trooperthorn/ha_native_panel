@@ -436,7 +436,11 @@ removing its file or line, then
    Test one lamp first: tap it, watch the lamp, and read `journalctl -u hapanel`. Then a slider,
    then something that asks for confirmation, and answer Cancel once.
 3. **PIN.** Run `sudo hapanel-set-pin`; it restarts the panel. Without a PIN, the calls that need
-   one are refused with a notice. Test a wrong PIN once.
+   one are refused with a notice. Test a wrong PIN once. Then tap Front Entry on the main
+   view: the keypad comes up, titled with what it will do and marked `Panel PIN`. Cancel
+   leaves the lock alone; the right PIN operates it. The Garage Door tile does the same.
+   The Alarm tile and the Doors and Windows tile still open the pop-up. Undo:
+   `sudo hapanel-set-pin --clear`; the two tiles then open their pop-ups again.
 4. **Blanking.** Set both keys, using the connector name that `wlr-randr` shows:
 
    ```
@@ -484,8 +488,10 @@ removing its file or line, then
    `the sound failed` says what is wrong; the picture stays either way. Sound makes Home Assistant
    run an extra ffmpeg, so watch its load again as in step 6.
 
-The alarm keypad on the locked screen is `keypad = true` in the `[actions]` table. The code then
-crosses the network in clear text until Home Assistant is reached over TLS (H10), so it is off.
+The alarm keypad on the locked screen is `keypad = true` in the `[actions]` table. The same key
+lets a control in a pop-up, or a lock tile, ask for the code of an alarm or a lock that wants
+one. The code then crosses the network in clear text until Home Assistant is reached over TLS
+(H10), so it is off. A lock that wants a code opens its pop-up from the tile while it is off.
 
 ## 8. Recovery screen (Sean-only, UNVERIFIED until run)
 
