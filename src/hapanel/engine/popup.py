@@ -144,7 +144,7 @@ class PopupSurface:
         self._pump: asyncio.Future[None] | None = None
         self._expiry: asyncio.Future[None] | None = None
         self.window: tuple[float, float] | None = None  # the logical scroll window
-        self._then: Callable[[], object] | None = None
+        self.then: Callable[[], object] | None = None  # runs after `leave`, not after `close`
         self.tag = ""
         self.key = ""  # what is open: a hash, a view path or a pushed pop-up's own key
 
@@ -173,7 +173,7 @@ class PopupSurface:
         then: Callable[[], object] | None = None,
     ) -> bool:
         """Show `model`; False, with nothing open, when it cannot be presented. `then` runs after
-        the close key or the time limit has closed it, and after nothing else."""
+        `leave`: the close key, the time limit or a pushed close."""
         self.close()
         self._last_id += 1
         slot = FIRST_SLOT + (self._last_id * SLOT_STEP) % (LAST_SLOT - FIRST_SLOT)
@@ -185,7 +185,7 @@ class PopupSurface:
             log.error("a pop-up was not shown: the presenter raised %s", type(error).__name__)
             return False
         self._presenter, self._model = presenter, model
-        self.key, self.tag, self._then = key, tag, then
+        self.key, self.tag, self.then = key, tag, then
         self._view = PopupView(self._last_id, title, kind, dismissable)
         self._show(self._view)
         self._send()
@@ -201,13 +201,13 @@ class PopupSurface:
         self._presenter = self._model = self._outbox = self.window = None
         self._stills = {}
         self.key = self.tag = ""
-        self._then = None
+        self.then = None
         if self._view is not None:
             self._view = None
             self._show(None)
 
-    def _leave(self) -> None:
-        then = self._then
+    def leave(self) -> None:
+        then = self.then
         self.close()
         if then is not None:
             then()
@@ -216,7 +216,7 @@ class PopupSurface:
         """The close key: nothing for another surface, or for one that may not be dismissed."""
         view = self._view
         if view is not None and view.id == message.id and view.dismissable:
-            self._leave()
+            self.leave()
 
     def feed(self, change: Callable[[Presenter], object]) -> None:
         """Give the presenter new data. A presenter that raises closes the surface."""
@@ -250,7 +250,7 @@ class PopupSurface:
         await self._sleep(seconds)
         if self._view is not None and self._view.id == surface_id:
             self._expiry = None  # this task: closing must not cancel it
-            self._leave()
+            self.leave()
 
     def _on_present(self, update: PresenterUpdate) -> None:
         held = self._outbox
