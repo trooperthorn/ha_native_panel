@@ -1282,6 +1282,7 @@ def entities_view(
     ctx: EvalContext,
     translations: Translations | None = None,
     codepoints: Mapping[str, int] | None = None,
+    now: datetime | None = None,
 ) -> EntitiesView:
     """The view of an entities card: title, optional icon and its rows (`rows.build_rows`).
 
@@ -1303,7 +1304,7 @@ def entities_view(
         icon=icon,
         icon_glyph=glyph_for(icon, codepoints or {}),
         items=build_rows(fields_.get("entities"), store, registries, tokens, ctx, translations,
-                         codepoints, row_controls(node, store)),
+                         codepoints, row_controls(node, store), now),
     )
 
 

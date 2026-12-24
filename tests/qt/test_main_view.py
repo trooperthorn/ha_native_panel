@@ -3788,6 +3788,31 @@ def test_the_flow_dots_stop_while_the_panel_is_dark_or_the_card_is_scrolled_away
         _drain()
 
 
+def test_a_row_shows_its_second_line_below_the_name(card: Any) -> None:
+    from PySide6.QtCore import QObject
+
+    from hapanel.ui.app import use_text_font
+
+    use_text_font()
+    entities = card("Entities.qml", _entities_view((
+        dataclasses.replace(_row("entity", "Door", "Closed"), secondary="2 hours <b>ago</b>"),
+        _row("entity", "Temp", "20"),
+    )))
+    _drain()
+    assert entities.messages == []
+    shown = _Shown(entities)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/rows-secondary.png")
+        first, plain = entities.find("entitiesRow0"), entities.find("entitiesRow1")
+        name, second = (first.findChild(QObject, n) for n in ("rowName", "rowSecondary"))
+        assert second.isVisible() and second.property("text") == "2 hours <b>ago</b>"
+        assert second.y() == name.height() == first.height() / 2
+        assert not plain.findChild(QObject, "rowSecondary").isVisible()
+        assert plain.findChild(QObject, "rowName").height() == plain.height()
+
+
 @pytest.mark.parametrize(("name", "title"), [("graph", "graphTitle"), ("energy", "energyTitle")])
 def test_a_graph_shows_how_old_its_data_is(card: Any, name: str, title: str) -> None:
     from hapanel.ui.app import use_text_font

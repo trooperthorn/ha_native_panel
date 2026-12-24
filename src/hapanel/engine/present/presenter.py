@@ -1674,6 +1674,7 @@ class Presenter:
                 EvalContext(self._viewport_width, self._user_id),
                 self._translations,
                 self._codepoints,
+                self._now() if self._now is not None else None,
             )
         return placeholder_view(node, rect, visible, self._tokens)
 
