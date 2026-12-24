@@ -118,7 +118,7 @@ from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final, cast
 
 from hapanel.engine.clocktext import date_text, load_zone, local_time, resolve_zone, time_text
-from hapanel.engine.format import MAX_TEXT, clean_text, measure_text, state_text
+from hapanel.engine.format import MAX_TEXT, MAX_UNIT, clean_text, measure_text, state_text
 from hapanel.engine.ha.calendar import (
     MAX_CALENDARS,
     MAX_LOCATION,
@@ -141,6 +141,7 @@ from hapanel.engine.ha.history import (
     card_entities,
     history_hours,
     rose_entities,
+    rose_speed_item,
     rose_speeds,
     split_hour,
     stat_params,
@@ -197,17 +198,23 @@ from hapanel.engine.present.items import (
 )
 from hapanel.engine.present.rose import (
     MAX_ROSE_SAMPLES,
+    RangeCounts,
     RoseBar,
     RoseBins,
     RoseLabel,
     RoseRing,
     RoseSegment,
+    SpeedScale,
     beaufort_color,
     bin_wind,
+    count_ranges,
+    custom_ranges,
     empty_bins,
     known_unit,
     rose_bar,
     rose_geometry,
+    speed_scale,
+    step_bar,
     text_color_on,
 )
 from hapanel.engine.present.rows import build_rows
@@ -631,7 +638,7 @@ class WindroseView(CardView):
     radius: float  # outer edge
     hole: float  # radius of the calm centre
     rings: tuple[RoseRing, ...]
-    segments: tuple[RoseSegment, ...]  # thick arcs, at most 192
+    segments: tuple[RoseSegment, ...]  # thick arcs, at most 192 (624 in step ranges)
     labels: tuple[RoseLabel, ...]  # N E S W
     ring_labels: tuple[RoseLabel, ...]  # each ring's percentage
     calm_text: str  # the calm share in the centre, `12%`, when the rose has data, else ""
@@ -2359,9 +2366,10 @@ def calendar_view(
     )
 
 
-# One cached binning per windrose card path: (snapshot, unit, compensation, direction id, speed id,
-# hours, bins). The snapshot is compared by identity, so 40000 points are never compared
-# or binned again on a wind sensor change.
+# One cached binning per windrose card path and per further speed bar: (snapshot, unit,
+# compensation, direction id, speed id, hours, scale, bins or range counts). The scale holds the
+# output unit and the step ranges. The snapshot is compared by identity, so 40000 points are never
+# compared or binned again on a wind sensor change.
 RoseCache = dict[str, tuple[Any, ...]]
 
 
@@ -2413,16 +2421,18 @@ def windrose_view(
 ) -> WindroseView:
     """The view of a windrose card from the fetched history (M3.10, C56).
 
-    Direction and speed series of the card's entities are binned by `present.rose.bin_wind` with
-    the speed unit of the speed sensor's `unit_of_measurement` (an unknown unit is never guessed:
-    the note says so) and the geometry comes from `rose_geometry` inside the card box, so it is
-    finite and clamped. `cache` (the presenter's, one entry per card path) keeps the bins of the
-    last snapshot, so a wind sensor change that alters neither the snapshot nor the unit bins
-    nothing. Notes are fixed words: "" while either series is unknown, `No wind history` when the
-    history is known and holds no usable sample, `Some wind history is missing` when a fetch was
-    truncated, the period was cut to the fetch bound
-    or more than `MAX_ROSE_SAMPLES` points were cut, `Wind data not supported` for an
-    unusable unit or an `attribute` entity."""
+    Direction and speed series of the card's entities are binned by `present.rose.bin_wind` with the
+    speed unit of the speed sensor's `unit_of_measurement` (an unknown unit is never guessed: the
+    note says so) and the Beaufort table of the entity's `output_speed_unit`, or by `count_ranges`
+    when that entity asks for step ranges. Each speed bar counts into what its own entity asks for
+    (`speed_scale`), its unit label cut to `MAX_UNIT`. The geometry comes from `rose_geometry`
+    inside the card box, so it is finite and clamped. `cache` (the presenter's, one entry per card
+    path and further speed bar) keeps the bins of the last snapshot, so a wind sensor change that
+    alters neither the snapshot nor the unit bins nothing. Notes are fixed words: "" while either
+    series is unknown, `No wind history` when the history is known and holds no usable sample, `Some
+    wind history is missing` when a fetch was truncated, the period was cut to the fetch bound or
+    more than `MAX_ROSE_SAMPLES` points were cut, `Wind data not supported` for an unusable unit or
+    an `attribute` entity."""
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if title else 0.0)
@@ -2434,7 +2444,7 @@ def windrose_view(
         GRAPH_PAD, top, max(0.0, rect.width - 2 * GRAPH_PAD),
         max(0.0, rect.height - top - GRAPH_PAD - bars_height),
     )))
-    bins: RoseBins | None = None
+    bins: RoseBins | RangeCounts | None = None
     speed_bars: list[RoseBar] = []
     note = ""
     inputs = _rose_inputs(node, store, snapshot)
@@ -2443,42 +2453,61 @@ def windrose_view(
     else:
         direction, speed, unit, comp, direction_id, speed_id, hours, cut = inputs
 
-        def binned(slot: str, series: HistorySeries, unit: str | None, sid: str) -> RoseBins | None:
-            key = (snapshot, unit, comp, direction_id, sid, hours)
+        def binned(
+            slot: str, series: HistorySeries, unit: str | None, sid: str, asked: SpeedScale
+        ) -> RoseBins | RangeCounts | None:
+            key = (snapshot, unit, comp, direction_id, sid, hours, asked)
             hit = cache.get(slot) if cache is not None else None
-            if hit is not None and hit[0] is key[0] and hit[1:6] == key[1:]:
-                return cast("RoseBins | None", hit[6])
-            made = bin_wind(
-                [(p.t, p.state) for p in direction.points],
-                [(p.t, p.state) for p in series.points], unit, comp,
+            if hit is not None and hit[0] is key[0] and hit[1:7] == key[1:]:
+                return cast("RoseBins | RangeCounts | None", hit[7])
+            turns = [(p.t, p.state) for p in direction.points]
+            winds = [(p.t, p.state) for p in series.points]
+            made = (
+                count_ranges(turns, winds, unit, comp, asked) if asked.step
+                else bin_wind(turns, winds, unit, comp, output_unit=asked.unit)
             )
             if cache is not None:
                 cache[slot] = (*key, made)
             return made
 
-        bins = binned(node.path, speed, unit, speed_id)
+        # The rose is counted as its own entity asks, like that entity's bar (the card's).
+        rose_scale = speed_scale(rose_speed_item(node.fields))
+        bins = binned(node.path, speed, unit, speed_id, rose_scale)
         for entity_id, config in speeds:
             state = store.get(entity_id)
             attributes = state.attributes if state is not None else {}
             series = speed if entity_id == speed_id else (
                 _history_series(snapshot, entity_id, hours) if snapshot is not None else None
             )
-            found = bins if entity_id == speed_id else None
-            if series is not None and entity_id != speed_id:
-                other = attributes.get("unit_of_measurement")
+            asked = speed_scale(config)
+            found: RoseBins | RangeCounts | None = None
+            if entity_id == speed_id and asked == rose_scale:
+                found = bins
+            elif series is not None:
+                other = unit if entity_id == speed_id else attributes.get("unit_of_measurement")
                 found = binned(
-                    f"{node.path}#{entity_id}", series,
-                    other if isinstance(other, str) else None, entity_id,
+                    f"{node.path}#{entity_id}#{asked.unit}:{asked.step}:{asked.max}", series,
+                    other if isinstance(other, str) else None, entity_id, asked,
                 )
             if found is None or found.total == 0:
                 continue
             name = config.get("name") or attributes.get("friendly_name")
-            speed_bars.append(rose_bar(
-                found, clean_text(name, MAX_NAME) if isinstance(name, str) else "",
-                box.x, box.y + box.height + len(speed_bars) * ROSE_BAR_HEIGHT, box.width,
-                config.get("windspeed_bar_full") is not False,
-                str(config.get("bar_render_scale") or ""),
-            ))
+            # A label of custom ranges would name the Beaufort classes drawn in their place.
+            label = None if custom_ranges(config) else config.get("output_speed_unit_label")
+            name = clean_text(name, MAX_NAME) if isinstance(name, str) else ""
+            # Cut as a unit: the QML gives the name the width the unit leaves.
+            label = clean_text(label, MAX_UNIT) if isinstance(label, str) else ""
+            top_of_bar = box.y + box.height + len(speed_bars) * ROSE_BAR_HEIGHT
+            full = config.get("windspeed_bar_full") is not False
+            scale = str(config.get("bar_render_scale") or "")
+            speed_bars.append(
+                step_bar(
+                    found, name, box.x, top_of_bar, box.width, full, scale, unit_label=label
+                ) if isinstance(found, RangeCounts) else rose_bar(
+                    found, name, box.x, top_of_bar, box.width, full, scale,
+                    output_unit=asked.unit, unit_label=label,
+                )
+            )
         if cut or direction.truncated or speed.truncated or max(
             len(direction.points), len(speed.points)
         ) > MAX_ROSE_SAMPLES:

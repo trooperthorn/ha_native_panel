@@ -1,6 +1,6 @@
 # To do and pending work
 
-State of 2026-12-23, after pull request 74. This is the one list of open work. Remove an item in
+State of 2026-12-24, after pull request 75. This is the one list of open work. Remove an item in
 the pull request that finishes it, and add new ones here. An item marked **owner** needs a decision,
 a purchase, or work on the Raspberry Pi or in Home Assistant, and cannot be finished in this
 repository alone.
@@ -73,6 +73,13 @@ Cards that are drawn simpler than in the browser. Build only what is missed on t
 - [ ] Media player: play, pause, volume and source only.
 - [ ] Remote: the keys are shown but do nothing.
 - [ ] Calendar: the week list only, without the view switcher.
+- [ ] Wind rose: no custom `speed_ranges` or `dynamic_speed_ranges` (such a sensor is
+      drawn in Beaufort classes by the m/s table), no `windrose_draw_north_offset`, no
+      arrow for the current direction, always the four letters N E S W, and none of the
+      card's own colours. On a bar of step ranges the card writes each number at the left
+      edge of its cell, like an axis, and adds the upper bound when the bar is cut short;
+      the panel centres the number under the cell and writes no end value. A step config
+      with more than 40 ranges is cut to 40 cells, the last one open (in the rose too).
 
 Larger, after the panel has replaced the browser kiosk:
 

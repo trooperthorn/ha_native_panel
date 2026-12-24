@@ -263,22 +263,23 @@ def _config_entity(value: object) -> str | None:
     return str(entity)
 
 
+def rose_speed_item(node_fields: Mapping[str, Any]) -> object:
+    """The `windspeed_entities` item the rose takes its speed from: the first with
+    `use_for_windrose: true`, else item 0 (the fork, CardConfigWrapper.ts:206); None without any."""
+    speeds = node_fields.get("windspeed_entities")
+    if not isinstance(speeds, (list, tuple)) or not speeds:
+        return None
+    for item in speeds[:MAX_HISTORY_REQUESTS * 8]:
+        if isinstance(item, Mapping) and item.get("use_for_windrose") is True:
+            return item
+    return speeds[0]
+
+
 def rose_entities(node_fields: Mapping[str, Any]) -> tuple[str | None, str | None]:
     """(direction entity, speed entity) of a windrose card; None for one that is absent,
-    malformed or configured with an `attribute`. The speed entity is the first
-    `windspeed_entities` item with `use_for_windrose: true`, else item 0 (the fork,
-    CardConfigWrapper.ts:206)."""
+    malformed or configured with an `attribute`. The speed entity is `rose_speed_item`'s."""
     direction = _config_entity(node_fields.get("wind_direction_entity"))
-    speeds = node_fields.get("windspeed_entities")
-    speed: str | None = None
-    if isinstance(speeds, (list, tuple)) and speeds:
-        chosen = speeds[0]
-        for item in speeds[:MAX_HISTORY_REQUESTS * 8]:
-            if isinstance(item, Mapping) and item.get("use_for_windrose") is True:
-                chosen = item
-                break
-        speed = _config_entity(chosen)
-    return direction, speed
+    return direction, _config_entity(rose_speed_item(node_fields))
 
 
 def rose_speeds(node_fields: Mapping[str, Any]) -> tuple[tuple[str, Mapping[str, Any]], ...]:

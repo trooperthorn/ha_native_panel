@@ -188,7 +188,7 @@ The engine's registry (`hapanel.engine.importer.cards.REGISTRY`) already holds t
 | custom:bubble-card, pop-up | native (container) | Not drawn in M3. Its header and contents are M5. It occupies no grid cell (`PopupDef`, not a card of its section) | none |
 | calendar | degraded | Week list without the view switcher; today highlighted, past days dimmed | `calendar/event/subscribe` (or a fetch) for the current week |
 | custom:power-flow-card-plus | degraded | Node diagram with live values and a moving dot per flow; no grid-battery line, outage or secondary values | store |
-| custom:windrose-card | degraded | Direction and speed bins as a rose, ring percentages, one bar per speed sensor | `history/history_during_period`, every 900 s |
+| custom:windrose-card | degraded | Direction and speed bins as a rose, ring percentages, one bar per speed sensor, in Beaufort classes of its output unit or in step ranges | `history/history_during_period`, every 900 s |
 | custom:horizon-card | degraded | The sun's curve, sun, moon and the fields the card asks for, computed on the panel; without a location a simple arc from `sun.sun` | `get_config` (location), store (`sun.sun` added to the subscription, see 5) |
 | custom:weatherwise-card | placeholder | Framed card with the picture of its `[cameras] radar` camera, else "Radar not available on this display", plus HA's hourly forecast strip on the metro card (D17) | `weather/subscribe_forecast` |
 | anything else, or a card with an invalid config | placeholder | Framed card naming the type and the fixed reason from the model | none |

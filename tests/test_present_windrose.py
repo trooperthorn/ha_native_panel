@@ -1,10 +1,13 @@
 """The windrose card's view from the fetched history (M3.10, C56)."""
 
 import math
+import re
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
+from hapanel.engine.format import MAX_UNIT
 from hapanel.engine.ha.history import HistoryPoint, HistorySeries, HistorySnapshot
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import Change, ChangeKind, EntityState, EntityStore
@@ -13,7 +16,13 @@ from hapanel.engine.layout import ROSE_BAR_HEIGHT, content_height
 from hapanel.engine.present import presenter as presenter_module
 from hapanel.engine.present import views as views_module
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
-from hapanel.engine.present.rose import MAX_ROSE_SAMPLES, beaufort_color, rose_geometry
+from hapanel.engine.present.rose import (
+    MAX_ROSE_SAMPLES,
+    MAX_SPEED_RANGES,
+    MAX_STEP_SEGMENTS,
+    beaufort_color,
+    rose_geometry,
+)
 from hapanel.engine.present.views import (
     Rect,
     WindroseView,
@@ -22,6 +31,7 @@ from hapanel.engine.present.views import (
 from hapanel.engine.theme import ThemeTokens
 from test_presenter import _import
 
+HEX = re.compile(r"^#[0-9a-f]{6}$")
 TOKENS = ThemeTokens()
 RECT = Rect(0.0, 0.0, 400.0, 300.0)
 ROSE_PATH = "views[0].sections[0].cards[0]"
@@ -273,15 +283,15 @@ def rose_paths(rig: _Rig) -> list[str]:
     return [p for p in rig.paths() if p != "views[0].sections[0].cards[1]"]
 
 
-def _count_bins(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+def _count_bins(monkeypatch: pytest.MonkeyPatch, name: str = "bin_wind") -> list[int]:
     calls: list[int] = []
-    real = views_module.bin_wind
+    real = getattr(views_module, name)
 
     def spy(*args: Any, **kwargs: Any) -> Any:
         calls.append(1)
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(views_module, "bin_wind", spy)
+    monkeypatch.setattr(views_module, name, spy)
     return calls
 
 
@@ -528,3 +538,315 @@ def test_a_missing_second_sensor_or_a_short_card_drops_its_bar_only() -> None:
     snapshot, store = _gusty()
     short = _view(snapshot, store, Rect(0.0, 0.0, 400.0, 248.0), windspeed_entities=SPEEDS)
     assert [b.name for b in short.speed_bars] == ["Speed"] and short.radius > 40
+
+
+# --- the output unit and the step ranges ----------------------------------------------------------
+
+
+def _mph_store() -> EntityStore:
+    store = EntityStore()
+    for entity_id, name in (("sensor.spd", "Wind"), ("sensor.gust", "Gust")):
+        store._set(EntityState(entity_id, "1", {
+            "friendly_name": name, "unit_of_measurement": "mph"}))
+    return store
+
+
+THREE = _series([(10.0, "0"), (20.0, "90"), (30.0, "180")])
+GUSTS = _series([(0.0, "5"), (15.0, "12"), (25.0, "21")])
+TALL = Rect(0.0, 0.0, 400.0, 500.0)
+
+
+def _stepped(**gust: Any) -> WindroseView:
+    """A rose on sensor.spd and a bar of step ranges for sensor.gust, at 5, 12 and 21 mph."""
+    snapshot = HistorySnapshot({
+        ("sensor.dir", 24): THREE, ("sensor.spd", 24): _series([(0.0, "1")]),
+        ("sensor.gust", 24): GUSTS,
+    })
+    config = {
+        "entity": "sensor.gust", "speed_range_beaufort": False, "output_speed_unit": "mph", **gust,
+    }
+    speeds = [{"entity": "sensor.spd"}, config]
+    # Set on the node, not imported: the importer refuses a number that JSON cannot carry.
+    node = _node()
+    node = replace(node, fields={**node.fields, "windspeed_entities": speeds})
+    return windrose_view(node, TALL, True, _mph_store(), TOKENS, snapshot)
+
+
+def test_the_output_unit_of_the_rose_sensor_decides_what_is_calm() -> None:
+    snapshot = _snap(speed=_series([(0.0, "1")]))
+    plain = _view(snapshot, _mph_store())
+    assert plain.calm_text == "100%" and plain.segments == ()
+    asked = _view(snapshot, _mph_store(), windspeed_entities=[
+        {"entity": "sensor.spd", "output_speed_unit": "mph"}])
+    assert asked.calm_text == "0%"
+    assert [s.color for s in asked.segments] == [beaufort_color(1)] * 3
+    # The item chosen for the rose decides, not item 0.
+    chosen = _view(snapshot, _mph_store(), windspeed_entities=[
+        {"entity": "sensor.gust"},
+        {"entity": "sensor.spd", "output_speed_unit": "mph", "use_for_windrose": True},
+    ])
+    assert chosen.calm_text == "0%"
+
+
+def test_only_a_new_output_unit_bins_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _count_bins(monkeypatch)
+    snapshot, store = _snap(speed=_series([(0.0, "1")])), _mph_store()
+    cache: dict[str, tuple[Any, ...]] = {}
+    plain = [{"entity": "sensor.spd"}]
+    mph = [{"entity": "sensor.spd", "output_speed_unit": "mph"}]
+    first = _view(snapshot, store, cache=cache, windspeed_entities=plain)
+    second = _view(snapshot, store, cache=cache, windspeed_entities=mph)
+    assert len(calls) == 2 and first.segments != second.segments
+    assert _view(snapshot, store, cache=cache, windspeed_entities=mph) == second
+    assert len(calls) == 2
+
+
+def test_a_bar_counts_into_the_step_ranges_its_entity_asks_for() -> None:
+    _speed, gust = _stepped(windspeed_bar_full=False).speed_bars
+    assert gust.name == "Gust" and gust.unit == "m/h"
+    assert [c.label for c in gust.cells] == ["0", "10", "20"]
+    assert [c.percent for c in gust.cells] == ["33%"] * 3
+    assert [c.width for c in gust.cells] == pytest.approx([gust.width / 3] * 3, abs=0.01)
+    # The card's ramp over the 8 ranges of 0 to 70 by 10.
+    assert [c.color for c in gust.cells] == ["#3333ff", "#33a8ff", "#33ffe2"]
+    assert [c.text_color for c in gust.cells] == ["#ffffff", "#000000", "#000000"]
+
+
+def test_the_full_step_bar_of_the_output_units_defaults() -> None:
+    _speed, gust = _stepped().speed_bars
+    assert [c.label for c in gust.cells] == ["0", "10", "20", "30", "40", "50", "60", "70"]
+    assert [bool(c.percent) for c in gust.cells] == [True] * 3 + [False] * 5
+    assert gust.cells[0].color == beaufort_color(0) and gust.cells[-1].color == beaufort_color(12)
+    assert sum(c.width for c in gust.cells) == pytest.approx(gust.width, abs=0.05)
+    assert gust.cells[-1].width == pytest.approx(gust.width / 8, abs=0.01)  # the open range
+
+
+def test_step_and_max_of_the_config_and_the_unit_label() -> None:
+    _speed, gust = _stepped(
+        speed_range_step=5, speed_range_max=20, output_speed_unit_label="MPH"
+    ).speed_bars
+    assert gust.unit == "MPH"
+    assert [c.label for c in gust.cells] == ["0", "5", "10", "15", "20"]
+    assert [c.percent for c in gust.cells] == ["", "33%", "33%", "", "33%"]
+    # One of the two is not enough (the card refuses it): the unit's defaults.
+    for alone in ({"speed_range_step": 5}, {"speed_range_max": 20}):
+        assert len(_stepped(**alone).speed_bars[1].cells) == 8
+
+
+@pytest.mark.parametrize(
+    ("output", "name", "cells"),
+    [("mps", "m/s", 7), ("kph", "km/h", 11), ("mph", "m/h", 8), ("fps", "ft/s", 11),
+     ("knots", "knots", 13)],
+)  # fmt: skip
+def test_each_output_unit_has_its_own_step_defaults(output: str, name: str, cells: int) -> None:
+    _speed, gust = _stepped(output_speed_unit=output).speed_bars
+    assert gust.unit == name and len(gust.cells) == cells
+
+
+def test_the_unit_label_of_a_beaufort_bar_is_cleaned_and_bounded() -> None:
+    (bar,) = _view(_snap(), windspeed_entities=[
+        {"entity": "sensor.spd", "output_speed_unit_label": "Bft\x00" + "x" * 500}]).speed_bars
+    # Cut as a unit, not as a name: the bar's name has the width the unit leaves.
+    assert bar.unit == "Bft " + "x" * 9 + "..." and len(bar.unit) == MAX_UNIT == 16
+    for nothing in ("", 7, None):
+        (bar,) = _view(_snap(), windspeed_entities=[
+            {"entity": "sensor.spd", "output_speed_unit_label": nothing}]).speed_bars
+        assert bar.unit == "Beaufort"
+
+
+def test_a_long_unit_label_of_a_step_bar_is_cut_and_a_short_one_kept() -> None:
+    long = _stepped(output_speed_unit_label="miles per hour, gusts").speed_bars[1]
+    assert long.unit == "miles per hou..." and long.name == "Gust"
+    exact = _stepped(output_speed_unit_label="m" * MAX_UNIT).speed_bars[1]
+    assert exact.unit == "m" * MAX_UNIT
+
+
+@pytest.mark.parametrize("scale", ["windspeed_relative", "absolute", "percentage_relative"])
+@pytest.mark.parametrize("full", [True, False])
+def test_every_render_scale_fills_the_width(scale: str, full: bool) -> None:
+    for ranges in ({}, {"speed_range_step": 1, "speed_range_max": 60},
+                   {"speed_range_step": 80, "speed_range_max": 40}):
+        _speed, gust = _stepped(
+            bar_render_scale=scale, windspeed_bar_full=full, **ranges).speed_bars
+        assert all(math.isfinite(c.x) and c.width >= 0.0 for c in gust.cells)
+        assert gust.cells[0].x == gust.x
+        assert sum(c.width for c in gust.cells) == pytest.approx(gust.width, abs=0.25)
+
+
+HOSTILE = (0, -1, math.nan, math.inf, -math.inf, True, "10", None, [10], 10**400, 1e308, 1e-300,
+           5e-324)
+
+
+@pytest.mark.parametrize("step", HOSTILE)
+def test_hostile_step_and_max_stay_bounded(step: object) -> None:
+    for maximum in HOSTILE:
+        for scale in ("windspeed_relative", "percentage_relative"):
+            _speed, gust = _stepped(
+                speed_range_step=step, speed_range_max=maximum, bar_render_scale=scale
+            ).speed_bars
+            assert 1 <= len(gust.cells) <= MAX_SPEED_RANGES
+            assert all(HEX.match(c.color) and c.label.isdigit() for c in gust.cells)
+            assert all(math.isfinite(c.x) and math.isfinite(c.width) for c in gust.cells)
+            assert all(c.width >= 0.0 and c.x + c.width <= gust.x + gust.width + 0.5
+                       for c in gust.cells)
+
+
+def test_a_tiny_step_is_cut_to_a_fixed_number_of_ranges_with_the_last_one_open() -> None:
+    _speed, gust = _stepped(speed_range_step=1e-9, speed_range_max=1e308).speed_bars
+    assert len(gust.cells) == MAX_SPEED_RANGES
+    assert gust.cells[-1].percent == "" or gust.cells[-1].width >= 24
+    wide = _stepped(speed_range_step=1e308, speed_range_max=1e308).speed_bars[1]
+    assert [c.label for c in wide.cells] == ["0", "1000"]
+    above = _stepped(speed_range_step=50, speed_range_max=40).speed_bars[1]
+    assert [(c.label, c.percent, c.color) for c in above.cells] == [("0", "100%", "#3333ff")]
+
+
+def _step_rose(**gust: Any) -> WindroseView:
+    """A rose and its bar on sensor.gust in step ranges: N, E, S and W at 5, 12, 21 and 21 mph."""
+    snapshot = HistorySnapshot({
+        ("sensor.dir", 24): _series([(10.0, "0"), (20.0, "90"), (30.0, "180"), (40.0, "270")]),
+        ("sensor.gust", 24): GUSTS,
+    })
+    config = {
+        "entity": "sensor.gust", "speed_range_beaufort": False, "output_speed_unit": "mph",
+        "windspeed_bar_full": False, **gust,
+    }
+    # Set on the node, not imported: the importer refuses a number that JSON cannot carry.
+    node = _node()
+    node = replace(node, fields={**node.fields, "windspeed_entities": [config]})
+    return windrose_view(node, TALL, True, _mph_store(), TOKENS, snapshot)
+
+
+def test_the_rose_of_a_step_entity_is_counted_and_coloured_as_its_bar() -> None:
+    view = _step_rose()
+    (bar,) = view.speed_bars
+    # The card's ramp over the 8 ranges of 0 to 70 by 10.
+    assert [(c.label, c.color) for c in bar.cells] == [
+        ("0", "#3333ff"), ("10", "#33a8ff"), ("20", "#33ffe2")
+    ]
+    # Range 0 (N at 5 mph) is the centre, as Beaufort 0 is; E, S and W are leaves.
+    assert view.calm_text == "25%" and view.calm_color == bar.cells[0].color
+    assert [(s.start, s.color) for s in view.segments] == [
+        (-7.75, "#33a8ff"), (82.25, "#33ffe2"), (172.25, "#33ffe2")
+    ]
+    assert [ring.percent for ring in view.rings] == [5.0, 10.0, 15.0, 20.0, 25.0]
+    assert view.has_data and view.note == ""
+
+
+def test_the_rose_follows_step_and_max_of_its_entity() -> None:
+    view = _step_rose(speed_range_step=5, speed_range_max=20)
+    (bar,) = view.speed_bars
+    assert [c.label for c in bar.cells] == ["0", "5", "10", "15", "20"]
+    # 5 mph is range 1 now, so nothing is in the centre.
+    assert view.calm_text == "0%"
+    assert [s.color for s in view.segments] == [
+        bar.cells[1].color, bar.cells[2].color, bar.cells[4].color, bar.cells[4].color
+    ]
+    # One of the two is not enough (the card refuses it): the unit's defaults, in the rose too.
+    assert _step_rose(speed_range_step=5) == _step_rose()
+
+
+def test_the_rose_sensor_can_have_a_beaufort_bar_and_a_step_bar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot = _snap(speed=_series([(0.0, "18")]))
+    speeds = [
+        {"entity": "sensor.spd", "speed_range_beaufort": False, "output_speed_unit": "mph",
+         "windspeed_bar_full": False},
+        {"entity": "sensor.spd", "windspeed_bar_full": False},
+        {"entity": "sensor.spd", "output_speed_unit": "mph", "windspeed_bar_full": False},
+    ]
+    steps, classes = _count_bins(monkeypatch, "count_ranges"), _count_bins(monkeypatch)
+    cache: dict[str, tuple[Any, ...]] = {}
+    view = _view(snapshot, _mph_store(), TALL, cache, windspeed_entities=speeds)
+    stepped, ms, mph = view.speed_bars
+    assert (stepped.unit, [c.label for c in stepped.cells]) == ("m/h", ["0", "10"])
+    assert len(ms.cells) == 6 and len(mph.cells) == 5  # 18 mph: class 5 by m/s, class 4 by mph
+    # The rose is counted as item 0 asks, in its step ranges: 18 mph is range 1 of 8.
+    assert {s.color for s in view.segments} == {stepped.cells[1].color} == {"#33a8ff"}
+    assert view.calm_text == "0%"
+    # The step bar is drawn from the rose's own counts.
+    assert (len(steps), len(classes)) == (1, 2)
+    assert _view(snapshot, _mph_store(), TALL, cache, windspeed_entities=speeds) == view
+    assert (len(steps), len(classes)) == (1, 2)
+
+
+def test_a_beaufort_rose_keeps_its_classes_above_a_step_bar() -> None:
+    # The rose is item 0's, in Beaufort; only the second item asks for step ranges.
+    snapshot = _snap(speed=_series([(0.0, "18")]))
+    speeds = [
+        {"entity": "sensor.spd", "output_speed_unit": "mph", "windspeed_bar_full": False},
+        {"entity": "sensor.spd", "speed_range_beaufort": False, "output_speed_unit": "mph",
+         "windspeed_bar_full": False},
+    ]
+    view = _view(snapshot, _mph_store(), TALL, windspeed_entities=speeds)
+    assert {s.color for s in view.segments} == {beaufort_color(4)}
+    assert [len(bar.cells) for bar in view.speed_bars] == [5, 2]
+    plain = _view(snapshot, _mph_store(), TALL, windspeed_entities=[speeds[0], speeds[0]])
+    assert replace(view, speed_bars=()) == replace(plain, speed_bars=())
+
+
+@pytest.mark.parametrize("step", HOSTILE)
+def test_hostile_step_and_max_on_the_rose_entity_stay_bounded(step: object) -> None:
+    for maximum in HOSTILE:
+        view = _step_rose(speed_range_step=step, speed_range_max=maximum)
+        (bar,) = view.speed_bars
+        assert view.has_data and re.fullmatch(r"\d{1,3}%", view.calm_text)
+        assert {s.color for s in view.segments} <= {c.color for c in bar.cells}
+        assert len(view.segments) <= MAX_STEP_SEGMENTS
+        for seg in view.segments:
+            edge = seg.radius + seg.width / 2
+            assert all(math.isfinite(v) for v in (seg.cx, seg.cy, seg.radius, seg.width))
+            assert HEX.match(seg.color) and seg.width > 0
+            assert 0.0 <= seg.cx - edge and seg.cx + edge <= TALL.width + 1e-6
+            assert 0.0 <= seg.cy - edge and seg.cy + edge <= TALL.height + 1e-6
+
+
+CUSTOM = [{"from_value": 0}, {"from_value": 2}, {"from_value": 15}]
+DYNAMIC = [{"average_above": 0, "step": 2, "max": 10}]
+
+
+@pytest.mark.parametrize(
+    "ranges", [{"speed_ranges": CUSTOM}, {"dynamic_speed_ranges": DYNAMIC}]
+)
+def test_custom_and_dynamic_ranges_are_drawn_as_before(ranges: dict[str, Any]) -> None:
+    asked = {"output_speed_unit_label": "MPH", "windspeed_bar_full": False, **ranges}
+    _speed, gust = _stepped(**asked).speed_bars
+    # Not built: the Beaufort classes of 5, 12 and 21 mph in m/s, under the word Beaufort.
+    assert gust.unit == "Beaufort"
+    assert [c.label for c in gust.cells] == ["0", "1", "2", "3", "4", "5"]
+    assert [c.percent for c in gust.cells] == ["", "", "33%", "33%", "", "33%"]
+    # On the rose sensor, the rose and its calm share too.
+    snapshot = _snap(speed=_series([(0.0, "1")]))
+    plain = _view(snapshot, _mph_store())
+    assert _view(snapshot, _mph_store(), windspeed_entities=[{
+        "entity": "sensor.spd", "speed_range_beaufort": False, "output_speed_unit": "mph",
+        "output_speed_unit_label": "MPH", **ranges,
+    }]) == plain
+
+
+def test_an_empty_list_of_ranges_leaves_the_step_defaults() -> None:
+    _speed, gust = _stepped(speed_ranges=[], dynamic_speed_ranges=[]).speed_bars
+    assert gust.unit == "m/h" and len(gust.cells) == 8
+
+
+def test_a_beaufort_sensor_in_a_step_bar_uses_the_cards_speed_of_each_class() -> None:
+    view = _view(_snap(speed=_series([(0.0, "6")])), _store("bft"), windspeed_entities=[
+        {"entity": "sensor.spd", "speed_range_beaufort": False, "windspeed_bar_full": False}
+    ])
+    (bar,) = view.speed_bars
+    assert [c.label for c in bar.cells] == ["0", "5", "10"]  # class 6 is 12.3 m/s
+    assert bar.cells[-1].percent == "100%"
+    assert {s.color for s in view.segments} == {bar.cells[2].color}  # the rose is its entity's
+
+
+def test_a_card_without_the_new_options_is_unchanged() -> None:
+    plain = _view(_snap())
+    same = _view(_snap(), windspeed_entities=[{
+        "entity": "sensor.spd", "speed_range_beaufort": True, "output_speed_unit": "mps",
+        "speed_range_step": 1, "speed_range_max": 3,
+    }])
+    assert same == plain
+    for loose in (None, 0, "false"):  # only an exact false leaves Beaufort
+        assert _view(_snap(), windspeed_entities=[
+            {"entity": "sensor.spd", "speed_range_beaufort": loose}]) == plain
