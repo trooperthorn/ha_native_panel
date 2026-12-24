@@ -143,7 +143,7 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -182,7 +182,7 @@ from hapanel.engine.config import (
 )
 from hapanel.engine.fake import FakeSource, Scenario, read_scenario
 from hapanel.engine.format import clean_text
-from hapanel.engine.ha.auth import AuthLatch
+from hapanel.engine.ha.auth import BANNER_DAYS, AuthLatch, token_expiry
 from hapanel.engine.ha.calendar import (
     CalendarSession,
     CalendarSnapshot,
@@ -531,6 +531,9 @@ class PanelRuntime:
         self._last_fresh: float | None = None
         self._pump: asyncio.Future[None] | None = None
         self._clock_task: asyncio.Future[None] | None = None
+        self._token_logged: date | None = None  # the day the token's end was last logged
+        self._token_expiry = token_expiry(live.token) if live is not None else None
+        self._sent_notices: tuple[int | None, bool] = (None, False)
         self._clock_seconds = CLOCK_PERIOD  # the period the running ticker sleeps on
         # Stills (loop thread). `_window` is the logical scroll window; None until reported.
         self._stills_allowed = switches.stills_allowed
@@ -579,6 +582,7 @@ class PanelRuntime:
             camera_allowlist=self._config.camera_allowlist,
             radar_cameras=self._config.radar_cameras,
             first_slot=first_slot,
+            data_age=self._data_age,
         )
         if self._statistics is not None:  # a rebuilt presenter keeps the series already fetched
             presenter.set_statistics(*self._statistics)
@@ -591,6 +595,13 @@ class PanelRuntime:
         if self._forecast is not None:
             presenter.set_forecast(self._forecast)
         return presenter
+
+    def _data_age(self, node: CardNode) -> float | None:
+        """Seconds since the fetched data of a graph card was last confirmed (live mode only)."""
+        sequence = self._sequence
+        if sequence is None:
+            return None
+        return sequence.data_age(node)
 
     def _template_lookup(self) -> Callable[[CardNode], TemplateResult | None] | None:
         if self._scenario is not None:
@@ -1241,8 +1252,26 @@ class PanelRuntime:
         except Exception as error:
             self._gui_has_tree = False
             log.error("the presenter raised %s; the next full frame resyncs", type(error).__name__)
-        if self._outbox is not None:
+        if self._outbox is not None or self._sent_notices != self._notices():
             self._evaluate()
+
+    def _notices(self) -> tuple[int | None, bool]:
+        """What the status lines say: the calendar days until the token expires, from
+        `BANNER_DAYS` before the end (logged once a day) and -1 once it has, and whether the
+        dashboard shown is an old one."""
+        now, expiry, days = self._now(), self._token_expiry, None
+        if expiry is not None:
+            today = now.astimezone().date()
+            left = -1 if expiry <= now else (expiry.astimezone().date() - today).days
+            if left <= BANNER_DAYS:
+                days = left
+                if self._token_logged != today:
+                    self._token_logged = today
+                    if left < 0:
+                        log.warning("the Home Assistant token has expired")
+                    else:
+                        log.warning("the Home Assistant token expires in %d days", left)
+        return days, self._sequence is not None and self._sequence.import_failed
 
     def _on_input(self, message: UiMessage) -> None:
         if isinstance(message, VideoOffer | VideoCandidate | VideoState):
@@ -1781,9 +1810,12 @@ class PanelRuntime:
             self._poller.tree_sent()
         stills = tuple(self._pending_stills[slot] for slot in sorted(self._pending_stills))
         self._pending_stills = {}
+        self._sent_notices = self._notices()
         try:
             self._throttle.offer(
-                layer_view(result, self._conn, self._store, self._last_fresh),
+                layer_view(
+                    result, self._conn, self._store, self._last_fresh, *self._sent_notices
+                ),
                 conn_view(self._conn, stale, self._last_fresh),
                 self._model_hash,
                 update.tree if update is not None else None,

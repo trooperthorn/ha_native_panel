@@ -3,6 +3,7 @@
 import logging
 import math
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -22,7 +23,7 @@ from hapanel.engine.layout import (
     rows_height,
 )
 from hapanel.engine.present import rows as rows_module
-from hapanel.engine.present.items import ItemView
+from hapanel.engine.present.items import ItemView, shows_age
 from hapanel.engine.present.rows import (
     MAX_DEPTH,
     TOGGLE_DOMAINS,
@@ -440,3 +441,99 @@ def test_the_bound_warning_is_logged_once(caplog: pytest.LogCaptureFixture) -> N
 def test_a_conditional_row_whose_conditions_are_not_a_list_stays_visible() -> None:
     # The importer cannot index it, so nothing would show the row again once it was hidden.
     assert one(cond(STATE_OFF[0], "sensor.plain")).kind == "entity"
+
+
+NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
+
+
+def _second(info: object) -> str:
+    store = make_store()
+    store._set(EntityState("light.lamp", "on", {"brightness": 200, "effect": "None"},
+                           last_changed=NOW.timestamp() - 7200))
+    config = {"entity": "light.lamp", "name": "Mine", "secondary_info": info}
+    (row,) = build_rows([config], store, Registries.from_payloads(), TOKENS, CTX, now=NOW)
+    return row.secondary
+
+
+@pytest.mark.parametrize(("info", "text"), [
+    ("last-changed", "2 hours ago"), ("last_changed", "2 hours ago"), ("entity-id", "light.lamp"),
+    ("brightness", "78%"), (["name", "last-changed"], "Mine \u00b7 2 hours ago"),
+    ("not_there", "On"), ([], "On"), ("none", ""), ("", ""), (5, ""), (None, ""),
+    ({"entity": "light.x"}, ""),
+])
+def test_secondary_info_is_a_second_line(info: object, text: str) -> None:
+    assert _second(info) == text
+
+
+USED = (NOW - timedelta(hours=3)).isoformat()
+
+
+@pytest.mark.parametrize(("entity_id", "state", "attributes", "info", "text"), [
+    ("automation.a", "on", {"last_triggered": USED}, "last-triggered", "3 hours ago"),
+    ("automation.a", "on", {"last_triggered": USED}, "last_triggered", "3 hours ago"),
+    ("automation.a", "on", {"last_triggered": None}, "last_triggered", "On"),
+    ("scene.s", USED, {}, "state", "3 hours ago"),
+    ("scene.s", "unknown", {}, "state", "Unknown"),
+    ("cover.c", "open", {"current_position": 40}, "position", "40%"),
+    ("cover.c", "open", {"current_tilt_position": 30}, "tilt-position", "30%"),
+    ("light.off", "off", {}, "brightness", "Off"),
+    ("light.off", "off", {}, "area", "Den"),
+])
+def test_the_older_words_and_times_of_a_second_line(
+    entity_id: str, state: str, attributes: dict[str, Any], info: str, text: str
+) -> None:
+    store = EntityStore()
+    store._set(EntityState(entity_id, state, attributes))
+    registries = Registries.from_payloads(
+        entities=[{"entity_id": entity_id, "platform": "x", "area_id": "den"}],
+        areas=[{"area_id": "den", "name": "Den"}],
+    )
+    config = {"entity": entity_id, "secondary_info": info}
+    (row,) = build_rows([config], store, registries, TOKENS, CTX, now=NOW)
+    assert row.secondary == text
+
+
+def test_an_attribute_row_has_a_second_line_too() -> None:
+    store = EntityStore()
+    store._set(EntityState("sensor.x", "1", {"q": 5}, last_changed=NOW.timestamp() - 7200))
+    config = {
+        "type": "attribute", "entity": "sensor.x", "attribute": "q",
+        "secondary_info": "last-changed",
+    }
+    (row,) = build_rows([config], store, Registries.from_payloads(), TOKENS, CTX, now=NOW)
+    assert (row.state_text, row.secondary) == ("5", "2 hours ago")
+
+
+def test_a_scene_row_without_a_key_shows_when_it_was_used() -> None:
+    store = EntityStore()
+    store._set(EntityState("scene.s", USED, {}))
+    (row,) = build_rows(["scene.s"], store, Registries.from_payloads(), TOKENS, CTX, now=NOW)
+    assert row.state_text == "3 hours ago"
+    assert shows_age({"entities": ["scene.s"]}) and shows_age({"entity": "scene.s"})
+    assert not shows_age({"entities": ["light.s"], "title": "Scenes. Button."})
+
+
+def test_an_age_in_the_second_line_follows_the_clock() -> None:
+    assert shows_age({"entities": [{"entity": "light.a", "secondary_info": "last-changed"}]})
+    assert not shows_age({"entities": [{"entity": "light.a", "secondary_info": "entity-id"}]})
+
+
+@pytest.mark.parametrize("entity_id", ["button.b", "input_button.b", "scene.b"])
+@pytest.mark.parametrize("state", ["unknown", "2026-12-23T10:11:12.123456+00:00"])
+def test_a_button_row_has_its_key_and_no_raw_time(entity_id: str, state: str) -> None:
+    card = {"type": "entities", "entities": [entity_id]}
+    raw = {"views": [{"type": "sections", "sections": [{"type": "grid", "cards": [card]}]}]}
+    model = build_model(raw, Registries.from_payloads(), {}, PolicyInputs(_Actions()))
+    node = model.views[0].sections[0].cards[0]
+    store = make_store()
+
+    def row() -> ItemView:
+        view = entities_view(node, NO_RECT, True, store, Registries(), TOKENS, CTX)
+        return view.items[0]
+
+    store._set(EntityState(entity_id, state, {}))
+    assert row().state_text == ""
+    (key,) = row().controls
+    assert key.label == ("Activate" if entity_id.startswith("scene") else "Press")
+    store._set(EntityState(entity_id, "unavailable", {}))
+    assert row().state_text and row().controls == ()

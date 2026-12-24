@@ -757,17 +757,16 @@ def content_height(
     """The height of an auto-row card at `width`.
 
     Structural cards have fixed heights and ignore `measured`: a gauge (`GAUGE_HEIGHT`), a
-    statistics-graph (`GRAPH_HEIGHT`), an energy-usage-graph (`ENERGY_HEIGHT`), a windrose
-    (its width and its bars), a horizon (`present.sky.sky_height`), a power flow (`FLOW_HEIGHT`),
-    a tile, a
-    placeholder (a card of class PLACEHOLDER; a radar card with a strip is `RADAR_HEIGHT`, one
-    without it `ROW_HEIGHT`), a heading, a bubble room button (`_bubble_height`)
-    and a glance. A glance's height comes from its title, its column count, its entity count and
-    its three show flags (`GLANCE_*`, UNVERIFIED). Every other type takes the height the GUI
-    measured for it (its `implicitHeight`) when one was reported, else `FALLBACK_HEIGHT`. A drawn
-    entities card does not use this: the presenter takes `rows_height` of its rows and ignores a
-    measurement. A measured value that is not a finite number of at
-    least 0 is ignored. A camera `picture-entity` and a drawn `picture-glance` are
+    statistics-graph (`GRAPH_HEIGHT`), an energy-usage-graph (`ENERGY_HEIGHT`), a windrose (its
+    width and its bars), a horizon (`present.sky.sky_height`), a power flow (`FLOW_HEIGHT`), a
+    tile, a placeholder (a card of class PLACEHOLDER; a radar card with a strip is `RADAR_HEIGHT`,
+    one without it `ROW_HEIGHT`), a bubble room button (`_bubble_height`) and a glance. A heading
+    is `HEADING_HEIGHT`, or its measured height when that is more. A glance's height comes from its
+    title, its column count, its entity count and its three show flags (`GLANCE_*`, UNVERIFIED).
+    Every other type takes the height the GUI measured for it (its `implicitHeight`) when one was
+    reported, else `FALLBACK_HEIGHT`. A drawn entities card does not use this: the presenter takes
+    `rows_height` of its rows and ignores a measurement. A measured value that is not a finite
+    number of at least 0 is ignored. A camera `picture-entity` and a drawn `picture-glance` are
     `width * PICTURE_ASPECT` tall (they ignore `measured`; UNVERIFIED for the picture-glance).
     `width` is part of the contract (the GUI measures for a width) and does not change a fixed
     height.
@@ -802,8 +801,9 @@ def content_height(
             )
 
         return _r(_arrange(node, width, child_height, visible, None)[1])
-    if node.type == "heading":
-        return HEADING_HEIGHT
+    if node.type == "heading":  # taller only when its badges wrap below the text
+        lines = measured if measured is not None and math.isfinite(measured) else 0.0
+        return max(HEADING_HEIGHT, float(lines))
     if is_bubble_button(node):
         return _bubble_height(node)
     if node.type == "glance":

@@ -6,7 +6,7 @@ Rectangle {
 
     property string clockText: ""
     property string dateText: ""
-    property string connText: "connecting"
+    property string connLine: "Home Assistant: connecting"
     property string consoleText: "unknown"
 
     objectName: "limitedScreen"
@@ -37,7 +37,7 @@ Rectangle {
         Text {
             objectName: "connLine"
             anchors.horizontalCenter: parent.horizontalCenter
-            text: "Home Assistant: " + root.connText
+            text: root.connLine
             color: "#999999"
             font.pixelSize: 28
             textFormat: Text.PlainText

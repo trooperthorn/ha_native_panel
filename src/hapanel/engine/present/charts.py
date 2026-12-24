@@ -15,7 +15,8 @@ from zoneinfo import ZoneInfo
 MAX_ABS_VALUE = 1e12  # a value beyond this is clamped to it (default, open to change)
 MAX_CHART_POINTS = 1024  # points per series after downsampling (default, open to change)
 MAX_POLYLINES = 64  # polylines per series; the most recent are kept (default, open to change)
-TICK_PX = 36.0  # the least room for one time label (UNVERIFIED)
+TICK_PX = 36.0  # the least room for one weekday label (UNVERIFIED)
+HOUR_TICK_PX = 48.0  # and for one like "12 AM", which starts at the left edge (UNVERIFIED)
 Y_STEPS = 4  # the y axis aims for this many steps, and never has more labels than MAX_Y_LABELS
 MAX_Y_LABELS = 12
 MAX_TICKS = 8  # time labels per axis (default, open to change)
@@ -339,7 +340,7 @@ def time_ticks(
     t_range: tuple[float, float], box: ChartBox, tz: str
 ) -> tuple[tuple[float, str], ...]:
     """At most `MAX_TICKS` (x, label) pairs, fewer in a box too narrow for that many labels. Steps
-    under a day give `HH:00` labels, with the weekday at midnight when the span is over a day;
+    under a day give `2 PM` labels, with the weekday at midnight when the span is over a day;
     longer steps give the weekday. Ticks sit on local wall-clock hour or day boundaries of
     zone `tz` (UTC when unknown), computed per tick so a DST change does not shift them. A span
     over `MAX_TICKS` weeks uses a step of whole weeks so the ticks still cover the axis."""
@@ -352,8 +353,9 @@ def time_ticks(
     bx, _by, bw, _bh = sane_box(box)
     span = t1 - t0
     most = max(1, min(MAX_TICKS, int(bw / TICK_PX)))
+    most_hours = max(1, min(MAX_TICKS, int(bw / HOUR_TICK_PX)))
     step = next(
-        (s for s in _TICK_STEPS if span / s <= most),
+        (s for s in _TICK_STEPS if span / s <= (most_hours if s < _DAY else most)),
         math.ceil(span / most / _TICK_STEPS[-1]) * _TICK_STEPS[-1],
     )
     zone = _zone(tz)
@@ -380,7 +382,8 @@ def time_ticks(
             local = _local(tick, zone)
             midnight = local.hour == 0 and span > 1.5 * _DAY
             by_day = step >= _DAY or midnight
-            label = _WEEKDAYS[local.weekday()] if by_day else f"{local.hour:02d}:00"
+            half = "AM" if local.hour < 12 else "PM"
+            label = _WEEKDAYS[local.weekday()] if by_day else f"{local.hour % 12 or 12} {half}"
             x = _px(bx + _unit((tick - t0) / span) * bw, bx, bx + bw)
             out.append((x, label))
             last = tick

@@ -3798,3 +3798,116 @@ def test_a_camera_card_takes_a_press_only_when_it_acts(card: Any) -> None:
     live.find("pressOverlay").gesture.emit("tap", 0.1)
     assert heard == [("tap", 0.1)]
     assert pic.messages == [] and live.messages == []
+
+
+def test_a_row_shows_its_second_line_below_the_name(card: Any) -> None:
+    from PySide6.QtCore import QObject
+
+    from hapanel.ui.app import use_text_font
+
+    use_text_font()
+    entities = card("Entities.qml", _entities_view((
+        dataclasses.replace(_row("entity", "Door", "Closed"), secondary="2 hours <b>ago</b>"),
+        _row("entity", "Temp", "20"),
+    )))
+    _drain()
+    assert entities.messages == []
+    shown = _Shown(entities)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/rows-secondary.png")
+        first, plain = entities.find("entitiesRow0"), entities.find("entitiesRow1")
+        name, second = (first.findChild(QObject, n) for n in ("rowName", "rowSecondary"))
+        assert second.isVisible() and second.property("text") == "2 hours <b>ago</b>"
+        assert second.y() == name.height() == first.height() / 2
+        assert not plain.findChild(QObject, "rowSecondary").isVisible()
+        assert plain.findChild(QObject, "rowName").height() == plain.height()
+
+
+@pytest.mark.parametrize(("name", "title"), [("graph", "graphTitle"), ("energy", "energyTitle")])
+def test_a_graph_shows_how_old_its_data_is(card: Any, name: str, title: str) -> None:
+    from hapanel.ui.app import use_text_font
+
+    use_text_font()
+    made = _graph_view() if name == "graph" else _energy_view()
+    file = "StatisticsGraph.qml" if name == "graph" else "EnergyUsageGraph.qml"
+    graph = card(file, dataclasses.replace(made, note="Last update 3 hours ago"))
+    _drain()
+    assert graph.messages == []
+    shown = _Shown(graph)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/note-{name}.png")
+        note = graph.find("noteText")
+        assert note.isVisible() and not note.property("truncated")
+        assert note.y() + note.height() <= 48
+        head = graph.find(title)
+        assert head.x() + head.property("contentWidth") <= note.x()
+    fresh = card(file, made)
+    with _Shown(fresh):
+        assert not fresh.find("noteText").isVisible()
+
+
+def test_badges_that_do_not_fit_wrap_below_the_heading(card: Any) -> None:
+    from hapanel.ui.app import use_text_font
+
+    use_text_font()
+    many = tuple(_badge(f"Sensor {i} open", chr(0xF050F)) for i in range(7))
+    view = dataclasses.replace(_heading_view(many, "Room"), rect=Rect(0.0, 0.0, 400.0, 140.0))
+    heading = card("Heading.qml", view)
+    _drain()
+    assert heading.messages == []
+    shown = _Shown(heading)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/heading.png")
+        assert heading.item.property("wraps") is True
+        badges = heading.find_all("lineBadge")
+        assert len(badges) == 7
+        assert all(b.x() >= 0 and b.x() + b.width() <= 384 for b in badges)
+        assert len({b.y() for b in badges}) > 1
+        last = heading.find("badgeLines")
+        wanted = float(heading.item.property("wanted"))
+        assert last.y() + last.height() <= wanted <= 140
+        assert heading.find("headingText").property("truncated") is False
+        # Fewer badges fit beside the text again.
+        heading.proxy.apply([("items", many[:1])])
+        _settle(heading.app)
+        _drain()
+        assert heading.item.property("wraps") is False
+        assert heading.item.property("wanted") == 32.0
+        assert heading.find_all("lineBadge") == []
+
+
+def test_wrapped_badges_leave_no_empty_line_and_never_cover_the_icon(card: Any) -> None:
+    from hapanel.ui.app import use_text_font
+
+    use_text_font()
+    many = tuple(_badge(f"Sensor {i} open") for i in range(5))
+    bare = card("Heading.qml", _heading_view(many, ""))
+    _drain()
+    with _Shown(bare):
+        assert bare.item.property("wraps") is True
+        assert bare.find("badgeLines").y() == 0
+        assert bare.item.property("wanted") == bare.find("badgeLines").height() + 8
+    # With an icon alone the badges start right of it or below it.
+    view = dataclasses.replace(_heading_view(many[:4], ""), icon_glyph=chr(0xF050F))
+    icon = card("Heading.qml", view)
+    _drain()
+    with _Shown(icon):
+        if icon.item.property("wraps"):
+            assert icon.find("badgeLines").y() == 32
+        else:
+            assert icon.find("badges").x() >= 28
+    # One long badge has the whole line below the text.
+    long = card("Heading.qml", _heading_view(
+        (_badge("A state text of about three hundred pixels wide"),),
+        "A heading of some length too",
+    ))
+    _drain()
+    with _Shown(long):
+        assert long.item.property("wraps") is True
+        assert long.find("lineBadge").width() > 200

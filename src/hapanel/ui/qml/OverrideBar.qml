@@ -5,6 +5,8 @@ import QtQuick
 Rectangle {
     id: root
 
+    property string message: "Owner override"  // with the time left while it is known
+
     signal ended()
 
     objectName: "overrideBar"
@@ -12,10 +14,11 @@ Rectangle {
     color: "#5c3d00"
 
     Text {
+        objectName: "overrideText"
         anchors.left: parent.left
         anchors.leftMargin: 16
         anchors.verticalCenter: parent.verticalCenter
-        text: "Owner override"
+        text: root.message
         color: "white"
         font.pixelSize: 24
         textFormat: Text.PlainText

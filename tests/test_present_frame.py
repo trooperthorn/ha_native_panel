@@ -4,7 +4,7 @@ import dataclasses
 
 import pytest
 
-from hapanel.engine.ha.store import EntityStore
+from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.layer import Content, LayerResult
 from hapanel.engine.present.frame import (
@@ -371,3 +371,21 @@ def test_merge_structure_keeps_older_deltas_of_untouched_paths_first() -> None:
     deltas, subtrees = merge_structure(old, (), (CardDelta("p", (("y", 2),)),), (sub,))
     assert deltas == (CardDelta("p", (("x", 1), ("y", 2))),)
     assert subtrees == (sub,)
+
+
+@pytest.mark.parametrize(("state", "finishes", "end"), [
+    ("active", "2026-12-20T12:00:00+00:00", 1797768000.0),
+    ("active", "2026-12-20T06:00:00-06:00", 1797768000.0),
+    ("active", "2026-12-20T12:00:00", None),  # no zone
+    ("active", "soon", None), ("active", 5, None), ("active", None, None),
+    ("idle", "2026-12-20T12:00:00+00:00", None), ("paused", None, None),
+])
+def test_the_owner_override_ends_when_its_timer_does(
+    state: str, finishes: object, end: float | None
+) -> None:
+    store = make_store("owner_override")
+    store._set(EntityState("timer.console_override", state, {"finishes_at": finishes}))
+    full = LayerResult(Content.FULL)
+    assert layer_view(full, ConnState.CONNECTED, store, None).override_until == end
+    store._set(EntityState("input_select.console_state", "normal", {}))
+    assert layer_view(full, ConnState.CONNECTED, store, None).override_until is None

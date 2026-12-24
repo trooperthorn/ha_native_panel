@@ -149,16 +149,37 @@ Rectangle {
                 }
 
                 Text {
+                    id: rowName
+
                     objectName: "rowName"
                     x: root.sidePadding + root.glyphWidth + root.iconGap
                     width: Math.max(0, row.contentWidth - root.glyphWidth - root.iconGap
                         - (row.isToggle ? root.toggleWidth + root.stateGap
                             : row.hasStrip ? rowStrip.width + root.stateGap
                             : (rowState.visible ? rowState.width + root.stateGap : 0)))
-                    height: parent.height
+                    height: rowSecondary.visible ? parent.height / 2 : parent.height
                     visible: !row.isDivider && !row.isSection
                     text: row.isDivider || row.isSection ? "" : modelData.name
                     color: modelData.nameColor
+                    font.pixelSize: root.textFontSize
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    textFormat: Text.PlainText
+                }
+
+                // The second line (`secondary_info`), in the lower half of the row.
+                Text {
+                    id: rowSecondary
+
+                    objectName: "rowSecondary"
+                    x: rowName.x
+                    y: parent.height / 2
+                    width: rowName.width
+                    height: parent.height / 2
+                    visible: rowName.visible && text !== ""
+                    text: modelData.secondary ? modelData.secondary : ""
+                    color: root.card ? root.card.stateColor : "transparent"
                     font.pixelSize: root.textFontSize
                     verticalAlignment: Text.AlignVCenter
                     elide: Text.ElideRight

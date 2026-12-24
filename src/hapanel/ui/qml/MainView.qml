@@ -22,6 +22,7 @@ Item {
     // The card under the first finger; a second finger on another card is not listened to.
     property string pressPath: ""
     property string reconnectText: ""
+    property var notices: []  // fixed lines below it: the token's end, a failed import
     property bool dataStale: false
     property bool lit: true  // false while the panel is dark: nothing moves then
     property var entries: []
@@ -254,17 +255,47 @@ Item {
         onMovementEnded: root.reportScroll()
     }
 
-    Text {
-        objectName: "reconnectLine"
+    // The status lines, on a dark ground so that they can be read over a card.
+    Rectangle {
+        objectName: "statusBox"
         anchors.top: parent.top
         anchors.left: parent.left
-        anchors.margins: 6
-        visible: root.reconnectText !== ""
-        text: root.reconnectText
-        color: "#ffcc00"
-        font.pixelSize: 14
-        textFormat: Text.PlainText
+        anchors.margins: 4
+        width: statusLines.width + 16
+        height: statusLines.height + 8
+        radius: 6
+        color: "#e6202020"
+        visible: root.reconnectText !== "" || root.notices.length > 0
         z: 10
+
+        Column {
+            id: statusLines
+
+            x: 8
+            y: 4
+            spacing: 2
+
+            Text {
+                objectName: "reconnectLine"
+                visible: root.reconnectText !== ""
+                text: root.reconnectText
+                color: "#ffcc00"
+                font.pixelSize: 14
+                textFormat: Text.PlainText
+            }
+
+            Repeater {
+                model: root.notices
+
+                Text {
+                    objectName: "noticeText"
+                    text: modelData
+                    color: "#ffcc00"
+                    font.pixelSize: 14
+                    textFormat: Text.PlainText
+                }
+            }
+        }
     }
 
     Component.onCompleted: {

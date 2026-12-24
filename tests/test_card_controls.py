@@ -231,3 +231,23 @@ def test_an_arm_mode_has_its_word_and_an_icon() -> None:
     assert [(c.kind, c.glyph) for c in view.controls] == [
         ("option", chr(0xF068A)), ("option", chr(0xF099D)),
     ]
+
+
+@pytest.mark.parametrize(("features", "labels"), [
+    (1 | 2 | 8, ["Arm home", "Arm away"]),
+    (2, ["Arm away"]),
+    (32 | 16, ["Arm vacation", "Arm bypass"]),
+    (None, ["Arm home", "Arm away", "Arm vacation", "Arm bypass"]),
+    (0, ["Arm home", "Arm away", "Arm vacation", "Arm bypass"]),
+    (8, ["Arm home", "Arm away", "Arm vacation", "Arm bypass"]),
+])
+def test_only_the_arm_modes_the_alarm_supports_are_drawn(
+    features: int | None, labels: list[str]
+) -> None:
+    node = any_card({"type": "custom:alarmo-card", "entity": "alarm_control_panel.a",
+                     "states": {"armed_night": {"hide": True}}})
+    given = {} if features is None else {"supported_features": features}
+    state = EntityState("alarm_control_panel.a", "disarmed", given)
+    assert [c.view.label for c in build_controls(node, state)] == labels
+    armed = EntityState("alarm_control_panel.a", "armed_away", given)
+    assert [c.view.label for c in build_controls(node, armed)] == ["Disarm"]

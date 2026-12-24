@@ -45,12 +45,31 @@ Rectangle {
             objectName: "graphTitle"
             x: root.padding
             y: root.padding / 2
-            width: parent.width - 2 * root.padding
+            width: parent.width - 2 * root.padding - (ageNote.visible ? ageNote.width + 8 : 0)
             height: root.titleHeight
             visible: text !== ""
             text: root.card ? root.card.title : ""
             color: root.card ? root.card.nameColor : "transparent"
             font.pixelSize: root.titleFontSize
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+            maximumLineCount: 1
+            textFormat: Text.PlainText
+        }
+
+        Text {
+            id: ageNote
+
+            objectName: "noteText"
+            anchors.right: parent.right
+            anchors.rightMargin: root.padding
+            y: root.padding / 2
+            width: Math.min(implicitWidth, root.width / 2)
+            height: root.titleHeight
+            visible: text !== ""
+            text: root.card ? root.card.noteText : ""
+            color: "#ffcc00"
+            font.pixelSize: root.labelFontSize
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
             maximumLineCount: 1

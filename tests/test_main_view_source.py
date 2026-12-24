@@ -458,11 +458,12 @@ def test_the_main_view_connects_height_reports_only_to_the_reporter() -> None:
     assert body.count("reporter.") == 1
     rebuild = view[view.index("function rebuild()") :]
     assert "reporter.resetHeights()" in rebuild[: rebuild.index("\n    }\n")]
-    # Only the markdown card and the calendar list measure themselves; the entities card's
+    # Only these measure themselves (a heading for its wrapped badges); the entities card's
     # height is the engine's table.
+    assert "heightMeasured" in _text("cards/Heading.qml")
     assert "heightMeasured" in _text("cards/Markdown.qml")
     assert "heightMeasured" in _text("cards/CalendarList.qml")
     for path in sorted(CARDS.glob("*.qml")):
-        if path.name not in ("Markdown.qml", "CalendarList.qml"):
+        if path.name not in ("Heading.qml", "Markdown.qml", "CalendarList.qml"):
             assert "heightMeasured" not in path.read_text(encoding="ascii"), path.name
     assert "implicitHeight" not in _text("cards/Entities.qml")
