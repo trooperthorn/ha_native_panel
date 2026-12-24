@@ -519,6 +519,7 @@ class Presenter:
         first_slot: int = 0,
         data_age: Callable[[CardNode], float | None] | None = None,
         forecast_entity: str | None = None,
+        radar_warned: set[tuple[int, int]] | None = None,
     ) -> None:
         self._data_age = data_age  # seconds since a graph card's data was last confirmed
         self._aged_minute: int | None = None
@@ -526,7 +527,9 @@ class Presenter:
         self._cameras = frozenset(camera_allowlist)
         self._radar_cameras = tuple(radar_cameras)
         self._radars: dict[str, str] = {}  # radar card path -> its camera, set with each model
-        self._radar_counts = (0, 0)  # (radar cards, radar cameras) of the last pairing
+        # (radar cards, radar cameras) pairs already warned about; the runtime shares one set
+        # among its presenters, so a pop-up opened again says nothing new.
+        self._radar_warned: set[tuple[int, int]] = set() if radar_warned is None else radar_warned
         self._slots: dict[str, int] = {}  # `_slot_key` -> slot, per model hash
         self._stills: dict[int, tuple[int, float]] = {}  # slot -> (generation, age seconds)
         self._art_held: dict[int, str | None] = {}  # slot -> the art its still was recorded for
@@ -750,16 +753,20 @@ class Presenter:
     def _pair_radars(self, model: Dashboard) -> dict[str, str]:
         """The camera whose picture each radar card shows: the first radar card of the dashboard
         takes the first one of `[cameras] radar`, and so on; a card past the list has none.
-        More cards than cameras is warned about once for each pair of counts, never by name."""
+        More cards on the one screen this presenter draws than cameras is warned about once for
+        each pair of counts, never by name."""
         paths = [node.path for node in model.live_nodes() if is_radar_card(node)]
-        counts = (len(paths), len(self._radar_cameras))
-        if counts != self._radar_counts:
-            self._radar_counts = counts
-            if 0 < counts[1] < counts[0]:
-                log.warning(
-                    "cameras.radar has %d camera(s) for %d radar cards; "
-                    "the later cards show no picture", counts[1], counts[0],
-                )
+        drawn = sum(
+            is_radar_card(node) for view in model.views[:1] for section in view.sections
+            for card in section.cards for node in iter_nodes(card)
+        )
+        counts = (drawn, len(self._radar_cameras))
+        if 0 < counts[1] < counts[0] and counts not in self._radar_warned:
+            self._radar_warned.add(counts)
+            log.warning(
+                "cameras.radar has %d camera(s) for %d radar cards; "
+                "the later cards show no picture", counts[1], counts[0],
+            )
         return dict(zip(paths, self._radar_cameras, strict=False))
 
     def _measured_for(self, path: str, width: float) -> float | None:

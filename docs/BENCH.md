@@ -412,8 +412,9 @@ removing its file or line, then
    What a radar card says tells the two other causes apart:
 
    - `Radar not available on this display` on one card while another shows a picture: the
-     `radar` list is shorter than the number of radar cards. The journal says so, with the
-     counts only: `sudo journalctl -u hapanel -b | grep "cameras.radar has"`.
+     `radar` list is shorter than the number of radar cards on that one screen (a view or a
+     pop-up; each starts at the first camera of the list). The journal says so once for each
+     start, with the counts only: `sudo journalctl -u hapanel -b | grep "cameras.radar has"`.
    - `Waiting for the radar picture`: the camera is listed, but Home Assistant gives no image
      for it. Open the camera in Home Assistant and check its still image URL.
 

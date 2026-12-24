@@ -1012,6 +1012,17 @@ async def test_a_rebuilt_presenter_is_given_the_stored_history_snapshot(
         assert presenter._history is stored  # noqa: SLF001
 
 
+def test_every_presenter_of_the_runtime_shares_the_radar_pairs_already_warned_about(
+    fake: FakeHA, tmp_path: Path, creds: Path
+) -> None:
+    # A pop-up or view surface gets a new presenter at each opening (`PopupSurface.open`).
+    time_ = FakeTime()
+    runtime = build(fake, tmp_path, creds, time_, Notifier(), Frames(fake))
+    main = runtime._new_presenter(Registries())  # noqa: SLF001
+    surface = runtime._new_presenter(Registries(), None, lambda _update: None, 1)  # noqa: SLF001
+    assert main._radar_warned is surface._radar_warned  # noqa: SLF001
+
+
 # -- sun (M3.10 horizon-view) -----------------------------------------------------------------
 
 HORIZON_DASHBOARD = {

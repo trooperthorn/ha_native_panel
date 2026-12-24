@@ -14,6 +14,7 @@ from hapanel.engine.ha.forecast import EntityForecast, ForecastEntry, ForecastSn
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import Change, ChangeKind, EntityState, EntityStore
 from hapanel.engine.layout import RADAR_HEIGHT, RADAR_PICTURE_ASPECT, ROW_HEIGHT, content_height
+from hapanel.engine.popup import view_model
 from hapanel.engine.present import views
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.views import (
@@ -523,6 +524,49 @@ def test_enough_radar_cameras_or_none_at_all_is_not_warned_about(
         Rig((STATE, METRO), radar_cameras=("camera.wide", "camera.near"))
         Rig((METRO,), radar_cameras=("camera.wide", "camera.near"))
     assert _count_warnings(caplog) == []
+
+
+def _views(*counts: int) -> Any:
+    return _import({"views": [
+        {"type": "sections", "path": f"view{i}", "max_columns": 1,
+         "sections": [{"type": "grid", "cards": [dict(METRO) for _ in range(count)]}]}
+        for i, count in enumerate(counts)
+    ]}, Registries(), {})
+
+
+def _present(model: Any, digest: str, **kw: Any) -> list[str | None]:
+    updates: list[PresenterUpdate] = []
+    presenter = Presenter(
+        EntityStore(), Registries(), TOKENS, 4000.0, updates.append,
+        camera_allowlist=("camera.wide",), radar_cameras=("camera.wide",), **kw,
+    )
+    presenter.on_model(model, digest)
+    return [v.message for u in updates for v in u.views if isinstance(v, RadarView)]
+
+
+def test_radar_cards_on_other_screens_are_not_counted(caplog: pytest.LogCaptureFixture) -> None:
+    # Each screen is drawn by its own presenter, which pairs from the start of the list.
+    model, digest = _views(1, 1)
+    with caplog.at_level(logging.WARNING):
+        assert _present(model, digest) == ["Waiting for the radar picture"]
+        second = _present(view_model(model.views[1], model), "surface")
+    assert second == ["Waiting for the radar picture"]
+    assert _count_warnings(caplog) == []
+
+
+def test_presenters_that_share_the_warned_pairs_say_a_pair_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    model, digest = _views(0, 2)
+    surface = view_model(model.views[1], model)
+    warned: set[tuple[int, int]] = set()
+    with caplog.at_level(logging.WARNING):
+        _present(model, digest, radar_warned=warned)
+        assert _count_warnings(caplog) == []
+        for opened in range(3):
+            _present(surface, f"surface-{opened}", radar_warned=warned)
+    (line,) = _count_warnings(caplog)
+    assert "1 camera" in line and "2 radar cards" in line
 
 
 def test_an_outlook_without_a_temperature_shows_its_condition() -> None:
