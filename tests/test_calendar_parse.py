@@ -1,4 +1,4 @@
-"""E19 pure part: calendar ids, the week window and the bounded event parser (M3.9)."""
+"""E19 pure part: calendar ids, the seven-day window and the bounded event parser (M3.9)."""
 
 import logging
 from collections.abc import Iterator
@@ -100,54 +100,56 @@ def _utc(text: str) -> datetime:
     return datetime.fromisoformat(text).astimezone(UTC)
 
 
-def test_week_window_sunday_and_monday() -> None:
+def test_the_window_is_today_and_the_next_six_days() -> None:
+    now = datetime(2026, 12, 24, 3, 39, tzinfo=UTC)  # Wednesday 9:39 PM in Chicago
+    assert week_window(now, "America/Chicago") == (
+        _utc("2026-12-23T06:00+00:00"), _utc("2026-12-30T06:00+00:00"))
+
+
+def test_week_window_starts_at_the_midnight_before_now() -> None:
     now = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)  # a Wednesday
     assert week_window(now, "UTC") == (
-        _utc("2026-12-13T00:00+00:00"), _utc("2026-12-20T00:00+00:00"))
-    assert week_window(now, "UTC", 0) == (
-        _utc("2026-12-14T00:00+00:00"), _utc("2026-12-21T00:00+00:00"))
-    sunday = datetime(2026, 12, 13, 0, 0, tzinfo=UTC)
-    assert week_window(sunday, "UTC")[0] == sunday
-    assert week_window(datetime(2026, 12, 13, 23, 59, tzinfo=UTC), "UTC", 0)[0] == _utc(
-        "2026-12-07T00:00+00:00")
+        _utc("2026-12-16T00:00+00:00"), _utc("2026-12-23T00:00+00:00"))
+    midnight = datetime(2026, 12, 13, 0, 0, tzinfo=UTC)
+    assert week_window(midnight, "UTC")[0] == midnight
+    assert week_window(datetime(2026, 12, 13, 23, 59, tzinfo=UTC), "UTC")[0] == midnight
 
 
 def test_week_window_zone_dst_and_year_end() -> None:
     zone = "America/Chicago"
-    # Spring forward on Sunday 2026-03-08: the week is 7 days minus one hour.
-    start, end = week_window(datetime(2026, 3, 11, 15, 0, tzinfo=UTC), zone)
-    assert start == _utc("2026-03-08T06:00+00:00")
-    assert end == _utc("2026-03-15T05:00+00:00")
+    # Spring forward on Sunday 2026-03-08: the window from Thursday is 7 days minus one hour.
+    start, end = week_window(datetime(2026, 3, 5, 15, 0, tzinfo=UTC), zone)
+    assert start == _utc("2026-03-05T06:00+00:00")
+    assert end == _utc("2026-03-12T05:00+00:00")
     assert end - start == timedelta(days=7) - timedelta(hours=1)
-    # Fall back on Sunday 2026-11-01: the week is 7 days plus one hour.
-    start, end = week_window(datetime(2026, 11, 4, 15, 0, tzinfo=UTC), zone)
-    assert start == _utc("2026-11-01T05:00+00:00")
-    assert end == _utc("2026-11-08T06:00+00:00")
-    # Year end: the week of Wed 2026-12-30 starts Sunday 12-27 and ends on 2027-01-03.
+    # Fall back on Sunday 2026-11-01: the window from Thursday is 7 days plus one hour.
+    start, end = week_window(datetime(2026, 10, 29, 15, 0, tzinfo=UTC), zone)
+    assert start == _utc("2026-10-29T05:00+00:00")
+    assert end == _utc("2026-11-05T06:00+00:00")
+    assert end - start == timedelta(days=7) + timedelta(hours=1)
+    # Year end: the window from Wed 2026-12-30 ends on 2027-01-06.
     assert week_window(datetime(2026, 12, 30, 12, 0, tzinfo=UTC), "UTC") == (
-        _utc("2026-12-27T00:00+00:00"), _utc("2027-01-03T00:00+00:00"))
-    # The local date, not the UTC date, picks the week: Sunday 00:30 UTC is Saturday in Chicago.
+        _utc("2026-12-30T00:00+00:00"), _utc("2027-01-06T00:00+00:00"))
+    # The local date, not the UTC date, picks the day: Sunday 00:30 UTC is Saturday in Chicago.
     start, _ = week_window(datetime(2026, 12, 13, 0, 30, tzinfo=UTC), zone)
-    assert start == _utc("2026-12-06T06:00+00:00")
+    assert start == _utc("2026-12-12T06:00+00:00")
 
 
-def test_week_window_unknown_zone_naive_and_bad_weekday() -> None:
+def test_week_window_unknown_zone_and_naive_now() -> None:
     now = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
     expected = week_window(now, "UTC")
     assert week_window(now, "Nowhere/Land") == expected
     assert week_window(now, None) == expected
     with pytest.raises(ValueError):
         week_window(datetime(2026, 12, 16, 12, 0), "UTC")
-    with pytest.raises(ValueError):
-        week_window(now, "UTC", 7)
 
 
 def test_subscribe_fields_exact() -> None:
     window = week_window(datetime(2026, 12, 16, 12, 0, tzinfo=UTC), "UTC")
     assert subscribe_fields("calendar.a", window) == {
         "entity_id": "calendar.a",
-        "start": "2026-12-13T00:00:00+00:00",
-        "end": "2026-12-20T00:00:00+00:00",
+        "start": "2026-12-16T00:00:00+00:00",
+        "end": "2026-12-23T00:00:00+00:00",
     }
     with pytest.raises(ValueError):
         subscribe_fields("calendar.a", (datetime(2026, 1, 1), window[1]))
