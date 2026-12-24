@@ -1469,8 +1469,13 @@ class PanelRuntime:
 
     def _still_fast(self) -> bool:
         """A camera alone in its pop-up with no live picture starting or playing: its still is
-        fetched at the pop-up rate. The poller wants only the pop-up's camera then."""
-        return self._popup.key == CAMERA_KEY and (self._video is None or not self._video.active)
+        fetched at the pop-up rate. The poller wants only the pop-up's camera then. A view whose
+        path is the same word is not that pop-up."""
+        view = self._popup.view
+        return (
+            self._popup.key == CAMERA_KEY and view is not None and view.kind != VIEW
+            and (self._video is None or not self._video.active)
+        )
 
     def _relayout(self) -> None:
         """Place once for every geometry input handled since the last time (one per batch)."""

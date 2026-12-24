@@ -21,7 +21,7 @@ from hapanel.engine.live_video import (
     is_host_candidate,
     usable_answer,
 )
-from hapanel.engine.popup import ClosePopup
+from hapanel.engine.popup import VIEW, ClosePopup
 from hapanel.engine.runtime import (
     CAMERA_KEY,
     CAMERA_SECONDS,
@@ -404,3 +404,40 @@ async def test_a_camera_popup_keeps_the_slow_still_under_live_video_until_it_fai
         await live.until(lambda: orders[-1] == VideoStop(stream, failed=True))
         gaps = await _gaps(live, times, 12)
         assert len(gaps) >= 4 and set(gaps) == {POPUP_REFRESH_SECONDS}
+
+
+async def test_a_view_whose_path_is_the_camera_key_keeps_the_slow_still(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    surfaces: list[Any] = []
+    times: list[float] = []
+    fake.results["lovelace/config"] = lambda _d: {"views": [
+        {"type": "sections", "path": "home", "sections": [{"type": "grid", "cards": [
+            {"type": "tile", "entity": "light.kitchen",
+             "tap_action": {"action": "navigate", "navigation_path": CAMERA_KEY}},
+        ]}]},
+        {"type": "sections", "path": CAMERA_KEY, "sections": [{"type": "grid", "cards": [
+            {"type": "picture-entity", "entity": CAMERA, "name": "Gate"},
+        ]}]},
+    ]}
+    async with running(fake, tmp_path, creds, stills=True, on_popup=surfaces.append) as live:
+        await _snapshot(live)
+        await live.until(lambda: any(f.views for f in live.frames.frames))
+        view = next(v for f in live.frames.frames for v in f.views if v.type == "tile")
+        window = ScrollWindow(0.0, 5000.0)
+        live.runtime.ui_input(window)
+        live.runtime.ui_input(CardAction(view.path, "tap", 0.1))
+        await live.until(lambda: bool(surfaces))
+        assert surfaces[-1].kind == VIEW and live.runtime._popup.key == CAMERA_KEY
+        live.runtime.ui_input(PopupInput(surfaces[-1].id, window))
+        await live.heartbeat()
+        poller = live.runtime._poller
+        assert poller is not None
+
+        async def fetch(entity: str) -> bytes | None:
+            times.append(live.time.now)
+            return STILL
+
+        poller._fetch = fetch
+        gaps = await _gaps(live, times, 25)
+        assert gaps and min(gaps) >= STILL_REFRESH_SECONDS
