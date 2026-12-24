@@ -75,6 +75,8 @@ Cards that are drawn simpler than in the browser. Build only what is missed on t
 - [ ] Media player: play, pause, volume and source only.
 - [ ] Remote: the keys are shown but do nothing.
 - [ ] Calendar: the seven-day list only, without the view switcher.
+- [ ] Ages of 22 hours and more: whole days, weeks, months and years. The browser counts by the
+      calendar and says "yesterday" or "last week", which needs the local date.
 
 Larger, after the panel has replaced the browser kiosk:
 
