@@ -439,7 +439,8 @@ def test_a_subtree_replaces_only_the_proxies_below_its_root() -> None:
     root = ViewRoot()
     box = ContainerView(
         "c", "container", Rect(0.0, 0.0, 30.0, 40.0), True, False,
-        ViewStyle("transparent", "#ffffff", "#fefefe", "#bcbcbc"), ("c.cards[0]", "c.cards[1]"),
+        ViewStyle("transparent", "#ffffff", "#fefefe", "#bcbcbc"),
+        ("c.cards[0]", "c.cards[1]"), "",
     )  # fmt: skip
     tree = CardTree(
         ("c", "c.cards[0]", "c.cards[1]", "t"), ("container", "tile", "tile", "tile"),

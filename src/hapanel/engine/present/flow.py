@@ -3,7 +3,8 @@
 Pure, no clock, no Qt. `read_flow` reads the options of a `custom:power-flow-card-plus` card (grid,
 solar, battery, home and the `individual` list) and gives at most `4 + MAX_FLOW_INDIVIDUALS` nodes
 and the flows between them. The rules were read from the card's v0.6.1 release and its README
-(flixlix/power-flow-card-plus, MIT):
+(flixlix/power-flow-card-plus, MIT), those of `display_zero_state`, `display_zero_lines` and a
+blank `name` from the released v0.6.2 bundle:
 
 * One grid or battery entity: a positive value flows towards the home (import, discharge), a
   negative one away from it (export, charge); `invert_state` swaps the two. In a map,
@@ -15,12 +16,24 @@ and the flows between them. The rules were read from the card's v0.6.1 release a
   it, minus the devices when `subtract_individual` is true, never below 0; or its own entity when
   `override_state` is true.
 * W, kW and MW (or Wh, kWh, MWh) are shown in the unit that fits the size.
+* Solar at 0 has no value when its `display_zero_state` is false.
+* With `display_zero_lines.mode` hide, a flow at 0 has no line; the line from the grid to home stays
+  while the grid imports.
+* A `name` that is only blanks stays empty, so nothing is written; an empty or missing one gives the
+  default. (That Home Assistant's formatEntityName returns a blank name unchanged is UNVERIFIED.)
 
 Differences, on purpose: a needed value that is unavailable, not a number, without a power or energy
 unit, or of the other kind makes home `Unknown` and stops the dots of the source split (the card
-counts it as 0); devices keep their configured order, so they do not swap places; the flow between
-grid and battery is counted but not drawn; every flow rate model is read as `duration`. Not read:
-`state_of_charge`, `secondary_info`, `visibility` and `clickable_entities`.
+counts it as 0); in mode hide a line at 0 stays when its size is not a known 0, in two cases: the
+reading of its own source (for a line to a device, of that device) is not usable, or the split is
+not made and its source gives more than 0 (a source that reads 0 then has no line); devices keep
+their configured order, so they do not swap places; the flow between grid and battery is counted
+but not drawn; every flow rate model is read as `duration`, so `use_new_flow_rate_model` is not
+read; a unit or dot speed option written as text is not used, so the default applies (the card
+converts some of them). Not built: the `display_zero_lines` modes `transparency`, `grey_out` and
+`custom`, which are drawn as `show`. Not read: `state_of_charge`, `secondary_info`, `visibility`,
+`clickable_entities` and the `display_zero_state` of a device and of `fossil_fuel_percentage` (the
+card honours both; here only solar's is read, and the fossil fuel node is not drawn).
 
 `grid.power_outage` (its options are in the README; what the card draws is UNVERIFIED): while its
 `entity` is in `state_alert` ("on"), nothing flows to or from the grid but what `entity_generator`
@@ -34,6 +47,7 @@ the box. Sizes are UNVERIFIED against the real card.
 
 import math
 import re
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Final
@@ -167,12 +181,16 @@ def _read(entity_id: str, store: EntityStore, registries: Registries) -> _Readin
 
 def _name(config: Mapping[str, Any], default: str) -> str:
     raw = config.get("name")
+    if isinstance(raw, str) and raw.isspace():
+        return ""  # how a card hides a name
     cleaned = clean_text(raw.strip(), MAX_NAME).strip() if isinstance(raw, str) else ""
     return cleaned or default
 
 
 def _number(value: object, default: float) -> float:
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return default
+    if not abs(value) <= sys.float_info.max:  # NaN, infinity or an integer no float can hold
         return default
     return float(value)
 
@@ -251,11 +269,13 @@ class _Balance:
     sources: dict[str, float]
     sinks: dict[str, float]
     kinds: set[str]
+    unread: set[str]  # the sources with a reading of their own that is not usable
     broken: bool = False
 
-    def take(self, reading: _Reading) -> float:
+    def take(self, key: str, reading: _Reading) -> float:
         if reading.amount is None:
             self.broken = True
+            self.unread.add(key)
             return 0.0
         self.kinds.add(reading.kind)
         return reading.amount
@@ -297,10 +317,10 @@ def _source(
     invert = config.get("invert_state") is True and not is_map
     towards = away = 0.0
     if first is not None:
-        value = balance.take(first) * (-1.0 if invert else 1.0)
+        value = balance.take(key, first) * (-1.0 if invert else 1.0)
         towards, away = max(value, 0.0), 0.0 if is_map else max(-value, 0.0)
     if second is not None:
-        away = max(balance.take(second), 0.0)
+        away = max(balance.take(key, second), 0.0)
     towards, away = _tolerated(towards, config), _tolerated(away, config)
     color = config.get("color")
     if key == "solar":
@@ -324,6 +344,8 @@ def _source(
     ]
     if key == "solar" or not texts:
         texts = [units.text(towards, kind)]
+    if key == "solar" and not towards and config.get("display_zero_state") is False:
+        texts = [""]
     return FlowNode(
         key, name, texts[0], texts[1] if len(texts) > 1 else "", True, color=shade,
         icon=_icon(config),
@@ -351,7 +373,7 @@ def _outage(
     generator = _entity_id(options.get("entity_generator"))
     if generator is not None:
         reading = _read(generator, store, registries)
-        power, available = max(balance.take(reading), 0.0), reading.available
+        power, available = max(balance.take("grid", reading), 0.0), reading.available
         text = reading.text if reading.amount is None else units.text(power, reading.kind)
     balance.sources["grid"] = power
     icon = options.get("icon_alert")
@@ -412,7 +434,7 @@ def read_flow(fields: Mapping[str, Any], store: EntityStore, registries: Registr
     if not isinstance(entities, Mapping):
         return FlowData((), False)
     units = _Units.of(fields)
-    balance = _Balance({}, {}, set())
+    balance = _Balance({}, {}, set(), set())
     nodes: dict[str, FlowNode] = {}
     for key in ("grid", "solar", "battery"):
         config = entities.get(key)
@@ -436,7 +458,7 @@ def read_flow(fields: Mapping[str, Any], store: EntityStore, registries: Registr
     lost = unread or over  # some device's size is not known
     used = 0.0
     used_kinds: set[str] = set()
-    devices: list[tuple[FlowNode, float]] = []
+    devices: list[tuple[FlowNode, float | None]] = []  # None: the size is not known
     for item in items[:MAX_SCANNED_INDIVIDUALS]:
         made = _device(item, store, registries, units) if isinstance(item, Mapping) else None
         if made is None:
@@ -452,7 +474,7 @@ def read_flow(fields: Mapping[str, Any], store: EntityStore, registries: Registr
                 continue
         index = len(devices)
         shade = _color(item.get("color"), DEVICE_COLORS[index % len(DEVICE_COLORS)])
-        devices.append((replace(node, key=f"individual{index}", color=shade), size or 0.0))
+        devices.append((replace(node, key=f"individual{index}", color=shade), size))
     cut = over or unread or len(devices) > MAX_FLOW_INDIVIDUALS
     devices = devices[:MAX_FLOW_INDIVIDUALS]
 
@@ -496,7 +518,20 @@ def read_flow(fields: Mapping[str, Any], store: EntityStore, registries: Registr
             if size or key == "battery":  # an idle line to the grid says nothing
                 flows.append(Flow("solar", key, away[key] if key == "grid" else colors["solar"],
                                   size))
-    flows.extend(Flow("home", node.key, node.color, size) for node, size in devices)
+    flows.extend(Flow("home", node.key, node.color, size or 0.0) for node, size in devices)
+    lines = fields.get("display_zero_lines")
+    if isinstance(lines, Mapping) and lines.get("mode") == "hide":
+        unsized = {node.key for node, size in devices if size is None}
+        imports = balance.sources.get("grid", 0.0) > 0
+        flows = [
+            flow for flow in flows
+            if flow.amount > 0
+            # the reading of its own source or device is not usable, so its size is not a known 0
+            or flow.source in balance.unread or flow.target in unsized
+            # nor is it while the split is not made and its source gives something
+            or (not balance.usable and balance.sources.get(flow.source, 0.0) > 0)
+            or (imports and (flow.source, flow.target) == ("grid", "home"))  # as the card does
+        ]
     order = [nodes[k] for k in ("grid", "solar", "battery", "home") if k in nodes]
     return FlowData(tuple(order) + tuple(node for node, _size in devices), cut, tuple(flows))
 
@@ -517,7 +552,8 @@ def dot_seconds(amount: float, length: float, fields: Mapping[str, Any]) -> floa
     seconds = (slow + (fast - slow) * share) * math.sqrt(length / REFERENCE_LENGTH)
     if not math.isfinite(seconds):
         return MAX_SECONDS
-    return min(max(round(seconds / SECONDS_STEP) * SECONDS_STEP, MIN_SECONDS), MAX_SECONDS)
+    seconds = min(max(seconds, MIN_SECONDS), MAX_SECONDS)  # first, so the division stays finite
+    return round(seconds / SECONDS_STEP) * SECONDS_STEP
 
 
 def flow_geometry(

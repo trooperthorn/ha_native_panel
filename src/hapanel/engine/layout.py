@@ -445,6 +445,11 @@ MAX_CONTAINER_DEPTH = 8
 # ofekashery/vertical-stack-in-card; the source was not found locally): UNVERIFIED. The `horizontal`
 # flag lays them out like horizontal-stack.
 IN_CARD_GAP = 0.0
+# The card header of a titled stack or grid, above its children: an h1 with 24 px above and 16 px
+# below a 24 px line at height 1.2 (hui-stack-card.ts:102-127 at tag 20260826.7; hui-grid-card
+# extends it). custom:vertical-stack-in-card takes the same height, but its header is an ha-card
+# header whose metrics were not read (no local source): UNVERIFIED.
+CONTAINER_TITLE_HEIGHT = 68.8
 
 ChildHeight = Callable[[CardNode, float], float]
 
@@ -479,11 +484,15 @@ def _arrange(
     visible: Callable[[CardNode], bool] | None,
     stretch_to: float | None,
 ) -> tuple[list[_Cell], float]:
-    """Child cells (relative to the container) and the container's own content height."""
+    """Child cells (relative to the container) and the container's own content height. The
+    header of a titled container is counted here and nowhere else: it is above the children, and
+    part of the height even when no child shows."""
     width = _finite(width)
+    title = node.fields.get("title")
+    header = CONTAINER_TITLE_HEIGHT if isinstance(title, str) and title.strip() else 0.0
     children = _shown_children(node, visible)
     if not children:
-        return [], 0.0
+        return [], header
     in_card = node.type == "custom:vertical-stack-in-card"
     horizontal = node.type == "horizontal-stack" or (
         in_card and node.fields.get("horizontal") is True
@@ -499,7 +508,7 @@ def _arrange(
     square = node.type == "grid" and node.fields.get("square") is not False
 
     cells: list[_Cell] = []
-    y = 0.0
+    y = header
     for start in range(0, len(children), columns):
         row_nodes = children[start:start + columns]
         if vertical:  # each child keeps its own height
@@ -509,7 +518,7 @@ def _arrange(
         else:
             row_h = max((child_height(c, cell_w) for c in row_nodes), default=0.0)
             if horizontal and stretch_to is not None:
-                row_h = max(row_h, stretch_to)  # flex children stretch to the container
+                row_h = max(row_h, stretch_to - header)  # flex children fill what is left
         for col, child in enumerate(row_nodes):
             cells.append((child, col * (cell_w + gap), y, cell_w, row_h, col, start // columns))
         y += row_h + gap
@@ -532,6 +541,8 @@ def place_children(
     grid: `columns` columns (default 3) of equal width with `GRID_GAP`, row-major; with `square`
     (the default) every row is as tall as a cell is wide, else as tall as its tallest cell.
     custom:vertical-stack-in-card: vertical, or horizontal with `horizontal: true`, with no gap.
+    A non-blank string `title` puts every child `CONTAINER_TITLE_HEIGHT` lower, and a horizontal
+    stack stretches its children to what is left below it.
     A hidden or disabled child takes no cell and closes the gap. A container at or beyond
     `MAX_CONTAINER_DEPTH`, a node that is not a container and a placeholder container give no
     rectangles. `visible=None` shows every enabled child."""
@@ -811,7 +822,8 @@ def content_height(
     stack, grid) of its visible children's own heights, recursively, and ignores `measured`. A
     child that is a placeholder keeps `ROW_HEIGHT`. A container nested `MAX_CONTAINER_DEPTH`
     deep is not expanded and keeps `ROW_HEIGHT`. `visible` says whether a child shows; a
-    disabled child never does. An empty container is 0 tall. `leaf_height(child, width)`, when
+    disabled child never does. A non-blank string `title` adds `CONTAINER_TITLE_HEIGHT`, once per
+    container. An empty container without one is 0 tall. `leaf_height(child, width)`, when
     given, is the height of every child that is not itself a drawn container (the presenter knows
     the row heights of an entities card); containers inside still follow this rule."""
     if is_radar_card(node) and radar_has_strip(node):

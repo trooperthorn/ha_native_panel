@@ -14,7 +14,8 @@ entity id, cleaned and capped.
 (a string or a list) with a middle dot. A key it cannot format (`last_changed`, `last_updated`,
 a map or list attribute) is skipped and its fixed kind is logged once, never its value; a key
 whose attribute is absent or empty is skipped quietly. Booleans read "On" and "Off" (UNVERIFIED
-against the frontend, which translates attributes). An empty result falls back to the state text.
+against the frontend, which translates attributes). A text attribute follows the rule of a state
+for a zero: it is written without a minus sign. An empty result falls back to the state text.
 
 `visible_items` drops each item whose own `visibility` is false (`visibility.evaluate`, host =
 the item's entity). The count is bounded by `MAX_ITEMS`.
@@ -27,7 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from hapanel.engine.format import MAX_TEXT, clean_text, state_text
+from hapanel.engine.format import MAX_TEXT, clean_text, state_text, unsigned_zeros
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.icons import glyph_for, icon_for
@@ -48,10 +49,7 @@ UNAVAILABLE_TEXT: Final = "Unavailable"
 _INACTIVE: Final = frozenset({"off", "unavailable"})
 MAX_NAME_ITEMS: Final = 8
 MAX_PLAIN_NUMBER: Final = 1e15
-_AGES: Final = (
-    ("year", 31557600), ("month", 2629800), ("week", 604800), ("day", 86400), ("hour", 3600),
-    ("minute", 60),
-)
+_AGES: Final = (("year", 31557600), ("month", 2629800), ("week", 604800), ("day", 86400))
 _TIME_KEYS: Final = frozenset({
     "last_changed", "last_updated", "last-changed", "last-updated",
     "last_triggered", "last-triggered",
@@ -186,12 +184,22 @@ def _log_once(kind: str) -> None:
 
 
 def age_text(seconds: float) -> str:
-    """A time in the past in words, e.g. "5 minutes ago"; under a minute "Just now"."""
-    for word, size in _AGES:
-        count = int(seconds // size) if seconds >= size else 0
-        if count:
-            return f"{count} {word}{'' if count == 1 else 's'} ago"
-    return "Just now"
+    """A time in the past in words, e.g. "5 minutes ago"; under 59 seconds "Just now"."""
+    # The frontend's select-unit.ts: minutes from 59 s, hours from 59 min and days from 22 h,
+    # minutes and hours rounded as Math.round rounds the negative difference (half goes down).
+    # From 22 h it counts calendar days ("yesterday"), which needs the local date; here whole
+    # units stay, so 22 h up to 48 h is "1 day ago" (never "24 hours ago" or "0 days ago").
+    if seconds >= 22 * 3600:
+        whole = max(seconds, 86400)
+        word, size = next((word, size) for word, size in _AGES if whole >= size)
+        count = int(whole // size)
+    elif seconds >= 59 * 60:
+        word, count = "hour", math.ceil(seconds / 3600 - 0.5)
+    elif seconds >= 59:
+        word, count = "minute", math.ceil(seconds / 60 - 0.5)
+    else:
+        return "Just now"
+    return f"{count} {word}{'' if count == 1 else 's'} ago"
 
 
 def shows_age(value: object, depth: int = 0) -> bool:
@@ -267,7 +275,7 @@ def _attribute_text(value: object) -> str | None:
         text = f"{value:,.2f}".rstrip("0").rstrip(".")
         return "0" if text == "-0" else text
     if isinstance(value, str) and value.strip():
-        return clean_text(value.strip(), MAX_TEXT)
+        return clean_text(unsigned_zeros(value.strip()), MAX_TEXT)
     return None
 
 

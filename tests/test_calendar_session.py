@@ -18,6 +18,7 @@ import pytest
 
 import hapanel.engine.ha.calendar as cal
 from fakeha import TIMEOUT, TOKEN, FakeHA
+from hapanel.engine import clocktext
 from hapanel.engine.config import Config
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.calendar import (
@@ -33,12 +34,13 @@ from hapanel.engine.ha.startup import StartupSequence
 from hapanel.engine.ha.store import Change, EntityStore
 from hapanel.engine.ha.templates import TemplateSession
 from hapanel.engine.importer.model import Dashboard
+from tzfile import chicago
 
 SUBSCRIBE = "calendar/event/subscribe"
 UNSUBSCRIBE = "unsubscribe_events"
 START = datetime(2026, 12, 20, 12, 5, 0, tzinfo=UTC)  # a Sunday
 WEEK = (datetime(2026, 12, 20, tzinfo=UTC), datetime(2026, 12, 27, tzinfo=UTC))
-NEXT_WEEK = (datetime(2026, 12, 27, tzinfo=UTC), datetime(2027, 1, 3, tzinfo=UTC))
+NEXT_DAY = (datetime(2026, 12, 21, tzinfo=UTC), datetime(2026, 12, 28, tzinfo=UTC))
 CONFIG_RESULT = {"state": "RUNNING", "time_zone": "UTC", "version": "2026.12.0",
                  "unit_system": {"length": "km", "temperature": "degC"}}
 
@@ -201,7 +203,21 @@ async def test_one_subscribe_per_calendar_with_exact_fields(rig: Rig) -> None:
     assert first["id"] < second["id"]
     assert rig.timeouts.seconds == [CALENDAR_TIMEOUT_SECONDS] * 2
     assert CALENDAR_TIMEOUT_SECONDS == 60.0
-    assert rig.delays == [cal.MAX_WAKE_SECONDS]  # the 6d 11h 55m to Sunday, capped at an hour
+    assert rig.delays == [cal.MAX_WAKE_SECONDS]  # the 11h 55m to midnight, capped at an hour
+
+
+async def test_the_wake_delay_ends_at_local_midnight(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(clocktext, "_open_zone", lambda _key: chicago())
+    clocktext._zone.cache_clear()
+    rig.session._time_zone = lambda: "America/Chicago"  # noqa: SLF001
+    rig.clock[0] = datetime(2026, 12, 21, 5, 40, tzinfo=UTC)  # 11:40 PM in Chicago
+    rig.session.set_calendars(("calendar.home",))
+    await rig.start()
+    await rig.settled(1)
+    clocktext._zone.cache_clear()
+    assert rig.delays == [1200.0]
 
 
 async def test_nothing_is_subscribed_without_calendars(rig: Rig) -> None:
@@ -338,27 +354,27 @@ async def test_the_snapshot_is_bounded_over_all_calendars(
     assert "calendar: snapshot limit reached" in caplog.text
 
 
-async def test_the_week_rollover_unsubscribes_and_resubscribes(rig: Rig) -> None:
+async def test_the_day_rollover_unsubscribes_and_resubscribes(rig: Rig) -> None:
     rig.session.set_calendars(("calendar.home", "calendar.work"))
     await rig.start()
     await rig.settled(1)
     old_ids = [c["id"] for c in rig.subscribes()]
-    await rig.push(0, {"events": [event("Old week")]})
+    await rig.push(0, {"events": [event("Old day")]})
     await rig.heard(2)
-    rig.clock[0] = datetime(2026, 12, 27, 0, 0, tzinfo=UTC)
+    rig.clock[0] = datetime(2026, 12, 21, 0, 0, tzinfo=UTC)
     rig.gates[-1].set()
     await rig.settled(2)
     assert [c["subscription"] for c in rig.fake.of_type(UNSUBSCRIBE)] == old_ids
     new = rig.subscribes()[2:]
     assert [c["entity_id"] for c in new] == ["calendar.home", "calendar.work"]
-    assert new[0]["start"] == "2026-12-27T00:00:00+00:00"
-    assert new[0]["end"] == "2027-01-03T00:00:00+00:00"
-    assert rig.sink.snapshots[-1] == CalendarSnapshot(NEXT_WEEK, (), ())
+    assert new[0]["start"] == "2026-12-21T00:00:00+00:00"
+    assert new[0]["end"] == "2026-12-28T00:00:00+00:00"
+    assert rig.sink.snapshots[-1] == CalendarSnapshot(NEXT_DAY, (), ())
     assert rig.delays[1] == cal.MAX_WAKE_SECONDS
     await rig.fake.push(old_ids[0], {"events": [event("Late")]})  # a dropped subscription
-    await rig.push(2, {"events": [event("New week", "2026-12-28T09:00:00+00:00")]})
+    await rig.push(2, {"events": [event("New day", "2026-12-22T09:00:00+00:00")]})
     await rig.heard(len(rig.sink.snapshots) + 1)
-    assert rig.sink.snapshots[-1].events[0][1][0].summary == "New week"
+    assert rig.sink.snapshots[-1].events[0][1][0].summary == "New day"
 
 
 async def test_a_set_change_only_touches_the_difference(rig: Rig) -> None:
@@ -440,7 +456,7 @@ def test_set_calendars_is_bounded_and_deduplicated() -> None:
     assert len(session._ids) == cal.MAX_CALENDARS  # noqa: SLF001
 
 
-async def test_a_reconnect_in_the_same_week_keeps_the_last_events(rig: Rig) -> None:
+async def test_a_reconnect_on_the_same_day_keeps_the_last_events(rig: Rig) -> None:
     rig.session.set_calendars(("calendar.home",))
     await rig.start()
     await rig.settled(1)
