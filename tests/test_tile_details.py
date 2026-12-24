@@ -70,11 +70,24 @@ def test_a_tile_can_hide_its_state() -> None:
 
 @pytest.mark.parametrize(
     ("seconds", "text"),
-    [(-5, "Just now"), (59, "Just now"), (60, "1 minute ago"), (3599, "59 minutes ago"),
+    [(-5, "Just now"), (58, "Just now"), (60, "1 minute ago"), (3599, "1 hour ago"),
      (7200, "2 hours ago"), (86400, "1 day ago"), (8 * 86400, "1 week ago"),
      (40 * 86400, "1 month ago"), (800 * 86400, "2 years ago")],
 )
 def test_an_age_in_words(seconds: float, text: str) -> None:
+    assert age_text(seconds) == text
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [(58.9, "Just now"), (59, "1 minute ago"), (89, "1 minute ago"), (90, "1 minute ago"),
+     (91, "2 minutes ago"), (3510, "58 minutes ago"), (3511, "59 minutes ago"),
+     (3540, "1 hour ago"), (3599, "1 hour ago"), (90 * 60, "1 hour ago"),
+     (91 * 60, "2 hours ago"), (10326, "3 hours ago"), (77400, "21 hours ago"),
+     (79199, "22 hours ago"), (79200, "1 day ago"), (86399, "1 day ago"),
+     (86400, "1 day ago"), (172799, "1 day ago"), (172800, "2 days ago")],
+)
+def test_an_age_rounds_as_the_frontend_does(seconds: float, text: str) -> None:
     assert age_text(seconds) == text
 
 
@@ -252,6 +265,17 @@ def test_the_name_in_a_state_content_is_the_configured_one() -> None:
 )
 def test_a_number_in_an_attribute_reads_like_in_the_browser(value: Any, text: str) -> None:
     assert tile("ok", {"a": value}, state_content="a").state_text == text
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [("Solar -0.0 kW", "Solar 0.0 kW"), ("-0", "0"), ("Solar -0.05 kW", "Solar -0.05 kW"),
+     ("Solar -3.2 kW", "Solar -3.2 kW"), ("UTC -00:30", "UTC -00:30"), ("unit-0", "unit-0"),
+     (-0.0, "0"), (-3.2, "-3.2")],
+)
+def test_a_zero_in_an_attribute_has_no_minus_sign(value: Any, text: str) -> None:
+    view = tile("ok", {"detail": value}, state_content=["state", "detail"])
+    assert view.state_text == f"ok \u00b7 {text}"
 
 
 def test_an_entity_item_leaves_out_the_name_of_its_device() -> None:

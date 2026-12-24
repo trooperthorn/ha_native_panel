@@ -2,8 +2,10 @@
 
 No network and no Qt. `parse_forecast` turns a `weather/subscribe_forecast` event into frozen
 `ForecastEntry`s; `forecast_type` picks the kind from `supported_features`; `forecast_entity`
-and `collect_forecasts` name the one weather entity a live radar card needs. Text is plain and
-bounded. Skips log a fixed word once per kind and never a value.
+names the one weather entity a live radar card shows: `[weather] forecast_entity` of
+config.toml when set, else the first weather card's. `collect_forecasts` gives that entity
+alone to subscribe. Text is plain and bounded. Skips log a fixed word once per kind and never a
+value.
 """
 
 import asyncio
@@ -140,10 +142,13 @@ def parse_forecast(event: object, expected_type: str) -> tuple[ForecastEntry, ..
     return tuple(out)
 
 
-def forecast_entity(model: Dashboard) -> str | None:
-    """The entity of the first live, non-placeholder `weather-forecast` card in `live_nodes()`
+def forecast_entity(model: Dashboard, configured: str | None = None) -> str | None:
+    """`configured` (`[weather] forecast_entity`, validated by the config loader) when set. Else
+    the entity of the first live, non-placeholder `weather-forecast` card in `live_nodes()`
     order (default, open to change: the weatherwise card has no entity option). None when there
     is no such card or its entity is not a `weather.` id."""
+    if configured is not None:
+        return configured
     for node in model.live_nodes():
         if node.type != "weather-forecast" or node.card_class in (
             CardClass.PLACEHOLDER, CardClass.DROPPED
@@ -163,12 +168,13 @@ def forecast_entity(model: Dashboard) -> str | None:
     return None
 
 
-def collect_forecasts(model: Dashboard) -> tuple[str, ...]:
+def collect_forecasts(model: Dashboard, configured: str | None = None) -> tuple[str, ...]:
     """The weather entity to subscribe a forecast for: `forecast_entity` when a live radar card
-    with a strip exists, else nothing."""
+    with a strip exists, else nothing. A weather card draws no forecast, so its own entity is
+    not added."""
     if not any(is_radar_card(n) and radar_has_strip(n) for n in model.live_nodes()):
         return ()
-    entity = forecast_entity(model)
+    entity = forecast_entity(model, configured)
     return (entity,) if entity else ()
 
 

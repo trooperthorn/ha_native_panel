@@ -1827,14 +1827,14 @@ def test_the_synthetic_calendar_draws_events_whatever_the_date_and_only_the_date
     assert events[1].location == "Room <1>"  # markup stays literal text
     assert events[0].time_text == "All day" and events[1].time_text != ""
     assert len([r for r in december if r.kind == ROW_DAY]) == 5
-    # The same rows a month later; only the dates and what is today or past differ.
+    # The same rows a month later; only the dates differ.
     assert [replace(r, when="") for r in december if r.kind == ROW_EVENT] == [
         replace(r, when="") for r in february if r.kind == ROW_EVENT
     ]
     headings = [(r.text, r.time_text) for r in december if r.kind == ROW_DAY]
     later = [(r.text, r.time_text) for r in february if r.kind == ROW_DAY]
-    assert headings[0] == ("Sunday", "December 20")
-    assert later[0] == ("Sunday", "January 17")
+    assert headings[0] == ("Today", "December 23")
+    assert later[0] == ("Today", "January 23")
 
 
 def test_a_scenario_without_calendar_json_shows_the_calendar_as_empty(
@@ -1927,15 +1927,15 @@ def test_the_fake_calendar_answers_only_the_models_calendars_and_republishes_at_
     asyncio.run(go())
     assert fake_calendar.fetches == 3
     assert [s.window[0] for s in seen] == [
-        datetime(2026, 12, 20, tzinfo=UTC), datetime(2026, 12, 27, tzinfo=UTC)
+        datetime(2026, 12, 23, tzinfo=UTC), datetime(2026, 12, 27, tzinfo=UTC)
     ]
     assert [c for c, _ in seen[0].events] == ["calendar.fx_family", "calendar.empty"]
     assert dict(seen[0].events)["calendar.empty"] == ()
     assert waits[0] == 3600.0  # at least hourly
     first = dict(seen[0].events)["calendar.fx_family"]
     second = dict(seen[1].events)["calendar.fx_family"]
-    assert first[0].start == "2026-12-20" and second[0].start == "2026-12-27"
-    assert first[1].start == "2026-12-21T09:00:00+00:00"
+    assert first[0].start == "2026-12-23" and second[0].start == "2026-12-27"
+    assert first[1].start == "2026-12-24T09:00:00+00:00"
     assert second[1].start == "2026-12-28T09:00:00+00:00"
 
 
@@ -2033,6 +2033,35 @@ def test_a_state_without_a_forecast_feature_shows_the_unsupported_note(
     now = datetime(2026, 12, 20, 13, 5, tzinfo=UTC)
     view = _radar_run(tmp_path, clock, made, now, features=0, until_slots=False)
     assert view.slots == () and view.note == RADAR_NOTE_UNSUPPORTED
+
+
+def test_fake_mode_answers_the_configured_forecast_entity(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    scenario = _scenario(tmp_path, [], forecast=True)
+    states = json.loads((scenario / "states.json").read_text(encoding="utf-8"))
+    (home,) = [s for s in states if s["entity_id"] == WEATHER]
+    states.append({**home, "entity_id": "weather.hourly"})
+    (scenario / "states.json").write_text(json.dumps(states), encoding="utf-8")
+    data = json.loads((scenario / "forecast.json").read_text(encoding="utf-8"))
+    data["forecasts"]["weather.hourly"] = {
+        "hourly": [{"datetime": data["anchor"], "condition": "sunny", "temperature": 77}]
+    }
+    (scenario / "forecast.json").write_text(json.dumps(data), encoding="utf-8")
+    sink = Recorder()
+    now = datetime(2026, 12, 20, 13, 5, tzinfo=UTC)
+    runtime = _runtime(
+        made, clock, scenario, tmp_path / "state", sink,
+        config=Config(forecast_entity="weather.hourly"), now=lambda: now,
+    )
+    runtime.start()
+    assert sink.wait_frame(
+        lambda f: any(isinstance(v, RadarView) and v.slots for v in f.views)
+        or any(dict(c.changes).get("slots") for c in f.cards)
+    )
+    runtime.stop()
+    (slot,) = _radar_view(runtime).slots
+    assert slot.temperature_text.startswith("77")
 
 
 def _fake_forecast(

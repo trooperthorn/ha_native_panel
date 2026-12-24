@@ -328,14 +328,14 @@ class DependencyIndex:
         self._paths = MappingProxyType(paths_by_entity)
 
     @classmethod
-    def build(cls, model: Dashboard) -> "DependencyIndex":
+    def build(cls, model: Dashboard, configured: str | None = None) -> "DependencyIndex":
         index: dict[str, set[str]] = {}
 
         def add(entity_ids: Iterable[str], path: str) -> None:
             for entity_id in entity_ids:
                 index.setdefault(entity_id, set()).add(path)
 
-        forecast = forecast_entity(model)
+        forecast = forecast_entity(model, configured)
         for node in model.live_nodes():
             host = node.fields.get("entity")
             add(_valid_ids(node.entity_refs), node.path)
@@ -518,6 +518,7 @@ class Presenter:
         radar_cameras: Iterable[str] = (),
         first_slot: int = 0,
         data_age: Callable[[CardNode], float | None] | None = None,
+        forecast_entity: str | None = None,
     ) -> None:
         self._data_age = data_age  # seconds since a graph card's data was last confirmed
         self._aged_minute: int | None = None
@@ -537,7 +538,8 @@ class Presenter:
         self._energy: EnergySnapshot | None = None  # today's energy prefs and statistics
         self._calendar: CalendarSnapshot | None = None  # this week's events
         self._forecast: ForecastSnapshot | None = None  # the forecast of the radar strip entity
-        self._forecast_id: str | None = None  # that entity: the first live weather card's
+        self._configured_forecast = forecast_entity  # `[weather] forecast_entity`
+        self._forecast_id: str | None = None  # that entity: it, else the first weather card's
         self._history: HistorySnapshot | None = None  # wind history of the windrose cards
         self._rose_cache: RoseCache = {}  # windrose path -> last bins, keyed by snapshot and unit
         self._store = store
@@ -826,7 +828,8 @@ class Presenter:
         if not keep_measured:
             self._measured = {}
         self._dirty = False
-        old_forecast_id, self._forecast_id = self._forecast_id, forecast_entity(model)
+        old_forecast_id = self._forecast_id
+        self._forecast_id = forecast_entity(model, self._configured_forecast)
         old_radars, self._radars = self._radars, self._pair_radars(model)
         try:
             index, nodes, view_model, rects, tree, hidden, keep, kinds, live = self._load(model)
@@ -859,11 +862,14 @@ class Presenter:
             return False
         old = (self._model, self._index, self._view_model, self._live, self._nodes, self._tree)
         old_forecast_id, old_radars = self._forecast_id, self._radars
-        self._model, self._index = model, DependencyIndex.build(model)
-        self._forecast_id, self._radars = forecast_entity(model), self._pair_radars(model)
+        self._model = model
+        self._index = DependencyIndex.build(model, self._configured_forecast)
+        self._forecast_id = forecast_entity(model, self._configured_forecast)
+        self._radars = self._pair_radars(model)
         self._view_model, self._live, self._nodes, self._tree = view, live, nodes, tree
         try:
-            self._reevaluate(tuple(self._nodes), model_hash, structure)
+            # A new template can change a height input that no other check sees (a title).
+            self._reevaluate(tuple(self._nodes), model_hash, structure, place=True)
         except Exception:
             (self._model, self._index, self._view_model, self._live, self._nodes,
              self._tree) = old
@@ -962,10 +968,12 @@ class Presenter:
         paths: tuple[str, ...],
         model_hash: str,
         structure: tuple[_Restructure, ...] = (),
+        *,
+        place: bool = False,
     ) -> None:
-        """Evaluate visibility and the drawn row kinds again; place again when the hidden set, a
-        height input or the tree below a container differs (a conditional row that appears or goes
-        changes its card's height, so does a stack that gains a child),
+        """Evaluate visibility and the drawn row kinds again; place again when `place` is set or
+        the hidden set, a height input or the tree below a container differs (a conditional row
+        that appears or goes changes its card's height, so does a stack that gains a child),
         then refresh the given cards plus the ones that moved. `structure` names the subtrees whose
         paths changed (already in `_nodes` and `_tree`): their added cards are sent as views in
         a `SubtreeUpdate`, the others as deltas. A raise restores the old rectangles, hidden set
@@ -975,7 +983,7 @@ class Presenter:
             hidden = self._evaluate_hidden(self._view_model)
             # Only the cards that read a changed entity can change their rows; the rest keep theirs.
             kinds = {**old_kinds, **self._row_kinds({p: self._nodes[p] for p in paths})}
-            if hidden != old_hidden or kinds != old_kinds or structure:
+            if place or hidden != old_hidden or kinds != old_kinds or structure:
                 self._hidden, self._kinds = hidden, kinds
                 self._rects = self._place(self._view_model)
                 moved = {p for p in self._nodes if old_rects.get(p) != self._rects.get(p)}
@@ -1299,7 +1307,7 @@ class Presenter:
         RowKinds,
         _Live,
     ]:
-        index = DependencyIndex.build(model)
+        index = DependencyIndex.build(model, self._configured_forecast)
         view_model = model.views[0] if model.views else None
         live = self._build_live(view_model)
         nodes, tree = self._shape(view_model, live)

@@ -80,7 +80,9 @@ def test_the_picture_glance_card_reads_its_image_only_from_the_stills_provider()
     text = (QML_ROOT / "cards" / "PictureGlance.qml").read_text(encoding="ascii")
     assert text.count("Image {") == 1
     assert "image://stills/' + root.card.stillSlot + root.slash + root.card.stillGeneration" in text
-    assert "fillMode: Image.PreserveAspectCrop" in text and "cache: false" in text
+    assert 'root.card.fitMode === "contain" ? Image.PreserveAspectFit' in text
+    assert 'root.card.fitMode === "fill" ? Image.Stretch : Image.PreserveAspectCrop' in text
+    assert text.count("fillMode:") == 1 and "cache: false" in text
     for word in ("Handler", "MouseArea", "Timer", "PathSvg", "TapHandler", "onClicked"):
         assert word not in text
     assert text.count("Text {") == text.count("textFormat: Text.PlainText")
