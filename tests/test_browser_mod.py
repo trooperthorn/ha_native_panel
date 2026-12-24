@@ -22,7 +22,7 @@ from hapanel.engine.bridge import (
     parse,
 )
 from hapanel.engine.layer import Content
-from hapanel.engine.popup import PopupView
+from hapanel.engine.popup import ClosePopup, PopupView
 from hapanel.engine.runtime import PanelRuntimeError, Touched
 from test_runtime_live import (
     CONSOLE_STATE_ENTITY,
@@ -188,6 +188,156 @@ async def test_a_pushed_popup_opens_times_out_and_is_closed_by_tag(
     assert views[-1] is not None
     await _push(live, "close_popup", tag="b")
     await live.until(lambda: views[-1] is None)
+
+
+DOORBELL = "doorbell_intercom"
+
+
+async def _show(live: Live, title: str, **data: Any) -> None:
+    await _push(live, "popup", title=title, content="Gate", **data)
+
+
+async def _done(live: Live, dialogs: list[Any]) -> None:
+    """Every command pushed before this one has been carried out: they run in order."""
+    text = f"done {len(dialogs)}"
+    await _push(live, "notification", message=text)
+    await live.until(lambda: any(d is not None and d.title == text for d in list(dialogs)))
+
+
+def _open_title(views: list[PopupView | None]) -> str | None:
+    return None if not views or views[-1] is None else views[-1].title
+
+
+@pytest.mark.parametrize("how", ["key", "limit", "command"])
+async def test_a_popup_waits_for_the_doorbell_and_opens_for_the_time_it_has_left(
+    live: Live, views: list[PopupView | None], dialogs: list[Any], how: str
+) -> None:
+    await _show(live, "Door", tag=DOORBELL, timeout=20_000)
+    await _show(live, "Old", tag="old", timeout=60_000)
+    await _show(live, "Person", timeout=60_000)
+    await _done(live, dialogs)
+    assert [v.title for v in views if v is not None] == ["Door"]
+    await live.time.advance(15.0)
+    if how == "key":
+        assert views[-1] is not None
+        live.runtime.ui_input(ClosePopup(views[-1].id))
+    elif how == "limit":
+        await live.time.advance(5.0)
+    else:
+        await _push(live, "close_popup", tag=DOORBELL)
+    await live.until(lambda: _open_title(views) == "Person")
+    await live.time.advance(1055.0 - live.time.now)
+    assert _open_title(views) == "Person"
+    await live.time.advance(10.0)
+    await live.until(lambda: views[-1] is None)
+    assert [v.title for v in views if v is not None] == ["Door", "Person"]
+
+
+async def test_a_waiting_popup_whose_time_has_passed_is_dropped(
+    live: Live, views: list[PopupView | None], dialogs: list[Any]
+) -> None:
+    await _show(live, "Door", tag=DOORBELL)
+    await _show(live, "Person", timeout=5000)
+    await _done(live, dialogs)
+    await live.time.advance(6.0)
+    await _push(live, "close_popup", tag=DOORBELL)
+    await _done(live, dialogs)
+    assert views[-1] is None and len(views) == 2
+
+
+async def test_a_second_ring_keeps_the_waiting_popup_and_a_broadcast_drops_it(
+    live: Live, views: list[PopupView | None], dialogs: list[Any]
+) -> None:
+    await _show(live, "Door", tag=DOORBELL)
+    await _show(live, "Person")
+    await _show(live, "Again", tag=DOORBELL)
+    await _push(live, "close_popup", tag=DOORBELL)
+    await live.until(lambda: _open_title(views) == "Person")
+    await _show(live, "Door", tag=DOORBELL)  # replaces a pop-up without a tag
+    await _show(live, "Person")
+    await _show(live, "Alert", tag="security_broadcast")
+    await _push(live, "close_popup", tag="security_broadcast")
+    await _done(live, dialogs)
+    titles = [v.title for v in views if v is not None]
+    assert titles == ["Door", "Again", "Person", "Door", "Alert"] and views[-1] is None
+
+
+async def test_close_popup_drops_the_waiting_popup(
+    live: Live, views: list[PopupView | None], dialogs: list[Any]
+) -> None:
+    await _show(live, "Door", tag=DOORBELL)
+    await _show(live, "Person", tag="person")
+    await _push(live, "close_popup", tag="other")
+    await _push(live, "close_popup", tag="person")
+    await _done(live, dialogs)
+    assert _open_title(views) == "Door"
+    await _push(live, "close_popup", tag=DOORBELL)
+    await _show(live, "Door", tag=DOORBELL)
+    await _show(live, "Person", tag="person")
+    await _push(live, "close_popup")
+    await _done(live, dialogs)
+    assert [v.title for v in views if v is not None] == ["Door", "Door"] and views[-1] is None
+
+
+@pytest.mark.parametrize("how", ["lock", "dark", "model"])
+async def test_a_lock_a_dark_panel_and_a_new_model_drop_the_waiting_popup(
+    live: Live, views: list[PopupView | None], dialogs: list[Any], how: str
+) -> None:
+    await _show(live, "Door", tag=DOORBELL)
+    await _show(live, "Person")
+    await _done(live, dialogs)
+    if how == "lock":
+        sub_id = live.fake.of_type("subscribe_entities")[-1]["id"]
+        await live.fake.push(sub_id, {"a": {CONSOLE_STATE_ENTITY: rec("away_locked")}})
+        await live.until(lambda: live.frames.contents()[-1] is Content.LOCKED)
+        await live.fake.push(sub_id, {"a": {CONSOLE_STATE_ENTITY: rec("normal")}})
+        await live.until(lambda: live.frames.contents()[-1] is Content.FULL)
+    elif how == "dark":
+        await _push(live, "screen_off")
+    else:
+        live.fake.results["lovelace/config"] = lambda _d: {"views": [
+            {"path": "new", "type": "sections", "sections": []},
+        ]}
+        (sub,) = [
+            c for c in live.fake.of_type("subscribe_events")
+            if c["event_type"] == "lovelace_updated"
+        ]
+        event = {"event_type": "lovelace_updated", "data": {"url_path": None}}
+        await live.fake.push(sub["id"], event)
+        await live.advance_until(lambda: views[-1] is None)
+        await live.until(lambda: len(live.fake.of_type("subscribe_entities")) > 1)
+        await live.push_snapshot()
+        await live.until(live.runtime._actions_ready)
+    await live.until(lambda: views[-1] is None)
+    await _show(live, "Door", tag=DOORBELL)
+    await _push(live, "close_popup", tag=DOORBELL)
+    await _done(live, dialogs)
+    assert [v.title for v in views if v is not None] == ["Door", "Door"] and views[-1] is None
+
+
+async def test_a_waiting_popup_does_not_open_over_stale_values(
+    live: Live, views: list[PopupView | None], dialogs: list[Any]
+) -> None:
+    await _show(live, "Door", tag=DOORBELL, timeout=20_000)
+    await _show(live, "Person")
+    await _done(live, dialogs)
+    await live.fake.drop()
+    await live.until(lambda: not live.runtime._actions_ready())
+    assert _open_title(views) == "Door"
+    await live.time.advance(20.0)
+    await live.until(lambda: views[-1] is None)
+    assert len(views) == 2
+
+
+async def test_a_waiting_popup_with_an_unknown_entity_is_refused_at_once(
+    live: Live, views: list[PopupView | None], dialogs: list[Any]
+) -> None:
+    await _show(live, "Door", tag=DOORBELL)
+    await _show(live, "Person")
+    await _push(live, "popup", content={"type": "tile", "entity": "lock.unknown_door"})
+    await live.until(lambda: any(d is not None and "refused" in d.title for d in list(dialogs)))
+    await _push(live, "close_popup", tag=DOORBELL)
+    await live.until(lambda: _open_title(views) == "Person")
 
 
 async def test_an_unknown_entity_is_refused_on_the_screen(
