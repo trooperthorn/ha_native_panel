@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from fakeha import FakeHA
+from hapanel.engine.actions.session import CardAction
 from hapanel.engine.layer import Content
 from hapanel.engine.live_video import (
     VideoAnswer,
@@ -18,6 +19,8 @@ from hapanel.engine.live_video import (
     is_host_candidate,
     usable_answer,
 )
+from hapanel.engine.popup import ClosePopup
+from hapanel.engine.runtime import CAMERA_KEY, CAMERA_SECONDS, PUSHED, PopupInput
 from test_runtime_live import (
     CAMERA,
     CONSOLE_STATE_ENTITY,
@@ -205,3 +208,112 @@ async def test_stills_alone_start_no_stream(
         await harness.until(lambda: bool(views))
         await harness.heartbeat()
         assert orders == []
+
+
+async def _tap_a_camera(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any], *, video: bool,  # noqa: F811
+    entity: str = CAMERA, **card: Any,
+) -> tuple[list[Any], list[Any], list[dict[str, Any]]]:
+    """(surfaces, dialogs, messages sent for the taps) of two taps on a camera of the main view."""
+    surfaces: list[Any] = []
+    dialogs: list[Any] = []
+    fake.results["lovelace/config"] = lambda _d: {"views": [{"type": "sections", "sections": [
+        {"type": "grid", "cards": [
+            {"type": "picture-entity", "entity": entity, "name": "Gate", **card},
+        ]},
+    ]}]}
+    async with running(
+        fake, tmp_path, creds, stills=True, on_video=orders.append, on_popup=surfaces.append,
+        on_dialog=dialogs.append, over={"media_stills": not video},
+    ) as live:
+        await _snapshot(live)
+        await live.until(lambda: any(f.views for f in live.frames.frames))
+        view = next(v for f in live.frames.frames for v in f.views if v.type == "picture")
+        assert view.interactive
+        for _ in range(2):
+            live.runtime.ui_input(CardAction(view.path, "tap", 0.1))
+            await live.until(lambda: bool(surfaces or dialogs))
+        await live.time.advance(CAMERA_SECONDS + 1)
+        return surfaces, dialogs, fake.of_type("call_service")
+
+
+@pytest.mark.parametrize("video", [False, True])
+async def test_a_tap_on_a_camera_shows_it_alone_until_it_times_out(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any], video: bool  # noqa: F811
+) -> None:
+    surfaces, dialogs, calls = await _tap_a_camera(fake, tmp_path, creds, orders, video=video)
+    assert surfaces[0].title == "Gate" and surfaces[0].dismissable
+    assert surfaces[-1] is None and not any(dialogs) and calls == []
+    assert any(isinstance(o, VideoStart) for o in orders) is video
+
+
+async def test_a_camera_outside_the_allowlist_shows_its_information(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any]  # noqa: F811
+) -> None:
+    surfaces, dialogs, calls = await _tap_a_camera(
+        fake, tmp_path, creds, orders, video=True, entity="camera.other"
+    )
+    assert surfaces == [] and orders == [] and calls == []
+    assert dialogs[0].kind == "info"
+
+
+async def test_a_camera_tapped_in_a_view_goes_back_to_that_view(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any]  # noqa: F811
+) -> None:
+    surfaces: list[Any] = []
+    picture = {
+        "type": "picture-entity", "entity": CAMERA, "grid_options": {"rows": 2, "columns": 6},
+        "visibility": [{"condition": "state", "entity": "light.kitchen", "state": "on"}],
+    }
+    fake.results["lovelace/config"] = lambda _d: {"views": [
+        {"type": "sections", "sections": []},
+        {"type": "sections", "path": "cams", "sections": [{"type": "grid", "cards": [picture]}]},
+    ]}
+    async with running(
+        fake, tmp_path, creds, stills=True, on_video=orders.append, on_popup=surfaces.append,
+        over={"media_stills": False},
+    ) as live:
+        await _snapshot(live)
+        await live.until(lambda: Content.FULL in live.frames.contents())
+        popup = live.runtime._popup
+        for leave in ("close", "expire"):
+            assert live.runtime._navigate("cams")
+            await live.heartbeat()
+            (path,) = [n.path for n in live.runtime._model.live_nodes()  # type: ignore[union-attr]
+                       if n.type == "picture-entity"]
+            live.runtime.ui_input(PopupInput(surfaces[-1].id, CardAction(path, "tap", 0.1)))
+            await live.until(lambda: popup.key == CAMERA_KEY)
+            card = popup.presenter.node(path)  # type: ignore[union-attr]
+            assert card is not None and card.visibility == () and card.grid_options.rows == "auto"
+            if leave == "close":
+                live.runtime.ui_input(ClosePopup(surfaces[-1].id))
+            else:
+                await live.time.advance(CAMERA_SECONDS + 1)
+            await live.until(lambda: popup.key == "cams")
+            assert surfaces[-1].title == "Cams"
+
+
+async def test_a_tap_in_a_pushed_popup_leaves_it_to_home_assistant(
+    live: Live, orders: list[Any]
+) -> None:
+    started = await _open(live, orders, tag="bell", dismissable=False)
+    popup = live.runtime._popup
+    assert popup.view is not None and popup.model is not None
+    (path,) = [n.path for n in popup.model.live_nodes() if n.type == "picture-entity"]
+    live.runtime.ui_input(PopupInput(popup.view.id, CardAction(path, "tap", 0.1)))
+    await live.heartbeat()
+    assert (popup.key, popup.tag) == (PUSHED, "bell") and orders[-1] == started
+    sub_id = live.fake.of_type("browser_mod/connect")[-1]["id"]
+    await live.fake.push(sub_id, {"command": "close_popup", "tag": "bell"})
+    await live.until(lambda: orders[-1] == VideoStop(started.id))
+    assert popup.view is None
+
+
+async def test_a_tap_that_names_another_entity_shows_that_one(
+    fake: FakeHA, tmp_path: Path, creds: Path, orders: list[Any]  # noqa: F811
+) -> None:
+    surfaces, dialogs, _calls = await _tap_a_camera(
+        fake, tmp_path, creds, orders, video=True,
+        tap_action={"action": "more-info", "entity": "light.kitchen"},
+    )
+    assert surfaces == [] and orders == [] and dialogs[0].kind == "info"

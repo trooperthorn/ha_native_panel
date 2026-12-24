@@ -257,6 +257,7 @@ from hapanel.engine.popup import (
     ClosePopup,
     PopupSurface,
     PopupView,
+    camera_model,
     popup_model,
     view_model,
 )
@@ -291,6 +292,8 @@ CLOCK_PERIOD = 60  # seconds between clock ticks when no clock card shows second
 INPUT_HISTORY = 256
 THREAD_NAME = "hapanel-runtime"
 MAX_POPUP_TITLE = 120
+CAMERA_KEY = "camera"  # the key of a surface that shows one tapped camera
+CAMERA_SECONDS = 180.0  # it closes itself: live video is not for leaving on
 PUSHED = "pushed"  # the key of a surface the bridge opened
 RELOAD_FILE = "force-reload.json"
 FAKE_VIEWPORT_WIDTH = 1920.0  # physical pixels; the panel size is not known yet (Q2)
@@ -472,6 +475,7 @@ class PanelRuntime:
             node=self._node_at, console_state=self._console_state, ready=self._actions_ready,
             locked=self._keypad_ready, pin=_pin_guard(live, clock), keypad=config.keypad,
             navigate=self._navigate,
+            show_camera=self._show_camera,
         )
         self._on_popup = on_popup if on_popup is not None else _ignore
         self._video: LiveVideo | None = None
@@ -1085,6 +1089,21 @@ class PanelRuntime:
                     view_model(view, model), path, clean_text(title, MAX_POPUP_TITLE), kind=VIEW
                 )
         return False
+
+    def _show_camera(self, node: CardNode) -> bool:
+        """Open a pop-up with this camera card alone: its still, or live video when that is on.
+        False for a camera outside the allowlist, which has no picture to show."""
+        entity, model = node.fields.get("entity"), self._model
+        if model is None or entity not in self._config.camera_allowlist:
+            return False
+        under = self._popup.key
+        if under in (CAMERA_KEY, PUSHED):
+            return True  # alone already, or a pop-up that Home Assistant closes itself
+        title = entity_name(node.fields.get("name"), self._store.get(str(entity)), str(entity))
+        return self._popup.open(
+            camera_model(node, model), CAMERA_KEY, clean_text(title, MAX_POPUP_TITLE),
+            seconds=CAMERA_SECONDS, then=(lambda: self._navigate(under)) if under else None,
+        )
 
     def _show_popup(self, view: PopupView | None) -> None:
         """Tell the GUI what is open. The live picture of the surface before it stops first."""

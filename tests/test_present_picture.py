@@ -107,7 +107,7 @@ def test_view_golden_without_a_still() -> None:
         "Porch", "idle", True, True
     )
     assert view.allowlisted is True
-    assert view.interactive is False
+    assert view.interactive is True  # a tap opens the camera
     assert view.icon_glyph == chr(GLYPHS["video"])
 
 

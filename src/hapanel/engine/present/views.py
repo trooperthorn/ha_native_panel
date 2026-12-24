@@ -1675,7 +1675,7 @@ def picture_view(
         type=PICTURE_TYPE,
         rect=rect,
         visible=visible,
-        interactive=False,
+        interactive=_acts(node),  # a tap shows the camera alone, or its information
         style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
         slot=slot,
         generation=generation,

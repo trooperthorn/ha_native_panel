@@ -67,6 +67,19 @@ def _dashboard(view: View, model: Dashboard) -> Dashboard:
     return Dashboard(views=(view,), side_table=model.side_table)
 
 
+def _one_section(
+    name: str, path: str, cards: tuple[CardNode, ...], model: Dashboard
+) -> Dashboard:
+    section = Section(
+        path=f"{path}.section", type="grid", column_span=1, row_span=1, visibility=(),
+        disabled=False, cards=cards,
+    )
+    return _dashboard(View(
+        path=name, node_path=path, type="sections", max_columns=1,
+        dense_section_placement=False, theme=None, badges=(), header=None, sections=(section,),
+    ), model)
+
+
 def _full_width(card: CardNode) -> CardNode:
     """A pop-up stacks its cards, whatever columns a sections grid would give them. A thermostat
     or humidifier is as tall as its dial and controls need, not the grid's five rows."""
@@ -78,6 +91,15 @@ def _full_width(card: CardNode) -> CardNode:
     return dataclasses.replace(card, grid_options=options)
 
 
+def camera_model(card: CardNode, model: Dashboard) -> Dashboard:
+    """One camera card alone, at the full width of the pop-up and as tall as its picture. What
+    hides the card on its own view does not hide it here."""
+    card = _full_width(card)
+    options = dataclasses.replace(card.grid_options, rows="auto")
+    card = dataclasses.replace(card, grid_options=options, visibility=())
+    return _one_section(card.path, card.path, (card,), model)
+
+
 def popup_model(popup: PopupDef, model: Dashboard) -> Dashboard:
     """The pop-up's header, drawn as the button it is in the browser when it names an entity, and
     its cards, one below the other."""
@@ -85,14 +107,7 @@ def popup_model(popup: PopupDef, model: Dashboard) -> Dashboard:
     if popup.header.fields.get("entity") is not None:
         fields = {**popup.header.fields, "card_type": "button"}
         cards.insert(0, _full_width(dataclasses.replace(popup.header, fields=fields)))
-    section = Section(
-        path=f"{popup.path}.section", type="grid", column_span=1, row_span=1, visibility=(),
-        disabled=False, cards=tuple(cards),
-    )
-    return _dashboard(View(
-        path=popup.hash, node_path=popup.path, type="sections", max_columns=1,
-        dense_section_placement=False, theme=None, badges=(), header=None, sections=(section,),
-    ), model)
+    return _one_section(popup.hash, popup.path, tuple(cards), model)
 
 
 def view_model(view: View, model: Dashboard) -> Dashboard:
@@ -129,6 +144,7 @@ class PopupSurface:
         self._pump: asyncio.Future[None] | None = None
         self._expiry: asyncio.Future[None] | None = None
         self.window: tuple[float, float] | None = None  # the logical scroll window
+        self._then: Callable[[], object] | None = None
         self.tag = ""
         self.key = ""  # what is open: a hash, a view path or a pushed pop-up's own key
 
@@ -154,8 +170,10 @@ class PopupSurface:
         dismissable: bool = True,
         seconds: float | None = None,
         tag: str = "",
+        then: Callable[[], object] | None = None,
     ) -> bool:
-        """Show `model`; False, with nothing open, when it cannot be presented."""
+        """Show `model`; False, with nothing open, when it cannot be presented. `then` runs after
+        the close key or the time limit has closed it, and after nothing else."""
         self.close()
         self._last_id += 1
         slot = FIRST_SLOT + (self._last_id * SLOT_STEP) % (LAST_SLOT - FIRST_SLOT)
@@ -167,7 +185,7 @@ class PopupSurface:
             log.error("a pop-up was not shown: the presenter raised %s", type(error).__name__)
             return False
         self._presenter, self._model = presenter, model
-        self.key, self.tag = key, tag
+        self.key, self.tag, self._then = key, tag, then
         self._view = PopupView(self._last_id, title, kind, dismissable)
         self._show(self._view)
         self._send()
@@ -183,15 +201,22 @@ class PopupSurface:
         self._presenter = self._model = self._outbox = self.window = None
         self._stills = {}
         self.key = self.tag = ""
+        self._then = None
         if self._view is not None:
             self._view = None
             self._show(None)
+
+    def _leave(self) -> None:
+        then = self._then
+        self.close()
+        if then is not None:
+            then()
 
     def on_close(self, message: ClosePopup) -> None:
         """The close key: nothing for another surface, or for one that may not be dismissed."""
         view = self._view
         if view is not None and view.id == message.id and view.dismissable:
-            self.close()
+            self._leave()
 
     def feed(self, change: Callable[[Presenter], object]) -> None:
         """Give the presenter new data. A presenter that raises closes the surface."""
@@ -225,7 +250,7 @@ class PopupSurface:
         await self._sleep(seconds)
         if self._view is not None and self._view.id == surface_id:
             self._expiry = None  # this task: closing must not cancel it
-            self.close()
+            self._leave()
 
     def _on_present(self, update: PresenterUpdate) -> None:
         held = self._outbox

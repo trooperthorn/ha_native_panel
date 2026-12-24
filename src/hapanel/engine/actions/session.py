@@ -215,7 +215,9 @@ class ActionSession:
         pin: PinGuard | None = None,
         keypad: bool = False,
         navigate: Callable[[str], bool] = lambda _path: False,
+        show_camera: Callable[[CardNode], bool] = lambda _node: False,
     ) -> None:
+        self._show_camera = show_camera  # shows a camera card alone; False when it may not
         self._navigate = navigate  # opens a pop-up or a view; False when there is none
         self._store = store
         self._config = config
@@ -274,7 +276,11 @@ class ActionSession:
         if spec is None:
             return
         if spec.kind == "more_info" and spec.entity_id is not None:
-            self._open_info(spec.entity_id, action.path)
+            camera = node is not None and node.type == "picture-entity" and (
+                node.fields.get("entity") == spec.entity_id
+            )
+            if node is None or not camera or not self._show_camera(node):
+                self._open_info(spec.entity_id, action.path)
         elif spec.kind in ("toggle", "perform_action"):
             self._call(spec, action.path, action.seconds)
         elif spec.kind == "navigate":
