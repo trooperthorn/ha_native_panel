@@ -594,6 +594,64 @@ def test_place_descendants_walks_every_level() -> None:
     assert placed[1].x == 10.0 and placed[2].x == 10.0 + 196.0 + 8.0
 
 
+HEADER = 68.8  # the card header of a titled stack or grid (hui-stack-card.ts)
+TITLED = ["vertical-stack", "horizontal-stack", "grid", "custom:vertical-stack-in-card"]
+
+
+@pytest.mark.parametrize("kind", TITLED)
+def test_a_title_moves_the_children_down_and_is_counted_once(kind: str) -> None:
+    plain, titled = stack(kind, 4), stack(kind, 4, title="Batteries")
+    before, after = boxes(children(plain)), boxes(children(titled))
+    for (x, y, width, height), moved in zip(before, after, strict=True):
+        assert moved == (x, pytest.approx(y + HEADER, abs=0.01), width, height)
+    assert content_height(titled, 400.0) == pytest.approx(
+        content_height(plain, 400.0) + HEADER, abs=0.01
+    )
+
+
+@pytest.mark.parametrize("title", ["", "   ", None, 5])
+def test_only_a_non_blank_string_title_takes_a_header(title: Any) -> None:
+    node = replace(stack("vertical-stack", 2), fields={"title": title})
+    assert children(node)[0].y == 20.0
+    assert content_height(node, 400.0) == 2 * 56.0 + 8.0
+
+
+def test_a_titled_horizontal_stack_stretches_its_children_below_the_header() -> None:
+    node = stack("horizontal-stack", 2, title="Batteries")
+    placed = children(node, 400.0, 200.0)
+    assert [p.height for p in placed] == pytest.approx([200.0 - HEADER] * 2, abs=0.01)
+    assert [p.y + p.height for p in placed] == pytest.approx([20.0 + 200.0] * 2, abs=0.01)
+    assert {p.height for p in children(node, 400.0, 10.0)} == {56.0}
+
+
+def test_a_titled_stack_in_a_titled_stack_counts_one_header_per_level() -> None:
+    node = card({"type": "vertical-stack", "title": "Batteries", "cards": [
+        {"type": "vertical-stack", "title": "Spares", "cards": [tile("light.a")]},
+    ]})
+    assert content_height(node, 400.0) == pytest.approx(56.0 + 2 * HEADER, abs=0.01)
+    outer, inner = place_descendants(
+        node, rect_of(node, height=content_height(node, 400.0)), content_height
+    )
+    assert outer.y == pytest.approx(20.0 + HEADER, abs=0.01)
+    assert outer.height == pytest.approx(56.0 + HEADER, abs=0.01)
+    assert inner.y == pytest.approx(20.0 + 2 * HEADER, abs=0.01)
+    assert inner.height == 56.0
+
+
+def test_a_titled_container_with_no_shown_child_is_its_header() -> None:
+    empty = stack("vertical-stack", 0, title="Batteries")
+    assert children(empty) == ()
+    assert content_height(empty, 400.0) == HEADER
+    hidden_all = stack("horizontal-stack", 2, title="Batteries")
+    assert content_height(hidden_all, 400.0, visible=lambda _n: False) == HEADER
+    assert children(hidden_all, visible=lambda _n: False) == ()
+
+
+def test_a_titled_container_past_the_depth_bound_has_no_header() -> None:
+    node = stack("vertical-stack", 1, title="Batteries")
+    assert content_height(node, 400.0, depth=MAX_CONTAINER_DEPTH) == ROW_HEIGHT
+
+
 def nest(depth: int) -> CardNode:
     config: dict[str, Any] = tile("light.deep")
     for _ in range(depth):

@@ -14,7 +14,8 @@ no service.
 ## 1. Next
 
 - [ ] **Look at the current version on the wall.** (owner) New since the last picture: the radar
-      pictures, kilowatts from 1,000 W, the outlook on the metro radar card, two-line tile texts.
+      pictures, kilowatts from 1,000 W, the outlook on the metro radar card, two-line tile texts,
+      the titles above grids and stacks.
 - [ ] **Today flow card shows 0 Wh for solar.** (owner) The sensor counts down, so the card needs
       `invert_state: true` under `solar` in the dashboard file. No change to the panel.
 - [ ] **Review the pop-ups.** (owner sends pictures; postponed on 2026-12-23) Not yet seen on the
