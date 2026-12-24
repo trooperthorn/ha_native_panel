@@ -1,27 +1,5 @@
 Package: hapanel
 Architecture: all
-Version: 0.0.1+ci200.g178d0e4
-Priority: optional
-Section: utils
-Maintainer: trooperthorn <trooperthorn@users.noreply.github.com>
-Installed-Size: 3153
-Depends: systemd | systemd-standalone-sysusers | systemd-sysusers, python3-aiohappyeyeballs, python3-aiohttp, python3-aiosignal, python3-argon2, python3-attr, python3-frozenlist, python3-idna, python3-multidict, python3-propcache, python3-yaml, python3-yarl, python3:any, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtqml, python3-pyside6.qtquick, python3-pyside6.qtnetwork, qml6-module-qtquick, qml6-module-qtquick-shapes, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qt6-wayland, fonts-roboto, fonts-noto-color-emoji, labwc, wlr-randr, wlopm
-Suggests: gstreamer1.0-alsa, gstreamer1.0-gl, gstreamer1.0-nice, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-qt6, python3-gi, gir1.2-gst-plugins-bad-1.0
-Filename: pool/main/h/hapanel/hapanel_0.0.1+ci200.g178d0e4_all.deb
-Size: 833824
-MD5sum: 1beccd443cc7158e99f802dbd0bec378
-SHA1: 11959ba1a4862af99ec96c15442805a5166c2d30
-SHA256: e55c32be1011a832452549502cfc1972123d8c5f9ed60b6750a4ef00d38205d1
-SHA512: 115b47506c03ddccdba404ae3b1eb8fbf76cf98284360f8797fe73670cd10731ddbdd3d1192d3f84e7165d39a905180d9e31a7af5fb0e5f7db12017c2f51fdde
-Homepage: https://github.com/trooperthorn/ha_native_panel
-Description: native Home Assistant wall panel, headless shadow and token tool
- A Qt Quick wall panel for Home Assistant (the hapanel panel command, run
- under the labwc compositor), a headless read-only shadow service that
- follows Home Assistant over its WebSocket API, and the hapanel-set-token
- tool that stores the access token as a systemd credential.
-
-Package: hapanel
-Architecture: all
 Version: 0.0.1+ci203.g4242eb6
 Priority: optional
 Section: utils
@@ -211,6 +189,28 @@ MD5sum: 714e3843e434b8a9870b720f543fc005
 SHA1: b01501d93f6459f3c67d42011db0337e882a1e62
 SHA256: 661debfeb30bf3b06fe21bfd42d5c9fc02dbfd4d43f62eea320a753de25d49ae
 SHA512: 1421ee176497f7209e7b17c7e838a9cf63780a75c75779aa26bdf3f58f339e922b921747b57240a5681149c65c46427c00e5dd1a4e3caf4cfec7de3c42fd049a
+Homepage: https://github.com/trooperthorn/ha_native_panel
+Description: native Home Assistant wall panel, headless shadow and token tool
+ A Qt Quick wall panel for Home Assistant (the hapanel panel command, run
+ under the labwc compositor), a headless read-only shadow service that
+ follows Home Assistant over its WebSocket API, and the hapanel-set-token
+ tool that stores the access token as a systemd credential.
+
+Package: hapanel
+Architecture: all
+Version: 0.0.1+ci256.g5b5c9db
+Priority: optional
+Section: utils
+Maintainer: trooperthorn <trooperthorn@users.noreply.github.com>
+Installed-Size: 3244
+Depends: systemd | systemd-standalone-sysusers | systemd-sysusers, python3-aiohappyeyeballs, python3-aiohttp, python3-aiosignal, python3-argon2, python3-attr, python3-frozenlist, python3-idna, python3-multidict, python3-propcache, python3-yaml, python3-yarl, python3:any, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtqml, python3-pyside6.qtquick, python3-pyside6.qtnetwork, qml6-module-qtquick, qml6-module-qtquick-shapes, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qt6-wayland, fonts-roboto, fonts-noto-color-emoji, labwc, wlr-randr, wlopm
+Suggests: gstreamer1.0-alsa, gstreamer1.0-gl, gstreamer1.0-nice, gstreamer1.0-plugins-bad, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-qt6, python3-gi, gir1.2-gst-plugins-bad-1.0
+Filename: pool/main/h/hapanel/hapanel_0.0.1+ci256.g5b5c9db_all.deb
+Size: 851352
+MD5sum: 467b51b8addb829dcaf2045c2eaee9c0
+SHA1: 2fe85778c8957de7344bc10a2dfc7b3729ac1871
+SHA256: c5e3289f91eafd698b7cb17a47a1ffd5c1856f6d673478f77d0cb88254e4d3ab
+SHA512: 4482783204dc4446178ba86d535bb7a66dd5353ff57f9820ac8e2f471022699a1bdfcdecb3dbfa8ea34d57a23a76b0df30e386e18915116eea2ebcf233410b91
 Homepage: https://github.com/trooperthorn/ha_native_panel
 Description: native Home Assistant wall panel, headless shadow and token tool
  A Qt Quick wall panel for Home Assistant (the hapanel panel command, run
