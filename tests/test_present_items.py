@@ -298,3 +298,29 @@ def test_a_tiles_own_colour_wins_while_it_is_active(
         Registries.from_payloads(), TOKENS,
     )
     assert view.style.icon_color == icon
+
+
+@pytest.mark.parametrize(("entity_id", "attributes", "key", "text"), [
+    ("light.a", {"color_temp_kelvin": 3000}, "color_temp_kelvin", "3,000 K"),
+    ("sun.sun", {"elevation": 12.5}, "elevation", "12.5\u00b0"),
+    ("weather.a", {"wind_speed": 10, "wind_speed_unit": "mph"}, "wind_speed", "10 mph"),
+    ("weather.a", {"humidity": 45}, "humidity", "45%"),
+    ("media_player.a", {"media_duration": 3723}, "media_duration", "1:02:03"),
+    ("media_player.a", {"volume_level": 0.35}, "volume_level", "35%"),
+    ("media_player.a", {"volume_level": 1e307}, "volume_level", "Playing"),
+    ("media_player.a", {"volume_level": float("nan")}, "volume_level", "Playing"),
+])
+def test_attributes_have_the_units_of_the_frontend(
+    entity_id: str, attributes: dict[str, Any], key: str, text: str
+) -> None:
+    state = EntityState(entity_id, "Playing", attributes)
+    assert state_content_text(state, key, REGISTRIES) == text
+
+
+def test_an_acknowledged_alert_is_active_and_an_idle_one_is_not() -> None:
+    assert state_active(EntityState("alert.a", "off", {}))
+    assert not state_active(EntityState("alert.a", "idle", {}))
+
+
+def test_a_time_named_as_an_attribute_ages() -> None:
+    assert items.shows_age({"show_attribute": True, "attribute": "last_triggered"})

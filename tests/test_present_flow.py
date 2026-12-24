@@ -808,3 +808,14 @@ def test_the_entities_of_an_outage_are_followed() -> None:
     node = _node({"grid": {"entity": "sensor.g", "power_outage": {
         "entity": "sensor.out", "entity_generator": "sensor.gen"}}})
     assert {"sensor.g", "sensor.out", "sensor.gen"} <= set(node.entity_refs)
+
+
+def test_an_outage_with_the_grid_alone_leaves_the_home_at_zero() -> None:
+    store = _store(g=("unavailable", "W"), out=("on", None), gen=("unavailable", "W"))
+    outage = {"entity": "sensor.out"}
+    fields = {"grid": {"entity": "sensor.g", "power_outage": outage}}
+    data = read_flow({"entities": fields}, store, Registries())
+    assert (data.nodes[-1].value_text, data.nodes[-1].available) == ("0 W", True)
+    outage["entity_generator"] = "sensor.gen"
+    data = read_flow({"entities": fields}, store, Registries())
+    assert (data.nodes[0].value_text, data.nodes[0].available) == ("Unavailable", False)

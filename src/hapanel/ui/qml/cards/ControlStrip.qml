@@ -11,6 +11,7 @@ Item {
     property var controls: []
     property real rowHeight: 42
     property real rowGap: 12
+    property bool bare: false  // sliders are a fill only: the card writes over them
     property int maxRows: 100  // rows past it are not drawn
     readonly property int rows: {
         var last = controls.slice(-1).pop()
@@ -56,7 +57,7 @@ Item {
             height: root.rowHeight
             radius: 8
             clip: true
-            color: entry && entry.active ? "#03a9f4" : "#3a3a3a"
+            color: root.bare ? "transparent" : entry && entry.active ? "#03a9f4" : "#3a3a3a"
             opacity: press.pressed && !sliding ? 0.7 : 1
 
             Rectangle {
@@ -93,7 +94,7 @@ Item {
                 anchors.fill: parent
                 anchors.margins: 4
                 anchors.leftMargin: cell.glyph !== "" ? 30 : 4
-                visible: !cell.iconOnly
+                visible: !cell.iconOnly && !root.bare
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
                 text: !cell.entry ? ""
@@ -108,6 +109,7 @@ Item {
             TapHandler {
                 id: press
 
+                enabled: !root.bare  // the card's own icon and texts lie over the fill
                 onTapped: (eventPoint) => root.picked(
                     index, cell.entry.label, cell.sliding ? cell.valueAt(eventPoint.position.x) : 0)
             }

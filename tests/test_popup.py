@@ -202,6 +202,8 @@ async def test_a_reconnect_with_the_same_dashboard_keeps_it_open(
 @pytest.mark.parametrize(("header", "kept"), [
     ({"entity": "light.a", "button_type": "state"}, True),
     ({"entity": "light.a", "sub_button": [{"icon": "mdi:home"}]}, True),
+    ({"entity": "light.a", "button_type": "slider"}, True),
+    ({"entity": "light.a", "sub_button": {"main": [], "bottom": []}}, False),
     ({"entity": "light.a"}, False),
     ({"name": "Kitchen"}, False),
 ])

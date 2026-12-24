@@ -15,6 +15,7 @@ Rectangle {
     signal pressBegan()
     signal gesture(string name, real seconds)
     signal pressEnded()
+    signal control(int index, string label, real value)
     // True while the connection is down and the values shown are the last ones received.
     property bool stale: false
     readonly property real sidePadding: 8
@@ -30,6 +31,18 @@ Rectangle {
     height: card ? card.rect.height : 0
     visible: card ? card.visible : false
     color: card ? card.background : "transparent"
+
+    // A slider: the whole button is its fill.
+    ControlStrip {
+        objectName: "bubbleSlider"
+        anchors.fill: parent
+        rowHeight: parent.height
+        maxRows: 1
+        bare: true
+        visible: rows > 0
+        controls: root.card ? root.card.controls : []
+        onPicked: (index, label, value) => root.control(index, label, value)
+    }
 
     Item {
         id: body

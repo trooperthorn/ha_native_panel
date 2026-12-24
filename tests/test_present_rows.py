@@ -190,12 +190,12 @@ def test_map_without_entity_is_unsupported() -> None:
 @pytest.mark.parametrize(
     ("config", "text"),
     [
-        ({"type": "attribute", "entity": "light.lamp", "attribute": "brightness"}, "200"),
+        ({"type": "attribute", "entity": "light.lamp", "attribute": "brightness"}, "78%"),
         ({"type": "attribute", "entity": "light.lamp", "attribute": "mode"}, "warm"),
         (
             {"type": "attribute", "entity": "light.lamp", "attribute": "brightness",
              "prefix": "B=", "suffix": "lm"},
-            "B= 200 lm",
+            "B= 78 lm",
         ),
         ({"type": "attribute", "entity": "light.lamp", "attribute": "nope"}, "-"),
         (
@@ -537,3 +537,14 @@ def test_a_button_row_has_its_key_and_no_raw_time(entity_id: str, state: str) ->
     assert key.label == ("Activate" if entity_id.startswith("scene") else "Press")
     store._set(EntityState(entity_id, "unavailable", {}))
     assert row().state_text and row().controls == ()
+
+
+@pytest.mark.parametrize(("extra", "text"), [({}, "78%"), ({"suffix": "of all"}, "78 of all")])
+def test_an_attribute_row_has_the_unit_unless_it_has_a_suffix(
+    extra: dict[str, str], text: str
+) -> None:
+    store = EntityStore()
+    store._set(EntityState("light.a", "on", {"brightness": 200}))
+    config = {"type": "attribute", "entity": "light.a", "attribute": "brightness", **extra}
+    (row,) = build_rows([config], store, Registries.from_payloads(), TOKENS, CTX, now=NOW)
+    assert row.state_text == text

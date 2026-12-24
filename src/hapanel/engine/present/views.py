@@ -177,6 +177,7 @@ from hapanel.engine.present.controls import (
     ALARM_CARDS,
     ControlView,
     build_controls,
+    is_bubble_slider,
     is_control_card,
     row_controls,
 )
@@ -460,6 +461,7 @@ class BubbleButtonView(CardView):
     name: str  # "" when `show_name` is false
     state_text: str  # "" when the card shows no state line
     sub_buttons: tuple[SubButtonView, ...]  # at most MAX_SUB_BUTTONS, config order
+    controls: tuple[ControlView, ...] = ()  # of a slider: the one that fills the button
 
 
 @dataclass(frozen=True, slots=True)
@@ -1383,7 +1385,7 @@ def _line(
     )
 
 
-def _sub_button_configs(raw: object) -> list[tuple[str, Mapping[str, Any]]]:
+def sub_button_configs(raw: object) -> list[tuple[str, Mapping[str, Any]]]:
     """The (name, config) of each sub-button, `main` before `bottom`, at most MAX_SUB_BUTTONS
     positions looked at. A list is the main section (sub-button/changes.js:15-17); the name is
     the path under the card (`sub_button[2]`, `sub_button.bottom[0]`), the key the importer's
@@ -1428,8 +1430,14 @@ def _bubble_fill(
     raw = state.state.lower()
     if raw in ("unlocked", "error"):
         return tokens.error
-    number = _finite(raw)
-    if raw not in _BUBBLE_ON and not number:
+    unit = state.attributes.get("unit_of_measurement")
+    if state.entity_id.startswith("water_heater."):
+        on = raw not in ("off", "unknown", UNAVAILABLE)
+    else:
+        on = raw in _BUBBLE_ON or bool(_finite(raw)) or (
+            isinstance(unit, str) and "\u00b0" in unit
+        )
+    if not on or raw == UNAVAILABLE:
         return None
     return tokens.accent_color
 
@@ -1464,7 +1472,7 @@ def bubble_button_view(
     configured = fields_.get("icon")
     icon = icon_for(configured if isinstance(configured, str) else None, state, entry, entity_id)
     subs: list[SubButtonView] = []
-    for sub_name, config in _sub_button_configs(fields_.get("sub_button")):
+    for sub_name, config in sub_button_configs(fields_.get("sub_button")):
         own = config.get("entity") if "entity" in config else entity_id
         sub_id = own if isinstance(own, str) else ""
         sub_state = store.get(sub_id) if sub_id else None
@@ -1492,23 +1500,28 @@ def bubble_button_view(
         )
     show_icon = _flag(fields_.get("show_icon"))
     drawn = ViewStyle(style.background, style.icon, style.name_text, style.state_text)
-    fill = _bubble_fill(fields_, state, tokens)
+    slider = is_bubble_slider(node)
+    fill = None if slider else _bubble_fill(fields_, state, tokens)
     if fill is not None:  # the icon has the accent colour otherwise
         drawn = ViewStyle(fill, *(tokens.primary_text,) * 3)
+    elif slider and not style.dimmed:  # over its own blue fill
+        drawn = ViewStyle(style.background, *(tokens.primary_text,) * 3)
     return BubbleButtonView(
         path=node.path,
         type=BUBBLE_TYPE,
         rect=rect,
         visible=visible,
-        interactive=style.interactive and _acts(node),
+        interactive=style.interactive and _acts(node) and not slider,
         style=drawn,
         icon=icon if show_icon else "",
         icon_glyph=glyph_for(icon, codepoints or {}) if show_icon else "",
         name=name if _flag(fields_.get("show_name")) else "",
         state_text=_line(
-            fields_, entity_id, store, registries, translations, name, card=True, now=now
+            {**fields_, "button_type": "state"} if slider else fields_,
+            entity_id, store, registries, translations, name, card=True, now=now,
         ),
         sub_buttons=tuple(subs),
+        controls=tuple(c.view for c in build_controls(node, state)[:1]) if slider else (),
     )
 
 

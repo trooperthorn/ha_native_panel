@@ -183,6 +183,7 @@ from hapanel.engine.present.astro import Place
 from hapanel.engine.present.charts import StatPoint
 from hapanel.engine.present.controls import (
     control_rows,
+    is_bubble_slider,
     is_climate_card,
     is_control_card,
     is_media_card,
@@ -1475,6 +1476,8 @@ class Presenter:
             return CLIMATE_TYPE
         if is_media_card(node):
             return MEDIA_TYPE
+        if is_bubble_slider(node):
+            return BUBBLE_TYPE
         if is_control_card(node):
             return TILE_TYPE
         if node.type == "custom:bubble-card":
