@@ -321,7 +321,7 @@ def _walk_entity_keys(acc: _Acc, node: Any, path: str, depth: int = 0) -> None:
     if isinstance(node, dict):
         for key, value in node.items():
             where = f"{path}.{key}"
-            if key == "entity":
+            if key == "entity" or (key == "entity_generator" and path.endswith("power_outage")):
                 if isinstance(value, dict):
                     for sub_key, sub_value in value.items():
                         acc.add(sub_value, f"{where}.{sub_key}")

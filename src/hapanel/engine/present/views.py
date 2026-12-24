@@ -177,6 +177,7 @@ from hapanel.engine.present.controls import (
     ALARM_CARDS,
     ControlView,
     build_controls,
+    is_bubble_slider,
     is_control_card,
     row_controls,
 )
@@ -188,6 +189,7 @@ from hapanel.engine.present.items import (
     ItemView,
     entity_item,
     entity_name,
+    state_active,
     state_content_text,
     visible_items,
 )
@@ -459,6 +461,7 @@ class BubbleButtonView(CardView):
     name: str  # "" when `show_name` is false
     state_text: str  # "" when the card shows no state line
     sub_buttons: tuple[SubButtonView, ...]  # at most MAX_SUB_BUTTONS, config order
+    controls: tuple[ControlView, ...] = ()  # of a slider: the one that fills the button
 
 
 @dataclass(frozen=True, slots=True)
@@ -762,6 +765,9 @@ def tile_view(
     own = is_control_card(node)
     if not own and node.fields.get("hide_state") is True:
         text = ""
+    colour = None  # a configured colour wins over the theme's rule while the entity is active
+    if store_state is not None and state_active(store_state):
+        colour = named_colour(node.fields.get("color"), tokens)
     bar = bar_gauge(node, store_state, tokens)
     configured = node.fields.get("icon")
     icon = icon_for(
@@ -776,7 +782,7 @@ def tile_view(
         rect=rect,
         visible=visible,
         interactive=style.interactive and not own,
-        style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
+        style=ViewStyle(style.background, colour or style.icon, style.name_text, style.state_text),
         icon=icon,
         icon_glyph=glyph_for(icon, codepoints or {}),
         name=entity_name(node.fields.get("name"), store_state, entity_id, registries),
@@ -1327,7 +1333,7 @@ def _opt(config: Mapping[str, Any], key: str, default: object) -> object:
     return default if value is None else value
 
 
-def _content_keys(config: Mapping[str, Any], entity_id: str, *, card: bool) -> list[str]:
+def content_keys(config: Mapping[str, Any], entity_id: str, *, card: bool) -> list[str]:
     """The state line keys of a card or sub-button config, as tools/state-content.js
     `resolveStateContent` (:134-146): `state_content` wins, else the legacy `show_*` keys, else a
     `button_type: state` card shows what Home Assistant does for the domain.
@@ -1368,7 +1374,7 @@ def _line(
     card: bool,
     now: datetime | None,
 ) -> str:
-    keys = _content_keys(config, entity_id, card=card)
+    keys = content_keys(config, entity_id, card=card)
     if not keys or not entity_id:
         return ""
     state = store.get(entity_id)
@@ -1379,7 +1385,7 @@ def _line(
     )
 
 
-def _sub_button_configs(raw: object) -> list[tuple[str, Mapping[str, Any]]]:
+def sub_button_configs(raw: object) -> list[tuple[str, Mapping[str, Any]]]:
     """The (name, config) of each sub-button, `main` before `bottom`, at most MAX_SUB_BUTTONS
     positions looked at. A list is the main section (sub-button/changes.js:15-17); the name is
     the path under the card (`sub_button[2]`, `sub_button.bottom[0]`), the key the importer's
@@ -1403,6 +1409,37 @@ def _sub_button_configs(raw: object) -> list[tuple[str, Mapping[str, Any]]]:
 def _acts(node: CardNode) -> bool:
     """Whether any action of the card is something other than `none` or `refused`."""
     return any(entry.spec.kind not in ("none", "refused") for entry in node.actions)
+
+
+# tools/utils.js isStateOn and isStateRequiringAttention of the fork.
+_BUBBLE_ON: Final = frozenset({
+    "on", "open", "opening", "closing", "cleaning", "true", "home", "playing", "locked",
+    "unlocked", "occupied", "available", "running", "active", "connected", "online", "mowing",
+    "edgecut", "starting", "heat", "cool", "dry", "heat_cool", "fan_only", "auto", "alarm",
+    "error",
+})
+
+
+def _bubble_fill(
+    fields_: Mapping[str, Any], state: EntityState | None, tokens: ThemeTokens
+) -> str | None:
+    """The fill of a `button_type: switch` button (the default with an entity) while it is on, as
+    changes.js changeButton; None otherwise. A light takes the accent colour too."""
+    if state is None or (fields_.get("button_type") or "switch") != "switch":
+        return None
+    raw = state.state.lower()
+    if raw in ("unlocked", "error"):
+        return tokens.error
+    unit = state.attributes.get("unit_of_measurement")
+    if state.entity_id.startswith("water_heater."):
+        on = raw not in ("off", "unknown", UNAVAILABLE)
+    else:
+        on = raw in _BUBBLE_ON or bool(_finite(raw)) or (
+            isinstance(unit, str) and "\u00b0" in unit
+        )
+    if not on or raw == UNAVAILABLE:
+        return None
+    return tokens.accent_color
 
 
 def bubble_button_view(
@@ -1435,7 +1472,7 @@ def bubble_button_view(
     configured = fields_.get("icon")
     icon = icon_for(configured if isinstance(configured, str) else None, state, entry, entity_id)
     subs: list[SubButtonView] = []
-    for sub_name, config in _sub_button_configs(fields_.get("sub_button")):
+    for sub_name, config in sub_button_configs(fields_.get("sub_button")):
         own = config.get("entity") if "entity" in config else entity_id
         sub_id = own if isinstance(own, str) else ""
         sub_state = store.get(sub_id) if sub_id else None
@@ -1462,20 +1499,29 @@ def bubble_button_view(
             )
         )
     show_icon = _flag(fields_.get("show_icon"))
+    drawn = ViewStyle(style.background, style.icon, style.name_text, style.state_text)
+    slider = is_bubble_slider(node)
+    fill = None if slider else _bubble_fill(fields_, state, tokens)
+    if fill is not None:  # the icon has the accent colour otherwise
+        drawn = ViewStyle(fill, *(tokens.primary_text,) * 3)
+    elif slider and not style.dimmed:  # over its own blue fill
+        drawn = ViewStyle(style.background, *(tokens.primary_text,) * 3)
     return BubbleButtonView(
         path=node.path,
         type=BUBBLE_TYPE,
         rect=rect,
         visible=visible,
-        interactive=style.interactive and _acts(node),
-        style=ViewStyle(style.background, style.icon, style.name_text, style.state_text),
+        interactive=style.interactive and _acts(node) and not slider,
+        style=drawn,
         icon=icon if show_icon else "",
         icon_glyph=glyph_for(icon, codepoints or {}) if show_icon else "",
         name=name if _flag(fields_.get("show_name")) else "",
         state_text=_line(
-            fields_, entity_id, store, registries, translations, name, card=True, now=now
+            {**fields_, "button_type": "state"} if slider else fields_,
+            entity_id, store, registries, translations, name, card=True, now=now,
         ),
         sub_buttons=tuple(subs),
+        controls=tuple(c.view for c in build_controls(node, state)[:1]) if slider else (),
     )
 
 

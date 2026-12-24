@@ -34,6 +34,7 @@ RAW: dict[str, Any] = {"views": [
         _go("#kitchen"), _go("/lovelace/garden-shed"),
         {"type": "tile", "entity": "light.kitchen", "tap_action": {"action": "toggle"}},
         {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#kitchen",
+         "button_type": "state",
          "name": "Kitchen", "entity": "light.kitchen", "cards": [
              {"type": "tile", "entity": "light.kitchen", "tap_action": {"action": "toggle"},
               "grid_options": {"columns": 6}},
@@ -196,3 +197,26 @@ async def test_a_reconnect_with_the_same_dashboard_keeps_it_open(
     await live.push_snapshot()
     await live.until(lambda: live.frames.items[-1][0].layer.conn_state == "connected")
     assert shown.now == view
+
+
+@pytest.mark.parametrize(("header", "kept"), [
+    ({"entity": "light.a", "button_type": "state"}, True),
+    ({"entity": "light.a", "sub_button": [{"icon": "mdi:home"}]}, True),
+    ({"entity": "light.a", "button_type": "slider"}, True),
+    ({"entity": "light.a", "sub_button": {"main": [], "bottom": []}}, False),
+    ({"entity": "light.a"}, False),
+    ({"name": "Kitchen"}, False),
+])
+def test_the_name_of_a_popup_stands_in_its_title_bar_only(
+    header: dict[str, Any], kept: bool
+) -> None:
+    raw = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": [
+        {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#a", **header, "cards": [
+            {"type": "tile", "entity": "light.a"},
+        ]},
+    ]}]}]}
+    model = build_model(raw, Registries(), {}, PolicyInputs(Config()))
+    assert isinstance(model, Dashboard)
+    cards = popup_model(model.popups[0], model).views[0].sections[0].cards
+    assert [c.type for c in cards] == ["custom:bubble-card"] * kept + ["tile"]
+    assert not kept or cards[0].fields["show_name"] is False
