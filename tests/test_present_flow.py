@@ -768,3 +768,43 @@ def test_unknown_values_stop_the_dots() -> None:
     node = _node({"grid": {"entity": "sensor.g"}, "solar": {"entity": "sensor.s"}})
     view = flow_view(node, Rect(0, 0, 400, 340), True, store, Registries(), TOKENS)
     assert [(e.active, e.seconds) for e in view.edges] == [(False, 0.0), (False, 0.0)]
+
+
+def _outage(state: str = "on", **options: Any) -> Any:
+    store = _store(g=("unavailable", "W"), s=("500", "W"), gen=("2000", "W"), out=(state, None))
+    fields = {
+        "grid": {"entity": "sensor.g", "power_outage": {"entity": "sensor.out", **options}},
+        "solar": {"entity": "sensor.s"},
+    }
+    return read_flow({"entities": fields}, store, Registries())
+
+
+def test_a_power_outage_takes_over_the_grid() -> None:
+    data = _outage()
+    grid, home = data.nodes[0], data.nodes[-1]
+    assert (grid.value_text, grid.icon, grid.available) == (
+        "Power outage", "mdi:transmission-tower-off", True
+    )
+    assert home.value_text == "500 W"
+    assert [f.amount for f in data.flows if "grid" in (f.source, f.target)] == [0.0]
+    named = _outage(label_alert="No <b>grid</b>", icon_alert="mdi:alert", color_alert=[219, 68, 55])
+    assert (named.nodes[0].value_text, named.nodes[0].icon, named.nodes[0].color) == (
+        "No <b>grid</b>", "mdi:alert", "#db4437"
+    )
+
+
+def test_a_generator_feeds_the_home_during_an_outage() -> None:
+    data = _outage(entity_generator="sensor.gen")
+    assert (data.nodes[0].value_text, data.nodes[-1].value_text) == ("2.0 kW", "2.5 kW")
+
+
+def test_without_an_outage_the_grid_is_as_before() -> None:
+    for data in (_outage("off"), _outage("unavailable"), _outage(state_alert="lost")):
+        assert data.nodes[0].value_text == "Unavailable"
+    assert _outage("lost", state_alert="lost").nodes[0].value_text == "Power outage"
+
+
+def test_the_entities_of_an_outage_are_followed() -> None:
+    node = _node({"grid": {"entity": "sensor.g", "power_outage": {
+        "entity": "sensor.out", "entity_generator": "sensor.gen"}}})
+    assert {"sensor.g", "sensor.out", "sensor.gen"} <= set(node.entity_refs)

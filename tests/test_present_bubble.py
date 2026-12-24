@@ -102,7 +102,9 @@ def _reset_log_once() -> None:
 
 
 def test_a_room_button_has_icon_name_and_no_state_line_by_default() -> None:
-    view = button({"entity": "light.lamp", "name": "Room 1", "tap_action": NAVIGATE})
+    view = button({
+        "entity": "light.lamp", "name": "Room 1", "button_type": "name", "tap_action": NAVIGATE,
+    })
     assert (view.type, view.path) == ("bubble", "views[0].sections[0].cards[0]")
     assert (view.icon, view.icon_glyph) == ("mdi:lightbulb", chr(0xF0335))
     assert (view.name, view.state_text, view.sub_buttons) == ("Room 1", "", ())
@@ -500,3 +502,26 @@ def test_ui_input_for_a_room_button_sends_no_call_service_or_execute_script(
     assert [r.message for r in runtime.inputs] == messages
     assert sent == []
     assert SCENARIO.is_dir()
+
+
+@pytest.mark.parametrize(("entity_id", "state", "config", "fill"), [
+    ("switch.a", "on", {}, TOKENS.accent_color),
+    ("light.a", "on", {"button_type": "switch"}, TOKENS.accent_color),
+    ("lock.a", "unlocked", {}, TOKENS.error),
+    ("sensor.a", "12.5", {}, TOKENS.accent_color),
+    ("sensor.a", "0", {}, None),
+    ("switch.a", "off", {}, None),
+    ("switch.a", "unavailable", {}, None),
+    ("switch.a", "on", {"button_type": "state"}, None),
+])
+def test_a_switch_button_is_filled_while_it_is_on(
+    entity_id: str, state: str, config: dict[str, Any], fill: str | None
+) -> None:
+    store = EntityStore()
+    store._set(EntityState(entity_id, state, {}))
+    style = raw_button({"entity": entity_id, **config}, store).style
+    if fill is None:
+        assert style.background not in (TOKENS.accent_color, TOKENS.error)
+    else:
+        assert style.background == fill
+        assert {style.icon_color, style.name_color, style.state_color} == {TOKENS.primary_text}

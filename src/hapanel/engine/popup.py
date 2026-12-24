@@ -32,7 +32,7 @@ from hapanel.engine.present.frame import (
     UiFrame,
 )
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
-from hapanel.engine.present.views import merge_structure
+from hapanel.engine.present.views import content_keys, merge_structure
 
 log = logging.getLogger(__name__)
 
@@ -101,11 +101,14 @@ def camera_model(card: CardNode, model: Dashboard) -> Dashboard:
 
 
 def popup_model(popup: PopupDef, model: Dashboard) -> Dashboard:
-    """The pop-up's header, drawn as the button it is in the browser when it names an entity, and
-    its cards, one below the other."""
+    """The pop-up's header, when it names an entity and has a state or sub-buttons to show, and
+    its cards, one below the other. The title bar has the name, so the header has none."""
     cards = [_full_width(card) for card in popup.cards]
-    if popup.header.fields.get("entity") is not None:
-        fields = {**popup.header.fields, "card_type": "button"}
+    header = popup.header.fields
+    if header.get("entity") is not None and (
+        content_keys(header, str(header["entity"]), card=True) or header.get("sub_button")
+    ):
+        fields = {**header, "card_type": "button", "show_name": False}
         cards.insert(0, _full_width(dataclasses.replace(popup.header, fields=fields)))
     return _one_section(popup.hash, popup.path, tuple(cards), model)
 

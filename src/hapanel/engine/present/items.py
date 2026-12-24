@@ -217,6 +217,28 @@ def shows_age(value: object, depth: int = 0) -> bool:
     return False
 
 
+# state_active.ts: the states of a domain that are not active, besides off, unknown and unavailable.
+_REST: Final[Mapping[str, frozenset[str]]] = {
+    "alarm_control_panel": frozenset({"disarmed"}), "cover": frozenset({"closed"}),
+    "valve": frozenset({"closed"}), "lock": frozenset({"locked"}),
+    "device_tracker": frozenset({"not_home"}), "person": frozenset({"not_home"}),
+    "media_player": frozenset({"standby"}), "lawn_mower": frozenset({"docked", "paused"}),
+    "vacuum": frozenset({"idle", "docked", "paused"}), "camera": frozenset({"idle"}),
+    "timer": frozenset({"idle", "paused"}), "plant": frozenset({"ok"}),
+    "group": frozenset({"not_home", "closed", "unlocked", "ok"}),
+}
+
+
+def state_active(state: EntityState) -> bool:
+    """Whether Home Assistant colours the entity as active."""
+    domain = state.entity_id.partition(".")[0]
+    if domain in _TIME_DOMAINS:
+        return state.state != UNAVAILABLE
+    if state.state in ("off", "unknown", UNAVAILABLE):
+        return False
+    return state.state not in _REST.get(domain, ())
+
+
 def _since(value: object, now: datetime | None) -> str | None:
     """The age of an ISO time such as "2026-12-23T10:11:12+00:00"; None for any other value."""
     if now is None or not isinstance(value, str):
