@@ -398,9 +398,12 @@ def test_glance_height_ignores_width_and_measured() -> None:
     assert content_height(glance_node, 400.0, 500.0) == base
 
 
-def test_heading_height_is_fixed() -> None:
+def test_a_heading_is_one_line_unless_it_measured_more() -> None:
     node = section([{"type": "heading", "heading": "x"}]).cards[0]
-    assert content_height(node, float("nan"), 500.0) == HEADING_HEIGHT
+    assert content_height(node, float("nan")) == HEADING_HEIGHT
+    assert content_height(node, 400.0, 10.0) == HEADING_HEIGHT
+    assert content_height(node, 400.0, float("nan")) == HEADING_HEIGHT
+    assert content_height(node, 400.0, 96.0) == 96.0
 
 
 # --- containers: nested child rectangles ------------------------------------------------------
