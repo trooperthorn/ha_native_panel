@@ -146,9 +146,9 @@ def _picture_view(
     )  # fmt: skip
 
 
-def _picture_glance_view(generation: int = 0, count: int = 3, title: str = "Yard <b>x</b>") -> (
-    PictureGlanceView
-):
+def _picture_glance_view(
+    generation: int = 0, count: int = 3, title: str = "Yard <b>x</b>", fit_mode: str = "cover"
+) -> PictureGlanceView:
     items = tuple(
         ItemView(
             "entity", f"E{i}", f"S{i} <i>x</i>", "mdi:x", chr(0xF050F + i),
@@ -160,7 +160,7 @@ def _picture_glance_view(generation: int = 0, count: int = 3, title: str = "Yard
         path="pg0", type="picture_glance", rect=Rect(10.0, 20.0, 320.0, 180.0), visible=True,
         interactive=False, style=ViewStyle("#242424", "#ffcc00", "#f0f0f0", "#b0b0b0"),
         title=title, items=items, slot=4, generation=generation, has_still=generation > 0,
-        icon_glyph=chr(0xF0567),
+        icon_glyph=chr(0xF0567), fit_mode=fit_mode,
     )  # fmt: skip
 
 
@@ -347,12 +347,12 @@ def _calendar_view(
 ) -> CalendarView:
     if rows is None:
         rows = (
-            CalendarRow("day", "Monday", "January 5", "", "", "past"),
+            CalendarRow("day", "Today", "January 5", "", "", "today"),
             CalendarRow(
                 "event", "Dentist <b>tags</b>", "9:00 AM - 10:00 AM", "Main St <i>1</i>", "#488fc2"
             ),
             CalendarRow("event", "Holiday", "All day", "", "#4db6ac"),
-            CalendarRow("day", "Today", "January 6", "", "", "today"),
+            CalendarRow("day", "Tuesday", "January 6", "", ""),
             CalendarRow("event", "Call", "Until 10:00 AM", "", "#8353d1"),
         )
     return CalendarView(
@@ -411,11 +411,12 @@ def _container_view(
     path: str = "c0",
     rect: Rect | None = None,
     children: tuple[str, ...] = (),
+    title: str = "",
 ) -> ContainerView:
     return ContainerView(
         path, "container", rect or Rect(100.0, 200.0, 300.0, 120.0), True, False,
         ViewStyle("transparent", "#44739e", "#f0f0f0", "#b0b0b0"),
-        children,
+        children, title,
     )  # fmt: skip
 
 
@@ -787,6 +788,37 @@ def test_a_picture_glance_has_no_image_until_a_still_is_decoded(card: Any) -> No
     assert pic.messages == []
     text = (QML_DIR / "cards" / "PictureGlance.qml").read_text(encoding="utf-8")
     assert "Handler" not in text and "MouseArea" not in text
+
+
+@pytest.mark.parametrize(
+    ("fit_mode", "fill_mode"),
+    [("contain", "Image.PreserveAspectFit"), ("fill", "Image.Stretch")],
+)
+def test_a_picture_glance_draws_its_still_by_its_fit_mode(
+    card: Any, fit_mode: str, fill_mode: str
+) -> None:
+    pic = card("PictureGlance.qml", _picture_glance_view(fit_mode=fit_mode))
+    from PySide6.QtGui import QColor, QImage
+
+    from hapanel.ui.stills import StillsProvider
+
+    provider = StillsProvider()
+    still = QImage(8, 6, QImage.Format.Format_RGB32)
+    still.fill(QColor("#336699"))
+    provider.put(4, 2, still)
+    pic.engine.addImageProvider("stills", provider)
+    assert pic.proxy.set_still_generation(2)
+    pic.app.processEvents()
+    images = pic.find_all("stillImage")
+    assert len(images) == 1
+    assert _qml_true(images[0], f"fillMode === {fill_mode}")
+    assert _qml_true(images[0], "status === Image.Ready")
+    # The bands a contained picture leaves show the card background; the strip stays at the bottom.
+    assert pic.item.property("color").name() == "#242424"
+    strip = pic.find("infoStrip")
+    assert strip.property("height") == 36.0
+    assert strip.property("y") + strip.property("height") == pic.item.property("height")
+    assert pic.messages == []
 
 
 def test_the_press_areas_of_a_picture_glance_are_as_tall_as_its_strip(card: Any) -> None:
@@ -1955,7 +1987,7 @@ def test_every_registry_key_loads_with_a_dummy_view_and_no_qml_warning(
 # --- containers ------------------------------------------------------------------------------
 
 
-def test_a_container_draws_nothing_takes_its_rectangle_and_has_no_touch_handler(card: Any) -> None:
+def test_a_container_without_a_title_draws_nothing_and_has_no_touch_handler(card: Any) -> None:
     container = card("Container.qml", _container_view())
     assert container.messages == []
     item = container.item
@@ -1965,11 +1997,27 @@ def test_a_container_draws_nothing_takes_its_rectangle_and_has_no_touch_handler(
     # The body sits at the origin of the card layer, so a nested card's own rectangle is its place.
     assert (body.property("x"), body.property("y")) == (-100.0, -200.0)
     assert container.find_all("typeText") == []
-    assert [i.objectName() for i in container.items()] == ["card:c0", "containerBody"]
+    names = [i.objectName() for i in container.items()]
+    assert names == ["card:c0", "containerTitle", "containerBody"]
+    assert bool(container.find("containerTitle").property("visible")) is False
     text = (QML_DIR / "cards" / "Container.qml").read_text(encoding="utf-8")
-    assert "Handler" not in text and "MouseArea" not in text and "Text {" not in text
+    assert "Handler" not in text and "MouseArea" not in text
     assert container.proxy.apply([("visible", False)]) == ["visible"]
     assert bool(item.property("visible")) is False
+
+
+def test_a_container_draws_its_title_as_plain_text_in_the_header(card: Any) -> None:
+    from hapanel.engine import layout
+
+    container = card("Container.qml", _container_view(title="Batteries <b>t</b>"))
+    assert container.messages == []
+    title = container.find("containerTitle")
+    assert title.property("text") == "Batteries <b>t</b>"
+    assert bool(title.property("visible")) is True
+    assert _qml_true(title, "textFormat === Text.PlainText")
+    assert title.y() + title.height() <= layout.CONTAINER_TITLE_HEIGHT
+    assert container.proxy.apply([("title", "")]) == ["title"]
+    assert bool(title.property("visible")) is False
 
 
 def _nested_tile(path: str, y: float) -> TileView:
@@ -2631,10 +2679,8 @@ def test_a_calendar_card_lists_the_rows_in_order_as_plain_text_and_is_inert(card
     assert "PathSvg" not in source and "MouseArea" not in source and "Handler" not in source
 
 
-def test_a_calendar_dims_past_days_highlights_today_and_cuts_no_time(card: Any) -> None:
+def test_a_calendar_highlights_today_and_cuts_no_time(card: Any) -> None:
     rows = (
-        CalendarRow("day", "Monday", "September 28", "", "", "past"),
-        CalendarRow("event", "Bin day", "All day", "", "#488fc2", "past"),
         CalendarRow("day", "Today", "September 29", "", "", "today"),
         CalendarRow("event", "Review", "10:00 AM - 12:30 PM", "Room 4", "#f19052", "today"),
         CalendarRow("event", "Call", "Until 10:00 AM", "", "#488fc2", "today"),
@@ -2656,10 +2702,8 @@ def test_a_calendar_dims_past_days_highlights_today_and_cuts_no_time(card: Any) 
         for name in ("eventTime", "dayText", "dayDate"):
             for item in calendar.find_all(name):
                 assert not item.property("truncated"), item.property("text")
-        faded = [r.property("opacity") for r in calendar.find_all("calendarDay")]
-        assert sorted(faded) == [0.5, 1.0, 1.0]
         bands = [b.property("opacity") for b in calendar.find_all("dayBand") if b.isVisible()]
-        assert len(bands) == 3 and max(bands) > 2 * min(bands)
+        assert len(bands) == 2 and max(bands) > 2 * min(bands)
 
 
 def test_a_calendar_card_shows_the_fixed_error_and_empty_lines(card: Any) -> None:

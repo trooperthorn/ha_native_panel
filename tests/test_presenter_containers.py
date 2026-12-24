@@ -3,12 +3,15 @@
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from hapanel.engine.config import Config
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.layout import MAX_CONTAINER_CHILDREN, MAX_CONTAINER_DEPTH
 from hapanel.engine.present.presenter import REASON_TOO_DEEP, PresenterUpdate
 from hapanel.engine.present.views import (
+    NO_RECT,
     CardDelta,
     CardTree,
     ContainerView,
@@ -16,17 +19,20 @@ from hapanel.engine.present.views import (
     SubtreeUpdate,
 )
 from test_presenter import _import
-from test_presenter_geometry import Rig
+from test_presenter_geometry import SWITCH_ON, Rig, _flip, _switch_store
 from test_runtime_fake import _scenario, _switches
 
 ROOT = "views[0].sections[0].cards[0]"
 
 
-def _rig(config: dict[str, Any], width: float = 1000.0) -> Rig:
+def _rig(
+    config: dict[str, Any], width: float = 1000.0, *after: dict[str, Any],
+    store: EntityStore | None = None,
+) -> Rig:
     raw = {"views": [{"type": "sections", "max_columns": 1, "sections": [
-        {"type": "grid", "cards": [config]}]}]}
+        {"type": "grid", "cards": [config, *after]}]}]}
     model, digest = _import(raw, Registries(), {})
-    return Rig(model, digest, width, Registries(), EntityStore())
+    return Rig(model, digest, width, Registries(), store if store is not None else EntityStore())
 
 
 def _nest(levels: int) -> dict[str, Any]:
@@ -100,3 +106,43 @@ def test_the_runtime_merges_a_held_update_with_a_subtree_update(tmp_path: Path) 
     assert held.deltas == (CardDelta("r", (("y", 1),)),)  # r.a was removed: its delta is gone
     runtime._on_present(PresenterUpdate("h2", tree, (), ()))  # noqa: SLF001
     assert runtime._outbox is not None and runtime._outbox.subtrees == ()  # noqa: SLF001
+
+
+HEADER = 68.8  # the card header of a titled stack or grid: 24 above, a 28.8 line, 16 below
+
+
+def _two_tiles(**extra: Any) -> dict[str, Any]:
+    cards = [{"type": "tile", "entity": f"light.{i}"} for i in ("a", "b")]
+    return {"type": "grid", "cards": cards, **extra}
+
+
+def test_a_titled_container_reserves_a_header_above_its_children() -> None:
+    plain = _rig(_two_tiles())
+    titled = _rig(_two_tiles(title="Batteries"))
+    box = titled.full.views[0]
+    assert isinstance(box, ContainerView) and box.title == "Batteries"
+    bare = plain.full.views[0]
+    assert isinstance(bare, ContainerView) and bare.title == ""
+    assert box.rect.height == pytest.approx(bare.rect.height + HEADER, abs=0.01)
+    assert titled.full.views[1].rect.y == pytest.approx(box.rect.y + HEADER, abs=0.01)
+    # Without a title nothing moves, and a blank one counts as none.
+    assert plain.full.views[1].rect.y == bare.rect.y
+    blank = _rig(_two_tiles(title="  "))
+    assert [v.rect for v in blank.full.views] == [v.rect for v in plain.full.views]
+    assert isinstance(blank.full.views[0], ContainerView) and blank.full.views[0].title == ""
+
+
+def test_a_hidden_titled_container_shows_no_header_and_takes_no_room() -> None:
+    config = _two_tiles(title="Batteries", visibility=[SWITCH_ON])
+    after = {"type": "tile", "entity": "light.after"}
+    rig = _rig(config, 1000.0, after, store=_switch_store())
+    stack, below = ROOT, "views[0].sections[0].cards[1]"
+    before = rig.rects()
+    _flip(rig, "off")
+    now = rig.rects()
+    assert {now[stack], now[f"{stack}.cards[0]"], now[f"{stack}.cards[1]"]} == {NO_RECT}
+    deltas = {d.path: dict(d.changes) for u in rig.updates for d in u.deltas}
+    assert deltas[stack]["visible"] is False
+    assert now[below].y == before[stack].y
+    _flip(rig, "on")
+    assert rig.rects() == before

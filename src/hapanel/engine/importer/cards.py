@@ -11,7 +11,8 @@ PLACEHOLDER whose reason is its ExpansionError reason.
 `validate_card(config)` checks a card against a hand-written schema (no dependency). `fields`
 holds only the schema-validated known fields; `unknown_key_paths` holds key paths and never
 values, so a new frontend option cannot change behaviour silently and no value leaks into a
-report. A wrong type on a known key is recorded in `errors` and makes the card a PLACEHOLDER.
+report. A wrong type on a known key is recorded in `errors` and makes the card a PLACEHOLDER;
+on a `lenient` key the value is only left out and its path listed with the unknown ones.
 A type without a schema (a custom card whose schema a later slice adds) validates the common keys
 only and records no unknown keys.
 
@@ -57,6 +58,7 @@ class FieldSpec:
     item: Mapping[str, FieldSpec] | None = None  # each list element is a map with this schema
     templated: bool = False  # the text is a Jinja template that Home Assistant renders
     scalar_items: bool = False  # a non-map element of an `item` list is kept as it is
+    lenient: bool = False  # a wrong type leaves the value out instead of failing the card
 
 
 STR = FieldSpec((str,))
@@ -75,7 +77,8 @@ CARDS = FieldSpec((list,), required=True)
 
 def _req(spec: FieldSpec) -> FieldSpec:
     return FieldSpec(
-        spec.types, spec.strings, spec.sub, True, spec.item, spec.templated, spec.scalar_items
+        spec.types, spec.strings, spec.sub, True, spec.item, spec.templated, spec.scalar_items,
+        spec.lenient,
     )
 
 
@@ -177,6 +180,14 @@ def _schema(**extra: FieldSpec) -> Mapping[str, FieldSpec]:
     return dict(extra)
 
 
+# power-flow-card-plus options that the card itself does not insist on (it converts or ignores
+# another type), so a wrong type must not fail the card. `transparency` and `grey_color` belong to
+# line modes that are not built, so they stay unknown keys.
+_FLOW_NUM = FieldSpec((int, float), lenient=True)
+_FLOW_ZERO_LINES = FieldSpec(
+    (dict,), sub={"mode": FieldSpec((str,), lenient=True)}, lenient=True
+)
+
 SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     "tile": _schema(
         entity=ENTITY, name=NAME, hide_state=BOOL, state_content=STR_OR_LIST, icon=STR, color=STR,
@@ -273,9 +284,17 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     ),
     # UNVERIFIED: flixlix/power-flow-card-plus README at v0.6.1 (the resource URL,
     # dashboard-inventory.md section 5); keys title, entities, clickable_entities. `disable_dots`
-    # is not in that README; it is set by the Overview today card (frontend-and-cards.md B5).
+    # is not in that README; it is set by the Overview today card (frontend-and-cards.md B5). The
+    # unit, dot speed and zero line options are those present.flow reads; their names were
+    # confirmed in the released v0.6.2 bundle (power-flow-card-plus.js at the tag). The older
+    # names watt_threshold, w_decimals and kw_decimals stay unknown keys: in that bundle only the
+    # card's editor renames them, the card itself does not read them.
     "custom:power-flow-card-plus": _schema(
         title=STR, entities=_req(MAP), clickable_entities=BOOL, disable_dots=BOOL,
+        kilo_threshold=_FLOW_NUM, mega_threshold=_FLOW_NUM, base_decimals=_FLOW_NUM,
+        kilo_decimals=_FLOW_NUM, mega_decimals=_FLOW_NUM, min_flow_rate=_FLOW_NUM,
+        max_flow_rate=_FLOW_NUM, min_expected_power=_FLOW_NUM, max_expected_power=_FLOW_NUM,
+        display_zero_lines=_FLOW_ZERO_LINES,
     ),
     # Local fork repos/ha_card_weatherwise, src/types.ts:33-68 (WeatherWiseConfig). The placeholder
     # reads only the hourly strip settings and the location.
@@ -469,7 +488,10 @@ def _check_map(
                 unknown.append(path)
             continue
         if not _type_ok(spec, item):
-            errors.append(f"{path}: expected {_type_names(spec)}")
+            if spec.lenient:
+                unknown.append(path)
+            else:
+                errors.append(f"{path}: expected {_type_names(spec)}")
             continue
         if spec.item is not None and isinstance(item, list):
             fields[name] = _check_items(

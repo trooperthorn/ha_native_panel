@@ -1,8 +1,8 @@
 import QtQuick
 
-// A calendar week list card: the optional title, then the engine's rows of `card.calendarRows`
-// (a day heading with the weekday left and the date right, today's highlighted, or an event with
-// its time, a colour dot, its summary and its location; past days are dimmed), the
+// A calendar card, the list of seven days: the optional title, then the engine's rows of
+// `card.calendarRows` (a day heading with the weekday left and the date right, today's
+// highlighted, or an event with its time, a colour dot, its summary and its location), the
 // fixed error line (drawn right under the title, before the rows, so a clipped card never hides
 // it) and the fixed empty text. Every Text is Text.PlainText, one line and elided:
 // Home Assistant text never meets a markup parser and no link is ever loaded. The card is inert
@@ -26,7 +26,6 @@ Rectangle {
     readonly property real bandRadius: 6
     readonly property real bandOpacity: 0.12
     readonly property real todayOpacity: 0.45
-    readonly property real pastOpacity: 0.5
     readonly property real timeWidth: 124  // fits "10:00 AM - 11:30 AM"
     readonly property real dotSize: 10
     readonly property real dotGap: 8
@@ -101,7 +100,6 @@ Rectangle {
                 objectName: isDay ? "calendarDay" : "calendarEvent"
                 width: body.width
                 height: isDay ? root.dayHeight : eventColumn.implicitHeight
-                opacity: row.when === "past" ? root.pastOpacity : 1
 
                 Rectangle {
                     objectName: "dayBand"

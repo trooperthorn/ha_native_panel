@@ -1642,6 +1642,52 @@ def test_a_stack_template_is_drawn_as_a_container_with_a_tile_per_member() -> No
     assert [rig.view(_cell(i)).name for i in range(2)] == ["L0", "L2"]
 
 
+HEADER = 68.8  # the card header of a titled stack or grid template
+
+
+def _titled_rig(
+    kind: str,
+    lights: tuple[str, ...],
+    title: str | None = "Batteries",
+    import_lights: tuple[str, ...] | None = None,
+) -> "AutoRig":
+    card = {"type": kind} if title is None else {"type": kind, "title": title}
+    extra = {"card_param": "cards", "filter": STACK_FILTER}
+    return AutoRig(card=card, lights=lights, extra=extra, import_lights=import_lights)
+
+
+@pytest.mark.parametrize("kind", ["vertical-stack", "grid"])
+def test_a_titled_template_takes_no_room_while_empty_and_one_header_with_members(
+    kind: str,
+) -> None:
+    rig = _titled_rig(kind, ("off", "off", "off"))
+    plain = _titled_rig(kind, ("off", "off", "off"), title=None)
+    assert rig.view(CHILD).visible is False and rig.view(CHILD).rect == NO_RECT
+    assert rig.view(NEXT).rect == plain.view(NEXT).rect  # no cell for the header
+    rig.turn(1, "on")
+    plain.turn(1, "on")
+    box, bare = rig.view(CHILD), plain.view(CHILD)
+    assert box.visible and box.title == "Batteries"
+    assert box.rect.height == pytest.approx(bare.rect.height + HEADER, abs=0.01)
+    assert rig.view(_cell(0)).rect.y == pytest.approx(box.rect.y + HEADER, abs=0.01)
+    assert rig.view(NEXT).rect.y == pytest.approx(plain.view(NEXT).rect.y + HEADER, abs=0.01)
+
+
+def test_the_same_hash_with_a_new_container_title_sends_it_and_places_again() -> None:
+    off = ("off", "off", "off")  # empty at import, so only the template carries the title
+    rig = _titled_rig("vertical-stack", ("on", "off", "off"), title=None, import_lights=off)
+    box, cell = rig.view(CHILD).rect, rig.view(_cell(0)).rect
+    model, model_hash = rig.import_model(off, title="Batteries")
+    assert model_hash == rig.model_hash  # the template is outside the hash
+    rig.presenter.on_model(model, model_hash)
+    (update,) = rig.updates
+    assert update.tree is None and update.subtrees == ()
+    deltas = {d.path: dict(d.changes) for d in update.deltas}
+    assert deltas[CHILD]["title"] == "Batteries"
+    assert deltas[CHILD]["rect"].height == pytest.approx(box.height + HEADER, abs=0.01)
+    assert deltas[_cell(0)]["rect"].y == pytest.approx(cell.y + HEADER, abs=0.01)
+
+
 def test_a_member_joining_sends_one_subtree_update_and_no_new_tree() -> None:
     rig = _stack_rig()
     shown = rig.view(NEXT).rect
