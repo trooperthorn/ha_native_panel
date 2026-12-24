@@ -66,6 +66,10 @@ Ready to build:
       service with hourly data in Home Assistant (owner).
 - [ ] **Bring the README up to date.** Its status paragraph still says that nothing has run on a
       Raspberry Pi or against a real Home Assistant.
+- [ ] **A zero with a minus sign in other places.** A state line and a text attribute are written
+      without it. These can still show it: a state or attribute value with no set precision on a
+      gauge, a weather card or a flow card (`-0.0 W`), the climate dial (`-0`), and the attribute
+      list of the information panel.
 
 Cards that are drawn simpler than in the browser. Build only what is missed on the wall (P-f):
 
