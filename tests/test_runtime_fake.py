@@ -2035,6 +2035,35 @@ def test_a_state_without_a_forecast_feature_shows_the_unsupported_note(
     assert view.slots == () and view.note == RADAR_NOTE_UNSUPPORTED
 
 
+def test_fake_mode_answers_the_configured_forecast_entity(
+    tmp_path: Path, clock: ManualClock, made: list[PanelRuntime]
+) -> None:
+    scenario = _scenario(tmp_path, [], forecast=True)
+    states = json.loads((scenario / "states.json").read_text(encoding="utf-8"))
+    (home,) = [s for s in states if s["entity_id"] == WEATHER]
+    states.append({**home, "entity_id": "weather.hourly"})
+    (scenario / "states.json").write_text(json.dumps(states), encoding="utf-8")
+    data = json.loads((scenario / "forecast.json").read_text(encoding="utf-8"))
+    data["forecasts"]["weather.hourly"] = {
+        "hourly": [{"datetime": data["anchor"], "condition": "sunny", "temperature": 77}]
+    }
+    (scenario / "forecast.json").write_text(json.dumps(data), encoding="utf-8")
+    sink = Recorder()
+    now = datetime(2026, 12, 20, 13, 5, tzinfo=UTC)
+    runtime = _runtime(
+        made, clock, scenario, tmp_path / "state", sink,
+        config=Config(forecast_entity="weather.hourly"), now=lambda: now,
+    )
+    runtime.start()
+    assert sink.wait_frame(
+        lambda f: any(isinstance(v, RadarView) and v.slots for v in f.views)
+        or any(dict(c.changes).get("slots") for c in f.cards)
+    )
+    runtime.stop()
+    (slot,) = _radar_view(runtime).slots
+    assert slot.temperature_text.startswith("77")
+
+
 def _fake_forecast(
     now: datetime, ids: tuple[str, ...] = (WEATHER,), features: int | None = 2,
     data: dict[str, Any] | None = None,

@@ -247,7 +247,7 @@ RADAR_LABELS: Final = {  # the kind of forecast the strip shows
     "hourly": "Hourly forecast", "twice_daily": "Twice daily forecast", "daily": "Daily forecast",
 }
 RADAR_NEXT_HOURS: Final = "Next 12 hours"  # the time of an outlook with no temperature
-RADAR_NOTE_NO_ENTITY: Final = "No weather entity"  # no live weather-forecast card names one
+RADAR_NOTE_NO_ENTITY: Final = "No weather entity"  # none configured or named, or not in HA
 RADAR_NOTE_UNSUPPORTED: Final = "Forecast not supported"  # the entity has no forecast feature
 RADAR_NOTE_UNAVAILABLE: Final = "Forecast not available"  # refused, malformed, past or gone
 RADAR_NOTE_WAITING: Final = "Waiting for forecast"  # nothing reported yet
@@ -945,8 +945,8 @@ def radar_view(
 ) -> RadarView:
     """The view of the weatherwise card: a frame, the title, the picture of its camera (`slot`, from
     `[cameras] radar`) or a fixed message and, when the card shows the hourly strip (D17), the
-    forecast of `entity_id` (the first live weather-forecast card's entity, default, open to
-    change).
+    forecast of `entity_id` (`[weather] forecast_entity`, else the first live weather-forecast
+    card's entity, default, open to change).
 
     The kind comes from the forecast held, else from the entity's `supported_features`
     (`forecast_type`); the label says which. Entries whose period has ended before `now` are

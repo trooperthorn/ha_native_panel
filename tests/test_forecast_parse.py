@@ -177,6 +177,20 @@ def test_collect_metro_view_and_show_hourly_true_count() -> None:
     )
 
 
+def test_a_configured_entity_is_collected_in_place_of_the_first_weather_cards() -> None:
+    station = {"type": "weather-forecast", "entity": "weather.station"}
+    model = _model(RADAR, station)
+    # Only the strip reads a forecast: the weather card's own entity is not collected.
+    assert collect_forecasts(model, "weather.hourly") == ("weather.hourly",)
+    assert forecast_entity(model, "weather.hourly") == "weather.hourly"
+    assert collect_forecasts(model, "weather.station") == ("weather.station",)
+    assert collect_forecasts(model) == ("weather.station",)
+    # No card has to name a weather entity, but a strip has to exist.
+    assert collect_forecasts(_model(RADAR), "weather.hourly") == ("weather.hourly",)
+    assert collect_forecasts(_model(station), "weather.hourly") == ()
+    assert collect_forecasts(_model({**RADAR, "view": "state"}, station), "weather.hourly") == ()
+
+
 def test_collect_needs_a_weather_forecast_card() -> None:
     assert collect_forecasts(_model(RADAR)) == ()
     assert collect_forecasts(_model(RADAR, {"type": "weather-forecast"})) == ()

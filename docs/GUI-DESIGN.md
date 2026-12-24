@@ -190,7 +190,7 @@ The engine's registry (`hapanel.engine.importer.cards.REGISTRY`) already holds t
 | custom:power-flow-card-plus | degraded | Node diagram with live values and a moving dot per flow; no grid-battery line, outage or secondary values | store |
 | custom:windrose-card | degraded | Direction and speed bins as a rose, ring percentages, one bar per speed sensor | `history/history_during_period`, every 900 s |
 | custom:horizon-card | degraded | The sun's curve, sun, moon and the fields the card asks for, computed on the panel; without a location a simple arc from `sun.sun` | `get_config` (location), store (`sun.sun` added to the subscription, see 5) |
-| custom:weatherwise-card | placeholder | Framed card with the picture of its `[cameras] radar` camera, else "Radar not available on this display", plus HA's hourly forecast strip on the metro card (D17) | `weather/subscribe_forecast` |
+| custom:weatherwise-card | placeholder | Framed card with the picture of its `[cameras] radar` camera, else "Radar not available on this display", plus HA's hourly forecast strip on the metro card, from `[weather] forecast_entity` or else the first weather card's entity (D17) | `weather/subscribe_forecast` |
 | anything else, or a card with an invalid config | placeholder | Framed card naming the type and the fixed reason from the model | none |
 
 The placeholder component exists from slice M3.2 on, so every type not yet built in an earlier slice still draws at its engine rectangle, which lets the geometry be checked from the first slice. Reasons are the model's fixed strings; type names come from the registry key set or the literal "unsupported type", so no HA-supplied text reaches the frame through a reason.

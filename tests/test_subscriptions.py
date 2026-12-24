@@ -308,3 +308,29 @@ def test_the_dependency_index_maps_the_weather_entity_to_the_radar_path() -> Non
     index = DependencyIndex.build(two)
     assert radar2.path in index.paths_for("weather.home")
     assert radar2.path not in index.paths_for("weather.second")
+
+
+def test_a_configured_forecast_entity_is_subscribed_although_no_card_names_it() -> None:
+    station = {"type": "weather-forecast", "entity": "weather.station"}
+    config = Config(forecast_entity="weather.hourly")
+    model = build([{"type": "custom:weatherwise-card"}, station])
+    ids = subscription_ids(model, config, implicit_entities=True).ids
+    assert "weather.hourly" in ids
+    assert "weather.station" in ids  # from the weather-forecast card's own refs
+    assert "weather.hourly" not in subscription_ids(model, config).ids  # the shadow's set
+    without_strip = build([{"type": "custom:weatherwise-card", "view": "state"}, station])
+    assert "weather.hourly" not in subscription_ids(
+        without_strip, config, implicit_entities=True
+    ).ids
+
+
+def test_the_dependency_index_maps_the_configured_entity_to_the_radar_path() -> None:
+    model = build([
+        {"type": "custom:weatherwise-card"},
+        {"type": "weather-forecast", "entity": "weather.station"},
+    ])
+    radar = next(n for n in model.live_nodes() if n.type == "custom:weatherwise-card")
+    weather = next(n for n in model.live_nodes() if n.type == "weather-forecast")
+    index = DependencyIndex.build(model, "weather.hourly")
+    assert index.paths_for("weather.hourly") == frozenset({radar.path})
+    assert index.paths_for("weather.station") == frozenset({weather.path})

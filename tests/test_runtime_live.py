@@ -265,12 +265,14 @@ def build(
     frames: Frames, *, limit: int | None = LIMIT, stills: bool = False,
     now: Callable[[], datetime] | None = None, over: dict[str, Any] | None = None,
     on_dialog: Callable[[Any], None] | None = None, idle: int | None = None,
-    browser_id: str | None = None, sound: bool = False, **hooks: Any,
+    browser_id: str | None = None, sound: bool = False, forecast_entity: str | None = None,
+    **hooks: Any,
 ) -> PanelRuntime:
     config = Config(
         limited_after_seconds=limit, idle_off_seconds=idle, browser_id=browser_id,
         camera_allowlist=(CAMERA,) if stills else (),
         sound_cameras=(CAMERA,) if sound else (),
+        forecast_entity=forecast_entity,
     )
     media = {"media_off": False, "media_stills": True} if stills else {}
     media.update(over or {})
@@ -1313,6 +1315,35 @@ async def test_only_the_first_weather_cards_entity_is_asked_after_its_features_a
         await live.time.advance(5.0)
         asked = _forecast_asks(live.fake)
         assert [(c["entity_id"], c["forecast_type"]) for c in asked] == [(HOME, "hourly")]
+
+
+async def test_a_configured_forecast_entity_is_subscribed_and_the_only_one_asked(
+    fake: FakeHA, tmp_path: Path, creds: Path, chicago_zone: list[str]
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: FORECAST_DASHBOARD
+    configured = "weather.hourly"
+    async with running(
+        fake, tmp_path, creds, now_at=STAT_NOW, forecast_entity=configured
+    ) as live:
+        await live.fake.wait_command(lambda: bool(live.fake.of_type("subscribe_entities")))
+        command = live.fake.of_type("subscribe_entities")[-1]
+        assert {configured, HOME, OTHER} <= set(command["entity_ids"])  # the cards' states too
+        records = _weather_records(home=TWICE_DAILY)
+        records[configured] = rec("sunny", supported_features=HOURLY)
+        await live.fake.push(command["id"], {"a": records})
+        await live.fake.wait_command(lambda: bool(_forecast_asks(live.fake)))
+        await live.fake.push(_forecast_asks(live.fake)[0]["id"], _hourly_event())
+        await live.until(lambda: bool(_radar_times(live.frames)))
+        assert _radar_times(live.frames)[-3:] == ["8:00 AM", "9:00 AM", "10:00 AM"]
+        await live.fake.push(command["id"], {"c": {configured: {"+": {
+            "lu": 2.0, "a": {"supported_features": TWICE_DAILY},
+        }}}})
+        await live.until(lambda: len(_forecast_asks(live.fake)) >= 2)
+        await live.time.advance(5.0)
+        # No weather card's own entity is asked: a weather card draws no forecast.
+        assert [(c["entity_id"], c["forecast_type"]) for c in _forecast_asks(live.fake)] == [
+            (configured, "hourly"), (configured, "twice_daily"),
+        ]
 
 
 async def test_a_feature_change_switches_the_forecast_type(

@@ -409,6 +409,21 @@ removing its file or line, then
    `sudo journalctl -u hapanel -b`: a mistake in the `radar` list turns the pictures off and
    says why. Keep one `[cameras]` section; a second one is not valid TOML and stops the panel.
 
+   **Forecast strip of the metro radar card.** The strip uses the weather entity of the first
+   weather card on the screen. A weather station without hourly data gives one 12-hour outlook
+   there. To use another weather entity, one with hourly data, add its id (`weather.hourly`
+   stands for it here) and restart hapanel:
+
+   ```
+   [weather]
+   forecast_entity = "weather.hourly"
+   ```
+
+   The weather cards keep their own entity. `No weather entity` on the radar card means that
+   Home Assistant has no entity of that id, `Forecast not supported` that the entity has no
+   forecast. A version of the panel without this setting does not start with a `[weather]`
+   table in the file, so remove the table before you downgrade.
+
 2. **Actions.** First make the Home Assistant changes H2, H2b and H4 of the plan: they protect
    the console lock from any token, this panel's included. Then create
    `/etc/systemd/system/hapanel.service.d/switches.conf`:

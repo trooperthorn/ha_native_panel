@@ -102,17 +102,18 @@ card. The latest snapshot is kept and given to a rebuilt presenter.
 
 Forecast (M3.11). Live, `ForecastSession` (ha/forecast.py) is built with the runtime's `now` and
 `sleep` and a features lookup into the entity store, and handed to the `StartupSequence`; it
-subscribes `weather/subscribe_forecast` for the entity of the first live weather-forecast card
-only when a live radar card with a strip exists, and only once the store knows that entity's
-`supported_features`. `_on_changes` calls its `refresh()` when a change touches the collected
-entity, so the first snapshot after connecting starts the subscribe. Nothing is sent while the
-token is latched (no connection). The snapshot arrives on the loop thread (`_on_forecast`), goes
-to `Presenter.set_forecast`, and a frame is offered only when it changed a card; a presenter
-that raises is logged by type name once and resynced. The latest snapshot is kept and given to a
-rebuilt presenter. Fake mode starts no forecast session; a scenario with `forecast.json` and a
-live radar card with a strip runs `FakeForecast` (ha/forecast.py) instead, which takes the type
-from the scenario state's `supported_features` and shifts the entries to the injected now, so
-nothing depends on the date; without the file the forecast stays unknown (the fixed note).
+subscribes `weather/subscribe_forecast` for one entity, `[weather] forecast_entity` when set,
+else that of the first live weather-forecast card, only when a live radar card with a strip
+exists, and only once the store knows that entity's `supported_features`. `_on_changes` calls
+its `refresh()` when a change touches the collected entity, so the first snapshot after
+connecting starts the subscribe. Nothing is sent while the token is latched (no connection). The
+snapshot arrives on the loop thread (`_on_forecast`), goes to `Presenter.set_forecast`, and a
+frame is offered only when it changed a card; a presenter that raises is logged by type name
+once and resynced. The latest snapshot is kept and given to a rebuilt presenter. Fake mode
+starts no forecast session; a scenario with `forecast.json` and a live radar card with a strip
+runs `FakeForecast` (ha/forecast.py) instead, which takes the type from the scenario state's
+`supported_features` and shifts the entries to the injected now, so nothing depends on the date;
+without the file the forecast stays unknown (the fixed note).
 
 Stills (M3.7). With `HAPANEL_MEDIA=stills` (or `on` in fake mode) the loop runs one more helper,
 `StillsPoller` (ha/stills.py), one tick per second on the injected sleep. The GUI reports the
@@ -588,6 +589,7 @@ class PanelRuntime:
             template_lookup=self._template_lookup(),
             camera_allowlist=self._config.camera_allowlist,
             radar_cameras=self._config.radar_cameras,
+            forecast_entity=self._config.forecast_entity,
             first_slot=first_slot,
             data_age=self._data_age,
         )
@@ -832,7 +834,10 @@ class PanelRuntime:
             self._fake_history = fake_history
             poll_tasks.append(asyncio.ensure_future(fake_history.run()))
             poll_tasks[-1].add_done_callback(_log_helper_end)
-        forecast_ids = collect_forecasts(self._model) if self._model is not None else ()
+        forecast_ids = (
+            collect_forecasts(self._model, self._config.forecast_entity)
+            if self._model is not None else ()
+        )
         if scenario.forecast is not None and forecast_ids:
             fake_forecast = FakeForecast(
                 scenario.forecast, _ForecastSink(self), self._now, self._sleep,
@@ -1616,7 +1621,7 @@ class PanelRuntime:
         session = self._forecast_session
         if session is None or self._model is None:
             return
-        wanted = collect_forecasts(self._model)
+        wanted = collect_forecasts(self._model, self._config.forecast_entity)
         if any(change.entity_id in wanted for change in changes):
             session.refresh()
 
