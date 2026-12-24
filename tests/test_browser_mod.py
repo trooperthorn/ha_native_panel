@@ -1,5 +1,7 @@
 """Pushed commands through Browser Mod (engine/bridge.py) and what the runtime does with them."""
 
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -8,6 +10,8 @@ import pytest
 
 from fakeha import FakeHA
 from hapanel.engine.bridge import (
+    STORE_SECONDS,
+    Bridge,
     ClosePushed,
     Delay,
     MoreInfo,
@@ -15,6 +19,7 @@ from hapanel.engine.bridge import (
     PushPopup,
     Refresh,
     Refused,
+    Report,
     Screen,
     Sequence,
     Toast,
@@ -425,3 +430,244 @@ async def test_the_bridge_needs_an_id(
     with pytest.raises(PanelRuntimeError, match="browser_id"):
         async with running(fake, tmp_path, creds, over={"bridge_off": False}):
             pass
+
+
+# -- registering the id (`[bridge] register`) --------------------------------------------------
+
+NOT_REGISTERED = "the browser id is not registered"
+
+
+@contextlib.asynccontextmanager
+async def _asked_to_register(
+    fake: FakeHA, tmp_path: Path, creds: Path, *, readonly: bool = False,  # noqa: F811
+    browser_id: str = "panel",
+) -> AsyncIterator[Live]:
+    """A panel with `register = true` that has sent its first browser_mod/connect. As the real
+    Browser Mod, the fake answers neither browser_mod/register nor browser_mod/update."""
+    fake.silent = lambda data: data["type"] in ("browser_mod/register", "browser_mod/update")
+    async with running(
+        fake, tmp_path, creds, over={"readonly": readonly, "bridge_off": False},
+        browser_id=browser_id, register=True,
+    ) as harness:
+        await harness.push_snapshot()
+        await harness.until(lambda: Content.FULL in harness.frames.contents())
+        await _connects(harness, 1)
+        yield harness
+
+
+async def _connects(live: Live, count: int) -> None:
+    await live.fake.wait_command(lambda: len(live.fake.of_type("browser_mod/connect")) >= count)
+
+
+async def _store(live: Live, entry: Any = None, settings: Any = None) -> None:
+    """Push Browser Mod's store to the newest connect: `entry` is this browser's, None is none."""
+    browsers = {} if entry is None else {"panel": entry}
+    sub_id = live.fake.of_type("browser_mod/connect")[-1]["id"]
+    await live.fake.push(sub_id, {"result": {
+        "browsers": browsers, "settings": {} if settings is None else settings,
+    }})
+
+
+async def _registers(live: Live) -> None:
+    """The store without the id, the panel's register, then the store with it."""
+    await _store(live)
+    await live.fake.wait_command(lambda: bool(live.fake.of_type("browser_mod/register")))
+    await _store(live, {"registered": True})
+    await _connects(live, 2)
+    await _store(live, {"registered": True})
+
+
+async def test_an_unregistered_id_is_registered_and_the_panel_connects_again(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    async with _asked_to_register(fake, tmp_path, creds) as live:
+        await _store(live)
+        await live.fake.wait_command(lambda: bool(fake.of_type("browser_mod/register")))
+        (register,) = fake.of_type("browser_mod/register")
+        # Never a `data` map: Browser Mod reads a rename or a delete of a browser from it.
+        assert set(register) == {"id", "type", "browserID"} and register["browserID"] == "panel"
+        assert fake.of_type("browser_mod/update") == []  # Browser Mod would drop it
+        await _store(live, {"registered": True})
+        await _connects(live, 2)
+        first, second = fake.of_type("browser_mod/connect")
+        assert second["browserID"] == "panel"
+        (ended,) = [
+            c for c in fake.of_type("unsubscribe_events") if c["subscription"] == first["id"]
+        ]
+        assert register["id"] < ended["id"] < second["id"]
+        await _store(live, {"registered": True})
+        await live.fake.wait_command(lambda: _reported(live, "screen_on")[-1:] == [True])
+        assert "browser" in _updates(live)[0]  # the whole report again, to the attached socket
+        await _push(live, "screen_off")
+        await live.fake.wait_command(lambda: _reported(live, "screen_on")[-1:] == [False])
+        assert len(fake.of_type("browser_mod/register")) == 1
+        sent = {c["type"] for c in fake.commands if c["type"].startswith("browser_mod/")}
+        assert sent == {"browser_mod/connect", "browser_mod/register", "browser_mod/update"}
+
+
+class _SameFrame:
+    """A connection that delivers the store before `subscribe` returns, as Browser Mod does: it
+    sends the store straight after the connect result."""
+
+    def __init__(self, locked: bool) -> None:
+        self.sent: list[str] = []
+        self.locked = locked
+        self.registered = False
+        self.callback: Any = None
+
+    def _push(self) -> None:
+        browsers = {"panel": {"registered": True}} if self.registered else {}
+        self.callback({"result": {
+            "browsers": browsers, "settings": {"lockRegister": self.locked},
+        }})
+
+    async def subscribe(self, type_: str, callback: Any, **fields: Any) -> int:
+        self.sent.append(type_)
+        self.callback = callback
+        self._push()
+        return len(self.sent)
+
+    async def send_only(self, type_: str, **fields: Any) -> None:
+        self.sent.append(type_)
+        if type_ == "browser_mod/register":
+            self.registered = True
+            asyncio.get_running_loop().call_soon(self._push)
+
+    async def unsubscribe(self, sub_id: int) -> None:
+        self.sent.append("unsubscribe")
+
+
+@pytest.mark.parametrize("locked", [False, True])
+async def test_a_store_that_comes_with_the_connect_result_is_not_reported_missing(
+    locked: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    conn = _SameFrame(locked)
+    bridge = Bridge("panel", lambda step: None, asyncio.sleep, may_register=True)
+    bridge.report(Report("normal", "disarmed", True))
+    task = asyncio.ensure_future(bridge.run(conn))
+    try:
+        async with asyncio.timeout(5):
+            while "browser_mod/update" not in conn.sent:
+                await asyncio.sleep(0)
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    connect, register = "browser_mod/connect", "browser_mod/register"
+    assert conn.sent[:-1] == ([connect] if locked else [connect, register, "unsubscribe", connect])
+    assert caplog.text.count(NOT_REGISTERED) == (1 if locked else 0)  # the locked line names it
+
+
+async def test_a_registered_id_is_not_registered_again(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    async with _asked_to_register(fake, tmp_path, creds) as live:
+        await _store(live, {"registered": True})
+        await live.fake.wait_command(lambda: bool(_updates(live)))
+        assert fake.of_type("browser_mod/register") == []
+        assert len(fake.of_type("browser_mod/connect")) == 1
+        assert fake.of_type("unsubscribe_events") == []
+
+
+async def test_without_register_the_id_is_only_reported_missing(
+    live: Live, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _store(live)
+    await live.until(lambda: NOT_REGISTERED in caplog.text)
+    await _push(live, "screen_off")
+    await live.fake.wait_command(lambda: _reported(live, "screen_on")[-1:] == [False])
+    assert live.fake.of_type("browser_mod/register") == []
+    assert len(live.fake.of_type("browser_mod/connect")) == 1
+
+
+async def test_a_read_only_panel_does_not_register(
+    fake: FakeHA, tmp_path: Path, creds: Path, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    async with _asked_to_register(fake, tmp_path, creds, readonly=True) as live:
+        assert caplog.text.count("not registering while read-only") == 1
+        await _store(live)
+        await live.until(lambda: NOT_REGISTERED in caplog.text)
+        await live.fake.wait_command(lambda: bool(_updates(live)))
+        assert fake.of_type("browser_mod/register") == []
+
+
+async def test_an_id_that_is_not_a_slug_is_not_registered(
+    fake: FakeHA, tmp_path: Path, creds: Path, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    async with _asked_to_register(fake, tmp_path, creds, browser_id="Wall-Panel") as live:
+        assert "[bridge] browser_id" in caplog.text and "Wall-Panel" not in caplog.text
+        assert fake.of_type("browser_mod/connect")[0]["browserID"] == "Wall-Panel"
+        await _store(live)
+        await live.until(lambda: NOT_REGISTERED in caplog.text)
+        await live.fake.wait_command(lambda: bool(_updates(live)))
+        assert fake.of_type("browser_mod/register") == []
+
+
+async def test_a_locked_register_is_honoured(
+    fake: FakeHA, tmp_path: Path, creds: Path, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    async with _asked_to_register(fake, tmp_path, creds) as live:
+        await _store(live, settings={"lockRegister": True})
+        await live.until(lambda: "register is locked" in caplog.text)
+        await live.fake.wait_command(lambda: bool(_updates(live)))
+        assert fake.of_type("browser_mod/register") == []
+        assert len(fake.of_type("browser_mod/connect")) == 1
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"browsers": [], "settings": {}}, {"browsers": {"panel": 5}, "settings": {}},
+        {"browsers": {"panel": {"registered": "yes"}}, "settings": 7},
+        {"browsers": {"panel": {"registered": False}}, "settings": {"lockRegister": "yes"}},
+        {},
+    ],
+)
+async def test_a_malformed_store_counts_as_not_registered_and_not_locked(
+    fake: FakeHA, tmp_path: Path, creds: Path, result: dict[str, Any]  # noqa: F811
+) -> None:
+    async with _asked_to_register(fake, tmp_path, creds) as live:
+        sub_id = fake.of_type("browser_mod/connect")[0]["id"]
+        await fake.push(sub_id, {"result": result})
+        await live.fake.wait_command(lambda: bool(fake.of_type("browser_mod/register")))
+
+
+async def test_a_registration_that_is_not_confirmed_is_not_tried_again(
+    fake: FakeHA, tmp_path: Path, creds: Path, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    async with _asked_to_register(fake, tmp_path, creds) as live:
+        await _store(live)
+        await live.fake.wait_command(lambda: bool(fake.of_type("browser_mod/register")))
+        await live.time.advance(STORE_SECONDS)
+        await live.until(lambda: "did not confirm the registration" in caplog.text)
+        await live.fake.wait_command(lambda: bool(_updates(live)))  # as an unregistered id today
+        assert len(fake.of_type("browser_mod/connect")) == 1
+        await fake.drop()
+        await live.advance_until(lambda: len(fake.of_type("browser_mod/connect")) == 2)
+        await _store(live)
+        await live.until(lambda: NOT_REGISTERED in caplog.text)
+        assert len(fake.of_type("browser_mod/register")) == 1
+
+
+async def test_a_new_connection_after_a_registration_does_not_register_again(
+    fake: FakeHA, tmp_path: Path, creds: Path, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    async with _asked_to_register(fake, tmp_path, creds) as live:
+        await _registers(live)
+        await fake.drop()
+        await live.advance_until(lambda: len(fake.of_type("browser_mod/connect")) == 3)
+        await _store(live)  # deleted in Browser Mod meanwhile: that stands until a restart
+        await live.until(lambda: NOT_REGISTERED in caplog.text)
+        assert len(fake.of_type("browser_mod/register")) == 1
+
+
+async def test_without_a_store_event_the_panel_goes_on_as_before(
+    fake: FakeHA, tmp_path: Path, creds: Path, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    async with _asked_to_register(fake, tmp_path, creds) as live:
+        await live.heartbeat()
+        assert _updates(live) == []
+        await live.time.advance(STORE_SECONDS)
+        await live.fake.wait_command(lambda: bool(_updates(live)))
+        assert "sent no store" in caplog.text
+        assert fake.of_type("browser_mod/register") == []
+        assert len(fake.of_type("browser_mod/connect")) == 1

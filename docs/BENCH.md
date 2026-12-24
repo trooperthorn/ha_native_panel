@@ -485,6 +485,35 @@ removing its file or line, then
    browser_id = "<id>"
    ```
 
+   **An id of its own, registered by the panel (UNVERIFIED on a real Browser Mod).** The panel
+   can register its id itself, so the kiosk's id is not needed. Registering adds a browser, a
+   device and about a dozen entities to Home Assistant, so it needs `HAPANEL_READONLY=0` in
+   `switches.conf` as well as `HAPANEL_BRIDGE=on`. Pick a new id of lowercase letters, digits
+   and underscores only (`<id>` stands for it here), since it becomes part of the entity ids,
+   such as `light.<id>_screen`. Then set both keys and restart hapanel:
+
+   ```
+   [bridge]
+   browser_id = "<id>"
+   register = true
+   ```
+
+   Check by hand: `sudo journalctl -u hapanel -b` shows
+   `bridge: registered the browser id in Browser Mod`, and the id is listed under Registered
+   Browsers in Browser Mod's panel in Home Assistant with its entities available. A line that
+   starts with `bridge: not registering` says why it did not: read-only, or an id of another
+   shape. `register is locked` means that Browser Mod's "Lock register" setting is on; the
+   panel honors it. Turn `light.<id>_screen` off and on once and watch the wall. The Home
+   Assistant helpers that name a browser, `input_text.console_browser_id` for the screen light
+   and `input_text.broadcast_browsers` for the broadcasts, still hold what they held: change
+   them to `<id>` only if the wall should take those, and note the old values first.
+
+   To undo it, set `register = false` (or remove the line), restart hapanel, delete the browser
+   under Registered Browsers in Browser Mod, and put the old values back in the two helpers.
+   The panel registers once per start, so a browser that is deleted while `register = true`
+   comes back at the next restart. A version of the panel without this setting does not start
+   with a `register` key in the file, so remove the key before you downgrade.
+
 6. **Live video.** Install the suggested packages, then turn it on:
    `sudo apt install gstreamer1.0-gl gstreamer1.0-nice gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-qt6 python3-gi gir1.2-gst-plugins-bad-1.0`,
    then `sudo cp /etc/hapanel/panel-live-video.conf.example /etc/systemd/system/hapanel.service.d/live-video.conf`.
