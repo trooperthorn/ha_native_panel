@@ -348,6 +348,20 @@ async def test_an_unknown_entity_is_refused_on_the_screen(
     assert views == [] and "refused" in dialogs[0].title
 
 
+async def test_an_unknown_entity_that_only_an_items_tap_names_is_refused(
+    live: Live, views: list[PopupView | None], dialogs: list[Any]
+) -> None:
+    def glance(entity: str) -> dict[str, Any]:
+        tap = {"action": "more-info", "entity": entity}
+        return {"type": "glance", "entities": [{"entity": "light.kitchen", "tap_action": tap}]}
+
+    await _push(live, "popup", content=glance("lock.unknown_door"))
+    await live.until(lambda: bool(dialogs))
+    assert views == [] and "refused" in dialogs[0].title
+    await _push(live, "popup", title="Known", content=glance("light.kitchen"))
+    await live.until(lambda: _open_title(views) == "Known")
+
+
 async def test_nothing_is_shown_while_locked(
     live: Live, views: list[PopupView | None], dialogs: list[Any]
 ) -> None:

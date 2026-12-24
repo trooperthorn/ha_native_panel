@@ -17,7 +17,7 @@ Item {
 
     property QtObject cards: null
     property QtObject reporter: null
-    // The ActionPort: takes a card path, a gesture name and its length, never a service.
+    // The ActionPort: takes a card path with a gesture, a control or an item, never a service.
     property QtObject actions: null
     // The card under the first finger; a second finger on another card is not listened to.
     property string pressPath: ""
@@ -126,6 +126,13 @@ Item {
             item.control.connect(function(index, label, value) {
                 if (root.actions) {
                     root.actions.cardControl(path, index, label, value)
+                }
+            })
+        }
+        if (item.itemPicked) {
+            item.itemPicked.connect(function(index, key) {
+                if (root.actions) {
+                    root.actions.cardItem(path, index, key)
                 }
             })
         }

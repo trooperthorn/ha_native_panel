@@ -12,6 +12,7 @@ NEW_CARD_FILES = (
     "cards/Glance.qml",
     "cards/Entities.qml",
     "cards/ItemBadge.qml",
+    "cards/ItemPress.qml",
     "cards/BadgesRow.qml",
     "cards/Clock.qml",
 )
@@ -122,6 +123,40 @@ def test_a_card_only_names_its_gesture_and_has_no_touch_when_not_interactive(car
     assert "TapHandler" not in _text("cards/Placeholder.qml")
 
 
+def test_an_item_that_takes_no_touch_has_no_press_area() -> None:
+    text = _text("cards/ItemPress.qml")
+    assert "active: touch && entry ? entry.index >= 0 : false" in text
+    assert text.count("PressArea {") == 1 and "Handler" not in text
+    assert 'if (name === "tap")' in text
+    assert "root.picked(root.entry.index, root.entry.key)" in text
+
+
+@pytest.mark.parametrize(("card", "through", "count"), [
+    ("Glance", "ItemPress", 1), ("PictureGlance", "ItemPress", 1), ("Entities", "ItemPress", 1),
+    ("BadgesRow", "ItemBadge", 1), ("Heading", "ItemBadge", 2),
+])
+def test_a_card_with_items_passes_a_tap_on_as_one_signal(
+    card: str, through: str, count: int
+) -> None:
+    text = _text(f"cards/{card}.qml")
+    assert text.count("signal itemPicked(int index, string key)") == 1
+    assert text.count(f"{through} {{") == count
+    assert text.count("onPicked: (index, key) => root.itemPicked(index, key)") == count
+    # Not the list itself: a new value would then replace the item under the finger.
+    assert len(re.findall(r"model: .*root\.card\.itemKeys : \[\]", text)) == count
+    assert text.count(".slice(index, index + 1).pop()") >= count and "modelData" not in text
+    assert "ItemPress {" in _text("cards/ItemBadge.qml")
+    view = _text("MainView.qml")
+    assert "item.itemPicked.connect(function(index, key) {" in view
+    assert "root.actions.cardItem(path, index, key)" in view
+
+
+def test_the_transparent_copy_of_a_headings_badges_takes_no_touch() -> None:
+    text = _text("cards/Heading.qml")
+    row = text[text.index("id: badges") : text.index("id: lines")]
+    assert "opacity: root.wraps ? 0 : 1" in row and "touch: !root.wraps" in row
+
+
 def test_the_press_area_has_one_handler_and_only_emits_signals() -> None:
     text = re.sub(r"//[^\n]*", "", _text("cards/PressArea.qml"))
     assert text.count("TapHandler {") == 1
@@ -139,7 +174,7 @@ def test_no_card_file_calls_a_bridge_method() -> None:
         text = re.sub(r"//[^\n]*", "", path.read_text(encoding="ascii"))
         for owner, method in re.findall(r"\b(\w+)\.(\w+)\(", text):
             if owner == "root" and method in {
-                "pressBegan", "gesture", "pressEnded", "control", "picked",
+                "pressBegan", "gesture", "pressEnded", "control", "picked", "itemPicked",
             }:
                 continue  # its own signals, which the main view listens to
             if (owner, method) == ("cell", "valueAt"):
@@ -173,12 +208,12 @@ def _text_blocks(text: str) -> list[str]:
 
 
 @pytest.mark.parametrize("name", NEW_CARD_FILES)
-def test_the_heading_glance_and_badge_files_take_no_touch_and_one_line_text(name: str) -> None:
+def test_the_heading_glance_and_badge_files_hold_no_handler_and_one_line_text(name: str) -> None:
     text = _text(name)
     assert "Handler" not in text or name == "cards/Entities.qml"  # its rows have controls
     assert "MouseArea" not in text
     blocks = _text_blocks(text)
-    assert blocks or name == "cards/BadgesRow.qml"  # the row draws no text of its own
+    assert blocks or name in ("cards/BadgesRow.qml", "cards/ItemPress.qml")  # draw no text
     for block in blocks:
         # A glyph is one character and never wraps; every other text is one elided line.
         glyph = 'font.family: "Material Design Icons"' in block
@@ -296,11 +331,11 @@ def test_the_tile_icon_glyph_is_plain_text_in_the_icon_colour_and_the_font_famil
     assert "root.card.iconGlyph" in block
 
 
-def test_the_badges_row_reuses_the_item_badge_and_is_centred_and_inert() -> None:
+def test_the_badges_row_reuses_the_item_badge_and_is_centred() -> None:
     text = _text("cards/BadgesRow.qml")
     assert "ItemBadge {" in text
     assert "anchors.horizontalCenter: parent.horizontalCenter" in text
-    assert "model: root.card ? root.card.items : []" in text
+    assert "model: root.card ? root.card.itemKeys : []" in text
     assert 'objectName: card ? "card:" + card.path : "card"' in text
 
 

@@ -21,6 +21,7 @@ from hapanel.engine.ha.session import SubscriptionError, validate_entity_ids
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import CardNode, Dashboard
 from hapanel.engine.layout import is_radar_card, radar_has_strip
+from hapanel.engine.present.taps import named_entities
 
 log = logging.getLogger(__name__)
 
@@ -43,13 +44,14 @@ def implicit_entity_ids(node: CardNode, forecast: str | None = None) -> tuple[st
     A non-placeholder horizon card reads `sun.sun`. A radar card (weatherwise placeholder) with
     an hourly strip reads `forecast`, the entity of the first live weather-forecast card. That
     depends on the model and not the node, so the caller computes it once with
-    `forecast_entity(model)`. The card's own `entity` key is ignored. Neither id is in
-    `entity_refs`, so the model and its hash do not change."""
+    `forecast_entity(model)`. The card's own `entity` key is ignored. A card with items reads the
+    entities their `tap_action.entity` names, an auto-entities card those of its `options`. None of
+    these ids is in `entity_refs`, so the model and its hash do not change."""
     if node.type == HORIZON_TYPE and node.card_class in (CardClass.NATIVE, CardClass.DEGRADED):
         return (SUN_ENTITY,)
     if forecast is not None and is_radar_card(node) and radar_has_strip(node):
         return (forecast,)
-    return ()
+    return named_entities(node)
 
 
 @dataclass(frozen=True)

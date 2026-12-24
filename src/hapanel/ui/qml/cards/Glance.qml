@@ -1,8 +1,8 @@
 import QtQuick
 
 // A glance card: an optional title and a grid of cells, each with the name, the icon glyph and
-// the state text of one entity. `card` is a CardProxy; cells come from `card.items`. The cells are
-// inert: no touch handler anywhere. All text is plain text, single line and elided. A part of a
+// the state text of one entity. `card` is a CardProxy; cells come from `card.items`. A tap on
+// a cell is `itemPicked` (see ItemPress.qml). All text is plain text, single line and elided. A part of a
 // cell (name, icon, state) is drawn only when the engine gave it text, which follows the show_name,
 // show_icon and show_state flags. The cell height is not worked out here: it is the engine's, taken
 // from the card height (top + rows * (cell + gap) + bottom), so the cells follow the engine's rows
@@ -13,6 +13,8 @@ Rectangle {
     id: root
 
     property QtObject card: null
+    signal itemPicked(int index, string key)
+
     property bool stale: false  // set by the main view; a small mark while the data is stale
     readonly property real titleHeight: 72.8
     readonly property real padTop: 16
@@ -74,22 +76,32 @@ Rectangle {
         height: parent.height - y - root.padBottom
 
         Repeater {
-            model: root.cells
+            model: root.card ? root.card.itemKeys : []  // see CardProxy.itemKeys
 
             Item {
+                id: cell
+
+                readonly property var entry: root.cells.slice(index, index + 1).pop()
+
                 objectName: "glanceCell" + index
                 x: (index % root.columnCount) * root.cellWidth
                 y: Math.floor(index / root.columnCount) * (root.cellHeight + root.rowGap)
                 width: root.cellWidth
                 height: root.cellHeight
 
+                ItemPress {
+                    anchors.fill: parent
+                    entry: cell.entry
+                    onPicked: (index, key) => root.itemPicked(index, key)
+                }
+
                 Text {
                     objectName: "cellName"
                     width: parent.width
                     height: root.nameHeight
                     visible: root.hasName
-                    text: modelData.name
-                    color: modelData.nameColor
+                    text: cell.entry ? cell.entry.name : ""
+                    color: cell.entry ? cell.entry.nameColor : "transparent"
                     font.pixelSize: root.nameFontSize
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
@@ -104,8 +116,8 @@ Rectangle {
                     width: parent.width
                     height: root.iconHeight
                     visible: root.hasIcon && text !== ""
-                    text: modelData.iconGlyph
-                    color: modelData.iconColor
+                    text: cell.entry ? cell.entry.iconGlyph : ""
+                    color: cell.entry ? cell.entry.iconColor : "transparent"
                     font.family: "Material Design Icons"
                     font.pixelSize: root.glyphFontSize
                     horizontalAlignment: Text.AlignHCenter
@@ -119,8 +131,8 @@ Rectangle {
                     width: parent.width
                     height: root.stateHeight
                     visible: root.hasState
-                    text: modelData.stateText
-                    color: modelData.stateColor
+                    text: cell.entry ? cell.entry.stateText : ""
+                    color: cell.entry ? cell.entry.stateColor : "transparent"
                     font.pixelSize: root.stateFontSize
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter

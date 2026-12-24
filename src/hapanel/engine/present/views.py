@@ -81,7 +81,9 @@ configured icon with its glyph, and `items`: the entity badges as `ItemView`s. B
 `badges` list followed by the legacy `entities` list (the frontend's migration order); a string is
 an entity id, a map is drawn when its `type` is absent or "entity", any other type is skipped and
 logged once as a fixed line. Each badge's own `visibility` is evaluated. A heading draws on a
-transparent background (hui-heading-card). `GlanceView` carries the title, the column count and
+transparent background (hui-heading-card). An item that takes a tap carries its `index` and
+`key` (`present.taps`), here and in the other cards with items; the card itself takes none, so
+`interactive` stays false. `GlanceView` carries the title, the column count and
 one `ItemView` per entity; a malformed element is skipped, never raised. The presenter draws both
 (M3.4 part 3).
 
@@ -90,7 +92,7 @@ per presented view that has any badge, at the synthetic path `<view.node_path>.b
 visible entity badges as `ItemView`s in config order. Defaults: show_name false, show_state true,
 show_icon true. Each badge's `CardNode.visibility` is evaluated with its entity as host
 (`badge_shown`); a badge whose visibility the importer cut short stays visible; a placeholder
-badge is skipped and one fixed line is logged. The row is transparent and inert.
+badge is skipped and one fixed line is logged. The row is transparent; its badges take a tap.
 
 `BubbleButtonView` (M3.5 part 3) is the inert bubble-card room button (`card_type: button`, not a
 slider): icon with glyph, name, state line, the card-mod colours of the tile (D40) and
@@ -211,6 +213,7 @@ from hapanel.engine.present.rose import (
 from hapanel.engine.present.rows import build_rows
 from hapanel.engine.present.sky import SkyCell, SkyDisc, SkyShape, sky
 from hapanel.engine.present.sunarc import sun_arc, sun_times
+from hapanel.engine.present.taps import ItemTap, heading_badges, item_taps
 from hapanel.engine.theme import ThemeTokens, card_style, named_colour, parse_colour
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext, evaluate
@@ -1081,6 +1084,14 @@ def _bounded(value: object) -> list[object]:
     return list(value[:MAX_ITEMS]) if isinstance(value, list | tuple) else []
 
 
+def _touch(item: ItemView, index: int, taps: Mapping[int, ItemTap]) -> ItemView:
+    """The item with its key and, when it takes a tap, the index the GUI reports."""
+    tap = taps.get(index)
+    if tap is None:
+        return item
+    return replace(item, index=-1 if tap.spec is None else index, key=tap.key)
+
+
 def _is_entity_badge(badge: object) -> bool:
     if isinstance(badge, str):
         return True
@@ -1112,21 +1123,17 @@ def heading_view(
     `keep` names badges whose `visibility` the importer cut short (`badges[2]`, `entities[0]`, the
     index in that list): such a badge stays visible, as a card does."""
     fields_ = node.fields
-    first = _bounded(fields_.get("badges"))
-    second = _bounded(fields_.get("entities"))
-    named = [f"badges[{i}]" for i in range(len(first))]
-    named += [f"entities[{i}]" for i in range(len(second))]
-    drawn: list[object] = []
-    for name, badge in zip(named, [*first, *second], strict=True):
+    taps = item_taps(node, store)
+    drawn: list[tuple[int, object]] = []
+    for index, (name, badge) in enumerate(heading_badges(fields_)):
         if _is_entity_badge(badge):
             if name in keep and isinstance(badge, Mapping):
                 badge = {k: v for k, v in badge.items() if k != "visibility"}
-            drawn.append(badge)
+            drawn.append((index, badge))
         else:
             _log_once("type")
-    shown = visible_items(drawn, store, ctx)
     items = tuple(
-        entity_item(
+        _touch(entity_item(
             badge,
             store,
             registries,
@@ -1138,8 +1145,9 @@ def heading_view(
             show_icon=not (isinstance(badge, Mapping) and badge.get("show_icon") is False),
             now=now,
             defaults=True,
-        )
-        for badge in shown
+        ), index, taps)
+        for index, badge in drawn[:MAX_ITEMS]
+        if visible_items((badge,), store, ctx)
     )
     text = fields_.get("heading")
     style = fields_.get("heading_style")
@@ -1180,8 +1188,7 @@ def badge_shown(
 
 
 def badges_view(
-    path: str,
-    badges: Collection[CardNode],
+    row: CardNode,
     rect: Rect,
     visible: bool,
     store: EntityStore,
@@ -1193,12 +1200,14 @@ def badges_view(
     keep: Collection[str] = (),
     now: datetime | None = None,
 ) -> BadgesView:
-    """The view of the view-badges row at `path`: the visible entity badges, in config order.
+    """The view of the view-badges `row`, whose children are the badges: the visible entity
+    badges, in config order.
 
     At most `MAX_ITEMS` badges are considered. A placeholder badge is skipped and one fixed line
     is logged for the process."""
     items: list[ItemView] = []
-    for node in list(badges)[:MAX_ITEMS]:
+    taps = item_taps(row, store)
+    for index, node in enumerate(row.children[:MAX_ITEMS]):
         if node.card_class is CardClass.PLACEHOLDER:
             _log_once("view")
             continue
@@ -1206,7 +1215,7 @@ def badges_view(
             continue
         fields_ = node.fields
         items.append(
-            entity_item(
+            _touch(entity_item(
                 fields_,
                 store,
                 registries,
@@ -1218,10 +1227,10 @@ def badges_view(
                 show_icon=fields_.get("show_icon") is not False,
                 now=now,
                 defaults=True,
-            )
+            ), index, taps)
         )
     return BadgesView(
-        path=path,
+        path=row.path,
         type=BADGES_TYPE,
         rect=rect,
         visible=visible,
@@ -1254,8 +1263,9 @@ def glance_view(
     show_name = _flag(fields_.get("show_name"))
     show_state = _flag(fields_.get("show_state"))
     show_icon = _flag(fields_.get("show_icon"))
+    taps = item_taps(node, store)
     items = tuple(
-        entity_item(
+        _touch(entity_item(
             element,
             store,
             registries,
@@ -1266,8 +1276,8 @@ def glance_view(
             show_state=show_state
             and not (isinstance(element, Mapping) and element.get("show_state") is False),
             show_icon=show_icon,
-        )
-        for element in entities
+        ), index, taps)
+        for index, element in enumerate(entities)
     )
     title = fields_.get("title")
     return GlanceView(
@@ -1298,11 +1308,12 @@ def entities_view(
 ) -> EntitiesView:
     """The view of an entities card: title, optional icon and its rows (`rows.build_rows`).
 
-    Only the rows' controls take a touch. It uses the card background."""
+    A row takes a tap, and its controls their own touch. It uses the card background."""
     fields_ = node.fields
     title = fields_.get("title")
     configured = fields_.get("icon")
     icon = icon_for(configured if isinstance(configured, str) else None, None, None, "")
+    taps = item_taps(node, store)
     return EntitiesView(
         path=node.path,
         type=ENTITIES_TYPE,
@@ -1316,7 +1327,8 @@ def entities_view(
         icon=icon,
         icon_glyph=glyph_for(icon, codepoints or {}),
         items=build_rows(fields_.get("entities"), store, registries, tokens, ctx, translations,
-                         codepoints, row_controls(node, store), now),
+                         codepoints, row_controls(node, store), now,
+                         lambda row, index: _touch(row, index, taps)),
     )
 
 
@@ -1764,7 +1776,8 @@ def picture_glance_view(
     slot: int = NO_SLOT,
     generation: int = 0,
 ) -> PictureGlanceView:
-    """The view of a picture-glance card: its title and the entity icons with state, inert.
+    """The view of a picture-glance card: its title and the entity icons with state. The icons
+    take a tap (`present.taps`), the image none.
 
     The image itself is the still of `slot`; without one the image area stays empty. A missing
     entity reads as Unavailable in the disabled colours (D40). As in Home Assistant, a state text
@@ -1775,14 +1788,15 @@ def picture_glance_view(
     if len(elements) > MAX_PICTURE_GLANCE_ITEMS:
         _log_once("picture_glance_cut")
     show_state = fields_.get("show_state") is True
+    taps = item_taps(node, store)
     items = tuple(
-        entity_item(
+        _touch(entity_item(
             element, store, registries, tokens, translations, codepoints,
             show_state=show_state or (
                 isinstance(element, Mapping) and element.get("show_state") is True
             ),
-        )
-        for element in elements[:MAX_PICTURE_GLANCE_ITEMS]
+        ), index, taps)
+        for index, element in enumerate(elements[:MAX_PICTURE_GLANCE_ITEMS])
     )
     title = fields_.get("title")
     generation = generation if isinstance(generation, int) and generation > 0 else 0

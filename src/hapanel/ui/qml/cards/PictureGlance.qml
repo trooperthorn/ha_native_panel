@@ -6,12 +6,14 @@ import QtQuick
 // decoder has finished (`stillGeneration`, 0 until the first one), so its source never names a
 // host or a file; the Loader makes the Image only once there is one. Until then, and when a decode
 // is refused, the image area stays empty (the engine's empty-area glyph on the card background).
-// The entity icons are inert: no touch handling anywhere. All text is plain text. Pixel sizes the
-// design does not give are UNVERIFIED.
+// A tap on an entity icon is `itemPicked` (see ItemPress.qml); the image takes none. All text is
+// plain text. Pixel sizes the design does not give are UNVERIFIED.
 Rectangle {
     id: root
 
     property QtObject card: null
+    signal itemPicked(int index, string key)
+
     // True while the connection is down and the values shown are the last ones received.
     property bool stale: false
     // The separator of the image id, kept as a property so the source stays a plain concatenation.
@@ -127,34 +129,55 @@ Rectangle {
                 spacing: root.itemGap
 
                 Repeater {
-                    model: root.entries
+                    model: root.card ? root.card.itemKeys : []  // see CardProxy.itemKeys
 
-                    Row {
+                    // As tall as the strip, so a finger finds an icon.
+                    Item {
+                        id: place
+
+                        readonly property var entry: root.entries.slice(index, index + 1).pop()
+
                         objectName: "entityItem" + index
-                        spacing: root.itemInnerSpacing
+                        width: face.width
+                        height: root.stripHeight
 
-                        Text {
-                            objectName: "entityGlyph"
-                            visible: text !== ""
-                            text: modelData.iconGlyph
-                            color: modelData.iconColor
-                            font.family: "Material Design Icons"
-                            font.pixelSize: root.itemGlyphSize
-                            verticalAlignment: Text.AlignVCenter
-                            textFormat: Text.PlainText
+                        ItemPress {
+                            anchors.fill: parent
+                            anchors.leftMargin: -root.itemGap / 2
+                            anchors.rightMargin: -root.itemGap / 2
+                            entry: place.entry
+                            onPicked: (index, key) => root.itemPicked(index, key)
                         }
 
-                        Text {
-                            objectName: "entityState"
-                            visible: text !== ""
-                            text: modelData.stateText
-                            width: Math.min(implicitWidth, root.stateMaxWidth)
-                            color: modelData.stateColor
-                            font.pixelSize: 12
-                            verticalAlignment: Text.AlignVCenter
-                            elide: Text.ElideRight
-                            maximumLineCount: 1
-                            textFormat: Text.PlainText
+                        Row {
+                            id: face
+
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: root.itemInnerSpacing
+
+                            Text {
+                                objectName: "entityGlyph"
+                                visible: text !== ""
+                                text: place.entry ? place.entry.iconGlyph : ""
+                                color: place.entry ? place.entry.iconColor : "transparent"
+                                font.family: "Material Design Icons"
+                                font.pixelSize: root.itemGlyphSize
+                                verticalAlignment: Text.AlignVCenter
+                                textFormat: Text.PlainText
+                            }
+
+                            Text {
+                                objectName: "entityState"
+                                visible: text !== ""
+                                text: place.entry ? place.entry.stateText : ""
+                                width: Math.min(implicitWidth, root.stateMaxWidth)
+                                color: place.entry ? place.entry.stateColor : "transparent"
+                                font.pixelSize: 12
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                                textFormat: Text.PlainText
+                            }
                         }
                     }
                 }

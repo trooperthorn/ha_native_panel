@@ -108,6 +108,8 @@ class ItemView:
     active: bool
     controls: tuple[ControlView, ...] = ()  # an entities row's own
     secondary: str = ""  # the second line of an entities row (`secondary_info`)
+    index: int = -1  # what the GUI reports for a tap (see present.taps); -1 takes no touch
+    key: str = ""  # which item of the config it is (taps.item_key), reported with the index
 
 
 def _own_name(name: str | None, device: str | None) -> str | None:

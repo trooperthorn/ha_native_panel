@@ -1,14 +1,15 @@
 """The surface above the main view (PopupPort, PopupPanel.qml)."""
 
+import dataclasses
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from test_main_view import _tile_view
-from test_touch import Screen
+from test_main_view import _glance_view, _tile_view
+from test_touch import Screen, _named, _touched
 from test_view_root import _tree_frame
 
-from hapanel.engine.actions.session import CardAction
+from hapanel.engine.actions.session import CardAction, CardItem
 from hapanel.engine.popup import ClosePopup, PopupView
 from hapanel.engine.runtime import PopupInput, Viewport
 
@@ -56,6 +57,22 @@ def test_a_popup_draws_its_cards_and_takes_the_touches(screen: PopupScreen) -> N
         (4, "p0")
     ]
     assert not any(isinstance(m, CardAction) for m in screen.sent)
+
+
+def test_an_item_in_a_popup_is_reported_for_that_popup(screen: PopupScreen) -> None:
+    screen.open(PopupView(4, "Kitchen"))
+    view = _glance_view(count=1, columns=1)
+    port: Any = screen.window.context["popupPort"]
+    port.on_frame(_tree_frame(dataclasses.replace(view, items=_touched(view.items, 2))))
+    screen.settle()
+    screen.sent.clear()
+    (press,) = _named(screen.inner("card:g0"), "pressOverlay")
+    screen.click(press, press.width() / 2, press.height() / 2)
+    items = [m for m in screen.sent if isinstance(m, PopupInput)]
+    assert [m for m in items if isinstance(m.message, CardItem)] == [
+        PopupInput(4, CardItem("g0", 2, "Item 2"))
+    ]
+    assert not any(isinstance(m, CardItem) for m in screen.sent)
 
 
 def test_the_close_key_and_a_tap_outside_close_it(screen: PopupScreen) -> None:

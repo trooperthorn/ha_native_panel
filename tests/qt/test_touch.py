@@ -1,18 +1,29 @@
 """Touch to gesture, and the action dialog (ActionPort, PressArea.qml, ActionDialog.qml)."""
 
+import dataclasses
 import threading
 from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
 from test_layer_screens import Loaded, _frame
-from test_main_view import _tile_view
+from test_main_view import (
+    _badge,
+    _badges_view,
+    _entities_view,
+    _glance_view,
+    _heading_view,
+    _picture_glance_view,
+    _row,
+    _tile_view,
+)
 from test_view_root import _tree_frame
 
 from hapanel.engine.actions.session import (
     AlarmCode,
     CardAction,
     CardControl,
+    CardItem,
     Dialog,
     DialogAnswer,
     DialogControl,
@@ -177,6 +188,8 @@ def test_a_bad_gesture_is_not_sent(screen: Screen) -> None:
     screen.port.cardGesture("p0", "tap", float("nan"))
     screen.port.cardGesture("p" * 600, "tap", 0.1)
     screen.port.answer(True)
+    screen.port.cardItem("p0", -1, "Lamp")
+    screen.port.cardItem("p" * 600, 0, "Lamp")
     assert screen.sent == []
 
 
@@ -270,8 +283,6 @@ def test_a_wake_during_the_contact_still_swallows_all_of_it(screen: Screen) -> N
 
 
 def _with_controls(screen: Screen, height: float) -> Any:
-    import dataclasses
-
     from hapanel.engine.present.controls import ControlView
     from hapanel.engine.present.views import Rect
 
@@ -327,3 +338,182 @@ def test_the_information_panel_drives_the_same_controls(screen: Screen) -> None:
     close = screen.window.find("refuseKey")
     screen.click(close, close.width() / 2, close.height() / 2)
     assert screen.sent == [DialogControl(9, 0, "Close", 0.0), DialogAnswer(9, False)]
+
+
+def _named(root: Any, name: str) -> list[Any]:
+    """Every shown item called `name`; a Repeater delegate has a visual parent only."""
+    stack, found = [root], []
+    while stack:
+        item = stack.pop()
+        if item.objectName() == name and item.isVisible():
+            found.append(item)
+        stack.extend(reversed(item.childItems()))
+    return found
+
+
+def _touched(items: tuple[Any, ...], *indices: int) -> tuple[Any, ...]:
+    return tuple(
+        dataclasses.replace(item, index=index, key=f"Item {index}")
+        for item, index in zip(items, indices, strict=True)
+    )
+
+
+def _draw(screen: Screen, view: Any) -> Any:
+    screen.view_root.apply(_tree_frame(view))
+    screen.settle()
+    return screen.window.find(f"card:{view.path}")
+
+
+@pytest.mark.parametrize("name", ["badges", "heading", "glance", "picture_glance", "entities"])
+def test_a_tap_on_an_item_reports_that_item_and_nothing_else(screen: Screen, name: str) -> None:
+    glyph = chr(0xF050F)
+    three = tuple(_badge(f"S{n}", glyph) for n in range(3))
+    view, drawn = {
+        "badges": (_badges_view(three), "itemBadge"),
+        "heading": (_heading_view(three, "Now"), "itemBadge"),
+        "glance": (_glance_view(count=3), ""),
+        "picture_glance": (_picture_glance_view(), ""),
+        "entities": (_entities_view(tuple(_row("entity", f"R{n}", "1") for n in range(3))), ""),
+    }[name]
+    prefix = {"glance": "glanceCell", "picture_glance": "entityItem", "entities": "entitiesRow"}
+    # The first item is hidden in the config, the second drawn one takes no touch.
+    made = _draw(screen, dataclasses.replace(view, items=_touched(view.items, 1, -1, 5)))
+    places = _named(made, drawn) if drawn else [
+        _named(made, f"{prefix[name]}{n}")[0] for n in range(3)
+    ]
+    assert len(places) == 3 and len(_named(made, "pressOverlay")) == 2
+    for place in places:
+        screen.click(place, place.width() / 2, place.height() / 2)
+    assert screen.sent == [
+        CardItem(view.path, 1, "Item 1"), CardItem(view.path, 5, "Item 5"),
+    ]
+
+
+def test_a_press_shows_on_its_item_only_and_a_flick_picks_nothing(screen: Screen) -> None:
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+
+    view = _glance_view(count=2)
+    made = _draw(screen, dataclasses.replace(
+        view, rect=dataclasses.replace(view.rect, height=2000.0),
+        items=_touched(view.items, 0, 1),
+    ))
+    first, second = _named(made, "pressOverlay")
+    start = screen.point(first, 20, 60)
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    QTest.mousePress(screen.window.root, left, none, start)
+    screen.settle()
+    assert first.property("opacity") > 0 and second.property("opacity") == 0
+    for step in range(1, 11):
+        QTest.mouseMove(screen.window.root, start - QPoint(0, step * 5))
+        QTest.qWait(10)
+    assert screen.window.find("mainFlick").property("contentY") > 0
+    QTest.mouseRelease(screen.window.root, left, none, start - QPoint(0, 50))
+    screen.settle()
+    assert screen.sent == [] and first.property("opacity") == 0
+
+
+@pytest.mark.parametrize("name", ["badges", "heading", "glance", "picture_glance", "entities"])
+def test_a_new_value_keeps_a_press_and_another_item_ends_it(screen: Screen, name: str) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    two = tuple(_badge(f"S{n}", chr(0xF050F)) for n in range(2))
+    view = {
+        "badges": _badges_view(two),
+        "heading": _heading_view(two, "Now"),
+        "glance": _glance_view(count=2),
+        "picture_glance": _picture_glance_view(count=2),
+        "entities": _entities_view(tuple(_row("entity", f"R{n}", "1") for n in range(2))),
+    }[name]
+    first, second = _touched(view.items, 0, 1)
+    made = _draw(screen, dataclasses.replace(view, items=(first, second)))
+    proxy = screen.view_root.proxies[view.path]
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+
+    def press_and_change(items: tuple[Any, ...]) -> None:
+        place = _named(made, "pressOverlay")[1]
+        where = screen.point(place, place.width() / 2, place.height() / 2)
+        QTest.mousePress(screen.window.root, left, none, where)
+        proxy.apply([("items", items)])
+        screen.settle()
+        QTest.mouseRelease(screen.window.root, left, none, where)
+        screen.settle()
+
+    # A value of the same width, so no item moves away from the finger.
+    press_and_change((dataclasses.replace(first, state_color="#123456"), second))
+    assert screen.sent == [CardItem(view.path, 1, "Item 1")]
+    screen.sent.clear()
+    press_and_change((first, dataclasses.replace(second, key="Another")))
+    assert screen.sent == []
+
+
+def test_a_rows_control_that_became_another_one_is_not_used(screen: Screen) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from hapanel.engine.present.controls import ControlView
+
+    def rows(label: str, index: int, state: str) -> tuple[Any, ...]:
+        control = ControlView("button", label, index=index)
+        return _touched(
+            (dataclasses.replace(_row("entity", "Door", state), controls=(control,)),), 0
+        )
+
+    made = _draw(screen, _entities_view(rows("Lock", 0, "unlocked")))
+    proxy = screen.view_root.proxies["e0"]
+    left, none = Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier
+    for change, sent in (
+        (rows("Lock", 0, "unlocking"), [CardControl("e0", 0, "Lock", 0.0)]),
+        (rows("Unlock", 1, "locked"), []),
+    ):
+        key = _control(_named(made, "entitiesRow0")[0], 0)
+        where = screen.point(key, key.width() / 2, key.height() / 2)
+        QTest.mousePress(screen.window.root, left, none, where)
+        proxy.apply([("items", change)])
+        screen.settle()
+        QTest.mouseRelease(screen.window.root, left, none, where)
+        screen.settle()
+        assert screen.sent == sent
+        screen.sent.clear()
+
+
+def test_a_rows_controls_keep_their_own_touch(screen: Screen) -> None:
+    from hapanel.engine.present.controls import ControlView
+
+    switch = ControlView("button", "Toggle", index=2)
+    rows = _touched((
+        dataclasses.replace(_row("toggle", "Plug", active=True), controls=(switch,)),
+        dataclasses.replace(
+            _row("entity", "Shade", "Open"), controls=(ControlView("button", "Open", index=3),)
+        ),
+    ), 0, 1)
+    made = _draw(screen, _entities_view(rows))
+    toggle, shade = (_named(made, f"entitiesRow{n}")[0] for n in (0, 1))
+    screen.click(toggle, toggle.width() - 20, toggle.height() / 2)
+    key = _control(shade, 0)
+    screen.click(key, key.width() / 2, key.height() / 2)
+    assert screen.sent == [
+        CardControl("e0", 2, "Toggle", 0.0), CardControl("e0", 3, "Open", 0.0),
+    ]
+    screen.sent.clear()
+    screen.click(toggle, 60, 5)
+    screen.click(shade, 60, 5)
+    assert screen.sent == [CardItem("e0", 0, "Item 0"), CardItem("e0", 1, "Item 1")]
+
+
+def test_wrapped_heading_badges_are_touched_where_they_are_shown(screen: Screen) -> None:
+    from hapanel.engine.present.views import Rect
+
+    many = tuple(_badge(f"Sensor {n} open", chr(0xF050F)) for n in range(7))
+    view = _heading_view(_touched(many, *range(7)), "Room")
+    made = _draw(screen, dataclasses.replace(view, rect=Rect(0.0, 0.0, 400.0, 160.0)))
+    assert made.property("wraps") is True
+    lines = _named(made, "lineBadge")
+    assert len(lines) == 7 and len(_named(made, "pressOverlay")) == 7
+    for badge in lines:
+        screen.click(badge, badge.width() / 2, badge.height() / 2)
+    assert screen.sent == [CardItem("h0", n, f"Item {n}") for n in range(7)]
+    screen.sent.clear()
+    screen.click(made, 390, 10)  # on the transparent row, right of the text
+    assert screen.sent == []

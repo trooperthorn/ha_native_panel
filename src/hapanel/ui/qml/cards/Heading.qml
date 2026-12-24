@@ -1,8 +1,8 @@
 import QtQuick
 
 // A heading card: an optional icon glyph, the heading text and the entity badges on the right,
-// on a transparent background. `card` is a CardProxy; badges come from `card.items`. Nothing here
-// takes touch: the card, the badges and the text have no handler. All text is plain text, single
+// on a transparent background. `card` is a CardProxy; badges come from `card.items`. Only a
+// badge with an action takes touch (`itemPicked`), in the copy of the badges that is shown. All text is plain text, single
 // line and elided. `headingHeight` is layout.HEADING_HEIGHT (a test keeps them equal); the engine
 // track is at least 56 px high, so everything centres on the card's own height, not on this one.
 // Badges that do not fit beside the text go on lines of their own below it, and the card reports
@@ -12,6 +12,7 @@ Rectangle {
 
     property QtObject card: null
     property bool stale: false  // set by the main view; a small mark while the data is stale
+    readonly property var entries: card ? card.items : []
     readonly property real headingHeight: 32
     // Pixel values the design does not give (UNVERIFIED against a browser dump).
     readonly property real sidePadding: 8
@@ -29,6 +30,7 @@ Rectangle {
     readonly property real wanted: wraps ? topLine + lines.implicitHeight + 8 : headingHeight
     readonly property bool isSubtitle: card ? card.headingStyle === "subtitle" : false
 
+    signal itemPicked(int index, string key)
     signal heightMeasured(string path, real width, real height)
 
     onWantedChanged: if (card && width > 0) heightMeasured(card.path, width, wanted)
@@ -71,12 +73,14 @@ Rectangle {
         opacity: root.wraps ? 0 : 1  // still measured: a hidden row would have no width
 
         Repeater {
-            model: root.card ? root.card.items : []
+            model: root.card ? root.card.itemKeys : []  // see CardProxy.itemKeys
 
             ItemBadge {
-                entry: modelData
+                entry: root.entries.slice(index, index + 1).pop()
                 badgeHeight: root.height
                 maxWidth: Math.max(0, root.width / 2)
+                touch: !root.wraps  // the row is only transparent then, and would still be hit
+                onPicked: (index, key) => root.itemPicked(index, key)
             }
         }
     }
@@ -92,13 +96,14 @@ Rectangle {
         spacing: 8
 
         Repeater {
-            model: root.wraps && root.card ? root.card.items : []
+            model: root.wraps && root.card ? root.card.itemKeys : []
 
             ItemBadge {
                 objectName: "lineBadge"
-                entry: modelData
+                entry: root.entries.slice(index, index + 1).pop()
                 badgeHeight: root.lineHeight - 8
                 maxWidth: lines.width
+                onPicked: (index, key) => root.itemPicked(index, key)
             }
         }
     }

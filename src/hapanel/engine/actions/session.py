@@ -13,6 +13,11 @@ A toggle sends the first service of its pair when the state is `off`, `closed` o
 second otherwise (frontend STATES_OFF); it is refused when the state is missing, unavailable or
 unknown, where the frontend would guess. A one-service pair (button, scene) needs no state.
 
+A tap on one item of a card (a badge, a glance cell, a row) arrives as the item's index and key
+(`present.taps`). It opens more-info or navigates. An item that would call a service gets the
+"not allowed" notice, since items are not in the allowlist, except a heading badge: the importer
+extracts its actions like a card's, so they run through the gate.
+
 The service is fixed when the dialog opens: confirming "Close" can never open, whatever the state
 did meanwhile. One dialog exists at a time and it expires after `DIALOG_SECONDS`. An answer must
 name its id, a yes within `ARM_SECONDS` of opening is ignored (a double tap must not confirm), and
@@ -47,9 +52,10 @@ from hapanel.engine.format import clean_text, state_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import Change, EntityState, EntityStore
 from hapanel.engine.importer.actions import ActionSpec
-from hapanel.engine.importer.model import CardNode, Dashboard
+from hapanel.engine.importer.model import DEFAULT_DASHBOARD, CardNode, Dashboard
 from hapanel.engine.present.controls import VERBS, ControlView, build_controls, card_controls
 from hapanel.engine.present.items import entity_name
+from hapanel.engine.present.taps import item_taps
 from hapanel.engine.switches import Switches
 from hapanel.engine.translations import Translations
 
@@ -68,6 +74,8 @@ _BUBBLE_SLOTS = {
 _FALLBACK = {ICON_TAP: TAP, ICON_HOLD: HOLD}
 _STATES_OFF = frozenset({"off", "closed", "locked"})
 _NO_STATE = frozenset({"unavailable", "unknown"})
+# A pop-up or a view of this dashboard, the rule the importer checks a card's navigate with.
+_OWN_PAGE = re.compile(rf"#.+|(/{DEFAULT_DASHBOARD}/)?[^/#]+")
 
 DIALOG_SECONDS = 30.0
 NOTICE_SECONDS = 5.0
@@ -135,6 +143,16 @@ class CardControl:
     index: int
     label: str
     value: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class CardItem:
+    """GUI to engine: item `index` of the card at `path` was tapped. `key` must still be that
+    item's (`ItemView.key`), so a list that changed under the finger opens nothing."""
+
+    path: str
+    index: int
+    key: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -275,14 +293,38 @@ class ActionSession:
         spec = None if node is None else find_action(node, action.gesture)
         if spec is None:
             return
+        if (
+            spec.kind == "more_info" and spec.entity_id is not None
+            and node is not None and node.type == "picture-entity"
+            and node.fields.get("entity") == spec.entity_id and self._show_camera(node)
+        ):
+            return
+        self._run(spec, action.path, action.seconds)
+
+    def on_item(self, used: CardItem) -> None:
+        if not self._ready() or (self._dialog is not None and self._dialog.kind != NOTICE):
+            return
+        node = self._node(used.path)
+        if node is None:
+            return
+        tap = item_taps(node, self._store).get(used.index)
+        spec = None if tap is None or tap.key != used.key else tap.spec
+        if spec is None:
+            return
+        if node.type != "heading":  # the importer has not judged this action
+            if spec.kind in ("toggle", "perform_action"):
+                self._notice(NOT_ALLOWED)
+                return
+            if spec.kind == "navigate" and not _OWN_PAGE.fullmatch(spec.navigation_path or ""):
+                self._notice(NO_SUCH_PAGE)
+                return
+        self._run(spec, used.path, 0.0)
+
+    def _run(self, spec: ActionSpec, path: str, seconds: float) -> None:
         if spec.kind == "more_info" and spec.entity_id is not None:
-            camera = node is not None and node.type == "picture-entity" and (
-                node.fields.get("entity") == spec.entity_id
-            )
-            if node is None or not camera or not self._show_camera(node):
-                self._open_info(spec.entity_id, action.path)
+            self._open_info(spec.entity_id, path)
         elif spec.kind in ("toggle", "perform_action"):
-            self._call(spec, action.path, action.seconds)
+            self._call(spec, path, seconds)
         elif spec.kind == "navigate":
             if not self._navigate(spec.navigation_path or ""):
                 self._notice(NO_SUCH_PAGE)
