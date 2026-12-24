@@ -25,6 +25,10 @@ no service.
       the titles above grids and stacks.
 - [ ] **Today flow card shows 0 Wh for solar.** (owner) The sensor counts down, so the card needs
       `invert_state: true` under `solar` in the dashboard file. No change to the panel.
+- [ ] **Start both axes of the solar history graph at 0.** (owner) Add `min_y_axis: 0` to the
+      statistics-graph card in the dashboard file, then refresh the dashboard in Home Assistant
+      (a change to an included file alone is not picked up). The panel then starts the W and
+      the W/m2 axis at 0 and draws the night reading below 0 on the bottom edge.
 - [ ] **Review the pop-ups.** (owner sends pictures; postponed on 2026-12-23) Not yet seen on the
       real panel: thermostat, humidifier, media players with album art, the vehicle slider,
       remotes, the receiver display. Most of the remaining look fixes are expected here.
