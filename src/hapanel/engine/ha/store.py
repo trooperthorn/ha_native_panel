@@ -9,11 +9,14 @@ logged (entity id only) and skipped, and the rest of the event is still applied.
 
 Scrubbing at ingest (C35), for `a`, snapshots and `+` deltas alike: the `access_token` attribute of
 camera entities is dropped, and an `entity_picture` that carries a query string is removed and
-replaced by the flag attribute ENTITY_PICTURE_FLAG set to True. `redact` renders an event or record
+replaced by the flag attribute ENTITY_PICTURE_FLAG set to True. The picture address of a media
+player is never kept, whatever its form: ENTITY_PICTURE_DIGEST takes its place, a value that
+changes with it. `redact` renders an event or record
 for log lines with entity ids and state lengths only.
 """
 
 import enum
+import hashlib
 import logging
 import math
 import re
@@ -26,6 +29,8 @@ from typing import Any
 log = logging.getLogger(__name__)
 
 ENTITY_PICTURE_FLAG = "entity_picture_has_token"
+ENTITY_PICTURE_DIGEST = "entity_picture_digest"  # of a media player
+_PICTURE_ATTRIBUTES = ("entity_picture", "entity_picture_local")  # a player's; both hold a token
 _ENTITY_ID = re.compile(r"[a-z0-9_]+\.[a-z0-9_]+")
 _MAX_ID_LEN = 255
 _UNSET = object()
@@ -126,13 +131,20 @@ def _valid_id(value: object) -> str:
 
 
 def _scrub(entity_id: str, attributes: Mapping[str, Any]) -> dict[str, Any]:
-    """Copy untrusted attributes, dropping the camera token and flagging a tokenised picture."""
+    """Copy untrusted attributes, dropping the camera token, flagging a tokenised picture and
+    keeping only a digest of a media player's."""
     out: dict[str, Any] = {}
     is_camera = entity_id.startswith("camera.")
+    is_player = entity_id.startswith("media_player.")
     for key, value in attributes.items():
-        if not isinstance(key, str) or key == ENTITY_PICTURE_FLAG:
+        if not isinstance(key, str) or key in (ENTITY_PICTURE_FLAG, ENTITY_PICTURE_DIGEST):
             continue
         if is_camera and key == "access_token":
+            continue
+        if is_player and key in _PICTURE_ATTRIBUTES:
+            if key == "entity_picture" and isinstance(value, str) and value:
+                raw = value.encode("utf-8", "surrogatepass")
+                out[ENTITY_PICTURE_DIGEST] = hashlib.blake2b(raw, digest_size=8).hexdigest()
             continue
         if key == "entity_picture":
             if isinstance(value, str) and "?" in value:
@@ -271,10 +283,13 @@ def _apply_delta(old: EntityState, diff: object) -> EntityState:
         attrs.pop(key, None)
         if key == "entity_picture":
             attrs.pop(ENTITY_PICTURE_FLAG, None)
+            attrs.pop(ENTITY_PICTURE_DIGEST, None)
     added = plus.get("a", {})
     if not isinstance(added, Mapping):
         raise _Malformed("attributes")
     scrubbed = _scrub(old.entity_id, added)
+    if "entity_picture" in added:
+        attrs.pop(ENTITY_PICTURE_DIGEST, None)
     if "entity_picture" in scrubbed:
         attrs.pop(ENTITY_PICTURE_FLAG, None)
     if ENTITY_PICTURE_FLAG in scrubbed:

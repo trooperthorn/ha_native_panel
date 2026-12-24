@@ -90,4 +90,12 @@ def test_the_picture_glance_card_reads_its_image_only_from_the_stills_provider()
 def test_a_decoded_still_reaches_the_picture_glance_proxies_too() -> None:
     root = Path(__file__).resolve().parents[1] / "src" / "hapanel" / "ui" / "view_root.py"
     text = root.read_text(encoding="utf-8")
-    assert 'STILL_TYPES = ("picture", "picture_glance", "radar", "tile")' in text
+    assert 'STILL_TYPES = ("picture", "picture_glance", "radar", "tile", "media")' in text
+
+
+def test_the_media_card_shows_only_the_picture_the_engine_means() -> None:
+    text = (QML_ROOT / "cards" / "Media.qml").read_text(encoding="ascii")
+    assert text.count("Image {") == 1
+    assert "image://stills/' + root.card.stillSlot + root.slash + root.card.stillGeneration" in text
+    assert "card.hasStill && card.stillGeneration === card.engineGeneration" in text
+    assert "cache: false" in text and "http" not in text and "file:" not in text

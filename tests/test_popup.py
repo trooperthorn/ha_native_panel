@@ -13,13 +13,22 @@ from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.importer.model import Dashboard, PolicyInputs, build_model
 from hapanel.engine.layer import Content
-from hapanel.engine.layout import CONTROL_ROW_HEIGHT, DIAL_FACE_HEIGHT
+from hapanel.engine.layout import CONTROL_ROW_HEIGHT, DIAL_FACE_HEIGHT, MEDIA_FACE_HEIGHT
 from hapanel.engine.popup import ClosePopup, PopupView, popup_model
 from hapanel.engine.present.frame import UiFrame
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
-from hapanel.engine.runtime import MeasuredHeight, PopupInput, Touched, Viewport
+from hapanel.engine.runtime import MeasuredHeight, PopupInput, ScrollWindow, Touched, Viewport
 from hapanel.engine.theme import ThemeTokens
-from test_runtime_live import CONSOLE_STATE_ENTITY, Live, creds, fake, rec, running
+from test_runtime_live import (
+    CONSOLE_STATE_ENTITY,
+    LIMIT,
+    STILL,
+    Live,
+    creds,
+    fake,
+    rec,
+    running,
+)
 
 __all__ = ["creds", "fake"]
 
@@ -114,6 +123,76 @@ def test_a_thermostat_in_a_popup_is_as_tall_as_its_dial_and_controls() -> None:
     presenter.on_model(popup_model(model.popups[0], model), "hash")
     view = next(v for v in shown[-1].views if v.type == "climate")
     assert view.rect.height == DIAL_FACE_HEIGHT + CONTROL_ROW_HEIGHT
+
+
+def test_a_player_in_a_popup_is_as_tall_as_its_face_and_controls_whatever_its_rows() -> None:
+    raw = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": [
+        {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#den", "cards": [
+            {"type": "custom:bubble-card", "card_type": "media-player", "rows": 1,
+             "entity": "media_player.den"},
+        ]},
+    ]}]}]}
+    model = build_model(raw, Registries(), {}, PolicyInputs(Config()))
+    assert isinstance(model, Dashboard)
+    store = EntityStore()
+    store._set(EntityState("media_player.den", "on", {"volume_level": 0.4}))
+    shown: list[PresenterUpdate] = []
+    presenter = Presenter(store, Registries(), ThemeTokens(), 500.0, shown.append)
+    presenter.on_model(popup_model(model.popups[0], model), "hash")
+    view = next(v for v in shown[-1].views if v.type == "media")
+    assert view.rect.height == MEDIA_FACE_HEIGHT + 2 * CONTROL_ROW_HEIGHT
+
+
+@pytest.mark.parametrize("stills", [True, False])
+async def test_the_art_of_a_player_is_fetched_only_while_its_popup_is_open(
+    fake: FakeHA, tmp_path: Path, creds: Path, shown: Shown, stills: bool,  # noqa: F811
+) -> None:
+    fake.results["lovelace/config"] = lambda _d: {"views": [
+        {"path": "home", "type": "sections", "sections": [{"cards": [
+            _go("#den"),
+            {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#den", "cards": [
+                {"type": "custom:mini-media-player", "entity": "media_player.den"}]},
+        ]}]},
+    ]}
+    fake.still_body = STILL
+    path = "/api/media_player_proxy/media_player.den"
+    window = ScrollWindow(0.0, 5000.0)
+    async with running(
+        fake, tmp_path, creds, stills=stills, over={"readonly": False, "actions_off": False},
+        on_popup=shown.views.append, on_popup_frame=shown.frames.append,
+    ) as live:
+        await live.push_snapshot()
+        sub_id = fake.of_type("subscribe_entities")[-1]["id"]
+        await fake.push(sub_id, {"a": {"media_player.den": {
+            **rec("playing"), "a": {"entity_picture": f"{path}?token=abc&cache=1"}}}})
+        await live.until(lambda: Content.FULL in live.frames.contents())
+        live.runtime.ui_input(window)
+        for _ in range(3):
+            await live.time.advance(1.0)
+        assert fake.still_requests == []  # the pop-up is closed
+        view = await _open(live, shown)
+        live.runtime.ui_input(PopupInput(view.id, window))
+        if not stills:
+            for _ in range(3):
+                await live.time.advance(1.0)
+            assert fake.still_requests == []
+            return
+        await live.advance_until(lambda: any(f.stills for f in shown.frames))
+        assert fake.still_requests == [{"path": path, "query": "", "has_auth": True}]
+        (still,) = next(f for f in shown.frames if f.stills).stills
+        assert still.data == STILL and still.upload
+        assert any(
+            dict(d.changes).get("generation") == still.generation
+            for f in shown.frames for d in f.cards
+        )
+        fake.upgrade_status = 500  # every reconnect attempt fails
+        await fake.drop()
+        await live.time.advance(1.0)
+        await live.until(lambda: live.frames.frames[-1].layer.reconnecting)
+        assert shown.now is not None  # a short outage keeps the card
+        await live.time.advance(LIMIT + 10)
+        await live.until(lambda: shown.now is None)  # the connection is lost: the card goes
+        assert len(fake.still_requests) == 1
 
 
 async def test_a_tap_opens_the_popup_with_its_cards(live: Live, shown: Shown) -> None:

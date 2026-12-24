@@ -27,7 +27,13 @@ fetched again after `IMAGE_REFRESH_SECONDS`, so one whose decode the GUI dropped
 failed one is retried after `IMAGE_RETRY_SECONDS`. One that is no longer held (scrolled out, or
 the gate closed) may be fetched again after `STILL_REFRESH_SECONDS`. A slot that has no image
 takes the held bytes of another slot with the same path at any age, because an uploaded image
-does not change. No Qt.
+does not change.
+
+Album art is a third kind of source (`art_source`): `media_player.<name>#<digest>`, where the
+digest stands for the picture playing now and is never sent. It is fetched from the player's fixed
+/api/media_player_proxy/ path with the token in the header, as for a camera, and has the format
+and size limits of an uploaded image. It follows the image rules above, except that held art is
+never fetched again: a new picture is a new source. No Qt.
 """
 
 import asyncio
@@ -253,6 +259,37 @@ def image_url(ws_url: str, path: str) -> str:
     return f"{_SCHEMES[parts.scheme]}://{parts.netloc}{path}"
 
 
+# Album art: the player and the store's digest of its picture, never Home Assistant's address.
+_ART = re.compile(r"(media_player\.[a-z0-9_]+)#[0-9a-f]{16}")
+_ART_PATH = "/api/media_player_proxy/"
+
+
+def art_source(entity_id: str, digest: object) -> str | None:
+    """The source name of the picture `digest` of a media player, or None for bad parts."""
+    source = f"{entity_id}#{digest}"
+    return source if is_art(source) else None
+
+
+def is_art(source: str) -> bool:
+    return _ART.fullmatch(source) is not None
+
+
+def is_image(source: str) -> bool:
+    """An uploaded image or album art: anything but a camera."""
+    return image_path(source) is not None or is_art(source)
+
+
+def art_url(ws_url: str, source: str) -> str:
+    """The media_player_proxy URL of an art source, on the host of the WebSocket URL."""
+    match = _ART.fullmatch(source)
+    if match is None:
+        raise StillUrlRefused("art source not allowed")
+    if ha_url_problem(ws_url) is not None:
+        raise StillUrlRefused("bad Home Assistant url")
+    parts = urlsplit(ws_url)
+    return f"{_SCHEMES[parts.scheme]}://{parts.netloc}{_ART_PATH}{match[1]}"
+
+
 def make_still_session() -> aiohttp.ClientSession:
     """The fetcher's own session: no decompression, no cookies, no proxy or netrc, one socket."""
     return aiohttp.ClientSession(
@@ -266,7 +303,8 @@ def make_still_session() -> aiohttp.ClientSession:
 class StillsFetcher:
     """Fetches one still at a time from Home Assistant and returns only bytes that passed C36.
 
-    Enabled only between `authenticated()` and `disconnected()`. A 401 on a camera still calls
+    Enabled only between `authenticated()` and `disconnected()`. A 401 on a camera still or on
+    album art calls
     `on_auth_failure` once and disables the fetcher for the rest of the process. A 403 on one stops
     stills until the next `authenticated()` (default, open to change). On an uploaded image,
     requested without the token, both only leave the area empty. Every other failure returns None
@@ -327,17 +365,18 @@ class StillsFetcher:
         if session is not None:
             await session.close()
 
-    async def fetch(self, entity_id: str) -> bytes | None:
-        """The validated JPEG bytes for the camera, or None. Never raises for a network failure."""
+    async def fetch(self, source: str) -> bytes | None:
+        """The validated bytes for a camera (a JPEG) or for album art (a JPEG or PNG), or None.
+        Never raises for a network failure."""
         if not self.active:
             return None
         async with self._lock:
             if not self.active:
                 return None
-            return await self._fetch_locked(entity_id)
+            return await self._fetch_locked(source)
 
     async def fetch_source(self, source: str) -> bytes | None:
-        """An image path goes to `fetch_image`, anything else to `fetch` (a camera entity)."""
+        """An image path goes to `fetch_image`, anything else to `fetch` (a camera or art)."""
         if image_path(source) is not None:
             return await self.fetch_image(source)
         return await self.fetch(source)
@@ -361,13 +400,16 @@ class StillsFetcher:
                 return None
             return await self._get(url, authorized=False, png=True)
 
-    async def _fetch_locked(self, entity_id: str) -> bytes | None:
+    async def _fetch_locked(self, source: str) -> bytes | None:
+        art = is_art(source)
         try:
-            url = still_url(self._url, entity_id, self._allowlist)
+            url = art_url(self._url, source) if art else still_url(
+                self._url, source, self._allowlist
+            )
         except StillUrlRefused:
             self._note("not_allowed")
             return None
-        return await self._get(url, authorized=True)
+        return await self._get(url, authorized=True, png=art)
 
     async def _get(self, url: str, *, authorized: bool, png: bool = False) -> bytes | None:
         status = 0
@@ -467,17 +509,18 @@ class FakeStills:
         return self._checked(FAKE_STILLS_DIR, f"{entity_id}.jpg")
 
     async def fetch_image(self, path: str) -> bytes | None:
-        """`images/<id>.jpg`, or `.png` when there is one, for a strict image path; same checks."""
-        if image_path(path) is None:
+        """`images/<id>.jpg`, or `.png` when there is one, for a strict image path; same checks.
+        The id of album art is its media player."""
+        if not is_image(path):
             self._note("not_allowed")
             return None
-        image_id = path[len(_IMAGE_PREFIX) :].split("/", 1)[0]
+        image_id = path.split("#")[0].removeprefix(_IMAGE_PREFIX).split("/", 1)[0]
         png = (self._root / FAKE_IMAGES_DIR / f"{image_id}.png").is_file()
         return self._checked(FAKE_IMAGES_DIR, f"{image_id}.{'png' if png else 'jpg'}", png=png)
 
     async def fetch_source(self, source: str) -> bytes | None:
-        """An image path goes to `fetch_image`, anything else to `fetch` (a camera entity)."""
-        if image_path(source) is not None:
+        """An image path or album art goes to `fetch_image`, anything else to `fetch`."""
+        if is_image(source):
             return await self.fetch_image(source)
         return await self.fetch(source)
 
@@ -597,9 +640,9 @@ class StillsPoller:
         }
 
     def uploaded(self, slot: int) -> bool:
-        """True when the still held for `slot` is an uploaded image, not a camera's."""
+        """True when the still held for `slot` is an uploaded image or art, not a camera's."""
         held = self._held.get(slot)
-        return held is not None and image_path(held.entity) is not None
+        return held is not None and is_image(held.entity)
 
     def _wanted_now(self) -> list[tuple[int, str]]:
         return list(self._wanted())[:MAX_POLLED_SLOTS]
@@ -627,6 +670,12 @@ class StillsPoller:
             slot: held for slot, held in self._held.items() if (slot, held.entity) in wanted_set
         }
         now = self._clock()
+        sources = {source for _slot, source in wanted}
+        self._attempts = {  # every song is a new source: the old ones go
+            source: at for source, at in self._attempts.items()
+            if source in sources or not is_art(source) or now - at < IMAGE_RETRY_SECONDS
+        }
+        self._image_failed.intersection_update(self._attempts)
         for slot, held in sorted(self._held.items()):
             self._on_still(slot, held.generation, None, max(0.0, now - held.fetched_at))
         for slot, entity in wanted:
@@ -639,7 +688,7 @@ class StillsPoller:
         held_sources = {held.entity for held in self._held.values()}
         due = [
             entity for _slot, entity in wanted
-            if image_path(entity) is None and self._camera_due(entity, now, held_sources)
+            if not is_image(entity) and self._camera_due(entity, now, held_sources)
         ]
         if due:
             entity = min(due, key=lambda e: self._attempts.get(e, float("-inf")))
@@ -647,7 +696,7 @@ class StillsPoller:
             await self._fetch_one(entity)
             return  # one request per tick
         for _slot, source in wanted:  # no camera is due: an image may use this tick
-            if image_path(source) is not None and self._image_due(source, now, held_sources):
+            if is_image(source) and self._image_due(source, now, held_sources):
                 self._attempts[source] = now
                 await self._fetch_one(source)
                 return
@@ -668,13 +717,13 @@ class StillsPoller:
         if path in self._image_failed:
             return now - last >= IMAGE_RETRY_SECONDS
         if path in held_sources:
-            return now - last >= IMAGE_REFRESH_SECONDS
+            return not is_art(path) and now - last >= IMAGE_REFRESH_SECONDS
         return now - last >= STILL_REFRESH_SECONDS
 
     def _reuse(self, slot: int, entity: str, now: float) -> None:
         for other in self._held.values():
             if other.entity == entity and (
-                image_path(entity) is not None or now - other.fetched_at < STILL_REUSE_SECONDS
+                is_image(entity) or now - other.fetched_at < STILL_REUSE_SECONDS
             ):
                 self._store(slot, entity, other.data, other.fetched_at, now)
                 return
@@ -682,7 +731,7 @@ class StillsPoller:
     def _store(self, slot: int, entity: str, data: bytes, fetched_at: float, now: float) -> None:
         self._generation += 1
         self._held[slot] = _Held(entity, self._generation, data, fetched_at)
-        if image_path(entity) is None:  # an uploaded image does not grow old
+        if not is_image(entity):  # an uploaded image does not grow old
             self._shown.pop(slot, None)
             self._shown[slot] = (entity, self._generation, fetched_at)
             if len(self._shown) > MAX_SHOWN:  # every pop-up brings new slots: those go first
@@ -691,7 +740,7 @@ class StillsPoller:
         self._on_still(slot, self._generation, data, max(0.0, now - fetched_at))
 
     async def _fetch_one(self, entity: str) -> None:
-        if image_path(entity) is not None:
+        if is_image(entity):
             self._image_failed.add(entity)  # until it succeeds, also when the fetch raises
         else:
             self._failures[entity] = self._failures.get(entity, 0) + 1

@@ -21,7 +21,7 @@ from hapanel.ui.proxy import CardProxy
 
 log = logging.getLogger(__name__)
 
-STILL_TYPES = ("picture", "picture_glance", "radar", "tile")  # the cards that show a still
+STILL_TYPES = ("picture", "picture_glance", "radar", "tile", "media")  # these show a still
 
 
 class ViewRoot(QObject):
@@ -68,9 +68,10 @@ class ViewRoot(QObject):
 
     def _show_photo(self, proxy: CardProxy) -> None:
         """A tile that comes (back) to a slot: its photo may be decoded already, and an uploaded
-        image is not sent again for a long time. A tile's slot belongs to one photo; the slot of a
-        camera card does not, and its next picture is seconds away."""
-        if proxy.cardType == "tile":
+        image is not sent again for a long time. A tile's slot belongs to one photo, and a media
+        player's card compares the generation; the slot of a camera card does neither, and its
+        next picture is seconds away."""
+        if proxy.cardType in ("tile", "media"):
             proxy.set_still_generation(self._ready.get(proxy.stillSlot, 0))
 
     @Slot(object)

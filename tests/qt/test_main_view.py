@@ -3411,6 +3411,7 @@ _FACES: dict[str, tuple[dict[str, Any], str, dict[str, Any], int]] = {
     "media-playing": ({"type": "custom:mini-media-player", "entity": "media_player.den"},
                       "playing", {"volume_level": 0.35, "media_title": "A song <b>title</b>",
                                   "media_artist": "The band", "source": "Radio",
+                                  "sound_mode": "<b>A</b>",
                                   "source_list": ["TV", "Radio", "Phono", "HDMI 1", "HDMI 2"]}, 0),
     "media-off": ({"type": "custom:mini-media-player", "entity": "media_player.den"},
                   "off", {}, 0),
@@ -3456,6 +3457,9 @@ def test_a_climate_or_media_card_draws_its_face_and_its_controls(card: Any, name
         if folder:
             assert shown.window.grabWindow().save(f"{folder}/{name}.png")
         texts = ["nameText", "stateText", "noteText", "titleText" if media else "valueText"]
+        if media:
+            texts.append("sourceText")
+            assert face.find("sourceText").property("text") == view.source_text
         for item in [face.find(text) for text in texts]:
             assert not item.property("truncated"), item.property("text")
             assert _qml_true(item, "textFormat === Text.PlainText")
@@ -3573,6 +3577,53 @@ def test_a_person_tile_shows_its_photo_round_in_place_of_the_icon(card: Any) -> 
         assert tile.proxy.stillGeneration == 0
         _drain()
         assert tile.find("stillImage") is None and tile.find("iconGlyph").property("visible")
+
+
+def test_a_player_shows_the_art_the_engine_means_and_else_its_icon(card: Any) -> None:
+    from PySide6.QtGui import QColor, QImage
+
+    from hapanel.engine.present.views import NO_SLOT
+    from hapanel.ui.stills import StillsProvider
+
+    view = MediaView(
+        "md0", "media", Rect(0.0, 0.0, 400.0, 110.0), True, False, _FACE_STYLE,
+        "", "A", "Den", "Playing", "Song", "", "#44739e", slot=4, generation=2, has_still=True,
+    )
+    face = card("Media.qml", view)
+    assert face.find("stillImage") is None  # the provider is not asked before a decode
+    provider = StillsProvider()
+    for generation, colour in ((2, "#336699"), (3, "#996633")):
+        art = QImage(64, 64, QImage.Format.Format_RGB32)
+        art.fill(QColor(colour))
+        provider.put(4, generation, art)
+    face.engine.addImageProvider("stills", provider)
+    assert face.proxy.set_still_generation(2)
+    _drain()
+    shown = _Shown(face)
+    with shown:
+        image = shown.window.grabWindow()
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert image.save(f"{folder}/media-art.png")
+        assert image.pixelColor(44, 44).name() == "#336699"
+        assert not face.find("iconGlyph").property("visible")
+        # A new song: its art has not come, then has come and is not decoded yet.
+        face.proxy.apply((("has_still", False), ("generation", 0)))
+        _drain()
+        assert face.find("stillImage") is None and face.find("iconGlyph").property("visible")
+        face.proxy.apply((("has_still", True), ("generation", 3)))
+        _drain()
+        assert face.find("stillImage") is None
+        assert face.proxy.set_still_generation(3)
+        _drain()
+        assert face.find("stillImage").property("source").toString() == "image://stills/4/3"
+        face.proxy.apply((("has_still", False), ("generation", 0), ("slot", NO_SLOT)))
+        _drain()
+        assert face.find("stillImage") is None
+        face.proxy.apply((("icon_glyph", ""),))
+        _drain()
+        assert not face.find("mediaBadge").property("visible")
+    assert face.messages == []
 
 
 def test_an_alarm_card_shows_each_arm_mode_with_its_icon_and_word(card: Any) -> None:

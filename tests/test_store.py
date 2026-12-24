@@ -2,10 +2,12 @@
 
 import dataclasses
 import logging
+import re
 
 import pytest
 
 from hapanel.engine.ha.store import (
+    ENTITY_PICTURE_DIGEST,
     ENTITY_PICTURE_FLAG,
     Change,
     ChangeKind,
@@ -204,14 +206,45 @@ def test_tokenised_entity_picture_flagged_in_all_three() -> None:
 def test_clean_entity_picture_kept_and_clears_flag() -> None:
     url = "/api/x?token=abc"
     s = EntityStore()
-    s.apply({"a": {"media_player.m": {"s": "i", "a": {"entity_picture": url}, "lc": 1.0}}})
-    delta(s, "media_player.m", {"+": {"a": {"entity_picture": "/local/a.png"}}})
-    attrs = s.get("media_player.m").attributes  # type: ignore[union-attr]
+    s.apply({"a": {"person.m": {"s": "i", "a": {"entity_picture": url}, "lc": 1.0}}})
+    delta(s, "person.m", {"+": {"a": {"entity_picture": "/local/a.png"}}})
+    attrs = s.get("person.m").attributes  # type: ignore[union-attr]
     assert attrs["entity_picture"] == "/local/a.png"
     assert ENTITY_PICTURE_FLAG not in attrs
-    delta(s, "media_player.m", {"+": {"a": {"entity_picture": url}}})
+    delta(s, "person.m", {"+": {"a": {"entity_picture": url}}})
+    delta(s, "person.m", {"-": {"a": ["entity_picture"]}})
+    assert ENTITY_PICTURE_FLAG not in s.get("person.m").attributes  # type: ignore[union-attr]
+
+
+def test_a_players_picture_address_is_never_kept_only_a_digest_that_follows_it() -> None:
+    own = "/api/media_player_proxy/media_player.m?token=abc&cache="
+    outside = "https://pictures.example/a.jpg"  # a player may give an address with no query
+    s = EntityStore()
+
+    def attrs() -> dict[str, object]:
+        return dict(s.get("media_player.m").attributes)  # type: ignore[union-attr]
+
+    s.apply({"a": {"media_player.m": {"s": "playing", "lc": 1.0, "a": {
+        "entity_picture": own + "1", "entity_picture_local": own + "1",
+        ENTITY_PICTURE_DIGEST: "spoofed",
+    }}}})
+    seen = [attrs()]
+    for url in (own + "2", outside, "/local/a.png", "\ud800"):
+        delta(s, "media_player.m", {"+": {"a": {
+            "entity_picture": url, "entity_picture_local": own + "2"}}})
+        seen.append(attrs())
+    assert all(set(a) == {ENTITY_PICTURE_DIGEST} for a in seen)
+    assert len({a[ENTITY_PICTURE_DIGEST] for a in seen}) == 5
+    assert all(re.fullmatch("[0-9a-f]{16}", str(a[ENTITY_PICTURE_DIGEST])) for a in seen)
+    delta(s, "media_player.m", {"+": {"a": {"entity_picture": own + "1"}}})
+    assert attrs() == seen[0]  # the same address, the same value
+    delta(s, "media_player.m", {"+": {"a": {"entity_picture": None}}})
+    assert attrs() == {}
+    delta(s, "media_player.m", {"+": {"a": {"entity_picture": own + "1"}}})
     delta(s, "media_player.m", {"-": {"a": ["entity_picture"]}})
-    assert ENTITY_PICTURE_FLAG not in s.get("media_player.m").attributes  # type: ignore[union-attr]
+    assert attrs() == {}
+    full = states_from_get_states([_full("media_player.m", attributes={"entity_picture": own})])
+    assert set(full["media_player.m"].attributes) == {ENTITY_PICTURE_DIGEST}
 
 
 def test_server_supplied_flag_is_stripped() -> None:

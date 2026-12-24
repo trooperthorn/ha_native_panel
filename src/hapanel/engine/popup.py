@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from hapanel.engine.importer.model import CardNode, Dashboard, PopupDef, Section, View
 from hapanel.engine.layer import Content
-from hapanel.engine.present.controls import is_climate_card
+from hapanel.engine.present.controls import is_climate_card, is_media_card
 from hapanel.engine.present.frame import (
     FRAME_INTERVAL,
     ConnView,
@@ -81,12 +81,12 @@ def _one_section(
 
 
 def _full_width(card: CardNode) -> CardNode:
-    """A pop-up stacks its cards, whatever columns a sections grid would give them. A thermostat
-    or humidifier is as tall as its dial and controls need, not the grid's five rows."""
+    """A pop-up stacks its cards, whatever columns a sections grid would give them. A thermostat,
+    humidifier or media player is as tall as its face and controls need, not its grid rows."""
     options = dataclasses.replace(
         card.grid_options, columns="full", min_columns=None, max_columns=None
     )
-    if is_climate_card(card):
+    if is_climate_card(card) or is_media_card(card):
         options = dataclasses.replace(options, rows="auto")
     return dataclasses.replace(card, grid_options=options)
 

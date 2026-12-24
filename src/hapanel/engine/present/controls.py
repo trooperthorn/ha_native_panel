@@ -23,6 +23,10 @@ another row appears or goes; `row_controls` gives them per entity, for the rows.
 
 Each control has a place: `row`, `column` and `columns`. Neighbouring buttons share a row;
 on a control card more than `OPTIONS_PER_ROW` options take several.
+
+A media player has one key, play or pause by its state, and its volume between the card's own
+limits. Its source is text on its face (`present.faces`) and not a control. `hidden_parts` is what
+the card's `hide` leaves out.
 """
 
 import math
@@ -73,7 +77,8 @@ _ICONS = {  # a service, a slider's variable, or variable:option
     "alarm_arm_custom_bypass": "mdi:shield", "alarm_disarm": "mdi:shield-off",
 }
 _CURRENT = {"position": "current_position", "tilt_position": "current_tilt_position"}
-_OPTION_NOW = {"fan_mode": "fan_mode", "mode": "mode", "source": "source"}
+_OPTION_NOW = {"fan_mode": "fan_mode", "mode": "mode"}
+_PLAYING = frozenset({"playing", "buffering"})
 CONTROL_CARDS = frozenset({
     "thermostat", "humidifier", "alarm-panel", "custom:alarmo-card", "custom:mini-media-player",
 })
@@ -181,7 +186,7 @@ def _of_spec(spec: ActionSpec, state: EntityState) -> list[Control]:
         now = state.attributes.get(_OPTION_NOW.get(variable, ""), state.state)
         return [
             Control(ControlView(OPTION, clean_text(
-                option.replace("_", " ").capitalize() if variable != "source" else option, MAX_LABEL
+                option.replace("_", " ").capitalize(), MAX_LABEL
             ), active=option == now, icon=_ICONS.get(f"{variable}:{option}", "")), spec, option)
             for option in field_options(service, variable, state)[:MAX_OPTIONS]
         ]
@@ -204,6 +209,37 @@ def is_media_card(node: CardNode) -> bool:
     return is_control_card(node) and (
         node.type == "custom:mini-media-player" or node.fields.get("card_type") == "media-player"
     )
+
+
+def hidden_parts(node: CardNode) -> frozenset[str]:
+    """The parts a media player's `hide` map turns off."""
+    hide = node.fields.get("hide")
+    if not isinstance(hide, Mapping):
+        return frozenset()
+    return frozenset(key for key, value in hide.items() if value is True)
+
+
+def _player_controls(node: CardNode, state: EntityState, made: list[Control]) -> list[Control]:
+    """What a media player keeps of one spec's controls: its volume, and the key for its state."""
+    (control, *_) = made
+    hide = hidden_parts(node)
+    service = control.spec.services[0]
+    if service == "media_player.volume_set":
+        if hide & {"volume", "volume_button"}:
+            return []
+        view = control.view
+        least, most = (_number(node.fields.get(key)) for key in ("min_volume", "max_volume"))
+        low = view.low if least is None else max(view.low, least / 100)  # both are in percent
+        high = view.high if most is None else min(view.high, most / 100)
+        if low < high:
+            view = replace(view, low=low, high=high, value=min(max(view.value, low), high))
+        if "volume_level" in hide:
+            view = replace(view, text="")
+        return [replace(control, view=view)]
+    key = "media_player.media_pause" if state.state in _PLAYING else "media_player.media_play"
+    if service != key or hide & {"controls", "play_pause", "play_pause_button"}:
+        return []
+    return made
 
 
 def is_control_card(node: CardNode) -> bool:
@@ -290,6 +326,8 @@ def build_controls(node: CardNode, state: EntityState | None) -> tuple[Control, 
             disarm = spec.services == ("alarm_control_panel.alarm_disarm",)
             if disarm == (state.state == "disarmed") or not _can_arm(spec, state):
                 continue
+        if made and is_media_card(node):
+            made = _player_controls(node, state, made)
         if not made:
             continue
         button = made[0].view.kind == BUTTON
