@@ -478,15 +478,17 @@ When the panel fails 5 starts in 300 s, systemd gives up on it. The wall then sh
 restarting" and "If this stays, check the journal: journalctl -u hapanel". After 5 minutes
 `hapanel-retry` clears the start limit and starts the panel, and the screen goes away. If the
 panel fails again, the same happens again, for as long as it takes. A fixed package or
-configuration is therefore picked up without a visit; `sudo systemctl restart hapanel` does it
-at once. A panel that runs for about a minute before each crash never reaches the limit and
+configuration is therefore picked up without a visit. To do it at once, run
+`sudo systemctl reset-failed hapanel && sudo systemctl restart hapanel`; without `reset-failed`
+systemd refuses the start, because the start limit also counts starts by hand. A panel that runs for about a minute before each crash never reaches the limit and
 just keeps restarting.
 
 To stop the panel while the recovery screen is up, name all three units:
 `sudo systemctl stop hapanel hapanel-retry hapanel-recovery`. Stopping `hapanel` alone should
-be enough (`PartOf=`), but that is UNVERIFIED for a unit that has already failed. If the panel
-hangs during a stop and systemd has to kill it, systemd counts that as a failure and the
-recovery starts: the same command ends it.
+be enough (`PartOf=`), but that is UNVERIFIED for a unit that has already failed. If a running
+panel hangs during a stop and systemd has to kill it, the text may show for a moment, but the
+panel is not started again (UNVERIFIED). If the panel crashes or exits with an error during the
+stop, the recovery does start: the same command ends it.
 
 Try it once:
 

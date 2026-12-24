@@ -119,6 +119,10 @@ def test_rules() -> None:
         assert f"cp data/systemd/{name}.service debian/hapanel.{name}.service" in text
         clean = text.split("execute_after_dh_clean:\n", 1)[1]
         assert f"debian/hapanel.{name}.service" in clean
+    docs = (ROOT / "docs" / "ARCHITECTURE.md").read_text(encoding="utf-8")
+    packaging = docs.split("**Debian packaging (M2", 1)[1].split("\n\n", 1)[0]
+    for name in re.findall(r"dh_installsystemd --name=(\S+)", text):
+        assert f"`--name={name}`" in packaging
     # dh_installsysusers is not in the compat 13 sequence, so the override must call it.
     override = text.split("override_dh_installsystemd:\n", 1)[1].split("\n\n", 1)[0]
     assert "\tdh_installsysusers" in override

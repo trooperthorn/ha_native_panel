@@ -92,7 +92,9 @@ def test_the_retry_runs_as_root_goes_with_the_panel_and_ends_the_screen() -> Non
     )
 
 
-def _run_retry(active_at_check: int) -> tuple[list[str], int]:
+def _run_retry(
+    active_at_check: int, result: str = "exit-code", became_active: int = 0
+) -> tuple[list[str], int]:
     """Run the unit's loop with stand-ins; returns the commands and the seconds slept."""
     shell = shutil.which("sh")
     if shell is None:
@@ -105,7 +107,9 @@ def _run_retry(active_at_check: int) -> tuple[list[str], int]:
     fakes = (
         "n=0; sleep() { echo \"sleep $1\"; }; "
         "systemctl() { case \"$1\" in is-active) n=$((n+1)); "
-        f"[ $n -eq {active_at_check} ];; *) echo \"$*\";; esac; }}; "
+        f"[ $n -eq {active_at_check} ];; show) case \"$3\" in Result) echo {result};; "
+        f"ActiveEnterTimestampMonotonic) echo {became_active};; "
+        "ExecMainStartTimestampMonotonic) echo 500;; esac;; *) echo \"$*\";; esac; }; "
     )
     done = subprocess.run(  # noqa: S603
         [shell, "-c", fakes + script], capture_output=True, text=True, timeout=30, check=True
@@ -126,6 +130,24 @@ def test_the_retry_waits_five_minutes_then_resets_the_limit_and_starts_the_panel
 
 def test_the_retry_ends_early_when_the_panel_runs_again() -> None:
     assert _run_retry(active_at_check=3) == ([], 10)
+
+
+def test_a_running_panel_killed_in_a_hung_stop_is_not_started_again() -> None:
+    assert _run_retry(active_at_check=0, result="timeout", became_active=600) == ([], 0)
+
+
+@pytest.mark.parametrize(("result", "became_active"), [("timeout", 400), ("watchdog", 600)])
+def test_a_hung_start_and_a_crash_are_retried(result: str, became_active: int) -> None:
+    commands, slept = _run_retry(0, result, became_active)
+    assert slept == PAUSE_SECONDS
+    assert commands[-1] == "--no-block start hapanel.service"
+
+
+def test_the_runbook_clears_the_start_limit_before_a_start_by_hand() -> None:
+    text = (ROOT / "docs" / "BENCH.md").read_text(encoding="ascii")
+    intro = text.split("## 8. Recovery screen", 1)[1].split("Try it once:", 1)[0]
+    assert "`sudo systemctl reset-failed hapanel && sudo systemctl restart hapanel`" in intro
+    assert intro.count("systemctl restart hapanel") == 1
 
 
 @pytest.mark.parametrize("name", [SCREEN, RETRY])
