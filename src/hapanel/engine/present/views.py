@@ -334,6 +334,7 @@ GRAPH_TITLE_HEIGHT: Final = 32.0  # the title line, when the card has a title
 GRAPH_Y_LABEL_WIDTH: Final = 44.0  # room left of the axis box for the y labels
 # With two axes each side gets this instead, for labels that carry a unit ("15,000 W").
 GRAPH_Y_DUAL_WIDTH: Final = 60.0
+GRAPH_DUAL_MIN_PLOT: Final = 120.0  # a card too narrow to keep this plot width keeps one axis
 GRAPH_X_LABEL_HEIGHT: Final = 20.0  # room below the axis box for the time ticks
 ROSE_LEAST: Final = 120.0  # px of height a rose keeps before a speed bar is drawn
 GRAPH_LEGEND_HEIGHT: Final = 24.0  # one legend row below the time ticks
@@ -2097,11 +2098,12 @@ def graph_view(
     `present.charts`, so they are finite and inside `plot`. Without a fetch time or any usable
     point `has_data` is false and there are no polylines, labels or ticks.
 
-    Two axes: when the drawn series have exactly two units between them, each one known, and the
-    card sets no `unit`, `min_y_axis` or `max_y_axis`, the first series' unit gets the left axis
-    and the other unit the right one (`y_labels_right`), each over its own values. The right
-    labels stand on the left axis's grid lines (`charts.matched_axis`). A side's labels take the
-    series colour when that side has one series (`y_color`, `y_color_right`)."""
+    Two axes: when the series that draw a line have exactly two units between them, each one
+    known, the card sets no `unit`, `min_y_axis` or `max_y_axis` and the plot keeps
+    `GRAPH_DUAL_MIN_PLOT`, the first series' unit gets the left axis and the other unit the right
+    one (`y_labels_right`), each over its own values. The right labels stand on the left axis's
+    grid lines (`charts.matched_axis`). A side's labels take the series colour when that side has
+    one series (`y_color`, `y_color_right`)."""
     config = node.fields
     _period, types, days = stat_params(config)
     title_raw = config.get("title")
@@ -2118,7 +2120,13 @@ def graph_view(
                 name = clean_text(f"{name} {stat_type}", MAX_NAME)
             picked.append((name, points, _series_unit(store.get(sid))))
     picked = picked[:MAX_GRAPH_SERIES]
-    units = list(dict.fromkeys(unit for _name, _points, unit in picked))
+    end = fetched_at if fetched_at is not None and math.isfinite(fetched_at) else None
+    t_range = (end - days * 86400.0, end) if end is not None else None
+    # Whether a series draws a line does not depend on the span or the box.
+    units = list(dict.fromkeys(
+        unit for _name, points, unit in picked
+        if t_range and series_polylines(points, t_range, (0.0, 1.0), ChartBox(0.0, 0.0, 1.0, 1.0))
+    ))
     own = config.get("unit")
     dual = (
         len(units) == 2
@@ -2126,18 +2134,18 @@ def graph_view(
         and not (isinstance(own, str) and own.strip())
         and config.get("min_y_axis") is None
         and config.get("max_y_axis") is None
+        and rect.width - 2 * GRAPH_PAD - 2 * GRAPH_Y_DUAL_WIDTH >= GRAPH_DUAL_MIN_PLOT
     )
     box = ChartBox(
         *sane_box(_graph_box(rect.width, rect.height, bool(title or note), legend, dual))
     )
     plot = Rect(box.x, box.y, box.width, box.height)
-    end = fetched_at if fetched_at is not None and math.isfinite(fetched_at) else None
     series: list[GraphSeries] = []
     y_labels: tuple[GraphTick, ...] = ()
     y_labels_right: tuple[GraphTick, ...] = ()
     x_ticks: tuple[GraphTick, ...] = ()
-    if end is not None and picked:
-        t_range = (end - days * 86400.0, end)
+    if t_range and picked:
+        spans: dict[str, tuple[float, float]] = {}
         if dual:
             left, right = (
                 y_range([p.value for _name, points, unit in picked if unit == side for p in points])
@@ -2157,9 +2165,8 @@ def graph_view(
                 span, _finite(config.get("min_y_axis")) is None,
                 _finite(config.get("max_y_axis")) is None,
             )
-            spans = dict.fromkeys(units, left)
         for index, (name, points, unit) in enumerate(picked):
-            lines = series_polylines(points, t_range, spans[unit], box)
+            lines = series_polylines(points, t_range, spans.get(unit, left), box)
             series.append(GraphSeries(
                 name, GRAPH_PALETTE[index % len(GRAPH_PALETTE)],
                 tuple(line.points for line in lines),

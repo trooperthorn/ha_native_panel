@@ -388,6 +388,37 @@ def test_the_unit_of_an_entity_without_data_does_not_count() -> None:
     assert view.y_labels_right[0].text == "0%" and view.y_labels[0].text == "0 W"
 
 
+@pytest.mark.parametrize(("width", "two"), [(150.0, False), (271.0, False), (272.0, True)])
+def test_a_card_too_narrow_for_two_label_columns_keeps_the_one_axis(
+    width: float, two: bool
+) -> None:
+    node = _node(stat_types="mean", entities=["sensor.a", "sensor.b"])
+    snapshot = _snap(a=_series(0.0, 10.0), b=_series(0.0, 900.0))
+    rect = Rect(0.0, 0.0, width, 240.0)
+    view = graph_view(node, rect, True, _units("W", "%"), TOKENS, snapshot, NOW, "UTC")
+    assert bool(view.y_labels_right) is two
+    # one axis: x 60 (16 + 44); two: x 76 (16 + 60) and 2 * 16 + 2 * 60 off the width
+    expected = (76.0, width - 152.0) if two else (60.0, width - 76.0)
+    assert (view.plot.x, view.plot.width) == expected
+    assert ((view.y_color, view.y_color_right) == GRAPH_PALETTE[:2]) is two
+    assert view.has_data and _inside(view)
+
+
+@pytest.mark.parametrize("old", ["a", "b"])
+def test_the_unit_of_a_series_outside_the_time_range_gets_no_axis(old: str) -> None:
+    node = _node(stat_types="mean", entities=["sensor.a", "sensor.b"])
+    snapshot = _snap(a=_series(0.0, 10.0), b=_series(0.0, 900.0))
+    # another card with more days_to_show can put older points in the shared snapshot
+    snapshot[(f"sensor.{old}", "mean")] = (
+        StatPoint(NOW - 3 * 86400.0, 5.0), StatPoint(NOW - 2 * 86400.0, 7.0),
+    )
+    view = graph_view(node, RECT, True, _units("W", "%"), TOKENS, snapshot, NOW, "UTC")
+    assert [bool(s.polylines) for s in view.series] == [old != "a", old != "b"]
+    assert view.y_labels_right == () and (view.y_color, view.y_color_right) == ("", "")
+    assert (view.plot.x, view.plot.width) == (60.0, 324.0)
+    assert view.y_labels and _inside(view)
+
+
 def test_hostile_values_on_the_right_axis_stay_inside_the_axis_box() -> None:
     node = _node(stat_types="mean", entities=["sensor.a", "sensor.b"])
     values = (1.0, math.nan, math.inf, -math.inf, 1e300, -1e300, 5.0, 2.0)
