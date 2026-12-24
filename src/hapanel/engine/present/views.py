@@ -97,7 +97,7 @@ slider): icon with glyph, name, state line, the card-mod colours of the tile (D4
 `sub_buttons`, a bounded tuple of `SubButtonView(icon, icon_glyph, state_text, shown)`. Field rules,
 cited to the local fork `ha_card_bubble` src/: name and icon default to shown (components/base-card/
 changes.js:64-65); the state line shows only what `state_content` or the legacy keys `show_state`,
-`show_attribute`, `show_last_changed` name, and a `button_type: state` card shows its state by
+`show_attribute`, `show_last_changed` name, and a `button_type: state` card has its domain's line by
 default (tools/state-content.js:85-143); a sub-button reads its own `entity`, else the card's
 (components/sub-button/utils.js:23-57), shows its icon by default and its `visibility`
 (utils.js:287-289) decides `shown`. Sub-buttons come from a list or the sectioned map `main` then
@@ -182,6 +182,7 @@ from hapanel.engine.present.controls import (
 )
 from hapanel.engine.present.flow import FlowEdge, FlowNode, flow_geometry, read_flow
 from hapanel.engine.present.items import (
+    DEFAULT_CONTENT,
     MAX_ITEMS,
     MAX_NAME,
     ItemView,
@@ -279,6 +280,7 @@ TEMPLATE_ERROR: Final = "Template error"  # fixed words; the server's text never
 STYLE_TITLE: Final = "title"
 STYLE_SUBTITLE: Final = "subtitle"
 TRANSPARENT: Final = "transparent"
+MAX_AXIS_UNIT: Final = 8
 NO_BAR: Final = -1.0  # a tile without a bar gauge
 MAX_FEATURES: Final = 16
 # (time, date) text heights of a digital clock by `clock_size` (hui-clock-card-digital.ts of
@@ -551,6 +553,7 @@ class GraphView(CardView):
     x_ticks: tuple[GraphTick, ...]
     show_legend: bool
     has_data: bool  # at least one polyline
+    note: str = ""  # how old the data is, once a refresh has been missed
 
 
 @dataclass(frozen=True, slots=True)
@@ -569,6 +572,7 @@ class EnergyView(CardView):
     x_ticks: tuple[GraphTick, ...]
     show_legend: bool
     has_data: bool  # at least one bar
+    note: str = ""  # how old the data is, once a refresh has been missed
 
 
 @dataclass(frozen=True, slots=True)
@@ -748,8 +752,11 @@ def tile_view(
         text = "Unavailable"
     else:
         style = card_style(store_state, tokens)
+        content = node.fields.get("state_content")
+        if content is None and not is_control_card(node):
+            content = DEFAULT_CONTENT.get(entity_id.partition(".")[0])
         text = state_content_text(
-            store_state, node.fields.get("state_content"), registries, translations,
+            store_state, content, registries, translations,
             entity_name(node.fields.get("name"), store_state, entity_id, registries), now,
         )
     own = is_control_card(node)
@@ -1124,6 +1131,7 @@ def heading_view(
             show_state=not (isinstance(badge, Mapping) and badge.get("show_state") is False),
             show_icon=not (isinstance(badge, Mapping) and badge.get("show_icon") is False),
             now=now,
+            defaults=True,
         )
         for badge in shown
     )
@@ -1203,6 +1211,7 @@ def badges_view(
                 show_state=fields_.get("show_state") is not False,
                 show_icon=fields_.get("show_icon") is not False,
                 now=now,
+                defaults=True,
             )
         )
     return BadgesView(
@@ -1279,6 +1288,7 @@ def entities_view(
     ctx: EvalContext,
     translations: Translations | None = None,
     codepoints: Mapping[str, int] | None = None,
+    now: datetime | None = None,
 ) -> EntitiesView:
     """The view of an entities card: title, optional icon and its rows (`rows.build_rows`).
 
@@ -1300,7 +1310,7 @@ def entities_view(
         icon=icon,
         icon_glyph=glyph_for(icon, codepoints or {}),
         items=build_rows(fields_.get("entities"), store, registries, tokens, ctx, translations,
-                         codepoints, row_controls(node, store)),
+                         codepoints, row_controls(node, store), now),
     )
 
 
@@ -1317,10 +1327,10 @@ def _opt(config: Mapping[str, Any], key: str, default: object) -> object:
     return default if value is None else value
 
 
-def _content_keys(config: Mapping[str, Any], *, card: bool) -> list[str]:
+def _content_keys(config: Mapping[str, Any], entity_id: str, *, card: bool) -> list[str]:
     """The state line keys of a card or sub-button config, as tools/state-content.js
     `resolveStateContent` (:134-146): `state_content` wins, else the legacy `show_*` keys, else a
-    `button_type: state` card shows its state (the per-domain defaults are not read: UNVERIFIED).
+    `button_type: state` card shows what Home Assistant does for the domain.
     An empty list is no line."""
     content = config.get("state_content")
     if content is not None:
@@ -1342,7 +1352,9 @@ def _content_keys(config: Mapping[str, Any], *, card: bool) -> list[str]:
         else:  # the times, then the attribute (:108-114)
             out += changed + updated + ([attribute] if shown_attribute else [])
         return out
-    return ["state"] if card and config.get("button_type") == "state" else []
+    if not card or config.get("button_type") != "state":
+        return []
+    return list(DEFAULT_CONTENT.get(entity_id.partition(".")[0], ("state",)))
 
 
 def _line(
@@ -1356,7 +1368,7 @@ def _line(
     card: bool,
     now: datetime | None,
 ) -> str:
-    keys = _content_keys(config, card=card)
+    keys = _content_keys(config, entity_id, card=card)
     if not keys or not entity_id:
         return ""
     state = store.get(entity_id)
@@ -1943,6 +1955,7 @@ def _y_ticks(
 
 def _graph_box(width: float, height: float, has_title: bool, legend: bool) -> ChartBox:
     top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if has_title else 0.0)
+    # `has_title`: a title or an age note, which stands on the same line.
     bottom = GRAPH_PAD + GRAPH_X_LABEL_HEIGHT + (GRAPH_LEGEND_HEIGHT if legend else 0.0)
     return ChartBox(
         GRAPH_PAD + GRAPH_Y_LABEL_WIDTH,
@@ -1962,6 +1975,7 @@ def graph_view(
     fetched_at: float | None,
     time_zone: str | None,
     registries: Registries | None = None,
+    note: str = "",
 ) -> GraphView:
     """The view of a statistics-graph card from the fetched series (C56, E20).
 
@@ -1977,7 +1991,7 @@ def graph_view(
     title_raw = config.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     legend = config.get("hide_legend") is not True
-    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title), legend)))
+    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title or note), legend)))
     plot = Rect(box.x, box.y, box.width, box.height)
     picked: list[tuple[str, tuple[StatPoint, ...]]] = []
     for sid, configured in card_entities(config):
@@ -2013,7 +2027,8 @@ def graph_view(
                 tuple(line.points for line in lines),
             ))
         if any(item.polylines for item in series):
-            y_labels = _y_ticks(labels, span, box)
+            unit = _graph_unit(config, [sid for sid, _name in card_entities(config)], store)
+            y_labels = _y_ticks(labels, span, box, unit)
             x_ticks = tuple(GraphTick(x, text) for x, text in time_ticks(
                 t_range, box, time_zone or "UTC"))
     has_data = any(item.polylines for item in series)
@@ -2024,7 +2039,24 @@ def graph_view(
         ),
         title=title, plot=plot, series=tuple(series) if has_data else (),
         y_labels=y_labels, x_ticks=x_ticks, show_legend=legend, has_data=has_data,
+        note=note,
     )
+
+
+def _graph_unit(config: Mapping[str, Any], ids: list[str], store: EntityStore) -> str:
+    """The unit after the value labels: the card's `unit`, else the one every entity has; ""
+    when they differ or one is not known."""
+    own = config.get("unit")
+    if isinstance(own, str) and own.strip():
+        units: set[object] = {own}
+    else:
+        states = [store.get(sid) for sid in ids]
+        units = {s.attributes.get("unit_of_measurement") if s else None for s in states}
+    unit = units.pop() if len(units) == 1 else None
+    if not isinstance(unit, str) or not unit.strip():
+        return ""
+    text = clean_text(unit.strip(), MAX_AXIS_UNIT)
+    return text if text in ("%", "\u00b0") else f" {text}"
 
 
 def _hourly_sums(
@@ -2054,6 +2086,8 @@ def energy_view(
     tokens: ThemeTokens,
     snapshot: EnergySnapshot | None,
     time_zone: str | None,
+    now: datetime | None = None,
+    note: str = "",
 ) -> EnergyView:
     """The view of an energy-usage-graph card from today's energy statistics (C56, E18).
 
@@ -2069,13 +2103,13 @@ def energy_view(
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     show_legend = node.fields.get("show_legend") is not False
-    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title), show_legend)))
+    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title or note), show_legend)))
     plot = Rect(box.x, box.y, box.width, box.height)
     bars: tuple[Bar, ...] = ()
     legend: tuple[EnergyLegendEntry, ...] = ()
     y_labels: tuple[GraphTick, ...] = ()
     x_ticks: tuple[GraphTick, ...] = ()
-    if snapshot is not None:
+    if snapshot is not None and (now is None or now < snapshot.day_end):  # not yesterday's bars
         t_range = (snapshot.day_start.timestamp(), snapshot.day_end.timestamp())
         prefs = snapshot.prefs
         sums = {
@@ -2121,7 +2155,7 @@ def energy_view(
             tokens.card_background, tokens.state_icon, tokens.primary_text, tokens.secondary_text
         ),
         title=title, plot=plot, bars=bars, legend=legend, y_labels=y_labels, x_ticks=x_ticks,
-        show_legend=show_legend, has_data=bool(bars),
+        show_legend=show_legend, has_data=bool(bars), note=note,
     )
 
 

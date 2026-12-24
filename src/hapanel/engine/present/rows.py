@@ -31,6 +31,7 @@ action, so a tap beside its control does nothing.
 import logging
 from collections.abc import Mapping
 from dataclasses import replace
+from datetime import datetime
 from types import MappingProxyType
 from typing import Final
 
@@ -48,6 +49,7 @@ from hapanel.engine.present.items import (
     _attribute_text,
     entity_item,
     entity_name,
+    state_content_text,
 )
 from hapanel.engine.theme import ThemeTokens, card_style
 from hapanel.engine.translations import Translations
@@ -57,6 +59,9 @@ RowControls = Mapping[str, tuple[Control, ...]]
 
 log = logging.getLogger(__name__)
 
+# Their state is the time of the last press; the row has a key instead (hui-button-entity-row,
+# hui-scene-entity-row).
+PRESS_DOMAINS: Final = frozenset({"button", "input_button", "scene"})
 KIND_TOGGLE: Final = "toggle"
 KIND_ATTRIBUTE: Final = "attribute"
 KIND_DIVIDER: Final = "divider"
@@ -219,6 +224,28 @@ def _toggle_active(store: EntityStore, entity_id: str) -> bool | None:
     return None
 
 
+# entity-secondary-info-config.ts SUBSTITUTIONS: the older words for a second line.
+_SECONDARY: Final = {
+    "position": "current_position", "tilt-position": "current_tilt_position",
+    "area": "area_name", "none": "",
+}
+
+
+def _secondary(
+    config: object, name: str, store: EntityStore, registries: Registries,
+    translations: Translations | None, now: datetime | None,
+) -> str:
+    """The second line of a row, as hui-generic-entity-row: its `secondary_info` is read like a
+    `state_content`, so one that names nothing shows the state; "" when there is none."""
+    wanted = config.get("secondary_info") if isinstance(config, Mapping) else None
+    state = store.get(_entity_id(config))
+    if isinstance(wanted, str):
+        wanted = _SECONDARY.get(wanted, wanted)
+    if state is None or not isinstance(wanted, str | list | tuple) or wanted == "":
+        return ""
+    return state_content_text(state, wanted, registries, translations, name, now)
+
+
 def _entity_row(
     config: object,
     store: EntityStore,
@@ -227,10 +254,20 @@ def _entity_row(
     translations: Translations | None,
     codepoints: Mapping[str, int] | None,
     controls: RowControls,
+    now: datetime | None,
 ) -> ItemView:
-    item = entity_item(config, store, registries, tokens, translations, codepoints)
+    item = entity_item(config, store, registries, tokens, translations, codepoints, now=now)
     own = controls.get(_entity_id(config), ())
-    item = replace(item, controls=tuple(control.view for control in own))
+    item = replace(
+        item,
+        controls=tuple(control.view for control in own),
+        secondary=_secondary(config, item.name, store, registries, translations, now),
+    )
+    state = store.get(_entity_id(config))
+    if own and _entity_id(config).partition(".")[0] in PRESS_DOMAINS and (
+        state is not None and state.state != "unavailable"
+    ):
+        item = replace(item, state_text="")  # its key stands there
     active = _toggle_active(store, _entity_id(config))
     if active is None:
         return item
@@ -247,23 +284,29 @@ def _row(
     codepoints: Mapping[str, int] | None,
     controls: RowControls,
     depth: int,
+    now: datetime | None,
 ) -> ItemView | None:
     if isinstance(config, str):
         if not is_entity_id(config):
             return _unsupported(tokens)
-        return _entity_row(config, store, registries, tokens, translations, codepoints, controls)
+        return _entity_row(
+            config, store, registries, tokens, translations, codepoints, controls, now
+        )
     if not isinstance(config, Mapping):
         return _unsupported(tokens)
     kind = config.get("type")
     if kind is None or kind == "entity":
         if is_entity_id(_entity_id(config)):
             return _entity_row(
-                config, store, registries, tokens, translations, codepoints, controls
+                config, store, registries, tokens, translations, codepoints, controls, now
             )
         return _unsupported(tokens)
     if kind == "attribute":
         if is_entity_id(_entity_id(config)):
-            return _attribute_row(config, store, registries, tokens, codepoints)
+            item = _attribute_row(config, store, registries, tokens, codepoints)
+            return replace(item, secondary=_secondary(
+                config, item.name, store, registries, translations, now
+            ))
         return _unsupported(tokens)
     if kind == "divider":
         return _plain(KIND_DIVIDER, "", tokens)
@@ -278,7 +321,7 @@ def _row(
             return _unsupported(tokens)
         return _row(
             config["row"], store, registries, tokens, ctx, translations, codepoints, controls,
-            depth + 1,
+            depth + 1, now,
         )
     return _unsupported(tokens)
 
@@ -292,6 +335,7 @@ def build_rows(
     translations: Translations | None = None,
     codepoints: Mapping[str, int] | None = None,
     controls: RowControls = MappingProxyType({}),
+    now: datetime | None = None,
 ) -> tuple[ItemView, ...]:
     """The rows of an entities card, in order; a non-list gives no rows. Never raises."""
     if not isinstance(entities, list | tuple):
@@ -301,7 +345,9 @@ def build_rows(
         _logged.add("bound")
         log.warning("rows: entities list over the bound; extra elements dropped")
     for config in entities[:MAX_ITEMS]:
-        row = _row(config, store, registries, tokens, ctx, translations, codepoints, controls, 0)
+        row = _row(
+            config, store, registries, tokens, ctx, translations, codepoints, controls, 0, now
+        )
         if row is not None:
             rows.append(row)
     return tuple(rows)

@@ -328,7 +328,8 @@ _SUB_BUTTON: Mapping[str, FieldSpec] = _schema(
     # show_name, show_icon, attribute), :287-289 (visibility), :238-240 (the three actions);
     # src/tools/state-content.js:49,88-90 (show_state, show_attribute, show_last_changed).
     entity=STR, name=STR, icon=STR, show_name=BOOL, show_icon=BOOL, show_state=BOOL,
-    show_attribute=BOOL, attribute=STR, show_last_changed=BOOL, visibility=VISIBILITY, **_ACTIONS,
+    show_attribute=BOOL, attribute=STR, show_last_changed=BOOL, show_last_updated=BOOL,
+    state_content=STR_OR_LIST, visibility=VISIBILITY, **_ACTIONS,
 )
 _BUBBLE_BUTTON_ACTION = FieldSpec((dict,), sub=_ACTIONS)
 _SUB_BUTTONS = FieldSpec((list,), item=_SUB_BUTTON)
@@ -360,7 +361,10 @@ _SUB_BUTTONS_ANY = FieldSpec(
 #     (base-card/create.js:148-153).
 #   pop-up `cards` holds the child cards (src/bubble-card.js:171,
 #     src/cards/pop-up/cards/create.js:120).
-_BUBBLE_STATE = _schema(show_state=BOOL, show_attribute=BOOL, show_last_changed=BOOL)
+_BUBBLE_STATE = _schema(
+    show_state=BOOL, show_attribute=BOOL, attribute=STR, show_last_changed=BOOL,
+    show_last_updated=BOOL, state_content=STR_OR_LIST,
+)
 _BUBBLE_HIDE = FieldSpec(
     (dict,),
     sub={

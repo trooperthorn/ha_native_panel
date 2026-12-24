@@ -52,7 +52,40 @@ _AGES: Final = (
     ("year", 31557600), ("month", 2629800), ("week", 604800), ("day", 86400), ("hour", 3600),
     ("minute", 60),
 )
-_TIME_KEYS: Final = frozenset({"last_changed", "last_updated", "last-changed", "last-updated"})
+_TIME_KEYS: Final = frozenset({
+    "last_changed", "last_updated", "last-changed", "last-updated",
+    "last_triggered", "last-triggered",
+})
+# const.ts TIMESTAMP_STATE_DOMAINS: the state is the time of the last use, shown as its age.
+_TIME_DOMAINS: Final = frozenset({
+    "ai_task", "button", "conversation", "event", "image", "infrared", "input_button", "notify",
+    "radio_frequency", "scene", "stt", "tag", "tts", "wake_word", "datetime",
+})
+# state-display.ts: what the state line shows when nothing was asked for, and what it leaves out
+# when it is zero. A timer's remaining time and an update's progress are not drawn: the state is.
+DEFAULT_CONTENT: Final[Mapping[str, tuple[str, ...]]] = {
+    "climate": ("state", "current_temperature"), "cover": ("state", "current_position"),
+    "fan": ("percentage",), "humidifier": ("state", "current_humidity"),
+    "light": ("brightness",), "valve": ("state", "current_position"),
+}
+_HIDDEN_ZERO: Final = frozenset({
+    ("valve", "current_position"), ("cover", "current_position"), ("fan", "percentage"),
+    ("light", "brightness"),
+})
+# entity_attributes.ts: the units of attributes. A temperature has the bare degree sign.
+_PERCENT: Final = _HIDDEN_ZERO | frozenset({
+    ("cover", "current_tilt_position"), ("media_player", "volume_level"),
+    ("sensor", "battery_level"),
+    *((domain, key) for domain in ("climate", "humidifier") for key in (
+        "humidity", "current_humidity", "min_humidity", "max_humidity",
+    )),
+})
+_SCALE: Final = {("light", "brightness"): 100 / 255, ("media_player", "volume_level"): 100}
+_DEGREES: Final = frozenset({
+    "temperature", "current_temperature", "target_temperature", "target_temp_high",
+    "target_temp_low", "min_temp", "max_temp",
+})
+_PLACE_KEYS: Final = {"device_name": "device", "area_name": "area", "floor_name": "floor"}
 _TIME_FLAGS: Final = ("show_last_changed", "show_last_updated")
 _MAX_SCAN_DEPTH: Final = 6
 _logged: set[str] = set()
@@ -70,6 +103,7 @@ class ItemView:
     state_color: str
     active: bool
     controls: tuple[ControlView, ...] = ()  # an entities row's own
+    secondary: str = ""  # the second line of an entities row (`secondary_info`)
 
 
 def _own_name(name: str | None, device: str | None) -> str | None:
@@ -155,19 +189,25 @@ def age_text(seconds: float) -> str:
 
 
 def shows_age(value: object, depth: int = 0) -> bool:
-    """True when a card config shows `last_changed` or `last_updated` anywhere, so that the card
-    must be drawn again as time passes."""
+    """True when a card config shows the age of something anywhere (`last_changed` and the like,
+    or an entity whose state is a time), so that the card must be drawn again as time passes."""
     if depth > _MAX_SCAN_DEPTH:
         return False
+    if isinstance(value, str):
+        return value.partition(".")[0] in _TIME_DOMAINS and "." in value
     if isinstance(value, Mapping):
         if any(value.get(flag) is True for flag in _TIME_FLAGS):
             return True
-        content = value.get("state_content")
-        keys = [content] if isinstance(content, str) else content
-        if isinstance(keys, list | tuple) and any(
-            isinstance(key, str) and key.strip() in _TIME_KEYS for key in keys
-        ):
+        entity = value.get("entity")
+        if isinstance(entity, str) and shows_age(entity, depth):
             return True
+        for option in ("state_content", "secondary_info"):
+            content = value.get(option)
+            keys = [content] if isinstance(content, str) else content
+            if isinstance(keys, list | tuple) and any(
+                isinstance(key, str) and key.strip() in _TIME_KEYS for key in keys
+            ):
+                return True
         return any(
             shows_age(item, depth + 1) for item in value.values()
             if isinstance(item, Mapping | list | tuple)
@@ -175,6 +215,17 @@ def shows_age(value: object, depth: int = 0) -> bool:
     if isinstance(value, list | tuple):
         return any(shows_age(item, depth + 1) for item in value)
     return False
+
+
+def _since(value: object, now: datetime | None) -> str | None:
+    """The age of an ISO time such as "2026-12-23T10:11:12+00:00"; None for any other value."""
+    if now is None or not isinstance(value, str):
+        return None
+    try:
+        then = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return age_text((now - then).total_seconds()) if then.tzinfo is not None else None
 
 
 def _attribute_text(value: object) -> str | None:
@@ -190,6 +241,33 @@ def _attribute_text(value: object) -> str | None:
     return None
 
 
+def _content_attribute(
+    state: EntityState, key: str, registries: Registries, translations: Translations | None
+) -> str | None:
+    """An attribute in a state line: with its unit, or in Home Assistant's words."""
+    value = state.attributes.get(key)
+    domain = state.entity_id.partition(".")[0]
+    if (domain, key) in _HIDDEN_ZERO and not value:
+        return None
+    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
+        scale = _SCALE.get((domain, key))
+        text = _attribute_text(value if scale is None else math.floor(value * scale + 0.5))
+        if text is None:
+            return None
+        if (domain, key) in _PERCENT:
+            return text + "%"
+        return text + "\u00b0" if key in _DEGREES else text
+    if isinstance(value, str) and translations is not None:
+        device_class = state.attributes.get("device_class")
+        translated = translations.attribute(
+            state.entity_id, registries.entities.get(state.entity_id),
+            device_class if isinstance(device_class, str) else None, key, value,
+        )
+        if translated is not None:
+            return clean_text(translated, MAX_TEXT)
+    return _attribute_text(value)
+
+
 def state_content_text(
     state: EntityState,
     state_content: object,
@@ -199,9 +277,11 @@ def state_content_text(
     now: datetime | None = None,
 ) -> str:
     """The state line for a `state_content` string or list; the state text when nothing formats.
-    `last_changed` and `last_updated` need `now` and are left out without it."""
+    A time needs `now`: `last_changed` and the like are left out without it."""
     entry = registries.entities.get(state.entity_id)
     plain = state_text(state, entry, translations)
+    if state.entity_id.partition(".")[0] in _TIME_DOMAINS:
+        plain = _since(state.state, now) or plain
     if isinstance(state_content, str):
         keys: Sequence[object] = (state_content,)
     elif isinstance(state_content, list | tuple):
@@ -215,8 +295,20 @@ def state_content_text(
             continue
         if key == "state":
             parts.append(plain)
+        elif key == "entity-id":
+            parts.append(state.entity_id)
         elif key == "name":
             parts.append(name if name is not None else entity_name(None, state, state.entity_id))
+        elif key in _PLACE_KEYS:
+            place = _name_part(
+                {"type": _PLACE_KEYS[key]}, state.entity_id, registries, None, False
+            )
+            if place:
+                parts.append(place)
+        elif key.endswith("triggered") and key in _TIME_KEYS:
+            triggered = _since(state.attributes.get("last_triggered"), now)
+            if triggered is not None:
+                parts.append(triggered)
         elif key in _TIME_KEYS:
             stamp = state.last_changed if key.endswith("changed") else state.last_updated
             if now is not None and stamp > 0:
@@ -226,10 +318,12 @@ def state_content_text(
             if isinstance(value, Mapping | list | tuple):
                 _log_once("structure")
                 continue
-            text = _attribute_text(value)
+            text = _content_attribute(state, key, registries, translations)
             if text is not None:
                 parts.append(text)
-    return clean_text(SEPARATOR.join(parts), MAX_TEXT) if parts else plain
+    if parts:
+        return clean_text(SEPARATOR.join(parts), MAX_TEXT)
+    return plain
 
 
 def _field(config: object, key: str) -> object:
@@ -248,8 +342,10 @@ def entity_item(
     show_state: bool = True,
     show_icon: bool = True,
     now: datetime | None = None,
+    defaults: bool = False,
 ) -> ItemView:
-    """The view of one entity item from an entity id or a map; a missing entity is unavailable."""
+    """The view of one entity item from an entity id or a map; a missing entity is unavailable.
+    `defaults`: without a `state_content` the state line is that of `DEFAULT_CONTENT`."""
     entity = config if isinstance(config, str) else _field(config, "entity")
     entity_id = entity if isinstance(entity, str) else ""
     state = store.get(entity_id) if entity_id else None
@@ -261,10 +357,9 @@ def entity_item(
     else:
         style = card_style(state, tokens)
         content = _field(config, "state_content")
-        if content is None:
-            text = state_text(state, entry, translations)
-        else:
-            text = state_content_text(state, content, registries, translations, name, now)
+        if content is None and defaults:
+            content = DEFAULT_CONTENT.get(entity_id.partition(".")[0])
+        text = state_content_text(state, content, registries, translations, name, now)
     configured = _field(config, "icon")
     icon = icon_for(configured if isinstance(configured, str) else None, state, entry, entity_id)
     active = state is not None and state.state not in _INACTIVE

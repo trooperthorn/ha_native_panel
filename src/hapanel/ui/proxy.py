@@ -243,6 +243,7 @@ def _item_map(item: ItemView) -> dict[str, Any]:
         "stateColor": item.state_color,
         "active": item.active,
         "controls": [control_map(control) for control in item.controls],
+        "secondary": item.secondary,
     }
 
 

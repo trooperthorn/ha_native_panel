@@ -82,6 +82,7 @@ class Rig:
     tmp_path: Path
     sink: Sink = field(default_factory=Sink)
     clock: list[datetime] = field(default_factory=lambda: [START])
+    mono: list[float] = field(default_factory=lambda: [100.0])
     delays: list[float] = field(default_factory=list)
     gates: list[asyncio.Event] = field(default_factory=list)
     conns: list[HAConnection] = field(default_factory=list)
@@ -96,7 +97,9 @@ class Rig:
             self.gates.append(gate)
             await gate.wait()
 
-        self.fetcher = EnergyFetcher(self.sink, lambda: self.clock[0], sleep)
+        self.fetcher = EnergyFetcher(
+            self.sink, lambda: self.clock[0], sleep, monotonic=lambda: self.mono[0]
+        )
         self.entities = EntitySession(EntityStore(), Changes())
 
     async def connect(self) -> HAConnection:
@@ -404,3 +407,17 @@ async def test_a_sink_error_does_not_end_the_task(
     assert "energy sink raised ValueError" in caplog.text
     assert "SECRET-TEXT" not in caplog.text
     assert not rig.tasks[0].done()
+
+
+async def test_the_age_of_the_data_grows_while_requests_are_refused(rig: Rig) -> None:
+    rig.fetcher.set_enabled(True)
+    assert rig.fetcher.data_age() is None
+    await rig.start()
+    await rig.settled(1)
+    assert rig.fetcher.data_age() == 0
+    rig.fake.reject = lambda d: ("not_found", "x") if d["type"] == STATISTICS_COMMAND else None
+    rig.mono[0] += 3600
+    rig.clock[0] += timedelta(hours=9)  # a step of the wall clock does not count
+    rig.gates[-1].set()
+    await rig.settled(2)
+    assert rig.fetcher.data_age() == 3600

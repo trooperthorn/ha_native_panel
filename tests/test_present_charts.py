@@ -198,7 +198,7 @@ def test_huge_boxes_stay_finite(box) -> None:
 
 def test_ticks_hours_and_weekdays() -> None:
     hour = time_ticks((0.0, 6 * 3600.0), BOX, "UTC")
-    assert [t for _, t in hour][:3] == ["00:00", "01:00", "02:00"]
+    assert [t for _, t in hour][:3] == ["12 AM", "1 AM", "2 AM"]
     days = time_ticks((0.0, 20 * 86400.0), BOX, "UTC")
     assert days and all(t in {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"} for _, t in days)
     assert days[0][1] == "Thu"  # 1970-01-01 was a Thursday
@@ -252,18 +252,20 @@ def test_hour_ticks_survive_dst_spring_forward(chicago) -> None:
     start = datetime(2026, 3, 8, tzinfo=chicago).timestamp()  # 00:00 CST
     ticks = time_ticks((start, start + 12 * 3600.0), BOX, "x")
     labels = [t for _, t in ticks]
-    assert labels == ["00:00", "03:00", "04:00", "06:00", "08:00", "10:00", "12:00"]
+    assert labels == ["12 AM", "3 AM", "4 AM", "6 AM", "8 AM", "10 AM", "12 PM"]
 
 
 def test_a_narrow_chart_has_room_for_every_time_label() -> None:
     for width in (40.0, 60.0, 110.0, 150.0):
-        xs = [x for x, _ in time_ticks((0.0, 86400.0), ChartBox(0.0, 0.0, width, 100.0), "UTC")]
-        assert xs and all(b - a >= charts.TICK_PX for a, b in zip(xs, xs[1:], strict=False))
+        ticks = time_ticks((0.0, 86400.0), ChartBox(0.0, 0.0, width, 100.0), "UTC")
+        xs = [x for x, _ in ticks]
+        room = charts.HOUR_TICK_PX if "M" in ticks[0][1] else charts.TICK_PX  # "12 AM" or "Thu"
+        assert xs and all(b - a >= room for a, b in zip(xs, xs[1:], strict=False))
 
 
 def test_midnight_names_the_day_when_the_chart_shows_several() -> None:
     labels = [t for _, t in time_ticks((0.0, 3 * 86400.0), BOX, "UTC")]
-    assert labels == ["Thu", "12:00", "Fri", "12:00", "Sat", "12:00", "Sun"]
+    assert labels == ["Thu", "12 PM", "Fri", "12 PM", "Sat", "12 PM", "Sun"]
 
 
 @pytest.mark.parametrize(
@@ -324,9 +326,9 @@ def test_ticks_bad_ranges(t_range) -> None:
 def test_ticks_follow_zone() -> None:
     try:
         ZoneInfo("Asia/Kolkata")
-        expected = "06:00"  # 05:30 local start, first full hour
+        expected = "6 AM"  # 05:30 local start, first full hour
     except Exception:  # no tz database here: the UTC fallback applies
-        expected = "00:00"
+        expected = "12 AM"
     assert time_ticks((0.0, 4 * 3600.0), BOX, "Asia/Kolkata")[0][1] == expected
 
 
@@ -470,3 +472,15 @@ def test_a_box_off_the_pixel_grid_keeps_every_coordinate_rounded_and_inside() ->
         for seg in bar.segments:
             assert round(seg.y, 2) == seg.y and round(seg.height, 2) == seg.height
             assert box.y <= seg.y and seg.y + seg.height <= box.y + box.height
+
+
+@pytest.mark.parametrize("width", [260.0, 300.0, 348.0, 380.0, 420.0, 600.0])
+def test_twelve_hour_labels_keep_apart(width: float) -> None:
+    """At 11 px a label is about 6.4 px per character; the GUI keeps the first inside the plot."""
+    ticks = time_ticks((0.0, 86400.0), ChartBox(60.0, 0.0, width, 100.0), "UTC")
+    end = 0.0
+    for x, text in ticks:
+        half = len(text) * 6.4 / 2
+        left = max(60.0, x - half)
+        assert left > end + 2
+        end = left + 2 * half

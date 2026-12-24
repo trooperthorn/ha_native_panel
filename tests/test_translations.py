@@ -65,12 +65,13 @@ def test_key_state_missing_falls_through_to_class() -> None:
     assert tr.state("binary_sensor.g", GATE, "door", "off") == "c"
 
 
-def test_only_two_key_shapes_are_kept() -> None:
+def test_only_the_known_key_shapes_are_kept() -> None:
     tr = Translations.from_resources(
         entity={
             "component.zha.entity.binary_sensor.gate.state.on": "ok",
             "component.zha.entity.binary_sensor.gate.name": "no",
-            "component.zha.entity.binary_sensor.gate.state_attributes.x.state.on": "no",
+            "component.zha.entity.binary_sensor.gate.state_attributes.x.state.on": "ok",
+            "component.zha.entity.binary_sensor.gate.other.x.state.on": "no",
             f"{EC}.door.state.on": "wrong category shape",
             "component.zha.entity.binary_sensor..state.on": "no",
             "other.zha.entity.binary_sensor.gate.state.on": "no",
@@ -81,7 +82,7 @@ def test_only_two_key_shapes_are_kept() -> None:
             "component.zha.entity.binary_sensor.gate.state.on": "wrong category shape",
         },
     )
-    assert len(tr.table) == 2
+    assert len(tr.table) == 3
     assert tr.ignored == 7
 
 
@@ -154,3 +155,14 @@ def test_hostile_state_and_class_names_find_nothing() -> None:
 def test_the_ignored_count_does_not_make_two_tables_differ() -> None:
     assert Translations({"a": "b"}, 1) == Translations({"a": "b"}, 2)
     assert Translations({"a": "b"}) != Translations({"a": "c"})
+
+
+def test_an_attribute_value_has_its_own_words() -> None:
+    base = "component.climate.entity_component._"
+    tr = Translations.from_resources(entity_component={
+        f"{base}.state.heat": "Heat",
+        f"{base}.state_attributes.hvac_action.state.heating": "Heating",
+    })
+    assert tr.attribute("climate.a", None, None, "hvac_action", "heating") == "Heating"
+    assert tr.attribute("climate.a", None, None, "hvac_action", "heat") is None
+    assert tr.state("climate.a", None, None, "heating") is None
