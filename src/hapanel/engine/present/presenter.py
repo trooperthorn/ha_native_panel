@@ -597,6 +597,10 @@ class Presenter:
         return self._translations
 
     @property
+    def miles(self) -> bool:
+        return self._miles
+
+    @property
     def tree(self) -> CardTree:
         return self._tree
 

@@ -1732,7 +1732,8 @@ class PanelRuntime:
         """Build the live presenter from the latest registries and tokens; True if it is new.
 
         The registries exist only after the first fetch, so the presenter does too. A changed
-        registry set, user id or theme replaces it; the next FULL frame then carries a fresh tree.
+        registry set, user id, theme or length unit replaces it; the next FULL frame then carries
+        a fresh tree.
         """
         sequence = self._sequence
         registries = sequence.registries if sequence is not None else None
@@ -1746,6 +1747,7 @@ class PanelRuntime:
             and self._presenter_user_id == user_id
             and presenter.tokens == self._tokens
             and presenter.translations == self._translations
+            and presenter.miles == sequence.miles
         ):
             return False
         self._popup.close()

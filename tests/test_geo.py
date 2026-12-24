@@ -73,6 +73,7 @@ def test_the_distance_between_two_places() -> None:
     ("metres", "miles", "text"),
     [(0.0, False, "At home"), (49.0, True, "At home"), (80.0, False, "0.1 km"),
      (1234.0, False, "1.2 km"), (25400.0, False, "25 km"), (1609.344, True, "1.0 mi"),
+     (50.0, True, "0.1 mi"), (50.0, False, "0.1 km"),
      (160934.4, True, "100 mi")],
 )
 def test_the_distance_text_follows_the_unit(metres: float, miles: bool, text: str) -> None:

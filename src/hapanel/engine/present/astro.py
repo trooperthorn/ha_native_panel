@@ -65,7 +65,10 @@ def place_of(latitude: object, longitude: object, height: object = 0.0) -> Place
     values = []
     for value in (latitude, longitude, height):
         ok = isinstance(value, int | float) and not isinstance(value, bool)
-        values.append(float(value) if ok and math.isfinite(value) else None)  # type: ignore[arg-type]
+        try:
+            values.append(float(value) if ok and math.isfinite(value) else None)  # type: ignore[arg-type]
+        except OverflowError:  # an integer too large for a float
+            values.append(None)
     lat, lng, up = values
     if lat is None or lng is None or abs(lat) > 90 or abs(lng) > 180:
         return None

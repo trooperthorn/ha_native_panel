@@ -281,7 +281,7 @@ A test proves steps 3 to 6 (M3.2): in the Qt CI job, a signal spy on every `Card
 3. The bytes travel in a `StillDelta` keyed by a slot id that the engine assigns per card (an integer, not an entity id).
 4. The GUI decodes in a `QThreadPool` worker with `QImage.loadFromData(data, "JPEG")`, the format named explicitly (C57), and discards a result that arrives after 2 s. A failure keeps the last good image.
 5. QML shows it through a `QQuickImageProvider` registered under a fixed id: `image://stills/<slot>/<generation>`. The provider returns only images the decode worker produced, so the `Image` source never names an HA URL, and the QML network access manager factory refuses every request anyway (C55, as in the spike's `RefusingNamFactory`).
-6. A map card's tile takes the same path with `[map] tiles = true`: `GET /api/map_tiles/raster/<zoom>/<column>/<row>.png` on the HA host, PNG only, fetched once per tile like an uploaded image. A refused tile (403, 404, 502) stops nothing else, and the card shows a tile only when it is the one its pin was placed on.
+6. A map card's tile takes the same path with `[map] tiles = true`: `GET /api/map_tiles/raster/<zoom>/<column>/<row>.png` on the HA host, PNG only, fetched like an uploaded image (again every 900 s while shown). A refused tile (403, 404, 502) stops nothing else, and the card shows a tile only when it is the one its pin was placed on.
 
 ## 4. Persistent state and the fake-store switch
 

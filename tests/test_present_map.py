@@ -120,7 +120,8 @@ def test_a_zone_shows_its_radius_and_the_first_entity_counts() -> None:
 @pytest.mark.parametrize("attributes", [
     None, {}, {"latitude": 1.0}, {"latitude": "1", "longitude": "2"},
     {"latitude": 91.0, "longitude": 0.0}, {"latitude": float("nan"), "longitude": 0.0},
-    {"latitude": True, "longitude": 0.0},
+    {"latitude": True, "longitude": 0.0}, {"latitude": 10**400, "longitude": 1},
+    {"latitude": 1, "longitude": 10**400},
 ])
 def test_an_entity_without_a_usable_location_has_no_tile(
     attributes: dict[str, Any] | None

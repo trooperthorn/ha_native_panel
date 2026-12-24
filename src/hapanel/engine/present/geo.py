@@ -65,6 +65,6 @@ def distance_text(metres: float, miles: bool) -> str:
     """A distance from home in words: "At home", "1.2 km", "25 km", or miles when asked."""
     if metres < HOME_METRES:
         return AT_HOME
-    value = metres / (MILE_METRES if miles else 1000.0)
+    value = max(metres / (MILE_METRES if miles else 1000.0), 0.1)  # never "0.0 mi" away
     unit = "mi" if miles else "km"
     return f"{value:.1f} {unit}" if value < 10 else f"{value:.0f} {unit}"
