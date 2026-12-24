@@ -188,6 +188,7 @@ from hapanel.engine.present.controls import (
     is_media_card,
 )
 from hapanel.engine.present.faces import CLIMATE_TYPE, MEDIA_TYPE, climate_view, media_view
+from hapanel.engine.present.foreach import drawable
 from hapanel.engine.present.items import age_text, shows_age
 from hapanel.engine.present.measure import MEASURE_EPSILON, WIDTH_EPSILON
 from hapanel.engine.present.receiver import (
@@ -799,6 +800,7 @@ class Presenter:
         not cover them) and evaluates every live list again, so a membership change missed while
         disconnected is picked up. If that changes the tree (a wrapper without a template that
         now has one, or a child of another kind) the model is presented in full."""
+        model = drawable(model)
         if model_hash == self._hash and self._nodes and self._adopt(model, model_hash):
             return
         self._present_full(model, model_hash, keep_measured=False)
@@ -1698,7 +1700,7 @@ def _cut_short(model: Dashboard, view: View | None) -> frozenset[str]:
         f"{node.path}.{match.group(1)}[{match.group(2)}]"
         for section in view.sections
         for card in section.cards
-        for node in (resolve_drawn(card)[0],)
+        for node in iter_nodes(resolve_drawn(card)[0])
         if node.type == "heading"
         for entry in model.side_table
         if entry.startswith(f"{node.path}.")
