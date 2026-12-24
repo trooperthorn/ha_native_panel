@@ -810,6 +810,167 @@ def test_the_entities_of_an_outage_are_followed() -> None:
     assert {"sensor.g", "sensor.out", "sensor.gen"} <= set(node.entity_refs)
 
 
+def test_the_importer_keeps_the_unit_and_dot_options() -> None:
+    store = _store(g=("1299", "W"))
+    node = _node({"grid": {"entity": "sensor.g"}}, max_expected_power=10000, kilo_threshold=5000)
+    assert (node.fields["max_expected_power"], node.fields["kilo_threshold"]) == (10000, 5000)
+    view = flow_view(node, Rect(0, 0, 400, 340), True, store, Registries(), TOKENS)
+    assert [n.value_text for n in view.nodes] == ["In 1299 W", "1299 W"]
+    (edge,) = view.edges
+    length = math.dist(edge.points[:2], edge.points[2:])
+    assert edge.seconds == dot_seconds(1299.0, length, {"max_expected_power": 10000})
+    assert edge.seconds != dot_seconds(1299.0, length, {})
+
+
+def test_the_older_threshold_name_alone_keeps_the_default_threshold() -> None:
+    store = _store(g=("1299", "W"))
+    node = _node({"grid": {"entity": "sensor.g"}}, watt_threshold=5000)
+    assert "watt_threshold" not in node.fields
+    view = flow_view(node, Rect(0, 0, 400, 340), True, store, Registries(), TOKENS)
+    assert [n.value_text for n in view.nodes] == ["In 1.3 kW", "1.3 kW"]
+
+
+def test_a_number_too_large_for_a_float_gives_the_default() -> None:
+    huge = 10**400
+    store = _store(g=("1299", "W"))
+    names = (
+        "kilo_threshold", "mega_threshold", "base_decimals", "kilo_decimals", "mega_decimals",
+        "min_flow_rate", "max_flow_rate", "min_expected_power", "max_expected_power",
+    )
+    node = _node({"grid": {"entity": "sensor.g"}}, **dict.fromkeys(names, huge))
+    view = flow_view(node, Rect(0, 0, 400, 340), True, store, Registries(), TOKENS)
+    assert [n.value_text for n in view.nodes] == ["In 1.3 kW", "1.3 kW"]
+    (edge,) = view.edges
+    assert edge.seconds == dot_seconds(1299.0, math.dist(edge.points[:2], edge.points[2:]), {})
+
+
+def test_a_very_large_flow_rate_keeps_the_dots_in_their_range() -> None:
+    for name in ("min_flow_rate", "max_flow_rate"):
+        for huge in (1e308, -1e308, 10**308, -(10**308), 4e307):
+            for amount in (50.0, 1299.0, 5000.0):
+                assert 0.5 <= dot_seconds(amount, 250.0, {name: huge}) <= 30.0, (name, huge, amount)
+    assert dot_seconds(50.0, 250.0, {"max_flow_rate": 1e308}) == 30.0
+    assert dot_seconds(50.0, 250.0, {"max_flow_rate": -1e308}) == 0.5
+    store = _store(g=("50", "W"))
+    node = _node({"grid": {"entity": "sensor.g"}}, max_flow_rate=1e308)
+    assert node.fields["max_flow_rate"] == 1e308
+    view = flow_view(node, Rect(0, 0, 400, 340), True, store, Registries(), TOKENS)
+    assert [e.seconds for e in view.edges] == [30.0]
+
+
+# --- what a card switches off --------------------------------------------------------------------
+
+
+def test_a_zero_solar_value_can_be_switched_off() -> None:
+    def solar(state: str, **options: Any) -> str:
+        fields = {"solar": {"entity": "sensor.s", **options}}
+        return str(_texts(fields, _store(s=(state, "W")))["solar"])
+
+    assert solar("-14", display_zero_state=False) == ""
+    assert solar("-14") == solar("-14", display_zero_state=True) == "0 W"
+    assert solar("3", display_zero_state=False, display_zero_tolerance=5) == ""
+    assert solar("14", display_zero_state=False) == "14 W"
+    assert solar("unavailable", display_zero_state=False) == "Unavailable"
+    for other in (None, 0, "", "false"):  # only a literal false switches it off, as in the card
+        assert solar("0", display_zero_state=other) == "0 W", other
+    # solar only: the grid and the battery keep their value at 0
+    off = {"entity": "sensor.s", "display_zero_state": False}
+    texts = _texts({"grid": off, "solar": off, "battery": off}, _store(s=("0", "W")))
+    assert texts == {"grid": "0 W", "solar": "", "battery": "0 W", "home": "0 W"}
+
+
+def test_idle_lines_are_hidden_in_mode_hide() -> None:
+    entities = {
+        "grid": {"entity": "sensor.g"}, "solar": {"entity": "sensor.s"},
+        "battery": {"entity": "sensor.b"},
+        "individual": [{"entity": "sensor.a", "display_zero": True}],
+    }
+
+    def lines(store: EntityStore, **options: Any) -> list[tuple[str, str]]:
+        node = _node(entities, **options)
+        data = read_flow(node.fields, store, Registries())
+        view = flow_view(node, Rect(0, 0, 400, 340), True, store, Registries(), TOKENS)
+        assert len(view.edges) == len(data.flows)
+        return [(f.source, f.target) for f in data.flows]
+
+    def store(g: str, s: str = "0", b: str = "0", a: str = "0") -> EntityStore:
+        return _store(g=(g, "W"), s=(s, "W"), b=(b, "W"), a=(a, "W"))
+
+    hide = {"display_zero_lines": {"mode": "hide"}}
+    every = [
+        ("grid", "home"), ("solar", "home"), ("battery", "home"), ("solar", "battery"),
+        ("home", "individual0"),
+    ]
+    assert lines(store("1299")) == every
+    assert lines(store("1299"), **hide) == [("grid", "home")]
+    # all of the import charges the battery: the card keeps the grid to home line
+    assert lines(store("500", b="-500"), **hide) == [("grid", "home")]
+    assert lines(store("-900", s="1000", a="50"), **hide) == [
+        ("solar", "home"), ("solar", "grid"), ("home", "individual0")
+    ]
+    # a line at 0 stays when the reading of its own source or device cannot be used
+    assert lines(store("1299", s="unavailable"), **hide) == [
+        ("grid", "home"), ("solar", "home"), ("solar", "battery")
+    ]
+    assert lines(store("0", b="unavailable"), **hide) == [("battery", "home")]
+    assert lines(store("unavailable", a="50"), **hide) == [
+        ("grid", "home"), ("home", "individual0")
+    ]
+    assert lines(store("1299", a="unavailable"), **hide) == [
+        ("grid", "home"), ("home", "individual0")
+    ]
+    # while the split is not made, the lines of a source that gives something stay as well; a
+    # source at a known 0 has none (grid and solar two lines up)
+    assert lines(store("-200", s="500", b="unavailable"), **hide) == [
+        ("solar", "home"), ("battery", "home"), ("solar", "battery")
+    ]
+    assert lines(store("unavailable", b="300"), **hide) == [("grid", "home"), ("battery", "home")]
+    assert lines(store("unavailable", b="-300"), **hide) == [("grid", "home")]
+    mixed = _store(g=("1299", "W"), s=("5", "Wh"), b=("0", "W"), a=("0", "W"))
+    assert lines(mixed, **hide) == [("grid", "home"), ("solar", "home"), ("solar", "battery")]
+    assert lines(mixed) == every
+    for other in (
+        {"mode": "show"}, {"mode": "transparency"}, {"mode": "grey_out"}, {"mode": "custom"},
+        {"transparency": 50},
+    ):
+        assert lines(store("1299"), display_zero_lines=other) == every, other
+    for odd in ("hide", None, ["hide"]):  # not a map: ignored here as by the importer
+        fields = {"entities": entities, "display_zero_lines": odd}
+        assert len(read_flow(fields, store("1299"), Registries()).flows) == len(every), odd
+
+
+def test_mode_hide_keeps_the_line_of_a_generator_that_cannot_be_read() -> None:
+    store = _store(g=("300", "W"), s=("0", "W"), out=("on", None), gen=("unavailable", "W"))
+    outage = {"entity": "sensor.out"}
+    fields = {
+        "entities": {
+            "grid": {"entity": "sensor.g", "power_outage": outage},
+            "solar": {"entity": "sensor.s"},
+        },
+        "display_zero_lines": {"mode": "hide"},
+    }
+    assert read_flow(fields, store, Registries()).flows == ()  # the grid gives nothing
+    outage["entity_generator"] = "sensor.gen"
+    flows = read_flow(fields, store, Registries()).flows
+    assert [(f.source, f.target) for f in flows] == [("grid", "home")]
+
+
+def test_a_blank_name_is_kept_empty() -> None:
+    store = _store(g=("300", "W"), s=("5", "W"))
+
+    def names(**options: Any) -> list[str]:
+        fields = {
+            "grid": {"entity": "sensor.g"}, "solar": {"entity": "sensor.s", **options},
+            "home": dict(options),
+        }
+        data = read_flow({"entities": fields}, store, Registries())
+        return [n.name for n in data.nodes[1:]]
+
+    assert names(name=" ") == names(name=" \t ") == ["", ""]
+    assert names(name="") == names() == names(name=5) == ["Solar", "Home"]
+    assert names(name=" Roof ") == ["Roof", "Roof"]
+
+
 def test_an_outage_with_the_grid_alone_leaves_the_home_at_zero() -> None:
     store = _store(g=("unavailable", "W"), out=("on", None), gen=("unavailable", "W"))
     outage = {"entity": "sensor.out"}

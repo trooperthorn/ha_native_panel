@@ -187,7 +187,7 @@ The engine's registry (`hapanel.engine.importer.cards.REGISTRY`) already holds t
 | custom:bubble-card, button | native | Room button: icon, name, state, sub-button icons with their visibility; tap and hold inert | store, visibility |
 | custom:bubble-card, pop-up | native (container) | Not drawn in M3. Its header and contents are M5. It occupies no grid cell (`PopupDef`, not a card of its section) | none |
 | calendar | degraded | List of today and the next six days without the view switcher; today highlighted | `calendar/event/subscribe` (or a fetch) for those seven days |
-| custom:power-flow-card-plus | degraded | Node diagram with live values and a moving dot per flow; no grid-battery line, outage or secondary values | store |
+| custom:power-flow-card-plus | degraded | Node diagram with live values and a moving dot per flow; no grid-battery line, outage or secondary values. A dashboard can switch off the solar value at 0 (`display_zero_state: false`, solar only), idle lines (`display_zero_lines.mode: hide`) and a name (a `name` of blanks); the other line modes are not built | store |
 | custom:windrose-card | degraded | Direction and speed bins as a rose, ring percentages, one bar per speed sensor | `history/history_during_period`, every 900 s |
 | custom:horizon-card | degraded | The sun's curve, sun, moon and the fields the card asks for, computed on the panel; without a location a simple arc from `sun.sun` | `get_config` (location), store (`sun.sun` added to the subscription, see 5) |
 | custom:weatherwise-card | placeholder | Framed card with the picture of its `[cameras] radar` camera, else "Radar not available on this display", plus HA's hourly forecast strip on the metro card (D17) | `weather/subscribe_forecast` |

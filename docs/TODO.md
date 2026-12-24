@@ -78,6 +78,10 @@ Cards that are drawn simpler than in the browser. Build only what is missed on t
 - [ ] Calendar: the seven-day list only, without the view switcher.
 - [ ] Ages of 22 hours and more: whole days, weeks, months and years. The browser counts by the
       calendar and says "yesterday" or "last week", which needs the local date.
+- [ ] Power flow card: the `display_zero_lines` modes `transparency`, `grey_out` and `custom` are
+      drawn as `show`, a unit or dot speed option written as text is not used, and
+      `display_zero_state: false` hides the value at 0 for solar only, not for a device or the
+      fossil fuel node (which is not drawn).
 
 Larger, after the panel has replaced the browser kiosk:
 
