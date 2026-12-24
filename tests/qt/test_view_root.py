@@ -342,7 +342,8 @@ def test_one_entity_change_notifies_exactly_one_property_set(tmp_path: Path) -> 
     ]
     assert fired == sorted(
         [
-            (BETA, "stateText"), (BETA, "background"), (BETA, "iconColor"),
+            # The tile keeps its background: off is the page colour too, as on was.
+            (BETA, "stateText"), (BETA, "iconColor"),
             (BETA, "nameColor"), (BETA, "stateColor"), (BETA, "icon"),
             (lights, "rect"), (lights, "items"), *after_it, *rooms,
         ]

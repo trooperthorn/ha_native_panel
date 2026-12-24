@@ -72,6 +72,12 @@ until the soak ends. The version shows the CI run and the commit, for example
 `0.0.1+ci812.g6b07b99`. The repository keeps the last 10 versions; to go back
 to one, `apt list -a hapanel`, then `sudo apt install hapanel=<version>`.
 
+Card colours: the panel draws every card on the page colour. Only a room
+button (bubble-card) that is off is grey and only an unavailable card is dark
+red. There is no switch for it. Manual step: none, the upgrade brings it.
+Undo: install the version before it, as above. The look on the panel is
+UNVERIFIED.
+
 ## 2. Soak evidence (D21, D37)
 
 The journal on Raspberry Pi OS is in RAM, so a reset would lose the seven days.
@@ -409,6 +415,24 @@ removing its file or line, then
    `sudo journalctl -u hapanel -b`: a mistake in the `radar` list turns the pictures off and
    says why. Keep one `[cameras]` section; a second one is not valid TOML and stops the panel.
 
+   What a radar card says tells the two other causes apart:
+
+   - `Radar not available on this display` on one card while another shows a picture: the
+     `radar` list is shorter than the number of radar cards on that one screen (a view or a
+     pop-up; each starts at the first camera of the list). The journal says so once for each
+     start, with the counts only: `sudo journalctl -u hapanel -b | grep "cameras.radar has"`.
+   - `Waiting for the radar picture`: the camera is listed, but Home Assistant gives no image
+     for it. Open the camera in Home Assistant and check its still image URL.
+
+   **A second camera for the metro radar card.** Manual step: in Home Assistant add another
+   Generic Camera with the same still image URL and its own `bbox`,
+   `<west>,<south>,<east>,<north>`: centre the box on the latitude and longitude of the metro
+   card in the dashboard, and keep it 1.2 times as wide as high. Leave the stream source empty.
+   Then add the id Home Assistant gave the camera to the end of both lists, as
+   `camera.<metro_radar>` stands above, and restart hapanel. The card says
+   `Waiting for the radar picture` and then shows the picture. Undo: take the id out of both
+   lists, restart hapanel, and delete the Generic Camera in Home Assistant.
+
    **Forecast strip of the metro radar card.** The strip uses the weather entity of the first
    weather card on the screen. A weather station without hourly data gives one 12-hour outlook
    there. To use another weather entity, one with hourly data, add its id (`weather.hourly`
@@ -457,7 +481,11 @@ removing its file or line, then
    Test one lamp first: tap it, watch the lamp, and read `journalctl -u hapanel`. Then a slider,
    then something that asks for confirmation, and answer Cancel once.
 3. **PIN.** Run `sudo hapanel-set-pin`; it restarts the panel. Without a PIN, the calls that need
-   one are refused with a notice. Test a wrong PIN once.
+   one are refused with a notice. Test a wrong PIN once. Then tap Front Entry on the main
+   view: the keypad comes up, titled with what it will do and marked `Panel PIN`. Cancel
+   leaves the lock alone; the right PIN operates it. The Garage Door tile does the same.
+   The Alarm tile and the Doors and Windows tile still open the pop-up. Undo:
+   `sudo hapanel-set-pin --clear`; the two tiles then open their pop-ups again.
 4. **Blanking.** Set both keys, using the connector name that `wlr-randr` shows:
 
    ```
@@ -478,13 +506,44 @@ removing its file or line, then
    browser_id = "<id>"
    ```
 
+   **An id of its own, registered by the panel (UNVERIFIED on a real Browser Mod).** The panel
+   can register its id itself, so the kiosk's id is not needed. Registering adds a browser, a
+   device and about a dozen entities to Home Assistant, so it needs `HAPANEL_READONLY=0` in
+   `switches.conf` as well as `HAPANEL_BRIDGE=on`. Pick a new id of lowercase letters, digits
+   and underscores only (`<id>` stands for it here), since it becomes part of the entity ids,
+   such as `light.<id>_screen`. Then set both keys and restart hapanel:
+
+   ```
+   [bridge]
+   browser_id = "<id>"
+   register = true
+   ```
+
+   Check by hand: `sudo journalctl -u hapanel -b` shows
+   `bridge: registered the browser id in Browser Mod`, and the id is listed under Registered
+   Browsers in Browser Mod's panel in Home Assistant with its entities available. A line that
+   starts with `bridge: not registering` says why it did not: read-only, or an id of another
+   shape. `register is locked` means that Browser Mod's "Lock register" setting is on; the
+   panel honors it. Turn `light.<id>_screen` off and on once and watch the wall. The Home
+   Assistant helpers that name a browser, `input_text.console_browser_id` for the screen light
+   and `input_text.broadcast_browsers` for the broadcasts, still hold what they held: change
+   them to `<id>` only if the wall should take those, and note the old values first.
+
+   To undo it, set `register = false` (or remove the line), restart hapanel, delete the browser
+   under Registered Browsers in Browser Mod, and put the old values back in the two helpers.
+   The panel registers once per start, so a browser that is deleted while `register = true`
+   comes back at the next restart. A version of the panel without this setting does not start
+   with a `register` key in the file, so remove the key before you downgrade.
+
 6. **Live video.** Install the suggested packages, then turn it on:
    `sudo apt install gstreamer1.0-gl gstreamer1.0-nice gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-qt6 python3-gi gir1.2-gst-plugins-bad-1.0`,
    then `sudo cp /etc/hapanel/panel-live-video.conf.example /etc/systemd/system/hapanel.service.d/live-video.conf`.
    Open a camera pop-up. The journal shows `live video: starting`, `connected` and
    `first picture after N s`. "Live video unavailable" means that the still stayed; the journal
-   says why. While it plays, watch go2rtc and ffmpeg on the Home Assistant host. If together they
-   stay above 15 percent of one core, remove the drop-in. Open at most one test pop-up a minute.
+   says why. With live video off or failed, the still in a camera pop-up is fetched every 2 s
+   (UNVERIFIED: the load of this on the Home Assistant host is not measured). While it plays,
+   watch go2rtc and ffmpeg on the Home Assistant host. If together they stay above 15 percent of
+   one core, remove the drop-in. Open at most one test pop-up a minute.
 7. **Doorbell sound (Listen).** Do this after live video works, and set the speaker's volume low
    first. Install the tools with `sudo apt install gstreamer1.0-alsa alsa-utils`. Run
    `sudo aplay -L` and pick the speaker's name; for HDMI it is usually
@@ -505,8 +564,10 @@ removing its file or line, then
    `the sound failed` says what is wrong; the picture stays either way. Sound makes Home Assistant
    run an extra ffmpeg, so watch its load again as in step 6.
 
-The alarm keypad on the locked screen is `keypad = true` in the `[actions]` table. The code then
-crosses the network in clear text until Home Assistant is reached over TLS (H10), so it is off.
+The alarm keypad on the locked screen is `keypad = true` in the `[actions]` table. The same key
+lets a control in a pop-up, or a lock tile, ask for the code of an alarm or a lock that wants
+one. The code then crosses the network in clear text until Home Assistant is reached over TLS
+(H10), so it is off. A lock that wants a code opens its pop-up from the tile while it is off.
 
 ## 8. Recovery screen (Sean-only, UNVERIFIED until run)
 

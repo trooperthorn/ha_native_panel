@@ -84,6 +84,9 @@ FIELDS: dict[str, tuple[str, str]] = {
     "plot": ("plot", "plotChanged"),
     "series": ("series", "seriesChanged"),
     "y_labels": ("yLabels", "yLabelsChanged"),
+    "y_labels_right": ("yLabelsRight", "yLabelsRightChanged"),
+    "y_color": ("yColor", "yColorChanged"),
+    "y_color_right": ("yColorRight", "yColorRightChanged"),
     "x_ticks": ("xTicks", "xTicksChanged"),
     "show_legend": ("showLegend", "showLegendChanged"),
     "has_data": ("hasData", "hasDataChanged"),
@@ -187,6 +190,9 @@ _DEFAULTS: dict[str, Any] = {
     "plot": Rect(0.0, 0.0, 0.0, 0.0),
     "series": (),
     "y_labels": (),
+    "y_labels_right": (),
+    "y_color": "",
+    "y_color_right": "",
     "x_ticks": (),
     "show_legend": True,
     "has_data": False,
@@ -495,7 +501,7 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         )
     if field == "series":
         return lambda self: [_series_map(item) for item in self._values["series"]]
-    if field in ("y_labels", "x_ticks"):
+    if field in ("y_labels", "y_labels_right", "x_ticks"):
         return lambda self: [_tick_map(tick) for tick in self._values[field]]
     if field == "bars":
         return lambda self: [_bar_map(bar) for bar in self._values["bars"]]
@@ -600,6 +606,9 @@ class CardProxy(QObject):
     plotChanged = Signal()  # noqa: N815
     seriesChanged = Signal()  # noqa: N815
     yLabelsChanged = Signal()  # noqa: N815
+    yLabelsRightChanged = Signal()  # noqa: N815
+    yColorChanged = Signal()  # noqa: N815
+    yColorRightChanged = Signal()  # noqa: N815
     xTicksChanged = Signal()  # noqa: N815
     showLegendChanged = Signal()  # noqa: N815
     hasDataChanged = Signal()  # noqa: N815
@@ -740,6 +749,13 @@ class CardProxy(QObject):
     plot = Property(QRectF, _getter("plot"), notify=plotChanged)
     series = Property(list, _getter("series"), notify=seriesChanged)
     yLabels = Property(list, _getter("y_labels"), notify=yLabelsChanged)  # noqa: N815
+    yLabelsRight = Property(  # noqa: N815
+        list, _getter("y_labels_right"), notify=yLabelsRightChanged
+    )
+    yColor = Property(str, _getter("y_color"), notify=yColorChanged)  # noqa: N815
+    yColorRight = Property(  # noqa: N815
+        str, _getter("y_color_right"), notify=yColorRightChanged
+    )
     xTicks = Property(list, _getter("x_ticks"), notify=xTicksChanged)  # noqa: N815
     showLegend = Property(bool, _getter("show_legend"), notify=showLegendChanged)  # noqa: N815
     hasData = Property(bool, _getter("has_data"), notify=hasDataChanged)  # noqa: N815

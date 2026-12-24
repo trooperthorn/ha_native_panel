@@ -41,7 +41,7 @@ _SCHEMA: dict[str, frozenset[str]] = {
     "display": frozenset({"output", "rotation", "scale", "idle_off_seconds"}),
     "touch": frozenset({"ids"}),
     "offline": frozenset({"limited_after_seconds"}),
-    "bridge": frozenset({"browser_id"}),
+    "bridge": frozenset({"browser_id", "register"}),
     "cameras": frozenset({"allowlist", "radar"}),
     "weather": frozenset({"forecast_entity"}),
     "map": frozenset({"tiles"}),
@@ -71,6 +71,7 @@ class Config:
     touch_ids: tuple[str, ...] = ()
     limited_after_seconds: int | None = DEFAULT_LIMITED_AFTER_SECONDS  # None means never
     browser_id: str | None = None
+    bridge_register: bool = False  # register browser_id in Browser Mod; changes Home Assistant
     camera_allowlist: tuple[str, ...] = ()
     # The pictures of the radar cards, in the order the cards come in; allowlisted too.
     radar_cameras: tuple[str, ...] = ()
@@ -137,6 +138,7 @@ def load_config(path: Path) -> Config:
     take("touch", "ids", _check_name_list, "touch_ids")
     take("offline", "limited_after_seconds", _check_offline, "limited_after_seconds")
     take("bridge", "browser_id", _check_name, "browser_id")
+    take("bridge", "register", _check_flag, "bridge_register")
     take("cameras", "allowlist", _check_cameras, "camera_allowlist")
     take("weather", "forecast_entity", _check_weather, "forecast_entity")
     take("map", "tiles", _check_flag, "map_tiles")

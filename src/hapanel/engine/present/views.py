@@ -104,7 +104,8 @@ tile. `note` is what the empty map area says. The coordinates themselves are in 
 no log line. The card takes no tap.
 
 `BubbleButtonView` (M3.5 part 3) is the inert bubble-card room button (`card_type: button`, not a
-slider): icon with glyph, name, state line, the card-mod colours of the tile (D40) and
+slider): icon with glyph, name, state line, the card-mod colours of the tile (D40), except that it
+alone keeps the `card-off` grey while it is off (`card_style(..., room=True)`), and
 `sub_buttons`, a bounded tuple of `SubButtonView(icon, icon_glyph, state_text, shown)`. Field rules,
 cited to the local fork `ha_card_bubble` src/: name and icon default to shown (components/base-card/
 changes.js:64-65); the state line shows only what `state_content` or the legacy keys `show_state`,
@@ -185,6 +186,7 @@ from hapanel.engine.present.charts import (
     ChartBox,
     Polyline,
     StatPoint,
+    matched_axis,
     nice_axis,
     sane_box,
     series_polylines,
@@ -346,6 +348,9 @@ MAX_GRAPH_SERIES: Final = 12  # series per statistics-graph card; the palette ha
 GRAPH_PAD: Final = 16.0  # padding left, right, top and bottom of the plot area
 GRAPH_TITLE_HEIGHT: Final = 32.0  # the title line, when the card has a title
 GRAPH_Y_LABEL_WIDTH: Final = 44.0  # room left of the axis box for the y labels
+# With two axes each side gets this instead, for labels that carry a unit ("15,000 W").
+GRAPH_Y_DUAL_WIDTH: Final = 60.0
+GRAPH_DUAL_MIN_PLOT: Final = 120.0  # a card too narrow to keep this plot width keeps one axis
 GRAPH_X_LABEL_HEIGHT: Final = 20.0  # room below the axis box for the time ticks
 ROSE_LEAST: Final = 120.0  # px of height a rose keeps before a speed bar is drawn
 GRAPH_LEGEND_HEIGHT: Final = 24.0  # one legend row below the time ticks
@@ -617,6 +622,9 @@ class GraphView(CardView):
     show_legend: bool
     has_data: bool  # at least one polyline
     note: str = ""  # how old the data is, once a refresh has been missed
+    y_labels_right: tuple[GraphTick, ...] = ()  # the second unit's labels; () with one axis
+    y_color: str = ""  # the left labels' colour; "" is the theme's
+    y_color_right: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1555,7 +1563,7 @@ def bubble_button_view(
     state = store.get(entity_id) if entity_id else None
     entry = registries.entities.get(entity_id)
     style = card_style(state if entity_id and state is not None else
-                       UNAVAILABLE if entity_id else "unknown", tokens)
+                       UNAVAILABLE if entity_id else "unknown", tokens, room=True)
     name = entity_name(fields_.get("name"), state, entity_id, registries)
     configured = fields_.get("icon")
     icon = icon_for(configured if isinstance(configured, str) else None, state, entry, entity_id)
@@ -2175,14 +2183,18 @@ def _y_ticks(
     )
 
 
-def _graph_box(width: float, height: float, has_title: bool, legend: bool) -> ChartBox:
+def _graph_box(
+    width: float, height: float, has_title: bool, legend: bool, dual: bool = False
+) -> ChartBox:
     top = GRAPH_PAD + (GRAPH_TITLE_HEIGHT if has_title else 0.0)
     # `has_title`: a title or an age note, which stands on the same line.
     bottom = GRAPH_PAD + GRAPH_X_LABEL_HEIGHT + (GRAPH_LEGEND_HEIGHT if legend else 0.0)
+    left = GRAPH_Y_DUAL_WIDTH if dual else GRAPH_Y_LABEL_WIDTH
+    right = GRAPH_Y_DUAL_WIDTH if dual else 0.0
     return ChartBox(
-        GRAPH_PAD + GRAPH_Y_LABEL_WIDTH,
+        GRAPH_PAD + left,
         top,
-        max(0.0, width - 2 * GRAPH_PAD - GRAPH_Y_LABEL_WIDTH),
+        max(0.0, width - 2 * GRAPH_PAD - left - right),
         max(0.0, height - top - bottom),
     )
 
@@ -2207,15 +2219,20 @@ def graph_view(
     a name is the configured name, else the friendly name, else the id, with the stat type added
     when the card has more than one. Colours come from `GRAPH_PALETTE`. Coordinates come from
     `present.charts`, so they are finite and inside `plot`. Without a fetch time or any usable
-    point `has_data` is false and there are no polylines, labels or ticks."""
+    point `has_data` is false and there are no polylines, labels or ticks.
+
+    Two axes: when the series that draw a line have exactly two units between them, each one
+    known, the card sets no `unit`, `min_y_axis` or `max_y_axis` and the plot keeps
+    `GRAPH_DUAL_MIN_PLOT`, the first series' unit gets the left axis and the other unit the right
+    one (`y_labels_right`), each over its own values. The right labels stand on the left axis's
+    grid lines (`charts.matched_axis`). A side's labels take the series colour when that side has
+    one series (`y_color`, `y_color_right`)."""
     config = node.fields
     _period, types, days = stat_params(config)
     title_raw = config.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     legend = config.get("hide_legend") is not True
-    box = ChartBox(*sane_box(_graph_box(rect.width, rect.height, bool(title or note), legend)))
-    plot = Rect(box.x, box.y, box.width, box.height)
-    picked: list[tuple[str, tuple[StatPoint, ...]]] = []
+    picked: list[tuple[str, tuple[StatPoint, ...], str]] = []
     for sid, configured in card_entities(config):
         for stat_type in types:
             points = snapshot.get((sid, stat_type))
@@ -2224,36 +2241,79 @@ def graph_view(
             name = entity_name(configured, store.get(sid), sid, registries)
             if len(types) > 1:
                 name = clean_text(f"{name} {stat_type}", MAX_NAME)
-            picked.append((name, points))
+            picked.append((name, points, _series_unit(store.get(sid))))
     picked = picked[:MAX_GRAPH_SERIES]
     end = fetched_at if fetched_at is not None and math.isfinite(fetched_at) else None
+    t_range = (end - days * 86400.0, end) if end is not None else None
+    # Whether a series draws a line does not depend on the span or the box.
+    units = list(dict.fromkeys(
+        unit for _name, points, unit in picked
+        if t_range and series_polylines(points, t_range, (0.0, 1.0), ChartBox(0.0, 0.0, 1.0, 1.0))
+    ))
+    own = config.get("unit")
+    dual = (
+        len(units) == 2
+        and all(units)
+        and not (isinstance(own, str) and own.strip())
+        and config.get("min_y_axis") is None
+        and config.get("max_y_axis") is None
+        and rect.width - 2 * GRAPH_PAD - 2 * GRAPH_Y_DUAL_WIDTH >= GRAPH_DUAL_MIN_PLOT
+    )
+    box = ChartBox(
+        *sane_box(_graph_box(rect.width, rect.height, bool(title or note), legend, dual))
+    )
+    plot = Rect(box.x, box.y, box.width, box.height)
     series: list[GraphSeries] = []
     y_labels: tuple[GraphTick, ...] = ()
+    y_labels_right: tuple[GraphTick, ...] = ()
     x_ticks: tuple[GraphTick, ...] = ()
-    if end is not None and picked:
-        t_range = (end - days * 86400.0, end)
-        span = y_range(
-            [p.value for _name, points in picked for p in points],
-            _finite(config.get("min_y_axis")),
-            _finite(config.get("max_y_axis")),
-            config.get("fit_y_data") is True,
-        )
-        span, labels = nice_axis(
-            span, _finite(config.get("min_y_axis")) is None,
-            _finite(config.get("max_y_axis")) is None,
-        )
-        for index, (name, points) in enumerate(picked):
-            lines = series_polylines(points, t_range, span, box)
+    if t_range and picked:
+        spans: dict[str, tuple[float, float]] = {}
+        if dual:
+            left, right = (
+                y_range([p.value for _name, points, unit in picked if unit == side for p in points])
+                for side in units
+            )
+            left, labels = nice_axis(left)
+            right, right_labels = matched_axis(right, len(labels) - 1)
+            spans = {units[0]: left, units[1]: right}
+        else:
+            span = y_range(
+                [p.value for _name, points, _unit in picked for p in points],
+                _finite(config.get("min_y_axis")),
+                _finite(config.get("max_y_axis")),
+                config.get("fit_y_data") is True,
+            )
+            left, labels = nice_axis(
+                span, _finite(config.get("min_y_axis")) is None,
+                _finite(config.get("max_y_axis")) is None,
+            )
+        for index, (name, points, unit) in enumerate(picked):
+            lines = series_polylines(points, t_range, spans.get(unit, left), box)
             series.append(GraphSeries(
                 name, GRAPH_PALETTE[index % len(GRAPH_PALETTE)],
                 tuple(line.points for line in lines),
             ))
         if any(item.polylines for item in series):
-            unit = _graph_unit(config, [sid for sid, _name in card_entities(config)], store)
-            y_labels = _y_ticks(labels, span, box, unit)
+            if dual:
+                y_labels = _y_ticks(labels, left, box, _unit_suffix(units[0]))
+                suffix = _unit_suffix(units[1])
+                y_labels_right = tuple(
+                    GraphTick(tick.pos, text + suffix)
+                    for tick, (_value, text) in zip(y_labels, right_labels, strict=True)
+                )
+            else:
+                shared = _graph_unit(config, [sid for sid, _name in card_entities(config)], store)
+                y_labels = _y_ticks(labels, left, box, shared)
             x_ticks = tuple(GraphTick(x, text) for x, text in time_ticks(
                 t_range, box, time_zone or "UTC"))
     has_data = any(item.polylines for item in series)
+    y_colors = ["", ""]
+    if dual and has_data:
+        for side, unit in enumerate(units):
+            mine = [item.color for item, drawn in zip(series, picked, strict=True)
+                    if drawn[2] == unit]
+            y_colors[side] = mine[0] if len(mine) == 1 else ""
     return GraphView(
         path=node.path, type=GRAPH_TYPE, rect=rect, visible=visible, interactive=False,
         style=ViewStyle(
@@ -2261,8 +2321,18 @@ def graph_view(
         ),
         title=title, plot=plot, series=tuple(series) if has_data else (),
         y_labels=y_labels, x_ticks=x_ticks, show_legend=legend, has_data=has_data,
-        note=note,
+        note=note, y_labels_right=y_labels_right, y_color=y_colors[0], y_color_right=y_colors[1],
     )
+
+
+def _series_unit(state: EntityState | None) -> str:
+    """The entity's unit, cleaned and capped; "" when it is not known."""
+    unit = state.attributes.get("unit_of_measurement") if state else None
+    return clean_text(unit.strip(), MAX_AXIS_UNIT) if isinstance(unit, str) else ""
+
+
+def _unit_suffix(text: str) -> str:
+    return text if text in ("%", "\u00b0") else f" {text}"
 
 
 def _graph_unit(config: Mapping[str, Any], ids: list[str], store: EntityStore) -> str:
@@ -2277,8 +2347,7 @@ def _graph_unit(config: Mapping[str, Any], ids: list[str], store: EntityStore) -
     unit = units.pop() if len(units) == 1 else None
     if not isinstance(unit, str) or not unit.strip():
         return ""
-    text = clean_text(unit.strip(), MAX_AXIS_UNIT)
-    return text if text in ("%", "\u00b0") else f" {text}"
+    return _unit_suffix(clean_text(unit.strip(), MAX_AXIS_UNIT))
 
 
 def _hourly_sums(

@@ -11,7 +11,9 @@ injected clock and sleep, one tick per second, and takes its inputs as callables
 (slot, entity) pairs, a gate and the fetch. A tick fetches nothing while the gate is closed, and
 at most one camera otherwise (one request in flight), the due one that has waited longest, each
 camera at most every `STILL_REFRESH_SECONDS`. One that failed `STILL_FAILURES` times in a row is
-tried only every `STILL_RETRY_SECONDS`, so that its timeouts leave room for the others. A slot
+tried only every `STILL_RETRY_SECONDS`, so that its timeouts leave room for the others. While
+the `fast` callable is true (a camera pop-up with no live picture) the interval of a camera that
+is not failing is `POPUP_REFRESH_SECONDS`; a held radar picture keeps its own. A slot
 that has no still takes one under `STILL_REUSE_SECONDS` old from
 another slot of the same camera. A slot that leaves the wanted set is forgotten at once, and all
 held bytes go when the gate closes (C30); the attempt times stay, so the rate bound survives a
@@ -69,6 +71,9 @@ MAX_JPEG_MARKERS = 256
 # age is handed to another card of the same camera instead of being fetched again.
 STILL_REFRESH_SECONDS = 10.0
 STILL_REUSE_SECONDS = 2.0
+# UNVERIFIED (default, open to change; not measured on the Home Assistant host): the still of
+# a camera pop-up that has no live picture is fetched this often.
+POPUP_REFRESH_SECONDS = 2.0
 # Default, open to change: a camera that keeps failing is tried less often.
 STILL_FAILURES = 3  # in a row; a short outage keeps the normal rate
 STILL_RETRY_SECONDS = 60.0
@@ -650,9 +655,11 @@ class StillsPoller:
         sleep: Sleep = asyncio.sleep,
         slow: Iterable[str] = (),
         surface_slot: int = 1000,
+        fast: Callable[[], bool] = lambda: False,
     ) -> None:
         self._fetch = fetch
         self._wanted = wanted
+        self._fast = fast  # true while the wanted cameras are polled at the pop-up rate
         self._slow = frozenset(slow)  # the radar cameras
         self._surface_slot = surface_slot  # slots from here on belong to pop-ups
         self._gate = gate
@@ -763,8 +770,9 @@ class StillsPoller:
             return True
         if self._failures.get(entity, 0) >= STILL_FAILURES:
             return now - last >= STILL_RETRY_SECONDS
-        slow = entity in self._slow and entity in held_sources
-        return now - last >= (RADAR_REFRESH_SECONDS if slow else STILL_REFRESH_SECONDS)
+        if entity in self._slow and entity in held_sources:
+            return now - last >= RADAR_REFRESH_SECONDS
+        return now - last >= (POPUP_REFRESH_SECONDS if self._fast() else STILL_REFRESH_SECONDS)
 
     def _image_due(self, path: str, now: float, held_sources: set[str]) -> bool:
         last = self._attempts.get(path)

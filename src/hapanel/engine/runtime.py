@@ -172,6 +172,7 @@ from hapanel.engine.actions.session import (
 )
 from hapanel.engine.blank import Blanker, Switch, wlopm_switch
 from hapanel.engine.bridge import (
+    REGISTER_ID,
     Bridge,
     ClosePushed,
     MoreInfo,
@@ -287,7 +288,7 @@ from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.taps import named_entities
 from hapanel.engine.present.views import map_spot, merge_structure
 from hapanel.engine.switches import HA_URL_VAR, Switches, check_fake_switches, check_live_switches
-from hapanel.engine.theme import ThemeTokens, load_fake_tokens
+from hapanel.engine.theme import ThemeTokens, flat_cards, load_fake_tokens
 from hapanel.engine.translations import Translations
 
 log = logging.getLogger(__name__)
@@ -515,14 +516,18 @@ class PanelRuntime:
         if live is not None and not switches.bridge_off:
             if config.browser_id is None:
                 raise PanelRuntimeError("HAPANEL_BRIDGE=on needs [bridge] browser_id")
-            self._bridge = Bridge(config.browser_id, self._on_pushed, sleep)
+            self._bridge = Bridge(
+                config.browser_id, self._on_pushed, sleep,
+                may_register=config.bridge_register and _may_register(config.browser_id, switches),
+            )
             self._reload = ForcedReload(switches, live.state_dir / RELOAD_FILE)
         self._throttle = FrameThrottle(sink, clock)
         self._viewport_width = logical_width(FAKE_VIEWPORT_WIDTH, config.display_scale)
-        self._tokens = ThemeTokens()
+        self._tokens = flat_cards(ThemeTokens())
         self._translations = Translations()
         self._codepoints: Mapping[str, int] = codepoints or {}
         self._presenter_registries: Registries | None = None
+        self._radar_warned: set[tuple[int, int]] = set()  # count pairs already in the journal
         self._presenter: Presenter | None = None
         self._sequence: StartupSequence | None = None
         self._presenter_user_id: str | None = None  # fake mode has none; never logged
@@ -533,7 +538,7 @@ class PanelRuntime:
         self._forecast: ForecastSnapshot | None = None  # latest forecast snapshot
         self._forecast_session: ForecastSession | None = None  # live only
         if self._scenario is not None:
-            self._tokens = load_fake_tokens(self._scenario.root)
+            self._tokens = flat_cards(load_fake_tokens(self._scenario.root))
             self._translations = self._scenario.translations
             self._presenter_registries = self._scenario.registries
             self._presenter = self._new_presenter(self._scenario.registries)
@@ -600,6 +605,7 @@ class PanelRuntime:
             template_lookup=self._template_lookup(),
             camera_allowlist=self._config.camera_allowlist,
             radar_cameras=self._config.radar_cameras,
+            radar_warned=self._radar_warned,
             forecast_entity=self._config.forecast_entity,
             map_tiles=self._config.map_tiles and self._stills_allowed,
             miles=self._sequence is not None and self._sequence.miles,
@@ -1500,10 +1506,20 @@ class PanelRuntime:
     def _new_poller(self, fetch: Callable[[str], Awaitable[bytes | None]]) -> StillsPoller:
         poller = StillsPoller(
             fetch, self._wanted_stills, self._stills_open, self._on_still, self._clock, self._sleep,
-            slow=self._config.radar_cameras, surface_slot=FIRST_SLOT,
+            slow=self._config.radar_cameras, surface_slot=FIRST_SLOT, fast=self._still_fast,
         )
         self._poller = poller
         return poller
+
+    def _still_fast(self) -> bool:
+        """A camera alone in its pop-up with no live picture starting or playing: its still is
+        fetched at the pop-up rate. The poller wants only the pop-up's camera then. A view whose
+        path is the same word is not that pop-up."""
+        view = self._popup.view
+        return (
+            self._popup.key == CAMERA_KEY and view is not None and view.kind != VIEW
+            and (self._video is None or not self._video.active)
+        )
 
     def _relayout(self) -> None:
         """Place once for every geometry input handled since the last time (one per batch)."""
@@ -1717,7 +1733,7 @@ class PanelRuntime:
         self._evaluate()
 
     def _on_live_theme(self, tokens: ThemeTokens) -> None:
-        self._tokens = tokens
+        self._tokens = flat_cards(tokens)
         if self._adopt_presenter():
             self._present_model()
         self._evaluate()
@@ -2037,6 +2053,20 @@ class _LiveHooks:
 
     def on_translations(self, translations: Translations) -> None:
         self._runtime._on_live_translations(translations)  # noqa: SLF001
+
+
+def _may_register(browser_id: str, switches: Switches) -> bool:
+    """Whether a panel with `[bridge] register` may register its id; a refusal is logged."""
+    if switches.readonly:
+        log.warning("bridge: not registering while read-only")
+        return False
+    if not REGISTER_ID.fullmatch(browser_id):
+        log.warning(
+            "bridge: not registering: [bridge] browser_id must be lowercase letters, digits "
+            "and underscores only"
+        )
+        return False
+    return True
 
 
 def _log_helper_end(task: asyncio.Future[None]) -> None:
