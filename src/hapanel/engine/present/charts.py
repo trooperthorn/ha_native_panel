@@ -161,6 +161,32 @@ def nice_axis(
     return (lo, hi), labels
 
 
+def matched_axis(
+    span: tuple[float, float], steps: int
+) -> tuple[tuple[float, float], tuple[tuple[float, str], ...]]:
+    """A round axis covering `span` in exactly `steps` equal steps (at least one) and its
+    `steps + 1` labels from the bottom up, so its labels stand on another axis's grid lines.
+    Steps are 1, 2, 2.5 or 5 times a power of ten. With one step, or a span too fine for round
+    steps, the span is kept and split evenly."""
+    lo, hi = span
+    steps = max(1, steps)
+    raw = (hi - lo) / steps
+    if steps < 2 or raw <= 1e-9 * max(1.0, abs(lo), abs(hi)):
+        return span, tuple((lo + i * raw, format(lo + i * raw, ".4g")) for i in range(steps + 1))
+    size = 10.0 ** math.floor(math.log10(raw))
+    for m in (1, 2, 2.5, 5, 10, 20):  # 20 always covers: it is over twice `raw`
+        step = m * size
+        base = math.floor(lo / step + 1e-9) * step
+        if base + steps * step >= hi - 1e-9 * step:
+            break
+    decimals = max(0, (1 if m == 2.5 else 0) - math.floor(math.log10(step) + 1e-9))
+    labels = tuple(
+        (base + i * step, _axis_text(round(base + i * step, decimals), decimals))
+        for i in range(steps + 1)
+    )
+    return (base, base + steps * step), labels
+
+
 def _unit(ratio: float) -> float:
     if math.isnan(ratio):
         return 0.0

@@ -2510,6 +2510,38 @@ def test_a_graph_without_data_draws_no_polyline_label_or_tick(card: Any) -> None
     assert graph.find_all("yLabel") == [] and graph.find_all("xTick") == []
 
 
+def test_a_graph_with_two_axes_draws_right_labels_in_the_axis_colours(card: Any) -> None:
+    right = (GraphTick(172.0, "0 <b>W/m\u00b2</b>"), GraphTick(48.0, "1,000 W/m\u00b2"))
+    view = dataclasses.replace(
+        _graph_view(), y_labels_right=right, y_color="#4269d0", y_color_right="#f4bd4a"
+    )
+    graph = card("StatisticsGraph.qml", view)
+    assert graph.messages == []
+    labels = graph.find_all("yLabelRight")
+    assert [t.property("text") for t in labels] == [tick.text for tick in right]
+    for text in labels:
+        assert _qml_true(text, "textFormat === Text.PlainText")
+        assert text.property("color").name() == "#f4bd4a"
+        assert text.property("x") == 20.0 + 264.0 + 4.0  # right of the plot
+    assert [t.property("y") for t in labels] == [t.property("y") for t in graph.find_all("yLabel")]
+    assert [t.property("color").name() for t in graph.find_all("yLabel")] == ["#4269d0"] * 2
+    assert len(graph.find_all("gridLine")) == 2
+    # The last time tick ends at the plot edge, clear of the right labels.
+    tick = graph.find_all("xTick")[-1]
+    assert tick.property("x") + tick.property("width") <= 284.0 + 0.01
+
+
+def test_a_graph_with_one_axis_has_no_right_labels_and_the_theme_colour(card: Any) -> None:
+    graph = card("StatisticsGraph.qml", _graph_view())
+    assert graph.messages == []
+    assert graph.find_all("yLabelRight") == []
+    assert [t.property("color").name() for t in graph.find_all("yLabel")] == ["#b0b0b0"] * 2
+    fired = graph.proxy.apply([("y_labels_right", (GraphTick(48.0, "9 %"),)), ("y_color", "")])
+    assert fired == ["yLabelsRight"]
+    assert [t.property("text") for t in graph.find_all("yLabelRight")] == ["9 %"]
+    assert graph.find("yLabelRight").property("color").name() == "#b0b0b0"
+
+
 def test_every_polyline_point_lies_inside_the_item_in_a_window(card: Any) -> None:
     from PySide6.QtQuick import QQuickWindow
 

@@ -182,7 +182,7 @@ The engine's registry (`hapanel.engine.importer.cards.REGISTRY`) already holds t
 | markdown | native | Allowlist renderer (PLAN.md 5.8, C16), plain-text runs | `TemplateSession` results |
 | picture-entity (camera) | native | Validated still, age marker; a tap shows the camera alone in a pop-up (still, or live video when it is on) | stills (section 3.4) |
 | picture-glance | native | Uploaded image only if it passes the stills validation, else an empty image area; three entity icons coloured by state, with the state text only when `show_state` is true, as Home Assistant does; the height follows `aspect_ratio` (16:9 without a valid one); `fit_mode` `contain` shows the whole picture, `fill` stretches it, anything else crops it to cover | stills fetcher on `/api/image/serve/` (Q10), store |
-| statistics-graph | native | Line chart with time axis in Shapes (`PathPolyline`, C56) | `recorder/statistics_during_period` |
+| statistics-graph | native | Line chart with time axis in Shapes (`PathPolyline`, C56). Series of two units draw on a left and a right axis with coloured labels (differs from HA, which shares one axis) | `recorder/statistics_during_period` |
 | energy-usage-graph | native | Stacked hourly bars for today | `energy/get_prefs`, then statistics |
 | custom:bubble-card, button | native | Room button: icon, name, state, sub-button icons with their visibility; tap and hold inert | store, visibility |
 | custom:bubble-card, pop-up | native (container) | Not drawn in M3. Its header and contents are M5. It occupies no grid cell (`PopupDef`, not a card of its section) | none |
