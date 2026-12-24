@@ -106,9 +106,9 @@ Rectangle {
 
     Column {
         x: root.stacked ? 8 : 48
-        y: iconArea.y + (root.stacked ? iconArea.height + 6 : (iconArea.height - height) / 2)
+        y: iconArea.y + (root.stacked ? iconArea.height + 6 : Math.max(-6, (iconArea.height - height) / 2))
         width: (root.inlineFeature ? root.width / 2 : root.width) - x - 8
-        spacing: 2
+        spacing: stateLine.lineCount > 1 ? 0 : 2
 
         Text {
             objectName: "nameText"
@@ -123,6 +123,8 @@ Rectangle {
         }
 
         Text {
+            id: stateLine
+
             objectName: "stateText"
             width: parent.width
             text: root.card ? root.card.stateText : ""
