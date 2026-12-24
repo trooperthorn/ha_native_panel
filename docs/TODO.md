@@ -1,6 +1,6 @@
 # To do and pending work
 
-State of 2026-12-24, after pull request 75. This is the one list of open work. Remove an item in
+State of 2026-12-24, after pull requests 85 to 91. This is the one list of open work. Remove an item in
 the pull request that finishes it, and add new ones here. An item marked **owner** needs a decision,
 a purchase, or work on the Raspberry Pi or in Home Assistant, and cannot be finished in this
 repository alone.
@@ -17,6 +17,9 @@ no service.
       `[weather] forecast_entity` to the panel's config with a weather entity that has hourly
       data (`docs/BENCH.md` section 7), restart, and check that the strip shows hours and
       temperatures.
+- [ ] **Add the camera of the metro radar card.** (owner) The card says `Radar not available on
+      this display` because `[cameras] radar` has one camera for two radar cards. Add a second
+      Generic Camera in Home Assistant and its id to both lists (`docs/BENCH.md` section 7).
 - [ ] **Look at the current version on the wall.** (owner) New since the last picture: the radar
       pictures, kilowatts from 1,000 W, the outlook on the metro radar card, two-line tile texts,
       the titles above grids and stacks.
@@ -42,11 +45,24 @@ Built and tested, but UNVERIFIED on the Raspberry Pi:
       today has an event. The browser's calendar page was not looked at.
 - [ ] `systemd-analyze security` for both units: `docs/BENCH.md` section 4, step 7.
 
-Two questions about the look:
+New with pull requests 85 to 91, built and tested but UNVERIFIED on the Raspberry Pi:
+
+- [ ] Cards are black like the page; only a room button that is off is grey. Check that nothing
+      faint is lost on black (the keys of a remote, the bar of a tile).
+- [ ] The solar history graph has a left axis in W and a right axis in W/m2. Check that the
+      labels are not cut off and that the font has the superscript two.
+- [ ] A tap on a person opens the location pop-up. With `[map] tiles = true`, check that the
+      tile arrives; Home Assistant may pass it on compressed, which the panel refuses.
+- [ ] A camera pop-up without live video: look at the load of a still every 2 s on the Home
+      Assistant host.
+
+Three questions about the look:
 
 - [ ] Are the room buttons `button_type: state` in the dashboard? If so, their fill on the panel
       is right as it is.
 - [ ] Is the front entry tile coloured in the browser while the door is unlocked?
+- [ ] The Garage row under Room Status is a tile, not a room button, so it is black when it is
+      off while the rooms below it are grey. Should it stay grey too?
 
 ## 3. Features that are built but off (owner)
 
@@ -57,9 +73,12 @@ Turn on one at a time and use it for a day before the next. The steps and the un
 |---|---|
 | Actions: lights, covers, locks, climate, media | H2, H2b and H4 in Home Assistant |
 | Panel PIN | actions |
+| Keypad straight from a lock or garage door tile | the panel PIN |
 | Alarm keypad | actions, and TLS to Home Assistant (H10), because the code would cross the network in clear text |
 | Blanking the display | nothing |
 | Pushed pop-ups (Browser Mod bridge) | H3, H5 and H6 in Home Assistant, and the old kiosk stopped |
+| Registering the panel in Browser Mod (its screen light) | the bridge, `HAPANEL_READONLY=0`, and an id of its own |
+| Map tile in the location pop-up | nothing; Home Assistant asks OpenStreetMap for the tile |
 | Live video in pop-ups | the suggested GStreamer packages, and a look at the load on the Home Assistant host |
 | Doorbell sound (Listen) | live video |
 

@@ -9,13 +9,14 @@ What the panel does:
 | Area | What works | Off until you turn it on |
 |---|---|---|
 | Dashboard | The Lovelace dashboard, imported and laid out by the engine; lock, limited and no-data screens; reconnects | |
-| Cameras | Still pictures of the cameras in `[cameras] allowlist` | Live video in pop-ups (`HAPANEL_MEDIA=on`), with sound for the cameras in `[audio] cameras` |
+| Cameras | Still pictures of the cameras in `[cameras] allowlist`; a tap shows one camera alone in a pop-up, its still fetched every 2 s | Live video in pop-ups (`HAPANEL_MEDIA=on`), with sound for the cameras in `[audio] cameras` |
 | Control | Taps, holds, sliders, options, pop-ups and other views | Service calls (`HAPANEL_READONLY=0` and `HAPANEL_ACTIONS=on`) |
-| Security | Confirmation dialogs, an allowlist of calls, a panel PIN | The PIN (`hapanel-set-pin`), the alarm keypad (`[actions] keypad`) |
+| Security | Confirmation dialogs, an allowlist of calls, a panel PIN | The PIN (`hapanel-set-pin`), which also brings the keypad up straight from a lock or garage door tile; the alarm keypad (`[actions] keypad`) |
 | Display | Blanking with a wake-only first touch | `[display] idle_off_seconds` |
-| Pushed pop-ups | Browser Mod commands from Home Assistant | `HAPANEL_BRIDGE=on` with `[bridge] browser_id` |
+| Pushed pop-ups | Browser Mod commands from Home Assistant, screen off and on by the browser's screen light | `HAPANEL_BRIDGE=on` with `[bridge] browser_id`; `register = true` registers the id in Browser Mod |
+| Location | A tap on a person, device tracker or zone shows state, distance from home and the last change in a pop-up | The map tile (`[map] tiles = true`, through Home Assistant's own tile proxy) |
 
-Not built: two-way audio (Talk). The rain radar needs a radar camera in Home Assistant (`docs/BENCH.md` section 7); without one the card is a notice with a forecast. The forecast strip uses the weather entity of the first weather card, or the one `[weather] forecast_entity` names (same section).
+Not built: two-way audio (Talk). The rain radar needs a radar camera in Home Assistant for each radar card (`docs/BENCH.md` section 7); a card without one is a notice with a forecast. The forecast strip uses the weather entity of the first weather card, or the one `[weather] forecast_entity` names (same section).
 
 Install, tests on the Pi, turning features on and rollback are in [docs/BENCH.md](docs/BENCH.md). Open and pending work is in [docs/TODO.md](docs/TODO.md).
 
