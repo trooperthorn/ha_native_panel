@@ -156,6 +156,7 @@ from hapanel.engine.actions.session import (
     AlarmCode,
     CardAction,
     CardControl,
+    CardItem,
     Dialog,
     DialogAnswer,
     DialogControl,
@@ -379,12 +380,13 @@ class PopupInput:
     of the main view: its cards can have the same paths."""
 
     id: int
-    message: Viewport | MeasuredHeight | ScrollWindow | CardAction | CardControl
+    message: Viewport | MeasuredHeight | ScrollWindow | CardAction | CardControl | CardItem
 
 
 UiMessage = (
     UiInput | Viewport | MeasuredHeight | ScrollWindow
-    | CardAction | CardControl | DialogControl | DialogAnswer | AlarmCode | EndOverride | Touched
+    | CardAction | CardControl | CardItem | DialogControl | DialogAnswer | AlarmCode
+    | EndOverride | Touched
     | PopupInput | ClosePopup | VideoReport
 )
 
@@ -1168,9 +1170,11 @@ class PanelRuntime:
                 video.start(str(entity), node.path, entity in self._config.sound_cameras)
                 return
 
-    def _on_card_input(self, message: CardAction | CardControl) -> None:
+    def _on_card_input(self, message: CardAction | CardControl | CardItem) -> None:
         if isinstance(message, CardAction):
             self._actions.on_action(message)
+        elif isinstance(message, CardItem):
+            self._actions.on_item(message)
         else:
             self._actions.on_control(message)
 
@@ -1185,7 +1189,7 @@ class PanelRuntime:
             except (ValueError, TypeError):
                 return
             surface.feed(lambda presenter: presenter.set_viewport(width))
-        elif isinstance(inner, CardAction | CardControl):
+        elif isinstance(inner, CardAction | CardControl | CardItem):
             self._on_card_input(inner)
             return
         elif isinstance(inner, MeasuredHeight):
@@ -1305,7 +1309,7 @@ class PanelRuntime:
                 self._video.on_report(message)
             return
         self._inputs.append(InputRecord(_without_code(message), threading.get_ident()))
-        if isinstance(message, CardAction | CardControl):
+        if isinstance(message, CardAction | CardControl | CardItem):
             if self._popup.view is None:  # sent before the pop-up that now covers the card
                 self._on_card_input(message)
         elif isinstance(message, DialogControl):

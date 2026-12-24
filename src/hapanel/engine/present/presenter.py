@@ -1514,8 +1514,7 @@ class Presenter:
         visible = not node.disabled and path in rects
         if node.type == BADGES_TYPE and node.card_class is not CardClass.PLACEHOLDER:
             return badges_view(
-                path,
-                node.children,
+                node,
                 rect,
                 visible and rect.height > 0,
                 self._store,

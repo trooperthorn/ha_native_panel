@@ -22,7 +22,7 @@ from fakeha import TIMEOUT, TOKEN, FakeHA
 from hapanel import shadow
 from hapanel.engine import clocktext
 from hapanel.engine import runtime as runtime_module
-from hapanel.engine.actions.session import AlarmCode, CardAction, DialogAnswer
+from hapanel.engine.actions.session import AlarmCode, CardAction, CardItem, DialogAnswer
 from hapanel.engine.config import Config
 from hapanel.engine.ha.auth import AuthLatch
 from hapanel.engine.ha.calendar import week_window
@@ -1569,6 +1569,25 @@ async def test_a_locked_panel_takes_no_taps(fake: FakeHA, tmp_path: Path, creds:
         live.runtime.ui_input(TOGGLE)
         await live.heartbeat()  # the loop has handled the tap by now
         assert fake.of_type("call_service") == []
+
+
+@pytest.mark.parametrize(
+    ("console", "content", "kinds"),
+    [("normal", Content.FULL, ["info"]), ("locked", Content.LOCKED, [])],
+)
+async def test_a_view_badge_opens_its_information_but_not_on_a_locked_panel(
+    fake: FakeHA, tmp_path: Path, creds: Path, console: str, content: Content, kinds: list[str]
+) -> None:
+    home = {**TILE_DASHBOARD["views"][0], "badges": [
+        {"type": "entity", "entity": "light.kitchen", "name": "Sink"}]}
+    fake.results["lovelace/config"] = lambda _d: {"views": [home]}
+    dialogs: list[Any] = []
+    async with running(fake, tmp_path, creds, on_dialog=dialogs.append) as live:
+        await live.push_snapshot(console)
+        await live.until(lambda: content in live.frames.contents())
+        live.runtime.ui_input(CardItem("views[0].badges", 0, "Sink"))
+        await live.heartbeat()
+        assert [d.kind for d in dialogs] == kinds
 
 
 async def test_the_input_history_keeps_no_pin_and_no_alarm_code(live: Live) -> None:

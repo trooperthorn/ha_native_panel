@@ -246,6 +246,8 @@ def _item_map(item: ItemView) -> dict[str, Any]:
         "active": item.active,
         "controls": [control_map(control) for control in item.controls],
         "secondary": item.secondary,
+        "index": item.index,
+        "label": item.label,
     }
 
 

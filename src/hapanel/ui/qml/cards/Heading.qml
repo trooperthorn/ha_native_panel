@@ -1,8 +1,8 @@
 import QtQuick
 
 // A heading card: an optional icon glyph, the heading text and the entity badges on the right,
-// on a transparent background. `card` is a CardProxy; badges come from `card.items`. Nothing here
-// takes touch: the card, the badges and the text have no handler. All text is plain text, single
+// on a transparent background. `card` is a CardProxy; badges come from `card.items`. Only a
+// badge with an action takes touch (`itemPicked`), in the copy of the badges that is shown. All text is plain text, single
 // line and elided. `headingHeight` is layout.HEADING_HEIGHT (a test keeps them equal); the engine
 // track is at least 56 px high, so everything centres on the card's own height, not on this one.
 // Badges that do not fit beside the text go on lines of their own below it, and the card reports
@@ -29,6 +29,7 @@ Rectangle {
     readonly property real wanted: wraps ? topLine + lines.implicitHeight + 8 : headingHeight
     readonly property bool isSubtitle: card ? card.headingStyle === "subtitle" : false
 
+    signal itemPicked(int index, string name)
     signal heightMeasured(string path, real width, real height)
 
     onWantedChanged: if (card && width > 0) heightMeasured(card.path, width, wanted)
@@ -77,6 +78,8 @@ Rectangle {
                 entry: modelData
                 badgeHeight: root.height
                 maxWidth: Math.max(0, root.width / 2)
+                touch: !root.wraps  // the row is only transparent then, and would still be hit
+                onPicked: (index, name) => root.itemPicked(index, name)
             }
         }
     }
@@ -99,6 +102,7 @@ Rectangle {
                 entry: modelData
                 badgeHeight: root.lineHeight - 8
                 maxWidth: lines.width
+                onPicked: (index, name) => root.itemPicked(index, name)
             }
         }
     }

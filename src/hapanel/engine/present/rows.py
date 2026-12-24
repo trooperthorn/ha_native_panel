@@ -24,8 +24,9 @@ order, at most `MAX_ITEMS` elements considered. Row kinds (the `ItemView.kind` f
   `UNSUPPORTED_TEXT`; no config value, name or entity reaches it. Nothing here raises.
 
 A row carries the controls `controls` holds for its entity (`controls.row_controls`): a toggle is
-then a switch to tap, and the others are drawn in place of the state text. A row itself has no
-action, so a tap beside its control does nothing.
+then a switch to tap, and the others are drawn in place of the state text. A tap beside them is the
+row's own (`present.taps`): `names` holds the name of each element that takes one, by its place in
+the list, and that place becomes the row's `index`.
 """
 
 import logging
@@ -339,6 +340,7 @@ def build_rows(
     codepoints: Mapping[str, int] | None = None,
     controls: RowControls = MappingProxyType({}),
     now: datetime | None = None,
+    names: Mapping[int, str] = MappingProxyType({}),
 ) -> tuple[ItemView, ...]:
     """The rows of an entities card, in order; a non-list gives no rows. Never raises."""
     if not isinstance(entities, list | tuple):
@@ -347,11 +349,13 @@ def build_rows(
     if len(entities) > MAX_ITEMS and "bound" not in _logged:
         _logged.add("bound")
         log.warning("rows: entities list over the bound; extra elements dropped")
-    for config in entities[:MAX_ITEMS]:
+    for index, config in enumerate(entities[:MAX_ITEMS]):
         row = _row(
             config, store, registries, tokens, ctx, translations, codepoints, controls, 0, now
         )
         if row is not None:
+            if index in names:
+                row = replace(row, index=index, label=names[index])
             rows.append(row)
     return tuple(rows)
 

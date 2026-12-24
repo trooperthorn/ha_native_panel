@@ -1,8 +1,8 @@
 import QtQuick
 
 // A glance card: an optional title and a grid of cells, each with the name, the icon glyph and
-// the state text of one entity. `card` is a CardProxy; cells come from `card.items`. The cells are
-// inert: no touch handler anywhere. All text is plain text, single line and elided. A part of a
+// the state text of one entity. `card` is a CardProxy; cells come from `card.items`. A tap on
+// a cell is `itemPicked` (see ItemPress.qml). All text is plain text, single line and elided. A part of a
 // cell (name, icon, state) is drawn only when the engine gave it text, which follows the show_name,
 // show_icon and show_state flags. The cell height is not worked out here: it is the engine's, taken
 // from the card height (top + rows * (cell + gap) + bottom), so the cells follow the engine's rows
@@ -13,6 +13,8 @@ Rectangle {
     id: root
 
     property QtObject card: null
+    signal itemPicked(int index, string name)
+
     property bool stale: false  // set by the main view; a small mark while the data is stale
     readonly property real titleHeight: 72.8
     readonly property real padTop: 16
@@ -82,6 +84,12 @@ Rectangle {
                 y: Math.floor(index / root.columnCount) * (root.cellHeight + root.rowGap)
                 width: root.cellWidth
                 height: root.cellHeight
+
+                ItemPress {
+                    anchors.fill: parent
+                    entry: modelData
+                    onPicked: (index, name) => root.itemPicked(index, name)
+                }
 
                 Text {
                     objectName: "cellName"

@@ -789,6 +789,20 @@ def test_a_picture_glance_has_no_image_until_a_still_is_decoded(card: Any) -> No
     assert "Handler" not in text and "MouseArea" not in text
 
 
+def test_the_press_areas_of_a_picture_glance_are_as_tall_as_its_strip(card: Any) -> None:
+    view = _picture_glance_view()
+    items = tuple(
+        dataclasses.replace(item, index=i, label=item.name) for i, item in enumerate(view.items)
+    )
+    pic = card("PictureGlance.qml", dataclasses.replace(view, items=items))
+    _drain()
+    with _Shown(pic):
+        presses = pic.find_all("itemPress")
+        assert len(presses) == 3 and len(pic.find_all("pressOverlay")) == 3
+        assert all(p.height() == 36 and p.width() >= 20 for p in presses)
+    assert pic.messages == []
+
+
 def test_a_picture_glance_draws_three_entities_with_glyph_state_and_colours(card: Any) -> None:
     from PySide6.QtCore import QPointF
 
@@ -1463,7 +1477,7 @@ def test_a_badge_change_fires_items_changed_exactly_once(card: Any) -> None:
     assert sorted(b.property("text") for b in texts) == ["1", "3"]
 
 
-def test_a_heading_and_a_glance_have_no_touch_handler(card: Any) -> None:
+def test_items_without_an_index_have_no_touch_handler(card: Any) -> None:
     views = (("Heading.qml", _heading_view((_badge("1"),))), ("Glance.qml", _glance_view()))
     for name, view in views:
         built = card(name, view)
@@ -1747,7 +1761,7 @@ def test_an_entities_toggle_is_drawn_as_shapes_and_follows_the_active_flag(card:
     assert entities.messages == []
 
 
-def test_rows_without_controls_take_no_touch(card: Any) -> None:
+def test_rows_without_controls_or_an_index_take_no_touch(card: Any) -> None:
     entities = card("Entities.qml", _entities_view(ALL_ROW_KINDS))
     visited = entities.items()
     assert any(i.objectName() == "rowToggle" for i in visited)  # the walk reaches the delegates

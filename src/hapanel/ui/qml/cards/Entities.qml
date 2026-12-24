@@ -2,8 +2,9 @@ import QtQuick
 
 // An entities card: an optional title line with an optional icon, then one row per drawn row of
 // `card.items` (kinds from the engine: entity, attribute, toggle, divider, section, unsupported).
-// `card` is a CardProxy. Only a row's controls take a touch: a toggle is a track and a knob, any
-// other control a ControlStrip in place of the state text. All text is plain text, one line and elided.
+// `card` is a CardProxy. A row's controls take their own touch: a toggle is a track and a knob, any
+// other control a ControlStrip in place of the state text. A tap on the rest of a row is
+// `itemPicked` (see ItemPress.qml). All text is plain text, one line and elided.
 // Row heights are fixed, not measured: the engine sets the card height from the same numbers
 // (layout.rows_height), so the values from titleHeight to sectionHeight are layout.py's
 // ENTITIES_* constants and a test keeps them equal. Every pixel value here, those included, is
@@ -15,6 +16,7 @@ Rectangle {
 
     property QtObject card: null
     signal control(int index, string label, real value)
+    signal itemPicked(int index, string name)
 
     property bool stale: false  // set by the main view; a small mark while the data is stale
     readonly property real titleHeight: 72.8
@@ -105,6 +107,14 @@ Rectangle {
                 objectName: "entitiesRow" + index
                 width: root.width
                 height: isDivider ? root.dividerHeight : (isSection ? root.sectionHeight : root.rowHeight)
+
+                // Beside the controls, never under them: both handlers would hear one tap.
+                ItemPress {
+                    width: row.isToggle ? rowToggleArea.x : row.hasStrip ? rowStrip.x : parent.width
+                    height: parent.height
+                    entry: modelData
+                    onPicked: (index, name) => root.itemPicked(index, name)
+                }
 
                 Rectangle {
                     objectName: "rowDivider"
@@ -222,6 +232,8 @@ Rectangle {
 
                 // Wider than the drawn switch, so a finger finds it.
                 Item {
+                    id: rowToggleArea
+
                     objectName: "rowToggleArea"
                     x: parent.width - width
                     width: root.toggleWidth + 2 * root.sidePadding

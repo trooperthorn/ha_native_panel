@@ -234,6 +234,17 @@ def _spec(action: Any, config: Mapping[str, Any]) -> ActionSpec:
     return _refused("unknown action")
 
 
+def item_tap(config: Mapping[str, Any]) -> ActionSpec:
+    """The tap of one item of a card (a badge, a glance cell, a row): its own `tap_action`, else
+    more-info of its entity (handle-action.ts:50-54). For the session only: it is not part of the
+    model, so an item adds nothing to the allowlist. The model's maps are read only, so a service
+    with data or a target reads as refused here; the session allows neither."""
+    action = config.get("tap_action")
+    if action is None:
+        action = {"action": "more-info"}
+    return _spec(dict(action) if isinstance(action, Mapping) else action, config)
+
+
 def _slots(
     out: list[ActionEntry], holder: Mapping[str, Any], config: Mapping[str, Any], path: str,
     slots: tuple[str, ...], defaults: Mapping[str, ActionSpec | None],

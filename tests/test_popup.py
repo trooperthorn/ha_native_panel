@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from fakeha import FakeHA
-from hapanel.engine.actions.session import CardAction
+from hapanel.engine.actions.session import CardAction, CardItem, DialogAnswer
 from hapanel.engine.config import Config
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
@@ -214,6 +214,54 @@ async def test_its_cards_act_and_the_covered_ones_do_not(live: Live, shown: Show
     live.runtime.ui_input(PopupInput(view.id, CardAction(f"{CARD}[3].cards[0]", "tap", 0.1)))
     await live.fake.wait_command(lambda: bool(live.fake.of_type("call_service")))
     assert live.fake.of_type("call_service")[0]["service"] == "turn_off"
+
+
+async def test_a_tap_on_an_item_uses_the_card_of_the_open_surface(
+    fake: FakeHA, tmp_path: Path, creds: Path, shown: Shown  # noqa: F811
+) -> None:
+    glance = {"type": "glance", "entities": [{"entity": "light.kitchen", "name": "Under"}]}
+    over = {"type": "glance", "entities": [
+        {"entity": "light.kitchen", "name": "Over"},
+        {"entity": "light.kitchen", "name": "Shed",
+         "tap_action": {"action": "navigate", "navigation_path": "garden-shed"}},
+    ]}
+    raw = {"views": [
+        {"path": "home", "type": "sections", "badges": ["light.kitchen"], "sections": [{"cards": [
+            _go("#kitchen"), glance,
+            {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#kitchen",
+             "name": "Kitchen", "cards": [over]},
+        ]}]},
+        {"path": "garden-shed", "type": "sections", "sections": [{"cards": [glance]}]},
+    ]}
+    fake.results["lovelace/config"] = lambda _d: raw
+    dialogs: list[Any] = []
+    async with running(
+        fake, tmp_path, creds, on_popup=shown.views.append, on_popup_frame=shown.frames.append,
+        on_dialog=dialogs.append,
+    ) as live:
+        await live.push_snapshot()
+        await live.until(lambda: Content.FULL in live.frames.contents())
+        live.runtime.ui_input(CardItem(f"{CARD}[1]", 0, "Under"))
+        await live.until(lambda: bool(dialogs))
+        assert dialogs[-1].kind == "info"
+        live.runtime.ui_input(DialogAnswer(dialogs[-1].id, False))
+        view = await _open(live, shown)
+        first = shown.frames[0].views
+        (path,) = (v.path for v in first if v.type == "glance")
+        count = len(dialogs)
+        live.runtime.ui_input(CardItem(f"{CARD}[1]", 0, "Under"))  # the covered card
+        live.runtime.ui_input(PopupInput(view.id + 1, CardItem(path, 0, "Over")))
+        live.runtime.ui_input(PopupInput(view.id, CardItem(f"{CARD}[1]", 0, "Under")))
+        await live.heartbeat()
+        assert len(dialogs) == count
+        live.runtime.ui_input(PopupInput(view.id, CardItem(path, 0, "Over")))
+        await live.until(lambda: len(dialogs) > count)
+        assert dialogs[-1].kind == "info"
+        live.runtime.ui_input(DialogAnswer(dialogs[-1].id, False))
+        await live.until(lambda: dialogs[-1] is None)
+        live.runtime.ui_input(PopupInput(view.id, CardItem(path, 1, "Shed")))
+        await live.until(lambda: shown.now is not None and shown.now.title == "Garden shed")
+        assert fake.of_type("call_service") == []
 
 
 async def test_a_state_change_reaches_it_and_a_size_moves_its_cards(
