@@ -94,6 +94,15 @@ show_icon true. Each badge's `CardNode.visibility` is evaluated with its entity 
 (`badge_shown`); a badge whose visibility the importer cut short stays visible; a placeholder
 badge is skipped and one fixed line is logged. The row is transparent; its badges take a tap.
 
+`MapView` is the map card, a degraded built-in `map`: one raster tile around the first of its
+`entities` (`map_spot`, zoom by `geo.best_tile`), the place of the entity inside the tile as
+`pin_x` and `pin_y` (0 to 1), its GPS accuracy or zone radius as `pin_radius` (a share of the
+tile's width) and three texts: the state, the distance from Home Assistant's own location and
+the time since the last change. The tile is the still of `slot`; `has_still` is true only while
+the still held is the one of the tile the entity is on now, so the pin never sits on another
+tile. `note` is what the empty map area says. The coordinates themselves are in no view and in
+no log line. The card takes no tap.
+
 `BubbleButtonView` (M3.5 part 3) is the inert bubble-card room button (`card_type: button`, not a
 slider): icon with glyph, name, state line, the card-mod colours of the tile (D40), except that it
 alone keeps the `card-off` grey while it is off (`card_style(..., room=True)`), and
@@ -155,7 +164,7 @@ from hapanel.engine.ha.history import (
     stat_params,
 )
 from hapanel.engine.ha.registries import Registries
-from hapanel.engine.ha.stills import image_path
+from hapanel.engine.ha.stills import image_path, tile_source
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.ha.templates import TemplateResult, has_template
 from hapanel.engine.icons import glyph_for, icon_for
@@ -170,7 +179,7 @@ from hapanel.engine.layout import (
     radar_has_strip,
 )
 from hapanel.engine.markdown import MdBlock, tokenize
-from hapanel.engine.present.astro import Place
+from hapanel.engine.present.astro import Place, place_of
 from hapanel.engine.present.charts import (
     MAX_BARS,
     Bar,
@@ -194,11 +203,13 @@ from hapanel.engine.present.controls import (
     row_controls,
 )
 from hapanel.engine.present.flow import FlowEdge, FlowNode, flow_geometry, read_flow
+from hapanel.engine.present.geo import best_tile, distance_m, distance_text, tile_metres
 from hapanel.engine.present.items import (
     DEFAULT_CONTENT,
     MAX_ITEMS,
     MAX_NAME,
     ItemView,
+    age_text,
     entity_item,
     entity_name,
     state_active,
@@ -250,6 +261,10 @@ PICTURE_GLANCE_TYPE: Final = "picture_glance"
 MAX_PICTURE_GLANCE_ITEMS: Final = 8  # default, open to change: entity icons drawn per card
 PICTURE_GLANCE_EMPTY_ICON: Final = "mdi:image-off-outline"  # the empty image area's glyph
 NO_SLOT: Final = -1  # a picture-glance card with no valid image path has no still slot
+MAP_TYPE: Final = "map"
+MAP_NOTE_NONE: Final = "No location"  # fixed words: the entity has no usable coordinates
+MAP_NOTE_OFF: Final = "Map not available"  # tiles are off in the config, or no picture is fetched
+MAP_NOTE_WAITING: Final = "Waiting for the map"  # shown until the tile is there
 GAUGE_TYPE: Final = "gauge"
 GRAPH_TYPE: Final = "graph"
 ENERGY_TYPE: Final = "energy"
@@ -538,6 +553,31 @@ class PictureGlanceView(CardView):
     has_still: bool  # generation > 0
     icon_glyph: str  # the empty image area's glyph, or "" when the table has none
     fit_mode: str = "cover"  # how the image fills the card: "cover", "contain" or "fill"
+
+
+@dataclass(frozen=True, slots=True)
+class MapSpot:
+    """Where a located entity is drawn. Never logged."""
+
+    place: Place
+    source: str  # the tile it is on (`stills.tile_source`)
+    x: float  # inside that tile, 0 to 1 from its left edge
+    y: float  # and from its top edge
+    radius: float  # its accuracy or zone radius as a share of the tile's width; 0 for none
+
+
+@dataclass(frozen=True, slots=True)
+class MapView(CardView):
+    slot: int  # the still slot of its tile, else `NO_SLOT`
+    generation: int  # 0 until the tile the entity is on now arrived, then the fetcher's counter
+    has_still: bool  # generation > 0
+    pin_x: float  # `MapSpot.x`
+    pin_y: float
+    pin_radius: float
+    state_text: str  # the zone the entity is in, or its state
+    distance_text: str  # from Home Assistant's own location; "" when that is unknown
+    changed_text: str  # "5 minutes ago"; "" without a clock
+    note: str  # what the empty map area says: one of the MAP_NOTE_* words
 
 
 @dataclass(frozen=True, slots=True)
@@ -1859,6 +1899,88 @@ def picture_glance_view(
         has_still=generation > 0,
         icon_glyph=glyph_for(PICTURE_GLANCE_EMPTY_ICON, codepoints or {}),
         fit_mode=fit_mode if fit_mode in ("contain", "fill") else "cover",
+    )
+
+
+def map_entity(node: CardNode) -> str:
+    """The entity a map card shows: the first of its `entities`, or "" for none."""
+    entities = node.fields.get("entities")
+    first = entities[0] if isinstance(entities, list | tuple) and entities else None
+    if isinstance(first, Mapping):
+        first = first.get("entity")
+    return first if isinstance(first, str) else ""
+
+
+def map_spot(state: EntityState | None) -> MapSpot | None:
+    """The tile and the spot of an entity with usable `latitude` and `longitude`, else None."""
+    if state is None:
+        return None
+    place = place_of(state.attributes.get("latitude"), state.attributes.get("longitude"))
+    if place is None:
+        return None
+    zoom, column, row, x, y = best_tile(place)
+    source = tile_source(zoom, column, row)
+    if source is None:
+        return None
+    metres = _finite(state.attributes.get("radius"))  # a zone
+    if metres is None:
+        metres = _finite(state.attributes.get("gps_accuracy"))
+    width = tile_metres(place.latitude, zoom)
+    radius = min(max(metres or 0.0, 0.0) / width, 1.0) if width > 0 else 0.0
+    return MapSpot(place, source, x, y, radius)
+
+
+def map_view(
+    node: CardNode,
+    rect: Rect,
+    visible: bool,
+    state: EntityState | None,
+    spot: MapSpot | None,
+    registries: Registries,
+    tokens: ThemeTokens,
+    translations: Translations | None = None,
+    *,
+    slot: int = NO_SLOT,
+    generation: int = 0,
+    home: Place | None = None,
+    miles: bool = False,
+    now: datetime | None = None,
+) -> MapView:
+    """The view of a map card. `spot` is `map_spot(state)`; `slot` is `NO_SLOT` when no tile is
+    fetched for it. A missing entity reads as Unavailable."""
+    generation = generation if isinstance(generation, int) and generation > 0 else 0
+    if state is None:
+        text, changed = "Unavailable", ""
+    else:
+        text = state_text(state, registries.entities.get(state.entity_id), translations)
+        changed = ""
+        if now is not None and state.last_changed > 0:
+            changed = age_text(now.timestamp() - state.last_changed)
+    if spot is None:
+        note = MAP_NOTE_NONE
+    else:
+        note = MAP_NOTE_OFF if slot == NO_SLOT else MAP_NOTE_WAITING
+    return MapView(
+        path=node.path,
+        type=MAP_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=False,
+        style=ViewStyle(tokens.card_background, tokens.state_icon, tokens.primary_text,
+                        tokens.secondary_text),
+        slot=slot,
+        generation=generation,
+        has_still=generation > 0,
+        pin_x=spot.x if spot is not None else 0.0,
+        pin_y=spot.y if spot is not None else 0.0,
+        pin_radius=spot.radius if spot is not None else 0.0,
+        state_text=text,
+        distance_text=(
+            distance_text(distance_m(home, spot.place), miles)
+            if home is not None and spot is not None else ""
+        ),
+        changed_text=changed,
+        note=note,
     )
 
 

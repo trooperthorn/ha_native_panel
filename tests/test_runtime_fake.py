@@ -505,6 +505,7 @@ class _Sequence:
         self.user_id = user_id
         self.time_zone: str | None = None
         self.location = (None, None, None)
+        self.miles = False
 
 
 def test_the_live_presenter_takes_the_sequence_user_id_and_rebuilds_when_it_changes(
@@ -521,6 +522,11 @@ def test_the_live_presenter_takes_the_sequence_user_id_and_rebuilds_when_it_chan
     assert runtime._adopt_presenter() is True
     assert runtime._presenter is not first
     assert runtime._presenter is not None and runtime._presenter._user_id == "u-2"
+    second = runtime._presenter
+    runtime._sequence.miles = True  # Home Assistant's unit system changed
+    assert runtime._adopt_presenter() is True
+    assert runtime._presenter is not second and runtime._presenter.miles is True
+    assert runtime._adopt_presenter() is False
 
 
 def _console(state: str, at: float) -> dict[str, object]:

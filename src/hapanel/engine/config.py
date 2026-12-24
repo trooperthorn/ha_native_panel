@@ -44,6 +44,7 @@ _SCHEMA: dict[str, frozenset[str]] = {
     "bridge": frozenset({"browser_id", "register"}),
     "cameras": frozenset({"allowlist", "radar"}),
     "weather": frozenset({"forecast_entity"}),
+    "map": frozenset({"tiles"}),
     "audio": frozenset({"cameras", "device"}),
     "actions": frozenset({"remap", "confirm", "pin", "keypad"}),
 }
@@ -77,6 +78,9 @@ class Config:
     # The weather entity of the radar card's forecast strip, in place of the first weather
     # card's.
     forecast_entity: str | None = None
+    # The map of a location pop-up. Off by default: with it on, Home Assistant asks the
+    # OpenStreetMap tile server for the tile around a person.
+    map_tiles: bool = False
     sound_cameras: tuple[str, ...] = ()  # their live picture comes with sound; allowlisted too
     audio_device: str = "default"  # the ALSA name of the speaker
     # Shape only in M1: H9 is pending, so nothing applies the table. (key, input_button target).
@@ -137,6 +141,7 @@ def load_config(path: Path) -> Config:
     take("bridge", "register", _check_flag, "bridge_register")
     take("cameras", "allowlist", _check_cameras, "camera_allowlist")
     take("weather", "forecast_entity", _check_weather, "forecast_entity")
+    take("map", "tiles", _check_flag, "map_tiles")
     take("audio", "cameras", _check_cameras, "sound_cameras")
     take("audio", "device", _check_device, "audio_device")
     take("actions", "remap", _check_remap, "action_remap")

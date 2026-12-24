@@ -303,6 +303,26 @@ async def test_more_info_shows_plain_attributes_and_follows_the_state() -> None:
     assert rig.dialog is not None and "25" in rig.dialog.state and rig.dialog.id == dialog.id
 
 
+async def test_more_info_asks_for_the_map_first_and_else_opens_the_information() -> None:
+    rig = Rig()
+    asked: list[str] = []
+
+    def show_map(entity_id: str) -> bool:
+        asked.append(entity_id)
+        return len(asked) > 1
+
+    rig.session._show_map = show_map  # noqa: SLF001
+    await rig.act(2)
+    assert asked == ["sensor.temp"]
+    assert rig.dialog is not None and rig.dialog.kind == INFO
+    rig.session.close()
+    shown = len(rig.shown)
+    await rig.act(2)  # the map took it: no dialog
+    assert len(asked) == 2 and len(rig.shown) == shown
+    rig.session.show_info("sensor.temp")  # a pushed more-info never asks for the map
+    assert len(asked) == 2 and rig.dialog is not None and rig.dialog.kind == INFO
+
+
 async def test_a_bubble_button_splits_icon_and_card() -> None:
     rig = Rig()
     await rig.act(4)  # the card: the fork's default toggle

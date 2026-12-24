@@ -619,6 +619,7 @@ ROSE_BAR_HEIGHT = 54.0  # one speed bar with its name and numbers (UNVERIFIED)
 FLOW_HEIGHT = 370.0  # UNVERIFIED against a browser dump: a power flow card's fixed height
 HORIZON_PADDING = 8.0  # around the horizon card's texts and graph (UNVERIFIED)
 HORIZON_TITLE_HEIGHT = 32.0
+MAP_TEXT_HEIGHT = 96.0  # the text rows below the square of a map card (UNVERIFIED)
 RADAR_HEIGHT = 220.0  # UNVERIFIED against a browser dump: a radar card with its forecast strip
 GLANCE_MAX_ENTITIES = 200  # equals present.items.MAX_ITEMS (a test keeps them equal)
 GLANCE_MAX_COLUMNS = 5  # the default column count never exceeds this
@@ -866,6 +867,8 @@ def content_height(
         return _r(max(MIN_RATIO_HEIGHT, height))
     if node.type == "gauge":
         return GAUGE_HEIGHT
+    if node.type == "map":
+        return _r(width + MAP_TEXT_HEIGHT)
     if node.type == "statistics-graph":
         return GRAPH_HEIGHT
     if node.type == "energy-usage-graph":

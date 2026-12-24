@@ -219,10 +219,12 @@ async def test_the_sequence_keeps_the_get_config_time_zone(
     rig = make_rig()
     assert rig.seq.time_zone is None
     assert rig.seq.location == (None, None, None)
+    assert rig.seq.miles is False
     await rig.start()
     await fake.wait_command(lambda: "subscribe_entities" in types(fake))
     assert rig.seq.time_zone == "America/Chicago"
     assert rig.seq.location == (12.3456, 65.4321, 7)
+    assert rig.seq.miles is True  # the unit system's length is "mi"
 
 
 async def test_message_order_ids_and_handoff_payloads(

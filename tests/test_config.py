@@ -107,6 +107,13 @@ def test_the_bridge_register_flag_is_loaded_and_is_off_by_default(tmp_path: Path
     assert load_config(write(tmp_path, loose)).browser_id == "Wall-Panel.1"
 
 
+def test_map_tiles_are_off_until_the_config_turns_them_on(tmp_path: Path) -> None:
+    # VALID is a file of the previous release: it loads, and no tile is ever asked for.
+    assert load_config(write(tmp_path, VALID)).map_tiles is False
+    assert load_config(write(tmp_path, "[map]\ntiles = true")) == Config(map_tiles=True)
+    assert load_config(write(tmp_path, "[map]\ntiles = false")) == Config()
+
+
 def test_a_bad_forecast_entity_is_not_echoed(tmp_path: Path) -> None:
     with pytest.raises(ConfigError) as info:
         load_config(write(tmp_path, '[weather]\nforecast_entity = "light.secret_name"'))
@@ -155,6 +162,9 @@ def test_a_bad_forecast_entity_is_not_echoed(tmp_path: Path) -> None:
         ('[weather]\nforecast_entity = "light.kitchen"', "weather.forecast_entity"),
         ('[weather]\nforecast_entity = "bad id"', "weather.forecast_entity"),
         ("[weather]\nextra = 1", "weather.extra"),
+        ('[map]\ntiles = "yes"', "map.tiles"),
+        ("[map]\ntiles = 1", "map.tiles"),
+        ("[map]\nurl = 1", "map.url"),
         ("[ha]\nextra = 1", "ha.extra"),
         ("[mystery]\nx = 1", "mystery"),
         ('token = "abc"', "token"),

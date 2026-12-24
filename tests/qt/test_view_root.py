@@ -11,6 +11,7 @@ from hapanel.engine.present.frame import ConnView, LayerView, UiFrame
 from hapanel.engine.present.views import (
     CardDelta,
     CardTree,
+    MapView,
     PlaceholderView,
     Rect,
     TileView,
@@ -476,6 +477,29 @@ def test_a_subtree_replaces_only_the_proxies_below_its_root() -> None:
     ))
     assert len(seen) == 1
     _drain()
+
+
+def test_a_decoded_tile_reaches_the_map_card_and_a_map_that_comes_to_its_slot() -> None:
+    _app()
+    from hapanel.ui.view_root import ViewRoot
+
+    view = MapView(
+        "p0", "map", Rect(0.0, 0.0, 300.0, 396.0), True, False,
+        ViewStyle("#242424", "#ffffff", "#fefefe", "#bcbcbc"),
+        slot=-1, generation=0, has_still=False, pin_x=0.5, pin_y=0.5, pin_radius=0.0,
+        state_text="Work", distance_text="", changed_text="", note="Map not available",
+    )
+    root = ViewRoot()
+    root.apply(_tree_frame(view))
+    proxy = root.proxies["p0"]
+    assert (proxy.pinX, proxy.pinY, proxy.pinRadius) == (0.5, 0.5, 0.0)
+    assert (proxy.distanceText, proxy.changedText, proxy.noteText) == ("", "", "Map not available")
+    root.set_still_ready(7, 5)
+    assert proxy.stillGeneration == 0  # not its slot
+    root.apply(_delta_frame(CardDelta("p0", (("slot", 7),))))
+    assert proxy.stillGeneration == 5  # decoded before the card came to the slot
+    root.set_still_ready(7, 6)
+    assert proxy.stillGeneration == 6
 
 
 def test_a_photo_follows_its_slot_and_comes_back_with_its_tile() -> None:

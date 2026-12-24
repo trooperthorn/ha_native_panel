@@ -448,6 +448,27 @@ removing its file or line, then
    forecast. A version of the panel without this setting does not start with a `[weather]`
    table in the file, so remove the table before you downgrade.
 
+   **Map in the location pop-up.** A tap on a person, a device tracker or a zone that has a
+   location opens a pop-up with the state, the distance from home and the time of the last
+   change. This needs actions (step 2), not stills. To draw a map tile there too, Home Assistant
+   must be 2026.9 or later and `HAPANEL_MEDIA` must be `stills` or `on`. Manual step: add this
+   and restart hapanel:
+
+   ```
+   [map]
+   tiles = true
+   ```
+
+   Tap a person who is away. Look for the tile, the pin on the right street, the circle, the
+   line `(c) OpenStreetMap contributors` and a distance in your unit. The pop-up closes itself
+   after 3 minutes. `Map not available` means the setting or stills are off. `Waiting for the
+   map` that stays means the tile did not come: look for `stills:` lines in
+   `sudo journalctl -u hapanel -b` (`tile_refused` is a 403 from Home Assistant). The journal
+   never holds a place or a tile address. Home Assistant fetches the tile from OpenStreetMap, so
+   that service sees which tile was asked for, as it does for the map in a browser. Undo: remove
+   the `[map]` table and restart hapanel. A version of the panel without this setting does not
+   start with a `[map]` table in the file, so remove the table before you downgrade.
+
 2. **Actions.** First make the Home Assistant changes H2, H2b and H4 of the plan: they protect
    the console lock from any token, this panel's included. Then create
    `/etc/systemd/system/hapanel.service.d/switches.conf`:
