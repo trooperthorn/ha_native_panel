@@ -21,13 +21,13 @@ paths, types and parent paths (a section path for a top-level card, the containe
 card nested in a stack, grid or vertical-stack-in-card).
 
 `ContainerView` (M3.5 part 2) is a stack, grid or vertical-stack-in-card: its rectangle, no frame
-(transparent), inert, and `child_paths`, the paths of its direct children in config order (at most
-`layout.MAX_CONTAINER_CHILDREN`). It holds no store data: each child has its own view with its own
-absolute rectangle, so the GUI positions nothing itself. `SubtreeUpdate(root, removed, tree, views)`
-is the additive structural update of M3.5 part 2 (D42): the paths below `root` that left the tree,
-and the `CardTree` entries and views of those that joined it, parents first. The root itself stays;
-its own field changes ride as a delta. The receiver removes `removed`, adds `views` (each with its
-parent from `tree`), then applies the frame's deltas.
+(transparent), inert, `child_paths`, the paths of its direct children in config order (at most
+`layout.MAX_CONTAINER_CHILDREN`), and the cleaned `title` of its header. It holds no store data:
+each child has its own view with its own absolute rectangle, so the GUI positions no card itself.
+`SubtreeUpdate(root, removed, tree, views)` is the additive structural update of M3.5 part 2 (D42):
+the paths below `root` that left the tree, and the `CardTree` entries and views of those that joined
+it, parents first. The root itself stays; its own field changes ride as a delta. The receiver
+removes `removed`, adds `views` (each with its parent from `tree`), then applies the frame's deltas.
 
 `HorizonView` (M3.10, horizon-view slice) is the horizon card. With Home Assistant's location it
 carries the drawing and the texts of `present.sky`: the sun's curve, the sun, the moon with its lit
@@ -447,6 +447,7 @@ class EntitiesView(CardView):
 @dataclass(frozen=True, slots=True)
 class ContainerView(CardView):
     child_paths: tuple[str, ...]  # the direct children's paths, in config order
+    title: str  # cleaned and capped, or "" for none
 
 
 @dataclass(frozen=True, slots=True)
@@ -589,7 +590,7 @@ class CalendarRow:
     time_text: str  # the date for a heading (`March 15`), the time or `All day` for an event
     location: str  # "" when none
     color: str  # `#rrggbb` from `GRAPH_PALETTE` for an event, "" for a heading
-    when: str = ""  # `today`, `past` or "" (a later day, or no clock)
+    when: str = ""  # `today` or "" (a later day, or no clock)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1062,7 +1063,8 @@ def container_view(
     node: CardNode, rect: Rect, visible: bool, tokens: ThemeTokens, child_paths: tuple[str, ...]
 ) -> ContainerView:
     """The view of a stack, grid or vertical-stack-in-card: a transparent, inert rectangle that
-    names its children. Nothing from the store or the config reaches it."""
+    names its children. Nothing from the store reaches it; from the config only its `title`."""
+    title = node.fields.get("title")
     return ContainerView(
         path=node.path,
         type=CONTAINER_TYPE,
@@ -1071,6 +1073,7 @@ def container_view(
         interactive=False,
         style=ViewStyle(TRANSPARENT, tokens.state_icon, tokens.primary_text, tokens.secondary_text),
         child_paths=child_paths,
+        title=clean_text(title.strip(), MAX_NAME) if isinstance(title, str) else "",
     )
 
 
@@ -2272,7 +2275,7 @@ def calendar_view(
     time_zone: str | None,
     now: datetime | None = None,
 ) -> CalendarView:
-    """The view of a calendar card: the week list of its own calendars' events (E19, M3.9).
+    """The view of a calendar card: the seven-day list of its own calendars' events (E19, M3.9).
 
     Events are grouped by local day inside the snapshot's window (days without events get no
     heading); all-day events come first, then timed ones by start, then by summary (a timed
@@ -2285,9 +2288,10 @@ def calendar_view(
     registry's calendar colour option is ignored (a stated gap). A calendar of the card that
     reported an error sets the fixed `CALENDAR_ERROR`; otherwise events dropped by a bound or for
     a date that cannot be held, or a card listing more entries than are read, set the fixed
-    `CALENDAR_CUT`, so a cut list never passes for a whole one. `now` only marks each row's day as
-    today or past, so the view changes with the snapshot and at local midnight. The card is
-    inert; every text is cleaned again."""
+    `CALENDAR_CUT`, so a cut list never passes for a whole one. `now` drops the days before today
+    (an old snapshot still holds them) and marks today's rows, so the view changes with the
+    snapshot and at local midnight; a snapshot whose window has wholly passed is never called
+    empty. The card is inert; every text is cleaned again."""
     title_raw = node.fields.get("title")
     title = clean_text(title_raw.strip(), MAX_NAME) if isinstance(title_raw, str) else ""
     zone = load_zone(time_zone) or UTC
@@ -2295,6 +2299,7 @@ def calendar_view(
     rows: list[CalendarRow] = []
     error = ""
     known_empty = False
+    today = now.astimezone(zone).date() if now is not None else None
     if snapshot is not None:
         error = CALENDAR_ERROR if any(c in snapshot.errors for c in calendars) else ""
         by_id = dict(snapshot.events)
@@ -2305,6 +2310,9 @@ def calendar_view(
         cut = snapshot.truncated or (len(calendars) == MAX_CALENDARS and listed > MAX_CALENDARS)
         first_day = snapshot.window[0].astimezone(zone).date()
         last_day = snapshot.window[1].astimezone(zone).date() - timedelta(days=1)
+        if today is not None:
+            first_day = max(first_day, today)
+        known_empty = known_empty and first_day <= last_day
         days: dict[date, list[tuple[Any, ...]]] = {}
         for index, calendar in enumerate(calendars):
             for event in by_id.get(calendar, ()):
@@ -2333,9 +2341,8 @@ def calendar_view(
                         (key, CalendarRow(ROW_EVENT, summary, text, location, color))
                     )
                     day += timedelta(days=1)
-        today = now.astimezone(zone).date() if now is not None else None
         for day in sorted(days):
-            when = "" if today is None or day > today else "today" if day == today else "past"
+            when = "today" if day == today else ""
             if len(rows) + 2 > MAX_CALENDAR_ROWS:
                 cut = True
                 break

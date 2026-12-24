@@ -14,7 +14,8 @@ no service.
 ## 1. Next
 
 - [ ] **Look at the current version on the wall.** (owner) New since the last picture: the radar
-      pictures, kilowatts from 1,000 W, the outlook on the metro radar card, two-line tile texts.
+      pictures, kilowatts from 1,000 W, the outlook on the metro radar card, two-line tile texts,
+      the titles above grids and stacks.
 - [ ] **Today flow card shows 0 Wh for solar.** (owner) The sensor counts down, so the card needs
       `invert_state: true` under `solar` in the dashboard file. No change to the panel.
 - [ ] **Review the pop-ups.** (owner sends pictures; postponed on 2026-12-23) Not yet seen on the
@@ -33,6 +34,8 @@ Built and tested, but UNVERIFIED on the Raspberry Pi:
 - [ ] The recovery screen: `docs/BENCH.md` section 8 has a safe way to try it.
 - [ ] CPU, frame time, latency and memory: the results table in `docs/BENCH.md` section 6 is empty.
 - [ ] Card positions against the browser, within 4 px: `docs/BENCH.md` section 6, step 1.
+- [ ] The calendar card lists today and the next six days: its first day heading is `Today` when
+      today has an event. The browser's calendar page was not looked at.
 - [ ] `systemd-analyze security` for both units: `docs/BENCH.md` section 4, step 7.
 
 Two questions about the look:
@@ -72,7 +75,9 @@ Cards that are drawn simpler than in the browser. Build only what is missed on t
 - [ ] Thermostat and humidifier: buttons for the set point instead of dragging on the dial.
 - [ ] Media player: play, pause, volume and source only.
 - [ ] Remote: the keys are shown but do nothing.
-- [ ] Calendar: the week list only, without the view switcher.
+- [ ] Calendar: the seven-day list only, without the view switcher.
+- [ ] Ages of 22 hours and more: whole days, weeks, months and years. The browser counts by the
+      calendar and says "yesterday" or "last week", which needs the local date.
 - [ ] Power flow card: the `display_zero_lines` modes `transparency`, `grey_out` and `custom` are
       drawn as `show`, a unit or dot speed option written as text is not used, and
       `display_zero_state: false` hides the value at 0 for solar only, not for a device or the
