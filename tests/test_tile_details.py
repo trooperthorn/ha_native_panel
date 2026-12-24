@@ -267,6 +267,17 @@ def test_a_number_in_an_attribute_reads_like_in_the_browser(value: Any, text: st
     assert tile("ok", {"a": value}, state_content="a").state_text == text
 
 
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [("Solar -0.0 kW", "Solar 0.0 kW"), ("-0", "0"), ("Solar -0.05 kW", "Solar -0.05 kW"),
+     ("Solar -3.2 kW", "Solar -3.2 kW"), ("UTC -00:30", "UTC -00:30"), ("unit-0", "unit-0"),
+     (-0.0, "0"), (-3.2, "-3.2")],
+)
+def test_a_zero_in_an_attribute_has_no_minus_sign(value: Any, text: str) -> None:
+    view = tile("ok", {"detail": value}, state_content=["state", "detail"])
+    assert view.state_text == f"ok \u00b7 {text}"
+
+
 def test_an_entity_item_leaves_out_the_name_of_its_device() -> None:
     def name(own: str, *kinds: str) -> str:
         registries = Registries(

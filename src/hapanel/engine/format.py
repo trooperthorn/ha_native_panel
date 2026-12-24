@@ -20,7 +20,8 @@ MAX_TEXT = 64
 MAX_UNIT = 16
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
 _NO_BLANK_UNITS = frozenset({"%"})
-# A zero with a minus sign that stands alone, not in "-0.05", "-00:30" or "unit-0".
+# A zero with a minus sign that stands alone, not in "-0.05", "-00:30" or "unit-0". A state and a
+# text attribute follow the rule.
 _MINUS_ZERO = re.compile(r"(?<!\S)-(?=0+(?:\.0*)?(?![\d.:]))")
 _WORDS = {"on": "On", "off": "Off", "unavailable": "Unavailable", "unknown": "Unknown"}
 
@@ -28,6 +29,11 @@ _WORDS = {"on": "On", "off": "Off", "unavailable": "Unavailable", "unknown": "Un
 def clean_text(text: str, limit: int) -> str:
     text = "".join(ch if ch.isprintable() else " " for ch in text)
     return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def unsigned_zeros(text: str) -> str:
+    """The text with a zero written without a minus sign."""
+    return _MINUS_ZERO.sub("", text)
 
 
 def _grouped(number: str) -> str:
@@ -83,7 +89,7 @@ def state_text(
     translations: Translations | None = None,
 ) -> str:
     """The display text for state; registry_entry and translations may be None."""
-    raw = _MINUS_ZERO.sub("", state.state)
+    raw = unsigned_zeros(state.state)
     if raw in ("unavailable", "unknown"):
         return _WORDS[raw]
     precision = registry_entry.display_precision if registry_entry is not None else None

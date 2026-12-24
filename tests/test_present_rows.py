@@ -52,7 +52,7 @@ def make_store() -> EntityStore:
         "light.off": ("off", {"friendly_name": "Off lamp"}),
         "switch.gone": ("unavailable", {"friendly_name": "Gone"}),
         "sensor.temp": ("21.5", {"friendly_name": "Temp", "unit_of_measurement": "C"}),
-        "sensor.plain": ("7", {"friendly_name": "Plain"}),
+        "sensor.plain": ("7", {"friendly_name": "Plain", "detail": "Solar -0.0 kW"}),
         "light.u": ("unknown", {"friendly_name": "U"}),
         "group.g": ("home", {"friendly_name": "G"}),
         "group.on": ("on", {"friendly_name": "G on"}),
@@ -192,6 +192,7 @@ def test_map_without_entity_is_unsupported() -> None:
     [
         ({"type": "attribute", "entity": "light.lamp", "attribute": "brightness"}, "78%"),
         ({"type": "attribute", "entity": "light.lamp", "attribute": "mode"}, "warm"),
+        ({"type": "attribute", "entity": "sensor.plain", "attribute": "detail"}, "Solar 0.0 kW"),
         (
             {"type": "attribute", "entity": "light.lamp", "attribute": "brightness",
              "prefix": "B=", "suffix": "lm"},
@@ -448,8 +449,8 @@ NOW = datetime(2026, 12, 20, 12, 0, tzinfo=UTC)
 
 def _second(info: object) -> str:
     store = make_store()
-    store._set(EntityState("light.lamp", "on", {"brightness": 200, "effect": "None"},
-                           last_changed=NOW.timestamp() - 7200))
+    attributes = {"brightness": 200, "effect": "None", "detail": "-0.0"}
+    store._set(EntityState("light.lamp", "on", attributes, last_changed=NOW.timestamp() - 7200))
     config = {"entity": "light.lamp", "name": "Mine", "secondary_info": info}
     (row,) = build_rows([config], store, Registries.from_payloads(), TOKENS, CTX, now=NOW)
     return row.secondary
@@ -457,7 +458,7 @@ def _second(info: object) -> str:
 
 @pytest.mark.parametrize(("info", "text"), [
     ("last-changed", "2 hours ago"), ("last_changed", "2 hours ago"), ("entity-id", "light.lamp"),
-    ("brightness", "78%"), (["name", "last-changed"], "Mine \u00b7 2 hours ago"),
+    ("brightness", "78%"), (["name", "last-changed"], "Mine \u00b7 2 hours ago"), ("detail", "0.0"),
     ("not_there", "On"), ([], "On"), ("none", ""), ("", ""), (5, ""), (None, ""),
     ({"entity": "light.x"}, ""),
 ])

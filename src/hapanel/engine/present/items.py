@@ -14,7 +14,8 @@ entity id, cleaned and capped.
 (a string or a list) with a middle dot. A key it cannot format (`last_changed`, `last_updated`,
 a map or list attribute) is skipped and its fixed kind is logged once, never its value; a key
 whose attribute is absent or empty is skipped quietly. Booleans read "On" and "Off" (UNVERIFIED
-against the frontend, which translates attributes). An empty result falls back to the state text.
+against the frontend, which translates attributes). A text attribute follows the rule of a state
+for a zero: it is written without a minus sign. An empty result falls back to the state text.
 
 `visible_items` drops each item whose own `visibility` is false (`visibility.evaluate`, host =
 the item's entity). The count is bounded by `MAX_ITEMS`.
@@ -27,7 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from hapanel.engine.format import MAX_TEXT, clean_text, state_text
+from hapanel.engine.format import MAX_TEXT, clean_text, state_text, unsigned_zeros
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.icons import glyph_for, icon_for
@@ -274,7 +275,7 @@ def _attribute_text(value: object) -> str | None:
         text = f"{value:,.2f}".rstrip("0").rstrip(".")
         return "0" if text == "-0" else text
     if isinstance(value, str) and value.strip():
-        return clean_text(value.strip(), MAX_TEXT)
+        return clean_text(unsigned_zeros(value.strip()), MAX_TEXT)
     return None
 
 
