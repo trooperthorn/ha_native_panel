@@ -82,7 +82,7 @@ configured icon with its glyph, and `items`: the entity badges as `ItemView`s. B
 an entity id, a map is drawn when its `type` is absent or "entity", any other type is skipped and
 logged once as a fixed line. Each badge's own `visibility` is evaluated. A heading draws on a
 transparent background (hui-heading-card). An item that takes a tap carries its `index` and
-`label` (`present.taps`), here and in the other cards with items; the card itself takes none, so
+`key` (`present.taps`), here and in the other cards with items; the card itself takes none, so
 `interactive` stays false. `GlanceView` carries the title, the column count and
 one `ItemView` per entity; a malformed element is skipped, never raised. The presenter draws both
 (M3.4 part 3).

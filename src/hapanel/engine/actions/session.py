@@ -13,7 +13,7 @@ A toggle sends the first service of its pair when the state is `off`, `closed` o
 second otherwise (frontend STATES_OFF); it is refused when the state is missing, unavailable or
 unknown, where the frontend would guess. A one-service pair (button, scene) needs no state.
 
-A tap on one item of a card (a badge, a glance cell, a row) arrives as the item's index and name
+A tap on one item of a card (a badge, a glance cell, a row) arrives as the item's index and key
 (`present.taps`). It opens more-info or navigates. An item that would call a service gets the
 "not allowed" notice, since items are not in the allowlist, except a heading badge: the importer
 extracts its actions like a card's, so they run through the gate.
