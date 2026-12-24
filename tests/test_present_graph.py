@@ -280,19 +280,152 @@ def test_an_absurdly_wide_card_keeps_the_plot_box_bounded() -> None:
 
 
 @pytest.mark.parametrize(
-    ("units", "card", "suffix"),
-    [(("km/h", "km/h"), {}, " km/h"), (("%", "%"), {}, "%"), (("C", "%"), {}, ""),
-     (("km/h", None), {}, ""), (("C", "%"), {"unit": "x"}, " x"), (("W", "W"), {"unit": 3}, " W")],
+    ("units", "card", "suffix", "right"),
+    [(("km/h", "km/h"), {}, " km/h", None), (("%", "%"), {}, "%", None),
+     (("C", "%"), {}, " C", "0%"), (("km/h", None), {}, "", None), (("W", "  "), {}, "", None),
+     (("C", "%"), {"unit": "x"}, " x", None), (("W", "W"), {"unit": 3}, " W", None),
+     (("C", "%"), {"unit": 3}, " C", "0%"), (("C", "%"), {"min_y_axis": 0}, "", None),
+     (("C", "%"), {"max_y_axis": 50}, "", None)],
 )
-def test_the_value_labels_name_a_shared_unit(units: Any, card: dict[str, Any], suffix: str) -> None:
-    store = EntityStore()
+def test_the_value_labels_name_a_shared_unit_or_one_per_side(
+    units: Any, card: dict[str, Any], suffix: str, right: str | None
+) -> None:
     ids = ("sensor.a", "sensor.b")
-    for sid, unit in zip(ids, units, strict=True):
-        store._set(EntityState(sid, "1", {"unit_of_measurement": unit} if unit else {}))
     snapshot = {(sid, "mean"): _series(0.0, 10.0) for sid in ids}
     node = _node(stat_types="mean", entities=list(ids), **card)
-    view = graph_view(node, RECT, True, store, TOKENS, snapshot, NOW, "UTC")
+    view = graph_view(node, RECT, True, _units(*units), TOKENS, snapshot, NOW, "UTC")
     assert view.y_labels[0].text == f"0{suffix}"
+    if right is None:  # one axis, as before
+        assert view.y_labels_right == () and view.y_color == "" and view.y_color_right == ""
+        assert view.plot == Rect(60.0, 16.0, 324.0, 164.0)
+    else:
+        assert view.y_labels_right[0].text == right
+        assert (view.y_color, view.y_color_right) == GRAPH_PALETTE[:2]
+
+
+# --- two units, two axes --------------------------------------------------------------------------
+
+
+def _units(*units: str | None) -> EntityStore:
+    store = EntityStore()
+    for name, unit in zip("abc", units, strict=False):
+        attrs = {"unit_of_measurement": unit} if unit else {}
+        store._set(EntityState(f"sensor.{name}", "1", attrs))
+    return store
+
+
+def _top(series: GraphSeries) -> float:
+    return min(y for line in series.polylines for y in line[1::2])
+
+
+def test_two_units_get_a_left_and_a_right_axis() -> None:
+    ids = ["sensor.a", "sensor.b"]
+    node = _node(stat_types="mean", entities=ids, hide_legend=True)
+    snapshot = _snap(a=_series(-14.77, 10300.0), b=_series(0.0, 900.0))
+    view = graph_view(node, RECT, True, _units("W", "W/m\u00b2"), TOKENS, snapshot, NOW, "UTC")
+    # plot: x 76 (16 + 60) + 248 wide (400 - 2 * 16 - 2 * 60); no title, no legend
+    assert view.plot == Rect(76.0, 16.0, 248.0, 188.0)
+    assert [t.text for t in view.y_labels] == [
+        "-5,000 W", "0 W", "5,000 W", "10,000 W", "15,000 W",
+    ]
+    assert [t.text for t in view.y_labels_right] == [
+        "0 W/m\u00b2", "250 W/m\u00b2", "500 W/m\u00b2", "750 W/m\u00b2", "1,000 W/m\u00b2",
+    ]
+    # one set of grid lines serves both sides
+    assert [t.pos for t in view.y_labels_right] == [t.pos for t in view.y_labels]
+    assert view.y_labels[0].pos == 204.0 and view.y_labels[-1].pos == 16.0
+    assert (view.y_color, view.y_color_right) == GRAPH_PALETTE[:2]
+    assert [s.color for s in view.series] == list(GRAPH_PALETTE[:2])
+    assert _inside(view)
+    # 900 of 0 .. 1,000 on its own axis: nine tenths up, not squashed under the 15,000 W axis
+    assert _top(view.series[1]) == pytest.approx(16.0 + 188.0 * 0.1, abs=0.01)
+    assert _top(view.series[0]) == pytest.approx(16.0 + 188.0 * 4700 / 20000, abs=0.01)
+
+
+def test_a_right_axis_can_start_below_zero() -> None:
+    node = _node(stat_types="mean", entities=["sensor.a", "sensor.b"])
+    snapshot = _snap(a=_series(0.0, 100.0), b=_series(-12.0, 31.0))
+    view = graph_view(node, RECT, True, _units("%", "\u00b0C"), TOKENS, snapshot, NOW, "UTC")
+    assert [t.text for t in view.y_labels] == ["0%", "50%", "100%"]
+    assert [t.text for t in view.y_labels_right] == ["-50 \u00b0C", "0 \u00b0C", "50 \u00b0C"]
+    assert [t.pos for t in view.y_labels_right] == [t.pos for t in view.y_labels]
+    assert _inside(view)
+    low, high = view.plot.y + view.plot.height, view.plot.y
+    line = view.series[1].polylines[0]
+    assert line[1] == pytest.approx(low - (low - high) * 38 / 100, abs=0.01)
+    assert line[3] == pytest.approx(low - (low - high) * 81 / 100, abs=0.01)
+
+
+def test_series_of_one_unit_share_their_axis_and_its_labels_take_no_series_colour() -> None:
+    ids = ["sensor.a", "sensor.b", "sensor.c"]
+    node = _node(stat_types="mean", entities=ids)
+    snapshot = _snap(a=_series(0.0, 10.0), b=_series(0.0, 900.0), c=_series(0.0, 100.0))
+    view = graph_view(node, RECT, True, _units("W", "W/m\u00b2", "W"), TOKENS, snapshot, NOW, "UTC")
+    assert view.y_labels[-1].text == "100 W" and view.y_labels_right[0].text == "0 W/m\u00b2"
+    assert (view.y_color, view.y_color_right) == ("", GRAPH_PALETTE[1])
+    assert [s.color for s in view.series] == list(GRAPH_PALETTE[:3])
+    # a (0 .. 10) is drawn on the 0 .. 100 axis it shares with c
+    assert _top(view.series[2]) == view.plot.y
+    assert _top(view.series[0]) == pytest.approx(view.plot.y + view.plot.height * 0.9, abs=0.01)
+    assert _inside(view)
+
+
+def test_three_units_keep_the_one_axis() -> None:
+    ids = ["sensor.a", "sensor.b", "sensor.c"]
+    node = _node(stat_types="mean", entities=ids)
+    snapshot = _snap(a=_series(0.0, 10.0), b=_series(0.0, 900.0), c=_series(0.0, 100.0))
+    view = graph_view(node, RECT, True, _units("W", "%", "V"), TOKENS, snapshot, NOW, "UTC")
+    assert view.y_labels_right == () and view.y_color == "" and view.y_color_right == ""
+    assert view.plot.x == 60.0 and view.plot.width == 324.0
+    assert view.y_labels[-1].text == "1,000"
+
+
+def test_the_unit_of_an_entity_without_data_does_not_count() -> None:
+    ids = ["sensor.a", "sensor.b", "sensor.c"]
+    node = _node(stat_types="mean", entities=ids)
+    snapshot = _snap(a=_series(0.0, 10.0), b=_series(0.0, 900.0))
+    view = graph_view(node, RECT, True, _units("W", "%", "V"), TOKENS, snapshot, NOW, "UTC")
+    assert view.y_labels_right[0].text == "0%" and view.y_labels[0].text == "0 W"
+
+
+def test_hostile_values_on_the_right_axis_stay_inside_the_axis_box() -> None:
+    node = _node(stat_types="mean", entities=["sensor.a", "sensor.b"])
+    values = (1.0, math.nan, math.inf, -math.inf, 1e300, -1e300, 5.0, 2.0)
+    snapshot = _snap(a=_series(0.0, 10.0), b=_series(*values))
+    view = graph_view(node, RECT, True, _units("W", "%"), TOKENS, snapshot, NOW, "UTC")
+    assert view.has_data and _inside(view)
+    assert len(view.y_labels_right) == len(view.y_labels) > 1
+    for tick in view.y_labels_right:
+        assert math.isfinite(tick.pos) and "nan" not in tick.text and "inf" not in tick.text
+        assert view.plot.y <= tick.pos <= view.plot.y + view.plot.height
+
+
+def test_two_units_without_data_give_no_labels_or_colours() -> None:
+    node = _node(stat_types="mean", entities=["sensor.a", "sensor.b"])
+    snapshot = _snap(a=_series(None), b=_series(None, None))
+    view = graph_view(node, RECT, True, _units("W", "%"), TOKENS, snapshot, NOW, "UTC")
+    assert not view.has_data and view.y_labels == () and view.y_labels_right == ()
+    assert view.y_color == "" and view.y_color_right == ""
+
+
+def test_a_unit_that_arrives_later_adds_the_right_axis() -> None:
+    rig = _Rig()
+    rig.store._set(EntityState(A, "1", {"friendly_name": "Alpha", "unit_of_measurement": "W"}))
+    rig.store._set(EntityState(B, "1", {}))
+    snapshot = _snap(a=_series(0.0, 10.0), b=_series(0.0, 900.0))
+    rig.presenter.set_statistics(snapshot, END)
+    (changes,) = rig.deltas()
+    assert "y_labels_right" not in changes
+    rig.presenter.on_changes(
+        rig.store.apply({"c": {B: {"+": {"a": {"unit_of_measurement": "%"}}}}})
+    )
+    (changes,) = rig.deltas()
+    assert {"plot", "series", "y_labels", "y_labels_right", "y_color", "y_color_right"} <= set(
+        changes
+    )
+    assert changes["y_labels_right"][0].text == "0%"
+    assert rig.presenter.set_statistics(dict(snapshot), END) is False
+    assert rig.updates == []
 
 
 def test_a_graph_says_how_old_its_data_is_after_two_missed_refreshes() -> None:

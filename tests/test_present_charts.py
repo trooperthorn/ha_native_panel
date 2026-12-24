@@ -16,6 +16,7 @@ from hapanel.engine.present.charts import (
     MAX_TICKS,
     ChartBox,
     StatPoint,
+    matched_axis,
     nice_axis,
     series_polylines,
     time_ticks,
@@ -298,6 +299,46 @@ def test_the_y_axis_is_bounded_for_any_span(span) -> None:
     assert lo <= span[0] < span[1] <= hi
     assert 1 <= len(labels) <= charts.MAX_Y_LABELS
     assert all(math.isfinite(value) and "-0" != text for value, text in labels)
+
+
+@pytest.mark.parametrize(
+    ("span", "steps", "ends", "texts"),
+    [
+        ((0.0, 900.0), 4, (0.0, 1000.0), ["0", "250", "500", "750", "1,000"]),
+        ((0.0, 900.0), 3, (0.0, 1500.0), ["0", "500", "1,000", "1,500"]),
+        ((-5.0, 30.0), 4, (-10.0, 30.0), ["-10", "0", "10", "20", "30"]),
+        ((30.0, 90.0), 3, (25.0, 100.0), ["25", "50", "75", "100"]),
+        ((0.0, 1.0), 4, (0.0, 1.0), ["0.00", "0.25", "0.50", "0.75", "1.00"]),
+        ((0.0, 4e6), 4, (0.0, 4e6), ["0", "1M", "2M", "3M", "4M"]),
+        ((0.0, 900.0), 1, (0.0, 900.0), ["0", "900"]),
+        ((0.0, 900.0), 0, (0.0, 900.0), ["0", "900"]),
+    ],
+)
+def test_a_matched_axis_has_round_labels_in_the_given_number_of_steps(
+    span, steps, ends, texts
+) -> None:
+    got, labels = matched_axis(span, steps)
+    assert got == pytest.approx(ends)
+    assert [text for _value, text in labels] == texts
+    assert [value for value, _text in labels] == pytest.approx(
+        [ends[0] + i * (ends[1] - ends[0]) / (len(texts) - 1) for i in range(len(texts))]
+    )
+
+
+@pytest.mark.parametrize(
+    "span",
+    [(0.0, 5e-324), (1e12 - 1e-4, 1e12), (-1e12, 1e12), (0.0, 1e-8), (-1.0, 1.0), (9.9, 10.1),
+     (-0.001, 15000.0), (999.0, 1001.0), (-7.3, -7.1)],
+)
+def test_a_matched_axis_is_bounded_for_any_span(span) -> None:
+    for steps in range(1, charts.MAX_Y_LABELS):
+        (lo, hi), labels = matched_axis(span, steps)
+        slack = 1e-6 * (hi - lo)
+        assert lo - slack <= span[0] < span[1] <= hi + slack
+        assert len(labels) == steps + 1
+        assert all(math.isfinite(value) and "-0" != text for value, text in labels)
+        if steps >= 2:  # the data keeps a fair share of the height
+            assert (span[1] - span[0]) / (hi - lo) > 0.25
 
 
 def test_long_spans_cover_the_axis() -> None:
