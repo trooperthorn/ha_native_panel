@@ -39,7 +39,10 @@ Navigate: a `navigation_path` equal to a view path of this dashboard, or "/lovel
 (`lovelace` is the default dashboard's url_path), is kept; a bare "/<view path>" and any other
 "/..." path are refused; a "#hash" naming a collected pop-up is kept, any other "#hash" is
 refused as "unknown pop-up"; any other navigate is refused. The walk runs twice when it finds
-pop-ups, so a navigate that comes before its pop-up in the config still resolves.
+pop-ups, so a navigate that comes before its pop-up in the config still resolves. A room link
+(`room.room_link`, for example "/homescape?room=<area_id>") is judged first: it is kept when its
+id is an area of the registries and refused as "room link names no area of this Home Assistant"
+otherwise.
 
 Pop-ups: a valid `custom:bubble-card` pop-up in a section, a stack or another pop-up is collected
 into `Dashboard.popups` as `PopupDef(hash, name, header, cards, card_class)` and is not a card of
@@ -123,6 +126,7 @@ from hapanel.engine.importer.entities import (
     extract_visibility,
 )
 from hapanel.engine.importer.for_each import ForEachCard, expand_for_each
+from hapanel.engine.importer.room import room_link
 
 DEFAULT_MAX_COLUMNS = 4
 DEFAULT_COLUMN_SPAN = 1
@@ -138,6 +142,7 @@ DEFAULT_FOR_EACH_COLUMNS = 2
 FOR_EACH_GRID_COLUMNS = 12
 DEFAULT_DASHBOARD = "lovelace"  # url_path of the default dashboard
 REASON_NAVIGATE_UNKNOWN = "navigate target is not a view of this dashboard"
+REASON_ROOM_UNKNOWN = "room link names no area of this Home Assistant"
 REASON_DENIED = "denied by action policy"
 REASON_HARDCODED_CODE = "hardcoded code"
 REASON_BAD_ENTITY = "action names an invalid entity id"
@@ -459,6 +464,10 @@ class _Builder:
     def _gate(self, spec: ActionSpec) -> ActionSpec:
         if spec.kind == "navigate":
             path = spec.navigation_path or ""
+            area_id = room_link(path)
+            if area_id is not None:
+                known = area_id in self.registries.areas
+                return spec if known else _refuse(spec, REASON_ROOM_UNKNOWN)
             if path.startswith("#"):
                 return spec if path in self.popup_hashes else _refuse(spec, REASON_UNKNOWN_POPUP)
             if path.startswith("/"):

@@ -42,6 +42,7 @@ class EntityEntry:
     display_precision: int | None = None  # sensor display or suggested precision
     icon: str | None = None  # the registry icon, e.g. mdi:door
     translation_key: str | None = None  # the platform's key into the entity translations
+    shown: bool = True  # False when hidden, disabled or given an entity category
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +60,8 @@ class AreaEntry:
     floor_id: str | None = None
     labels: tuple[str, ...] = ()
     name: str | None = None
+    temperature_entity_id: str | None = None
+    humidity_entity_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +154,9 @@ def _entity(raw: Mapping[str, Any]) -> EntityEntry:
         display_precision=_display_precision(raw, entity_id),
         icon=_cosmetic_str(raw, "icon"),
         translation_key=_cosmetic_str(raw, "translation_key"),
+        shown=all(
+            raw.get(key) is None for key in ("hidden_by", "disabled_by", "entity_category")
+        ),
     )
 
 
@@ -170,6 +176,8 @@ def _area(raw: Mapping[str, Any]) -> AreaEntry:
         floor_id=_opt_str(raw, "floor_id"),
         labels=_labels(raw),
         name=_opt_str(raw, "name"),
+        temperature_entity_id=_cosmetic_str(raw, "temperature_entity_id"),
+        humidity_entity_id=_cosmetic_str(raw, "humidity_entity_id"),
     )
 
 
@@ -299,6 +307,16 @@ class Registries:
 
     def device(self, device_id: str) -> DeviceEntry | None:
         return self.devices.get(device_id)
+
+    def entity_area(self, entity_id: str) -> str | None:
+        """The id of an entity's area: its own, else its device's."""
+        entity = self.entities.get(entity_id)
+        if entity is None:
+            return None
+        if entity.area_id is not None or not entity.device_id:
+            return entity.area_id
+        device = self.devices.get(entity.device_id)
+        return device.area_id if device is not None else None
 
     def area(self, area_id: str) -> AreaEntry | None:
         return self.areas.get(area_id)

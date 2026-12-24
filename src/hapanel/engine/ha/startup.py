@@ -634,7 +634,7 @@ class StartupSequence:
     ) -> None:
         ids = subscription_ids(
             model, self._config, section_visibility=self._section_visibility,
-            implicit_entities=self._implicit_entities,
+            implicit_entities=self._implicit_entities, registries=self._registries,
         ).ids
         specs = collect_templates(model, conn.user_name)
         self._ids = frozenset(ids)
@@ -766,7 +766,7 @@ class StartupSequence:
         self._publish_changed(model)
         ids = subscription_ids(
             model, self._config, section_visibility=self._section_visibility,
-            implicit_entities=self._implicit_entities,
+            implicit_entities=self._implicit_entities, registries=self._registries,
         ).ids
         if frozenset(ids) != self._ids:
             self._ids = frozenset(ids)

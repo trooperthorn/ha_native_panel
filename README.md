@@ -15,6 +15,7 @@ What the panel does:
 | Display | Blanking with a wake-only first touch | `[display] idle_off_seconds` |
 | Pushed pop-ups | Browser Mod commands from Home Assistant, screen off and on by the browser's screen light | `HAPANEL_BRIDGE=on` with `[bridge] browser_id`; `register = true` registers the id in Browser Mod |
 | Location | A tap on a person, device tracker or zone shows state, distance from home and the last change in a pop-up | The map tile (`[map] tiles = true`, through Home Assistant's own tile proxy) |
+| Rooms | A dashboard button that navigates to `/homescape?room=<area_id>` opens a pop-up with that area's temperature, humidity, lights and other controls, where a browser opens Homescape at the room | |
 
 Not built: two-way audio (Talk). The rain radar needs a radar camera in Home Assistant for each radar card (`docs/BENCH.md` section 7); a card without one is a notice with a forecast. The forecast strip uses the weather entity of the first weather card, or the one `[weather] forecast_entity` names (same section).
 
