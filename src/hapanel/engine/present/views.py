@@ -517,6 +517,7 @@ class PictureGlanceView(CardView):
     generation: int  # 0 until the first image arrived, then the fetcher's counter
     has_still: bool  # generation > 0
     icon_glyph: str  # the empty image area's glyph, or "" when the table has none
+    fit_mode: str = "cover"  # how the image fills the card: "cover", "contain" or "fill"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1797,7 +1798,8 @@ def picture_glance_view(
     The image itself is the still of `slot`; without one the image area stays empty. A missing
     entity reads as Unavailable in the disabled colours (D40). As in Home Assistant, a state text
     is shown only when `show_state` is true on the card or on the entity; else the icon alone
-    shows the state by its colour."""
+    shows the state by its colour. `fit_mode` is "contain" or "fill" only when the card says
+    exactly that, else "cover"."""
     fields_ = node.fields
     elements = glance_elements(fields_)
     if len(elements) > MAX_PICTURE_GLANCE_ITEMS:
@@ -1814,6 +1816,7 @@ def picture_glance_view(
         for index, element in enumerate(elements[:MAX_PICTURE_GLANCE_ITEMS])
     )
     title = fields_.get("title")
+    fit_mode = fields_.get("fit_mode")
     generation = generation if isinstance(generation, int) and generation > 0 else 0
     return PictureGlanceView(
         path=node.path,
@@ -1829,6 +1832,7 @@ def picture_glance_view(
         generation=generation,
         has_still=generation > 0,
         icon_glyph=glyph_for(PICTURE_GLANCE_EMPTY_ICON, codepoints or {}),
+        fit_mode=fit_mode if fit_mode in ("contain", "fill") else "cover",
     )
 
 

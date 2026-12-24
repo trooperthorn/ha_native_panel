@@ -9,6 +9,7 @@ from hapanel.engine.fake import read_scenario
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.importer.model import CardNode
+from hapanel.engine.layout import content_height
 from hapanel.engine.present.presenter import (
     MAX_STILL_SLOTS,
     Presenter,
@@ -294,6 +295,15 @@ def test_a_picture_with_auto_rows_is_sixteen_by_nine() -> None:
     rig = Rig([_pic("camera.a")], ("camera.a",), _store("camera.a"))
     rect = rig.views()[0].rect
     assert rect.height == pytest.approx(rect.width * 9 / 16, abs=0.01)
+
+
+def test_a_camera_picture_ignores_aspect_ratio_and_fit_mode() -> None:
+    card = _pic("camera.a", aspect_ratio="43%", fit_mode="contain")
+    rig = Rig([card], ("camera.a",), _store("camera.a"))
+    assert content_height(rig.model.views[0].sections[0].cards[0], 375.0) == 210.94
+    (view,) = rig.views()
+    assert not hasattr(view, "fit_mode")
+    assert view.rect.height == pytest.approx(view.rect.width * 9 / 16, abs=0.01)
 
 
 # --- the scenario ------------------------------------------------------------------------------

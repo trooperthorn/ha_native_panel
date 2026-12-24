@@ -73,6 +73,8 @@ Cards that are drawn simpler than in the browser. Build only what is missed on t
 - [ ] Media player: play, pause, volume and source only.
 - [ ] Remote: the keys are shown but do nothing.
 - [ ] Calendar: the week list only, without the view switcher.
+- [ ] Camera picture card: `aspect_ratio` and `fit_mode` are ignored, so it is always 16:9 with the
+      picture cropped to cover it. The picture-glance card follows both.
 
 Larger, after the panel has replaced the browser kiosk:
 
