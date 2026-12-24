@@ -646,6 +646,31 @@ def test_a_bubble_button_draws_a_sub_button_only_while_it_is_shown(card: Any) ->
     assert room.messages == []
 
 
+def test_a_bubble_slider_is_a_fill_behind_the_text(card: Any) -> None:
+    from hapanel.engine.present.controls import ControlView
+
+    plain = card("BubbleButton.qml", _bubble_view())
+    assert not plain.find("bubbleSlider").property("visible")
+    slider = ControlView("slider", "Value", 0, value=12, low=0, high=48, step=1, text="12 A")
+    view = dataclasses.replace(_bubble_view(interactive=False), controls=(slider,))
+    rate = card("BubbleButton.qml", view)
+    shown = _Shown(rate)
+    with shown:
+        folder = os.environ.get("HAPANEL_SHOTS")
+        if folder:
+            assert shown.window.grabWindow().save(f"{folder}/bubble-slider.png")
+        fill = rate.find("controlFill")
+        assert fill.isVisible() and fill.height() == 56
+        assert fill.width() == pytest.approx(249 / 4, abs=0.5)
+        assert not rate.find("controlText").isVisible()
+        assert rate.find("nameText").isVisible()
+        heard: list[tuple[Any, ...]] = []
+        rate.item.control.connect(lambda *used: heard.append(used))
+        rate.find("bubbleSlider").picked.emit(0, "Value", 24.0)
+        assert heard == [(0, "Value", 24.0)]
+    assert rate.messages == []
+
+
 def test_a_bubble_button_has_press_feedback_only_when_interactive(card: Any) -> None:
     live = card("BubbleButton.qml", _bubble_view(True))
     assert live.find("feedbackLoader").property("item") is not None

@@ -77,14 +77,18 @@ _PERCENT: Final = _HIDDEN_ZERO | frozenset({
     ("cover", "current_tilt_position"), ("media_player", "volume_level"),
     ("sensor", "battery_level"),
     *((domain, key) for domain in ("climate", "humidifier") for key in (
-        "humidity", "current_humidity", "min_humidity", "max_humidity",
+        "humidity", "current_humidity", "min_humidity", "max_humidity", "target_humidity_low",
+        "target_humidity_high", "target_humidity_step",
     )),
+    *(("weather", key) for key in ("humidity", "cloud_coverage", "precipitation_probability")),
 })
 _SCALE: Final = {("light", "brightness"): 100 / 255, ("media_player", "volume_level"): 100}
 _DEGREES: Final = frozenset({
     "temperature", "current_temperature", "target_temperature", "target_temp_high",
-    "target_temp_low", "min_temp", "max_temp",
+    "target_temp_low", "target_temp_step", "min_temp", "max_temp", "azimuth", "elevation",
+    "dew_point", "apparent_temperature",
 })
+_WEATHER_UNITS: Final = ("wind_speed", "pressure", "visibility", "precipitation")
 _PLACE_KEYS: Final = {"device_name": "device", "area_name": "area", "floor_name": "floor"}
 _TIME_FLAGS: Final = ("show_last_changed", "show_last_updated")
 _MAX_SCAN_DEPTH: Final = 6
@@ -201,7 +205,7 @@ def shows_age(value: object, depth: int = 0) -> bool:
         entity = value.get("entity")
         if isinstance(entity, str) and shows_age(entity, depth):
             return True
-        for option in ("state_content", "secondary_info"):
+        for option in ("state_content", "secondary_info", "attribute"):
             content = value.get(option)
             keys = [content] if isinstance(content, str) else content
             if isinstance(keys, list | tuple) and any(
@@ -215,6 +219,30 @@ def shows_age(value: object, depth: int = 0) -> bool:
     if isinstance(value, list | tuple):
         return any(shows_age(item, depth + 1) for item in value)
     return False
+
+
+# state_active.ts: the states of a domain that are not active, besides off, unknown and unavailable.
+_REST: Final[Mapping[str, frozenset[str]]] = {
+    "alarm_control_panel": frozenset({"disarmed"}), "cover": frozenset({"closed"}),
+    "valve": frozenset({"closed"}), "lock": frozenset({"locked"}),
+    "device_tracker": frozenset({"not_home"}), "person": frozenset({"not_home"}),
+    "media_player": frozenset({"standby"}), "lawn_mower": frozenset({"docked", "paused"}),
+    "vacuum": frozenset({"idle", "docked", "paused"}), "camera": frozenset({"idle"}),
+    "timer": frozenset({"idle", "paused"}), "plant": frozenset({"ok"}),
+    "group": frozenset({"not_home", "closed", "unlocked", "ok"}),
+}
+
+
+def state_active(state: EntityState) -> bool:
+    """Whether Home Assistant colours the entity as active."""
+    domain = state.entity_id.partition(".")[0]
+    if domain in _TIME_DOMAINS:
+        return state.state != UNAVAILABLE
+    if domain == "alert":  # "off" is an alert that was acknowledged
+        return state.state not in ("idle", "unknown", UNAVAILABLE)
+    if state.state in ("off", "unknown", UNAVAILABLE):
+        return False
+    return state.state not in _REST.get(domain, ())
 
 
 def _since(value: object, now: datetime | None) -> str | None:
@@ -241,21 +269,31 @@ def _attribute_text(value: object) -> str | None:
     return None
 
 
-def _content_attribute(
-    state: EntityState, key: str, registries: Registries, translations: Translations | None
+def attribute_text(
+    state: EntityState, key: str, registries: Registries, translations: Translations | None,
+    unit: bool = True,
 ) -> str | None:
-    """An attribute in a state line: with its unit, or in Home Assistant's words."""
+    """An attribute with its unit, or in Home Assistant's words; None when there is no text."""
     value = state.attributes.get(key)
     domain = state.entity_id.partition(".")[0]
-    if (domain, key) in _HIDDEN_ZERO and not value:
-        return None
-    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
+    if isinstance(value, int | float) and not isinstance(value, bool) and (
+        abs(value) < MAX_PLAIN_NUMBER
+    ):
+        if (domain, key) == ("media_player", "media_duration"):
+            minutes, seconds = divmod(int(max(value, 0)), 60)
+            hours, minutes = divmod(minutes, 60)
+            return f"{hours}:{minutes:02}:{seconds:02}" if hours else f"{minutes}:{seconds:02}"
         scale = _SCALE.get((domain, key))
         text = _attribute_text(value if scale is None else math.floor(value * scale + 0.5))
-        if text is None:
-            return None
+        if text is None or not unit:
+            return text
         if (domain, key) in _PERCENT:
             return text + "%"
+        if domain == "light" and key.endswith("color_temp_kelvin"):
+            return text + " K"
+        own = state.attributes.get(f"{key}_unit")
+        if domain == "weather" and key in _WEATHER_UNITS and isinstance(own, str):
+            return clean_text(f"{text} {own}", MAX_TEXT)
         return text + "\u00b0" if key in _DEGREES else text
     if isinstance(value, str) and translations is not None:
         device_class = state.attributes.get("device_class")
@@ -280,7 +318,8 @@ def state_content_text(
     A time needs `now`: `last_changed` and the like are left out without it."""
     entry = registries.entities.get(state.entity_id)
     plain = state_text(state, entry, translations)
-    if state.entity_id.partition(".")[0] in _TIME_DOMAINS:
+    domain = state.entity_id.partition(".")[0]
+    if domain in _TIME_DOMAINS:
         plain = _since(state.state, now) or plain
     if isinstance(state_content, str):
         keys: Sequence[object] = (state_content,)
@@ -318,7 +357,9 @@ def state_content_text(
             if isinstance(value, Mapping | list | tuple):
                 _log_once("structure")
                 continue
-            text = _content_attribute(state, key, registries, translations)
+            if (domain, key) in _HIDDEN_ZERO and not value:
+                continue
+            text = attribute_text(state, key, registries, translations)
             if text is not None:
                 parts.append(text)
     if parts:
@@ -396,6 +437,7 @@ def visible_items(
 __all__ = [
     "ItemView",
     "age_text",
+    "attribute_text",
     "entity_item",
     "entity_name",
     "shows_age",

@@ -15,12 +15,15 @@ from hapanel.engine.present.items import (
     ItemView,
     entity_item,
     entity_name,
+    state_active,
     state_content_text,
     visible_items,
 )
-from hapanel.engine.theme import ThemeTokens
+from hapanel.engine.present.views import Rect, tile_view
+from hapanel.engine.theme import ThemeTokens, named_colour
 from hapanel.engine.translations import Translations
 from hapanel.engine.visibility import EvalContext
+from test_presenter import _import
 
 TOKENS = ThemeTokens()
 CTX = EvalContext(viewport_width=800)
@@ -266,3 +269,58 @@ def test_visible_items_keeps_order_and_is_bounded() -> None:
     assert visible_items([a, b, c], STORE, CTX) == (a, c)
     many = visible_items(["light.lamp"] * (items.MAX_ITEMS + 50), STORE, CTX)
     assert len(many) == items.MAX_ITEMS
+
+
+@pytest.mark.parametrize(("entity_id", "state", "active"), [
+    ("light.a", "on", True), ("light.a", "off", False), ("light.a", "unknown", False),
+    ("cover.a", "closed", False), ("cover.a", "open", True), ("lock.a", "locked", False),
+    ("person.a", "not_home", False), ("person.a", "Work", True), ("sensor.a", "12", True),
+    ("scene.a", "unknown", True), ("scene.a", "unavailable", False),
+])
+def test_the_active_states_follow_the_frontend(entity_id: str, state: str, active: bool) -> None:
+    assert state_active(EntityState(entity_id, state, {})) is active
+
+
+@pytest.mark.parametrize(("state", "color", "icon"), [
+    ("open", "red", named_colour("red", TOKENS)), ("closed", "red", TOKENS.state_icon),
+    ("open", "state", TOKENS.state_icon),
+])
+def test_a_tiles_own_colour_wins_while_it_is_active(
+    state: str, color: str, icon: str | None
+) -> None:
+    raw = {"views": [{"type": "sections", "sections": [{"cards": [
+        {"type": "tile", "entity": "cover.a", "color": color},
+    ]}]}]}
+    model, _digest = _import(raw, Registries(), {})
+    node = model.views[0].sections[0].cards[0]
+    view = tile_view(
+        node, Rect(0, 0, 100, 56), True, EntityState("cover.a", state, {}),
+        Registries.from_payloads(), TOKENS,
+    )
+    assert view.style.icon_color == icon
+
+
+@pytest.mark.parametrize(("entity_id", "attributes", "key", "text"), [
+    ("light.a", {"color_temp_kelvin": 3000}, "color_temp_kelvin", "3,000 K"),
+    ("sun.sun", {"elevation": 12.5}, "elevation", "12.5\u00b0"),
+    ("weather.a", {"wind_speed": 10, "wind_speed_unit": "mph"}, "wind_speed", "10 mph"),
+    ("weather.a", {"humidity": 45}, "humidity", "45%"),
+    ("media_player.a", {"media_duration": 3723}, "media_duration", "1:02:03"),
+    ("media_player.a", {"volume_level": 0.35}, "volume_level", "35%"),
+    ("media_player.a", {"volume_level": 1e307}, "volume_level", "Playing"),
+    ("media_player.a", {"volume_level": float("nan")}, "volume_level", "Playing"),
+])
+def test_attributes_have_the_units_of_the_frontend(
+    entity_id: str, attributes: dict[str, Any], key: str, text: str
+) -> None:
+    state = EntityState(entity_id, "Playing", attributes)
+    assert state_content_text(state, key, REGISTRIES) == text
+
+
+def test_an_acknowledged_alert_is_active_and_an_idle_one_is_not() -> None:
+    assert state_active(EntityState("alert.a", "off", {}))
+    assert not state_active(EntityState("alert.a", "idle", {}))
+
+
+def test_a_time_named_as_an_attribute_ages() -> None:
+    assert items.shows_age({"show_attribute": True, "attribute": "last_triggered"})

@@ -331,6 +331,8 @@ def build_controls(node: CardNode, state: EntityState | None) -> tuple[Control, 
         if not made:
             continue
         button = made[0].view.kind == BUTTON
+        if button and is_bubble_slider(node):  # the whole card is its slider
+            continue
         if button and joining:
             rows[-1].extend(made)
         elif len(made) > OPTIONS_PER_ROW and is_control_card(node):
