@@ -46,6 +46,9 @@ from hapanel.engine.present.views import (
     GraphTick,
     GraphView,
     HeadingView,
+    HomeBox,
+    HomeRoom,
+    HomeView,
     HorizonView,
     MapView,
     MarkdownView,
@@ -107,6 +110,7 @@ INSIDE_BY_TYPE = {
     "remote": "remoteKey",
     "receiver": "digitBar",
     "map": "mapArea",
+    "home": "homePlan",
     "placeholder": "typeText",
 }
 # View types whose component is not in the registry yet: the card is made with the Placeholder.
@@ -1950,6 +1954,32 @@ def _map_view(**changes: Any) -> MapView:
     return replace(view, **changes)
 
 
+def _home_view(**changes: Any) -> HomeView:
+    """Two rooms side by side, 4 by 3 metres each, with their floors and one wall between
+    them; the first takes a tap, the second none. The scale and the centre are `home.fit`'s."""
+    from hapanel.engine.present.home import HOME_PITCH, HOME_YAW, fit
+
+    boxes = (
+        HomeBox(2.0, -0.06, 1.5, 4.0, 0.12, 3.0, "#ecdcc4"),
+        HomeBox(6.0, -0.06, 1.5, 4.0, 0.12, 3.0, "#f4f5fb"),
+        HomeBox(4.0, 0.19, 1.5, 0.1, 0.38, 3.1, "#f7f7fd"),
+    )
+    rect = Rect(0.0, 0.0, 600.0, 300.0)
+    scale, centre_x, centre_z = fit(
+        [dataclasses.asdict(box) for box in boxes], rect.width, rect.height
+    )
+    view = HomeView(
+        "hm0", "home", rect, True, False, _FACE_STYLE,
+        home_boxes=boxes,
+        home_rooms=(
+            HomeRoom(0.0, 0.0, 4.0, 3.0, 0, "Room 0"), HomeRoom(4.0, 0.0, 4.0, 3.0, -1, "Room 1"),
+        ),
+        home_scale=scale, home_x=centre_x, home_z=centre_z,
+        home_yaw=HOME_YAW, home_pitch=HOME_PITCH, note="",
+    )
+    return replace(view, **changes)
+
+
 def _dummy_view(key: str) -> CardView:
     return {
         "tile": _tile_view,
@@ -1990,6 +2020,7 @@ def _dummy_view(key: str) -> CardView:
             "TV", "", "View only", (RemoteKey("key", 12.0, 48.0, 52.0, 52.0, "", "Power"),),
         ),
         "map": _map_view,
+        "home": _home_view,
         "placeholder": _placeholder_view,
     }[key]()
 

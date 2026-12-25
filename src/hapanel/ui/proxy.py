@@ -31,6 +31,8 @@ from hapanel.engine.present.views import (
     GaugeLevel,
     GraphSeries,
     GraphTick,
+    HomeBox,
+    HomeRoom,
     Rect,
     SubButtonView,
 )
@@ -141,6 +143,13 @@ FIELDS: dict[str, tuple[str, str]] = {
     "pin_radius": ("pinRadius", "pinRadiusChanged"),
     "distance_text": ("distanceText", "distanceTextChanged"),
     "changed_text": ("changedText", "changedTextChanged"),
+    "home_boxes": ("homeBoxes", "homeBoxesChanged"),
+    "home_rooms": ("homeRooms", "homeRoomsChanged"),
+    "home_scale": ("homeScale", "homeScaleChanged"),
+    "home_x": ("homeX", "homeXChanged"),
+    "home_z": ("homeZ", "homeZChanged"),
+    "home_yaw": ("homeYaw", "homeYawChanged"),
+    "home_pitch": ("homePitch", "homePitchChanged"),
 }
 _DEFAULTS: dict[str, Any] = {
     "rect": Rect(0.0, 0.0, 0.0, 0.0),
@@ -247,6 +256,13 @@ _DEFAULTS: dict[str, Any] = {
     "pin_radius": 0.0,
     "distance_text": "",
     "changed_text": "",
+    "home_boxes": (),
+    "home_rooms": (),
+    "home_scale": 0.0,
+    "home_x": 0.0,
+    "home_z": 0.0,
+    "home_yaw": 0.0,
+    "home_pitch": 0.0,
 }
 
 
@@ -482,6 +498,22 @@ def _tick_map(tick: GraphTick) -> dict[str, Any]:
     return {"pos": tick.pos, "text": tick.text}
 
 
+def _home_box_map(box: HomeBox) -> dict[str, Any]:
+    """One box of the home card as the plain map QML reads: centre and size in metres."""
+    return {
+        "x": box.x, "y": box.y, "z": box.z, "sx": box.sx, "sy": box.sy, "sz": box.sz,
+        "color": box.color,
+    }
+
+
+def _home_room_map(room: HomeRoom) -> dict[str, Any]:
+    """One room rectangle of the home card as the plain map QML reads."""
+    return {
+        "x": room.x, "z": room.z, "w": room.w, "d": room.d, "index": room.index,
+        "key": room.key,
+    }
+
+
 def _getter(field: str) -> Callable[["CardProxy"], Any]:
     if field == "rect":
         return lambda self: QRectF(
@@ -543,6 +575,10 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: [_flow_edge_map(edge) for edge in self._values["edges"]]
     if field == "slots":
         return lambda self: [_forecast_slot_map(slot) for slot in self._values["slots"]]
+    if field == "home_boxes":
+        return lambda self: [_home_box_map(box) for box in self._values["home_boxes"]]
+    if field == "home_rooms":
+        return lambda self: [_home_room_map(room) for room in self._values["home_rooms"]]
     if field == "child_paths":
         return lambda self: list(self._values["child_paths"])
     if field == "controls":
@@ -663,6 +699,13 @@ class CardProxy(QObject):
     pinRadiusChanged = Signal()  # noqa: N815
     distanceTextChanged = Signal()  # noqa: N815
     changedTextChanged = Signal()  # noqa: N815
+    homeBoxesChanged = Signal()  # noqa: N815
+    homeRoomsChanged = Signal()  # noqa: N815
+    homeScaleChanged = Signal()  # noqa: N815
+    homeXChanged = Signal()  # noqa: N815
+    homeZChanged = Signal()  # noqa: N815
+    homeYawChanged = Signal()  # noqa: N815
+    homePitchChanged = Signal()  # noqa: N815
 
     def __init__(
         self, view: CardView, parent: QObject | None = None, parent_path: str = ""
@@ -820,6 +863,13 @@ class CardProxy(QObject):
         str, _getter("distance_text"), notify=distanceTextChanged
     )
     changedText = Property(str, _getter("changed_text"), notify=changedTextChanged)  # noqa: N815
+    homeBoxes = Property(list, _getter("home_boxes"), notify=homeBoxesChanged)  # noqa: N815
+    homeRooms = Property(list, _getter("home_rooms"), notify=homeRoomsChanged)  # noqa: N815
+    homeScale = Property(float, _getter("home_scale"), notify=homeScaleChanged)  # noqa: N815
+    homeX = Property(float, _getter("home_x"), notify=homeXChanged)  # noqa: N815
+    homeZ = Property(float, _getter("home_z"), notify=homeZChanged)  # noqa: N815
+    homeYaw = Property(float, _getter("home_yaw"), notify=homeYawChanged)  # noqa: N815
+    homePitch = Property(float, _getter("home_pitch"), notify=homePitchChanged)  # noqa: N815
 
     def _get_still_generation(self) -> int:
         return self._still_generation

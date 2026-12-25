@@ -149,7 +149,8 @@ def test_a_view_type_missing_from_the_registry_text_fails() -> None:
     ("dropped", "card"),
     [("tile", {"type": "tile", "entity": "light.a"}),
      ("picture_glance", {"type": "picture-glance", "entities": ["light.a"]}),
-     ("map", {"type": "map", "entities": ["person.a"]})],
+     ("map", {"type": "map", "entities": ["person.a"]}),
+     ("home", {"type": "custom:hapanel-home", "boxes": [], "rooms": [], "note": ""})],
 )
 def test_removing_a_registry_branch_is_caught(dropped: str, card: dict[str, Any]) -> None:
     update, model = present(_cards(card), Registries(), {})

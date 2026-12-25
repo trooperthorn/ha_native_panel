@@ -66,7 +66,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 ALLOWED_IMPORTS: frozenset[str] = frozenset(
-    {"QtQuick", "QtQuick.Controls", "QtQuick.Layouts", "QtQuick.Shapes", "QtTest"}
+    {"QtQuick", "QtQuick.Controls", "QtQuick.Layouts", "QtQuick.Shapes", "QtQuick3D", "QtTest"}
 )
 OWN_MODULE = "HaPanel"
 QML_ROOT = Path(__file__).parent / "ui" / "qml"

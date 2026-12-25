@@ -23,6 +23,7 @@ QML_IMPORT_DEPENDS: dict[str, str] = {
     "QtQuick.Shapes": "qml6-module-qtquick-shapes",
     "QtQuick.Controls": "qml6-module-qtquick-controls",
     "QtQuick.Layouts": "qml6-module-qtquick-layouts",
+    "QtQuick3D": "qml6-module-qtquick3d",
 }
 
 # Python module to Debian package (Debian splits PySide6 per module, 6.8.2.1-4 in trixie).
