@@ -1,0 +1,12 @@
+# Synthetic scenario dashboard for the home view. Nothing here comes from a real installation.
+views:
+  - path: overview
+    type: sections
+    sections:
+      - type: grid
+        cards:
+          - type: tile
+            entity: light.fx_alpha
+            tap_action:
+              action: navigate
+              navigation_path: /homescape

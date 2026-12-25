@@ -1,0 +1,26 @@
+[
+  {
+    "entity_id": "light.fx_alpha",
+    "state": "on",
+    "attributes": {"friendly_name": "Light alpha"},
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {"id": "clight_fx_alpha", "parent_id": null, "user_id": null}
+  },
+  {
+    "entity_id": "light.fx_beta",
+    "state": "off",
+    "attributes": {"friendly_name": "Light beta"},
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {"id": "clight_fx_beta", "parent_id": null, "user_id": null}
+  },
+  {
+    "entity_id": "input_select.console_state",
+    "state": "normal",
+    "attributes": {"options": ["normal", "limited", "locked"], "friendly_name": "Console state"},
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {"id": "cinput_select_console_state", "parent_id": null, "user_id": null}
+  }
+]

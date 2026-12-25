@@ -78,6 +78,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         "Remote",
         "Receiver",
         "LocationMap",
+        "Home3D",
         "Placeholder",
     ]
     assert re.findall(r'if \(type === "(\w+)"\) \{\s+return (\w+)\s+\}', text) == [
@@ -106,6 +107,7 @@ def test_the_registry_has_fixed_literal_keys_and_everything_else_is_the_placehol
         ("remote", "remote"),
         ("receiver", "receiver"),
         ("map", "map"),
+        ("home", "home"),
     ]
     assert text.rstrip().endswith("return placeholder\n    }\n}")
     view = _text("MainView.qml")
@@ -497,6 +499,56 @@ def test_the_power_flow_card_draws_plain_text_with_no_touch_and_one_moving_dot()
     assert "radius: node.diameter / 2" in text
     for name in ("flowNodes", "flowEdges", "hasData", "noteText"):
         assert f"card.{name}" in text
+
+
+def test_the_home_scene_has_no_shadows_and_no_antialiasing() -> None:
+    """The scene of the home card: shadows and anti-aliasing are off and written out, nothing
+    in it moves, picks or loads a picture, and it is the only file that imports QtQuick3D,
+    loaded by the 2D card only when the window draws with OpenGL."""
+    scene = _text("cards/HomeScene.qml")
+    for line in (
+        "antialiasingMode: SceneEnvironment.NoAA", "temporalAAEnabled: false",
+        "specularAAEnabled: false", "aoEnabled: false",
+    ):
+        assert scene.count(line) == 1, line
+    assert scene.count("SceneEnvironment {") == 1
+    assert re.findall(r"\b(?:antialiasing\w*|\w*AAEnabled|aoEnabled): *(\S+)", scene) == [
+        "SceneEnvironment.NoAA", "false", "false", "false",
+    ]
+    # One light, which casts no shadow; every box neither casts nor receives one.
+    assert scene.count("Light {") == 1 and scene.count("Model {") == 1
+    assert re.findall(r"\b(castsShadows?|receivesShadows): *(\w+)", scene) == [
+        ("castsShadow", "false"), ("castsShadows", "false"), ("receivesShadows", "false"),
+    ]
+    for word in (
+        "MSAA", "SSAA", "ProgressiveAA", "Animation", "Animator", "Behavior", "Timer", "pick",
+        "Texture", "Effect", "samples",
+    ):
+        assert word not in scene, word
+    assert 'source: "#Cube"' in scene and scene.count("source:") == 1
+    for path in QML_ROOT.rglob("*.qml"):
+        text = path.read_text(encoding="ascii")
+        assert ("import QtQuick3D" in text) == (path.name == "HomeScene.qml"), path.name
+        assert "layer.samples" not in text, path.name
+    card = _text("cards/Home3D.qml")
+    # The scene exists only while the card is shown, the window draws with OpenGL and there
+    # is a house to draw.
+    assert (
+        "active: root.visible && GraphicsInfo.api === GraphicsInfo.OpenGL && root.scale3d > 0"
+        in card
+    )
+    # A display scale other than 1 stretches the scene's picture: nearest pixel, not a blend
+    # that would look like anti-aliasing.
+    assert scene.count("smooth: false") == 1 and "smooth: true" not in scene
+    assert card.count("Loader {") == 1 and 'source: "HomeScene.qml"' in card
+    assert 'objectName: card ? "card:" + card.path : "card"' in card
+    assert "property bool stale: false" in card and 'objectName: "staleMark"' in card
+    assert "Handler" not in card and card.count("ItemPress {") == 1
+    assert "onPicked: (index, key) => root.itemPicked(index, key)" in card
+    # No surface format anywhere in the GUI, so the window has no multisampling either.
+    for path in (QML_ROOT.parent).rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        assert "QSurfaceFormat" not in text and "setSamples" not in text, path.name
 
 
 def test_the_main_view_connects_height_reports_only_to_the_reporter() -> None:

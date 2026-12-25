@@ -237,6 +237,7 @@ def test_import_outside_allowlist(tmp_path: Path, imp: str) -> None:
         "import QtQuick",
         "import QtQuick.Layouts 1.15",
         "import QtQuick.Shapes 1.15 as S",
+        "import QtQuick3D",
         "import QtTest 1.2",
         "import HaPanel 1.0",
         "import HaPanel.Cards 1.0",

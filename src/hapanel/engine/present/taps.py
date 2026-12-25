@@ -22,10 +22,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from hapanel.engine.ha.digest import is_entity_id
+from hapanel.engine.ha.plan import MAX_RECTS
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.importer.actions import ActionSpec, item_tap
-from hapanel.engine.importer.cards import CardClass
+from hapanel.engine.importer.cards import HOME_CARD, CardClass
 from hapanel.engine.importer.model import CardNode
+from hapanel.engine.importer.room import room_link
 from hapanel.engine.layout import glance_elements
 from hapanel.engine.present.items import MAX_ITEMS
 from hapanel.engine.present.rows import MAX_DEPTH
@@ -110,10 +112,31 @@ def named_entities(node: CardNode) -> tuple[str, ...]:
     return tuple(found)
 
 
+def _home_taps(fields: Mapping[str, object]) -> Mapping[int, ItemTap]:
+    """The key and the tap of every room rectangle of the home card, the first `MAX_RECTS`
+    as in `views.home_view`: a room with an `area` opens that area's room pop-up, any other
+    takes no touch."""
+    rooms = fields.get("rooms")
+    taps: dict[int, ItemTap] = {}
+    for index, entry in enumerate(
+        rooms[:MAX_RECTS] if isinstance(rooms, list | tuple) else ()
+    ):
+        area = entry.get("area")
+        path = f"/homescape?room={area}"
+        linked = area is not None and room_link(path) == area
+        taps[index] = ItemTap(
+            item_key(entry), ActionSpec("navigate", navigation_path=path) if linked else None
+        )
+    return taps
+
+
 def item_taps(node: CardNode, store: EntityStore) -> Mapping[int, ItemTap]:
-    """The key and the tap of every item of a card that names an entity, by index."""
+    """The key and the tap of every item of a card that names an entity, by index; of the home
+    card, of every room rectangle."""
     if node.card_class is CardClass.PLACEHOLDER:
         return {}
+    if node.type == HOME_CARD:
+        return _home_taps(node.fields)
     own: dict[int, ActionSpec] | None = None
     if node.type == "heading":
         by_path = {entry.path: entry.spec for entry in node.actions}

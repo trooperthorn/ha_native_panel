@@ -1,0 +1,15 @@
+{
+  "areas": [
+    {"area_id": "fx_alpha", "name": "Alpha", "floor_id": "fx_ground", "labels": []},
+    {"area_id": "fx_beta", "name": "Beta", "floor_id": "fx_ground", "labels": []}
+  ],
+  "floors": [
+    {"floor_id": "fx_ground", "name": "Ground", "level": 0}
+  ],
+  "devices": [],
+  "labels": [],
+  "entities": [
+    {"entity_id": "light.fx_alpha", "platform": "fixture", "area_id": "fx_alpha", "labels": []},
+    {"entity_id": "light.fx_beta", "platform": "fixture", "area_id": "fx_beta", "labels": []}
+  ]
+}

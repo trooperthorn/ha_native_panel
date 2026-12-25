@@ -369,6 +369,9 @@ before it. `none` means nothing was measured.
 | `latency_ms` at the real rate | step 3 | under 100 ms | |
 | `max_batch_ms`, `latency_ms` and frame time at 10 times the rate | step 3 | no frame over 16 ms from the slot | |
 | `rss` and `memory_peak` | step 4 | under 600 MB | |
+| Home view: tap to first picture | section 7, Home view | recorded | |
+| Home view: frames while open and unchanged | section 7, Home view | recorded | |
+| Home view: `rss` after the first open, less before | section 7, Home view | recorded | |
 
 ## 7. Turn features on (Sean-only, UNVERIFIED until run)
 
@@ -491,6 +494,44 @@ removing its file or line, then
    count of the rest and never a name. A notice in place of the pop-up means that Home
    Assistant has no area of that id. All of this is UNVERIFIED on the Raspberry Pi, and so is the same card in a
    browser. Undo: remove the action from the card.
+
+   **Home view.** A dashboard card that opens Homescape in a browser opens the house in 3D
+   on the panel. It needs no setting and works read-only. Two things must hold. The plan is
+   kept per Home Assistant user, so the panel's token must be one created by the user who
+   drew the plan in Homescape; with another user's token the view says
+   `No Homescape plan for this Home Assistant user`. And the upgrade installs one new
+   package, `qml6-module-qtquick3d`, with its libraries: read the list that
+   `apt-get -s install hapanel` prints before you install. Manual step, in the dashboard in
+   Home Assistant: give a tile card, a heading card or a Bubble Card button this action
+   (the path of the room pop-up above, without a room):
+
+   ```
+   type: tile
+   entity: light.kitchen
+   tap_action:
+     action: navigate
+     navigation_path: "/homescape"
+   ```
+
+   Wait for the panel to import the dashboard again, then tap the card. Look for: the title
+   `Home`; the ground floor with coloured floors, low walls between rooms, tall walls at the
+   back and the left, and gaps at the doors; edges that are stepped, not smoothed, and no
+   shadow anywhere (both are off on purpose). Tap a room that is linked to an area: its
+   pop-up opens, and closing it returns to the house. A room without an area takes no tap.
+   The view closes itself after 3 minutes. A change made in Homescape shows within 15
+   minutes, or after `sudo systemctl restart hapanel`. `plan: ` lines in
+   `sudo journalctl -u hapanel -b` say why a plan was refused and never hold a name. A card
+   with press areas but no picture means the window does not draw with OpenGL.
+
+   Measure it once, with the drop-in of section 6 step 2 (`QSG_RENDER_TIMING=1`): note the
+   time from the tap to the first picture, the frame times in
+   `journalctl -u hapanel | grep -i "render"` while the view is open and nothing changes
+   (a picture that does not change should need none), `rss` in the next health line
+   against the one before the first open, and the idle CPU of section 6 step 2 with the
+   view closed again. Write the
+   numbers into the table of section 6. All of this is UNVERIFIED on the Raspberry Pi: no
+   number exists yet, and none exists for the 2D panel to compare with. Undo: remove the
+   action from the card; the package stays until you remove it by hand.
 
 2. **Actions.** First make the Home Assistant changes H2, H2b and H4 of the plan: they protect
    the console lock from any token, this panel's included. Then create

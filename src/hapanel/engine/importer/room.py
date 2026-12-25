@@ -3,8 +3,11 @@
 A room link is a navigate action whose `navigation_path` is an absolute path, whose last path
 segment contains "homescape" and which carries `room=<area_id>` in its query string or in its
 hash, for example `/homescape?room=kitchen`. In a browser it opens Homescape at the room linked
-to that area. The panel has no browser engine, so it opens a pop-up with the area's entities
-instead (`runtime._show_room`).
+to that area. The panel has no browser engine: it opens the home view focused on the room
+(`runtime._show_home`), or, in the home view and when the plan has no such room, a pop-up with
+the area's entities (`runtime._show_room`). The same path without `room=`, for example
+`/homescape`, is the home link (`home_link`): it opens the house itself
+(`runtime._show_home`).
 
 `room_link(path)` reads the area id. `room_entities(area_id, registries)` is what the pop-up
 shows and what the panel subscribes to for it: the area's temperature and humidity sensors (the
@@ -20,7 +23,7 @@ no other tile and no binary sensor that is `on`.
 import re
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import SplitResult, parse_qs, urlsplit
 
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import validate_entity_ids
@@ -40,14 +43,21 @@ class Room:
     cut: int = 0  # how many more entities the area has than the bound lets through
 
 
-def room_link(path: str) -> str | None:
-    """The area id a room link names, "" when it has not the shape of an area id, and None for
-    a path that is not a room link. A path with a space or a control character is none:
-    urlsplit drops some of them and can then raise."""
+def _homescape(path: str) -> SplitResult | None:
+    """The parts of an absolute path whose last segment contains "homescape", else None. A path
+    with a space or a control character is none: urlsplit drops some of them and can then
+    raise."""
     if not path.startswith("/") or path.startswith("//") or any(c <= " " for c in path):
         return None
     parts = urlsplit(path)
-    if "homescape" not in parts.path.rstrip("/").rpartition("/")[2]:
+    return parts if "homescape" in parts.path.rstrip("/").rpartition("/")[2] else None
+
+
+def room_link(path: str) -> str | None:
+    """The area id a room link names, "" when it has not the shape of an area id, and None for
+    a path that is not a room link."""
+    parts = _homescape(path)
+    if parts is None:
         return None
     rooms = parse_qs(parts.query, keep_blank_values=True).get("room") or parse_qs(
         parts.fragment, keep_blank_values=True
@@ -55,6 +65,11 @@ def room_link(path: str) -> str | None:
     if rooms is None:
         return None
     return rooms[0] if len(rooms) == 1 and _AREA_ID.fullmatch(rooms[0]) else ""
+
+
+def home_link(path: str) -> bool:
+    """True for a Homescape path that names no room: the link to the house itself."""
+    return _homescape(path) is not None and room_link(path) is None
 
 
 def _valid(raw: str | None) -> list[str]:

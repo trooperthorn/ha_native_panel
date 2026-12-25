@@ -151,7 +151,7 @@ from hapanel.engine.importer.auto_entities import (
     matched_ids,
     template_visibility,
 )
-from hapanel.engine.importer.cards import CardClass
+from hapanel.engine.importer.cards import HOME_CARD, CardClass
 from hapanel.engine.importer.entities import extract_visibility
 from hapanel.engine.importer.model import (
     CardNode,
@@ -214,6 +214,7 @@ from hapanel.engine.present.remote import (
     remote_view,
 )
 from hapanel.engine.present.rows import build_rows
+from hapanel.engine.present.taps import item_taps
 from hapanel.engine.present.views import (
     BADGES_TYPE,
     BUBBLE_TYPE,
@@ -227,6 +228,7 @@ from hapanel.engine.present.views import (
     GLANCE_TYPE,
     GRAPH_TYPE,
     HEADING_TYPE,
+    HOME_TYPE,
     HORIZON_TYPE,
     MAP_TYPE,
     MARKDOWN_TYPE,
@@ -260,6 +262,7 @@ from hapanel.engine.present.views import (
     glance_view,
     graph_view,
     heading_view,
+    home_view,
     horizon_view,
     map_entity,
     map_spot,
@@ -1698,6 +1701,8 @@ class Presenter:
                 home=self._home, miles=self._miles,
                 now=self._now() if self._now is not None else None,
             )
+        if self._view_type(node) == HOME_TYPE:
+            return home_view(node, rect, visible, self._tokens, item_taps(node, self._store))
         if self._view_type(node) == TILE_TYPE:
             entity = node.fields.get("entity")
             state = self._store.get(entity) if isinstance(entity, str) else None
@@ -1841,6 +1846,7 @@ _DRAWN_TYPES = {
     "picture-entity": PICTURE_TYPE,
     "gauge": GAUGE_TYPE,
     "map": MAP_TYPE,
+    HOME_CARD: HOME_TYPE,
     "statistics-graph": GRAPH_TYPE,
     "energy-usage-graph": ENERGY_TYPE,
     "calendar": CALENDAR_TYPE,

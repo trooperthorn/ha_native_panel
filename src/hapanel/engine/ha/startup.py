@@ -35,6 +35,12 @@ state callback. After the handshake (`supported_features` is id 1, `auth/current
    cannot starve that retry. A re-import sends `get_states` again before importing, so `for_each`
    and auto-entities see new entities.
 
+The home view: with a `plan` source, the hand-off and every re-import enable it only while the
+model links to the home view or to a room (`plan.needs_home`). `set_home_areas` names the
+areas the plan's rooms open; while the model has that link their room pop-ups' entities are
+in the subscription set, and a change of the areas alone builds only that set again, without
+an import.
+
 A CommandError from `get_config`, a registry list or `get_states`, or a `get_states` result that
 is not a list, ends the session and the supervisor reconnects. Home Assistant text that is logged
 (`time_zone`, `unit_system`, `version`, `state`) is escaped by `logtext.escape_log_text`.
@@ -99,6 +105,7 @@ from hapanel.engine.ha.history import (
     rose_speeds,
 )
 from hapanel.engine.ha.logtext import escape_log_text
+from hapanel.engine.ha.plan import needs_home
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import EntitySession
 from hapanel.engine.ha.store import states_from_get_states
@@ -146,6 +153,8 @@ _REGISTRY_EVENTS = (
 _COMMAND_FOR = dict(_REGISTRY_COMMANDS)
 _LOVELACE = "lovelace"
 _THEMES = "themes"
+_HOME = "home"  # the areas of the home view changed: only the subscription set is built again
+HOME_MAX_AREAS = 48  # areas of the plan whose entities are subscribed (default, open to change)
 DEBOUNCE_SECONDS = 1.0
 RETRY_SECONDS = 60.0
 
@@ -212,6 +221,14 @@ class ForecastSource(Protocol):
     async def on_connected(self, conn: HAConnection) -> None: ...
 
 
+class PlanSource(Protocol):
+    """The Homescape plan fetcher as the sequence sees it (the M2 shadow passes none)."""
+
+    def set_enabled(self, enabled: bool) -> None: ...
+
+    async def on_connected(self, conn: HAConnection) -> None: ...
+
+
 class ModelSink(Protocol):
     """Receives each model whose hash differs from the last one published."""
 
@@ -270,7 +287,10 @@ class StartupSequence:
         calendars: CalendarSource | None = None,
         history: HistorySource | None = None,
         forecasts: ForecastSource | None = None,
+        plan: PlanSource | None = None,
     ) -> None:
+        self._plan = plan
+        self._home_areas: tuple[str, ...] = ()
         self._forecasts = forecasts
         self._calendars = calendars
         self._history = history
@@ -436,6 +456,25 @@ class StartupSequence:
     def _note(self, key: str) -> None:
         self._pending.add(key)
         self._wake.set()
+
+    def set_home_areas(self, areas: tuple[str, ...]) -> None:
+        """The areas the rooms of the home view open. Their room pop-ups' entities join the
+        subscription set while the dashboard links to the home view."""
+        self._home_areas = areas[:HOME_MAX_AREAS]
+        self._note(_HOME)
+
+    def _ids_for(self, model: Dashboard | None) -> tuple[str, ...]:
+        return subscription_ids(
+            model, self._config, section_visibility=self._section_visibility,
+            implicit_entities=self._implicit_entities, registries=self._registries,
+            home_areas=self._home_areas if model is not None and needs_home(model) else (),
+        ).ids
+
+    async def _resubscribe(self, model: Dashboard) -> None:
+        ids = self._ids_for(model)
+        if frozenset(ids) != self._ids:
+            self._ids = frozenset(ids)
+            await self._entities.set_entity_ids(ids)
 
     def _registry_handler(self, name: str) -> Callable[[Any], None]:
         return lambda _event: self._note(name)
@@ -632,10 +671,7 @@ class StartupSequence:
     async def _hand_off(
         self, conn: HAConnection, model: Dashboard | None, changed: asyncio.Event
     ) -> None:
-        ids = subscription_ids(
-            model, self._config, section_visibility=self._section_visibility,
-            implicit_entities=self._implicit_entities, registries=self._registries,
-        ).ids
+        ids = self._ids_for(model)
         specs = collect_templates(model, conn.user_name)
         self._ids = frozenset(ids)
         self._spec_keys = frozenset(spec.key for spec in specs)
@@ -668,6 +704,9 @@ class StartupSequence:
                 if model is not None else ()
             )
             tasks.append(asyncio.ensure_future(self._forecasts.on_connected(conn)))
+        if self._plan is not None:
+            self._plan.set_enabled(model is not None and needs_home(model))
+            tasks.append(asyncio.ensure_future(self._plan.on_connected(conn)))
         self.startup_complete.set()
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
@@ -756,6 +795,8 @@ class StartupSequence:
             if raw is not None:
                 self._raw = raw
                 dirty = True
+        if not dirty and _HOME in taken and self._last_good is not None:
+            await self._resubscribe(self._last_good)
         if not dirty or self._raw is None or self._registries is None:
             return
         self._states = await self._fetch_states(conn)
@@ -764,13 +805,7 @@ class StartupSequence:
         if model is None:
             return
         self._publish_changed(model)
-        ids = subscription_ids(
-            model, self._config, section_visibility=self._section_visibility,
-            implicit_entities=self._implicit_entities, registries=self._registries,
-        ).ids
-        if frozenset(ids) != self._ids:
-            self._ids = frozenset(ids)
-            await self._entities.set_entity_ids(ids)
+        await self._resubscribe(model)
         specs = collect_templates(model, conn.user_name)
         keys = frozenset(spec.key for spec in specs)
         if keys != self._spec_keys:
@@ -788,3 +823,5 @@ class StartupSequence:
             self._forecasts.set_entities(
                 collect_forecasts(model, self._config.forecast_entity)
             )
+        if self._plan is not None:
+            self._plan.set_enabled(needs_home(model))

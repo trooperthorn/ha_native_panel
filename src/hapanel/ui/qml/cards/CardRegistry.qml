@@ -1,7 +1,7 @@
 import QtQuick
 
 // The fixed registry of card components: tile, the bubble room button, heading, glance, entities,
-// the view badges row, the clock, the weather card, the markdown card, the camera picture card, the picture-glance card, the gauge, the statistics graph, the energy-usage graph, the calendar week list, the windrose, the horizon, the radar card (the weatherwise placeholder with the forecast strip), the static power flow, the climate dial, the media player, the remote, the receiver display, the map card and the container (stack, grid, vertical-stack-in-card) have their own
+// the view badges row, the clock, the weather card, the markdown card, the camera picture card, the picture-glance card, the gauge, the statistics graph, the energy-usage graph, the calendar week list, the windrose, the horizon, the radar card (the weatherwise placeholder with the forecast strip), the static power flow, the climate dial, the media player, the remote, the receiver display, the map card, the home card and the container (stack, grid, vertical-stack-in-card) have their own
 // components, every other type is a Placeholder.
 // `component(type)` takes the view's component key and never yields a URL; an unknown key gets
 // the Placeholder. MainView creates each card with Component.createObject.
@@ -80,6 +80,9 @@ QtObject {
     }
     readonly property Component map: Component {
         LocationMap {}
+    }
+    readonly property Component home: Component {
+        Home3D {}
     }
     readonly property Component placeholder: Component {
         Placeholder {}
@@ -160,6 +163,9 @@ QtObject {
         }
         if (type === "map") {
             return map
+        }
+        if (type === "home") {
+            return home
         }
         return placeholder
     }

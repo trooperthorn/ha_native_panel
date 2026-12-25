@@ -22,7 +22,7 @@ EXPECTED = {
     "custom:auto-entities": N, "custom:power-flow-card-plus": D, "custom:weatherwise-card": P,
     "custom:windrose-card": D, "custom:horizon-card": D, "custom:mini-media-player": D,
     "custom:universal-remote-card": P, "custom:html-template-card": X, "custom:alarmo-card": D,
-    "custom:decluttering-template": X,
+    "custom:decluttering-template": X, "custom:hapanel-home": D,
 }
 
 MINIMAL: dict[str, dict[str, Any]] = {
@@ -33,7 +33,7 @@ MINIMAL: dict[str, dict[str, Any]] = {
 
 
 def test_registry_has_exactly_the_expected_keys_and_classes() -> None:
-    assert len(EXPECTED) == 34
+    assert len(EXPECTED) == 35
     assert set(REGISTRY) == set(EXPECTED)
     for key, expected in EXPECTED.items():
         entry = REGISTRY[key]

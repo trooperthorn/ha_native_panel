@@ -22,6 +22,7 @@ ALLOWED_DEPENDS = {
     "qml6-module-qtquick-shapes",
     "qml6-module-qtquick-controls",
     "qml6-module-qtquick-layouts",
+    "qml6-module-qtquick3d",
     "qt6-wayland",
     "fonts-roboto",
     "fonts-noto-color-emoji",
