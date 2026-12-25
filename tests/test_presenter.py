@@ -547,10 +547,8 @@ def test_a_flip_of_an_entity_nothing_depends_on_sends_nothing_and_hides_nothing(
         assert rig.presenter._hidden == rig.presenter._evaluate_hidden(rig.presenter._view_model)
 
 
-def test_visibility_reads_only_entities_the_index_or_a_live_wrapper_lists(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # `on_changes` skips a batch on this ground, so a new kind of read must reach the index first.
+def _unlisted_reads(presenter: Presenter, monkeypatch: pytest.MonkeyPatch) -> set[str]:
+    """The ids `_evaluate_hidden` reads that neither the index nor a live wrapper lists."""
     read: set[str] = set()
     real_get, real_contains = EntityStore.get, EntityStore.__contains__
 
@@ -569,11 +567,75 @@ def test_visibility_reads_only_entities_the_index_or_a_live_wrapper_lists(
     monkeypatch.setattr(EntityStore, "__contains__", contains)
     monkeypatch.setattr(EntityStore, "__iter__", whole)
     monkeypatch.setattr(EntityStore, "states", whole)
-    rig.presenter._evaluate_hidden(rig.presenter._view_model)
+    presenter._evaluate_hidden(presenter._view_model)
     monkeypatch.undo()
-    listed = frozenset().union(*rig.presenter._live.matched.values())
+    listed = frozenset().union(*presenter._live.matched.values())
     assert read
-    assert all(rig.presenter.index.paths_for(e) or e in listed for e in read)
+    return {e for e in read if not presenter.index.paths_for(e) and e not in listed}
+
+
+def test_visibility_reads_only_entities_the_index_or_a_live_wrapper_lists(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `on_changes` skips a batch on this ground, so a new kind of read must reach the index first.
+    assert _unlisted_reads(rig.presenter, monkeypatch) == set()
+
+
+def _on(entity_id: str) -> list[dict[str, Any]]:
+    return [{"condition": "state", "entity": entity_id, "state": "on"}]
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        {"sections": [{"type": "grid", "visibility": _on("input_boolean.x"), "cards": []}]},
+        {"sections": [{"type": "grid", "visibility": _on("input_boolean.x")}]},
+        {"sections": [{"type": "grid", "visibility": _on("input_boolean.x"),
+                       "cards": [{"type": "tile", "entity": "light.a"}]}]},
+        {"sections": [{"type": "grid", "cards": [{"type": "vertical-stack", "cards": [
+            {"type": "tile", "entity": "light.a", "visibility": _on("input_boolean.x")}]}]}]},
+        {"sections": [{"type": "grid", "cards": [
+            {"type": "conditional", "conditions": _on("input_boolean.x"),
+             "card": {"type": "tile", "entity": "light.a"}}]}]},
+        {"badges": [{"type": "entity", "entity": "light.a",
+                     "visibility": _on("input_boolean.x")}],
+         "sections": [{"type": "grid", "cards": [{"type": "tile", "entity": "light.b"}]}]},
+        {"sections": [{"type": "grid", "cards": [
+            {"type": "tile", "entity": "light.a", "visibility": [
+                {"condition": "numeric_state", "entity": "sensor.n",
+                 "above": "input_number.x"}]}]}]},
+    ],
+    ids=["no-cards", "no-cards-key", "section", "nested", "conditional", "badge", "limit"],
+)
+def test_visibility_of_each_kind_reads_only_listed_entities(
+    view: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model, digest = _import({"views": [{"type": "sections", **view}]}, Registries(), {})
+    presenter = Presenter(EntityStore(), Registries(), TOKENS, 1000.0, lambda update: None)
+    presenter.on_model(model, digest)
+    assert _unlisted_reads(presenter, monkeypatch) == set()
+
+
+def test_a_section_with_no_cards_follows_its_visibility_entity() -> None:
+    raw = {"views": [{"type": "sections", "sections": [
+        {"type": "grid", "visibility": _on("input_boolean.x"), "cards": []},
+        {"type": "grid", "cards": [{"type": "tile", "entity": "light.a"}]},
+        {"type": "grid", "cards": [{"type": "tile", "entity": "light.b"}]},
+    ]}]}
+    model, digest = _import(raw, Registries(), {})
+    store = EntityStore()
+    store.replace({"input_boolean.x": {"s": "on", "a": {}, "lc": 1.0, "lu": 1.0, "c": "x"}})
+    updates: list[PresenterUpdate] = []
+    presenter = Presenter(store, Registries(), TOKENS, 1600.0, updates.append)
+    presenter.on_model(model, digest)
+    updates.clear()
+    presenter.on_changes(store.apply({"c": {"input_boolean.x": {"+": {"s": "off", "lu": 2.0}}}}))
+    assert presenter._hidden == {"views[0].sections[0]"}
+    (update,) = updates
+    assert {d.path: [name for name, _value in d.changes] for d in update.deltas} == {
+        "views[0].sections[1].cards[0]": ["rect"],
+        "views[0].sections[2].cards[0]": ["rect"],
+    }
 
 
 def test_a_batch_nothing_depends_on_does_not_evaluate_visibility(
@@ -1710,6 +1772,24 @@ def test_a_stack_template_is_drawn_as_a_container_with_a_tile_per_member() -> No
     box = rig.view(CHILD)
     assert isinstance(box, ContainerView) and box.child_paths == (_cell(0), _cell(1))
     assert [rig.view(_cell(i)).name for i in range(2)] == ["L0", "L2"]
+
+
+def test_a_member_that_joins_later_follows_the_visibility_in_its_options() -> None:
+    rig = AutoRig(
+        card={"type": "vertical-stack"},
+        extra={"card_param": "cards", "filter": {"include": [{
+            "domain": "light", "state": "on",
+            "options": {"type": "tile", "visibility": _on("input_boolean.x")},
+        }]}},
+    )
+    rig.store.apply({"a": {"input_boolean.x": {"s": "on", "a": {}, "lc": 1.0, "lu": 1.0}}})
+    rig.turn(0, "on")
+    assert rig.view(_cell(0)).visible is True
+    rig.updates.clear()
+    rig.presenter.on_changes(
+        rig.store.apply({"c": {"input_boolean.x": {"+": {"s": "off", "lu": 9.0}}}})
+    )
+    assert rig.view(_cell(0)).visible is False
 
 
 HEADER = 68.8  # the card header of a titled stack or grid template

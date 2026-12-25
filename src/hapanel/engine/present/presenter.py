@@ -149,6 +149,7 @@ from hapanel.engine.importer.auto_entities import (
     is_live,
     live_child,
     matched_ids,
+    option_conditions,
     template_visibility,
 )
 from hapanel.engine.importer.cards import HOME_CARD, CardClass
@@ -371,6 +372,9 @@ class DependencyIndex:
                 )
             for section in view.sections:
                 ids = _valid_ids(section.entity_refs)
+                if not section.cards:
+                    # No card carries the section's visibility, yet it still takes a cell.
+                    add(ids, section.path)
                 for card in section.cards:
                     drawn, wrappers = resolve_drawn(card)
                     add(ids, card.path)
@@ -383,6 +387,9 @@ class DependencyIndex:
                         add(_valid_ids(matched_ids(drawn)), target)
                         add(_valid_ids(extract_visibility(template_visibility(drawn), None).ids),
                             target)
+                        # A member that joins later brings the conditions of its options.
+                        for conditions in option_conditions(drawn):
+                            add(_valid_ids(extract_visibility(conditions, None).ids), target)
                     if target == card.path:
                         continue
                     # The child is drawn in the wrapper's cell, so what decides whether the
