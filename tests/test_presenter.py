@@ -532,6 +532,76 @@ def test_one_bad_visibility_id_drops_only_itself() -> None:
     assert index.paths_for("input_boolean.ok") == {"views[0].sections[0].cards[0]"}
 
 
+def _undrawn(rig: Rig) -> list[str]:
+    """The store entities no card depends on: no index path and in no live wrapper's set."""
+    listed = frozenset().union(*rig.presenter._live.matched.values())
+    ids = [e for e in rig.store if not rig.presenter.index.paths_for(e) and e not in listed]
+    assert ids
+    return ids
+
+
+def test_a_flip_of_an_entity_nothing_depends_on_sends_nothing_and_hides_nothing(rig: Rig) -> None:
+    for entity_id in _undrawn(rig):
+        rig.event(entity_id, s="flipped", lu=9.0)
+        assert rig.updates == []
+        assert rig.presenter._hidden == rig.presenter._evaluate_hidden(rig.presenter._view_model)
+
+
+def test_visibility_reads_only_entities_the_index_or_a_live_wrapper_lists(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `on_changes` skips a batch on this ground, so a new kind of read must reach the index first.
+    read: set[str] = set()
+    real_get, real_contains = EntityStore.get, EntityStore.__contains__
+
+    def get(store: EntityStore, entity_id: str) -> EntityState | None:
+        read.add(entity_id)
+        return real_get(store, entity_id)
+
+    def contains(store: EntityStore, entity_id: object) -> bool:
+        read.add(str(entity_id))
+        return real_contains(store, entity_id)
+
+    def whole(store: EntityStore) -> Any:
+        raise AssertionError("visibility read the whole store")
+
+    monkeypatch.setattr(EntityStore, "get", get)
+    monkeypatch.setattr(EntityStore, "__contains__", contains)
+    monkeypatch.setattr(EntityStore, "__iter__", whole)
+    monkeypatch.setattr(EntityStore, "states", whole)
+    rig.presenter._evaluate_hidden(rig.presenter._view_model)
+    monkeypatch.undo()
+    listed = frozenset().union(*rig.presenter._live.matched.values())
+    assert read
+    assert all(rig.presenter.index.paths_for(e) or e in listed for e in read)
+
+
+def test_a_batch_nothing_depends_on_does_not_evaluate_visibility(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[Any] = []
+    real = rig.presenter._evaluate_hidden
+
+    def counting(*args: Any, **kwargs: Any) -> frozenset[str]:
+        calls.append(args)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rig.presenter, "_evaluate_hidden", counting)
+    rig.event(_undrawn(rig)[0], s="flipped", lu=9.0)
+    assert calls == []
+    rig.event("light.fx_beta", s="off", lu=10.0)
+    assert len(calls) == 1
+
+
+def test_a_batch_with_one_entity_a_card_reads_still_updates_that_card(rig: Rig) -> None:
+    changes = rig.store.apply(
+        {"c": {e: {"+": {"s": "off", "lu": 9.0}} for e in (_undrawn(rig)[0], "light.fx_beta")}}
+    )
+    rig.presenter.on_changes(changes)
+    assert len(changes) == 2
+    assert [d.path for d in rig.deltas_for(BETA)] == [BETA]
+
+
 def test_a_snapshot_carries_the_views_as_last_sent(rig: Rig) -> None:
     rig.event("light.fx_alpha", s="off", lu=5.0)
     snapshot = rig.presenter.snapshot()
@@ -925,7 +995,7 @@ def test_a_raise_while_a_conditional_flips_restores_the_hidden_set_and_rectangle
         rig.level("9")
     assert rig.updates == []
     assert rig.presenter._hidden == hidden and rig.presenter._rects == rects
-    rig.level("9")  # the old set was restored, so the flip is found again
+    rig.level("8")  # the old set was restored, so the next change of the entity finds the flip
     assert rig.deltas()[rig.child]["visible"] is True
 
 

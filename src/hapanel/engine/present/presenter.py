@@ -957,7 +957,8 @@ class Presenter:
         placed again through `_reevaluate`; every card below the child is refreshed too. When the
         paths below the child differ, the update carries a `SubtreeUpdate` for it (D42). A raise
         restores the previous child. If the child is drawn as another kind, or anything outside
-        the subtrees would differ, the model is presented in full instead."""
+        the subtrees would differ, the model is presented in full instead. A batch that no card
+        and no live wrapper depends on is skipped: visibility reads only indexed entities."""
         if self._hash is None:
             return
         affected: set[str] = set()
@@ -968,6 +969,8 @@ class Presenter:
         stale = tuple(
             path for path, ids in self._live.matched.items() if not ids.isdisjoint(changed)
         )
+        if not affected and not stale:
+            return
         old_live, old_nodes, old_tree = self._live, self._nodes, self._tree
         try:
             structure: tuple[_Restructure, ...] = ()
