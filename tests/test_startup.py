@@ -28,6 +28,7 @@ from hapanel.engine.ha.store import Change, EntityStore
 from hapanel.engine.ha.subscriptions import CONTROL_IDS
 from hapanel.engine.ha.supervisor import ConnState
 from hapanel.engine.ha.templates import TemplateSession
+from hapanel.engine.importer import pipeline
 from hapanel.engine.importer.model import Dashboard, PolicyInputs
 from hapanel.engine.importer.pipeline import (
     LoadStatus,
@@ -808,6 +809,24 @@ def test_load_last_good_reads_a_good_model_without_network(tmp_path: Path) -> No
     assert got.model_hash == digest
     assert got.unreadable is False
     assert seq.model_unreadable is False
+
+
+def test_load_last_good_hashes_the_model_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _model, digest = _good_model(tmp_path)
+    calls: list[Dashboard] = []
+    real = pipeline.model_hash
+
+    def counting(model: Dashboard) -> str:
+        calls.append(model)
+        return real(model)
+
+    monkeypatch.setattr(pipeline, "model_hash", counting)
+    monkeypatch.setattr(startup, "model_hash", counting, raising=False)
+    got = _bare_seq(tmp_path).load_last_good()
+    assert got.model_hash == digest
+    assert len(calls) == 1  # load_model's own check, and no second pass here
 
 
 def test_load_last_good_missing_model(tmp_path: Path) -> None:

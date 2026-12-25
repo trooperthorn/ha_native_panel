@@ -78,6 +78,7 @@ class LoadStatus(enum.Enum):
 class LoadResult:
     status: LoadStatus
     model: Dashboard | None = None
+    model_hash: str | None = None  # the verified hash; set only when status is OK
 
 
 # --- encoding -----------------------------------------------------------------------------
@@ -256,7 +257,7 @@ def load_model(path: Path = DEFAULT_MODEL_PATH) -> LoadResult:
             return _unreadable("hash does not match")
     except (_Undecodable, ValueError, TypeError, KeyError, RecursionError):
         return _unreadable("content does not match the model schema")
-    return LoadResult(LoadStatus.OK, model)
+    return LoadResult(LoadStatus.OK, model, stored)
 
 
 # --- the pipeline -------------------------------------------------------------------------

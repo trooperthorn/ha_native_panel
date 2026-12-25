@@ -85,6 +85,7 @@ def test_save_then_load_round_trips(tmp_path: Path) -> None:
     assert loaded.status is LoadStatus.OK
     assert loaded.model == result.model
     assert model_hash(loaded.model) == result.model_hash  # type: ignore[arg-type]
+    assert loaded.model_hash == result.model_hash
     document = json.loads(path.read_text(encoding="ascii"))
     assert document["version"] == 1
 
@@ -114,6 +115,7 @@ def test_load_resolves_type_hints_once_per_class(
 def test_missing_file(tmp_path: Path) -> None:
     loaded = load_model(tmp_path / "model.json")
     assert loaded.status is LoadStatus.MISSING and loaded.model is None
+    assert loaded.model_hash is None
 
 
 def test_version_two_is_unreadable(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -139,6 +141,7 @@ def test_corrupt_file_is_unreadable(
     with caplog.at_level(logging.WARNING):
         loaded = load_model(path)
     assert loaded.status is LoadStatus.UNREADABLE and loaded.model is None
+    assert loaded.model_hash is None
     assert "model file unreadable" in caplog.text
 
 
@@ -148,7 +151,8 @@ def test_tampered_content_is_unreadable(tmp_path: Path) -> None:
     path = tmp_path / "model.json"
     save_model(result.model, path)
     path.write_text(path.read_text(encoding="ascii").replace("light.kitchen", "light.other"))
-    assert load_model(path).status is LoadStatus.UNREADABLE
+    loaded = load_model(path)
+    assert loaded.status is LoadStatus.UNREADABLE and loaded.model_hash is None
 
 
 def test_directory_in_place_of_file_is_unreadable(tmp_path: Path) -> None:

@@ -123,7 +123,6 @@ from hapanel.engine.importer.pipeline import (
     LoadStatus,
     import_dashboard,
     load_model,
-    model_hash,
     save_model,
 )
 from hapanel.engine.theme import ThemeTokens, select_theme
@@ -496,13 +495,11 @@ class StartupSequence:
             return self._loaded
         loaded = load_model(self._model_path)
         self._model_unreadable = loaded.status is LoadStatus.UNREADABLE
-        digest: str | None = None
         if loaded.status is LoadStatus.OK and loaded.model is not None:
-            digest = model_hash(loaded.model)
             self._last_good = loaded.model
-            self._last_hash = digest
-            self._saved_hash = digest
-        self._loaded = LastGood(loaded.status, loaded.model, digest)
+            self._last_hash = loaded.model_hash
+            self._saved_hash = loaded.model_hash
+        self._loaded = LastGood(loaded.status, loaded.model, loaded.model_hash)
         return self._loaded
 
     async def _wait_running(self, conn: HAConnection, changed: asyncio.Event) -> bool:
