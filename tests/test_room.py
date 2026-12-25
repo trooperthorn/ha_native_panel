@@ -17,6 +17,7 @@ from hapanel.engine.importer.model import (
 from hapanel.engine.importer.room import (
     ROOM_EMPTY,
     ROOM_MAX_ENTITIES,
+    home_link,
     room_config,
     room_entities,
     room_link,
@@ -116,11 +117,38 @@ def test_a_room_link_to_a_known_area_is_kept_and_any_other_is_refused() -> None:
     assert spec("/homescape?room=kitchen").gate_classes == ()  # no call: nothing for the gate
 
 
+@pytest.mark.parametrize(("path", "home"), [
+    ("/homescape", True),
+    ("/homescape/", True),
+    ("/hassio/ingress/a0d7b954_homescape", True),
+    ("/homescape?area=kitchen", True),
+    ("/homescape?room=x", False),
+    ("/homescape#room=x", False),
+    ("/homescape?room=", False),
+    ("/homescape/plan", False),  # not the last segment
+    ("//x", False),
+    ("//example.org/homescape", False),
+    ("homescape", False),  # not an absolute path
+    ("/lovelace/media", False),
+    ("/home scape", False),
+    ("/homescape?x=a b", False),
+])
+def test_the_home_link_is_a_homescape_path_without_a_room(path: str, home: bool) -> None:
+    assert home_link(path) is home
+
+
+def test_the_home_link_is_kept() -> None:
+    for kept in ("/homescape", "/x_homescape/"):
+        found = spec(kept)
+        assert (found.kind, found.navigation_path, found.reason) == ("navigate", kept, "")
+        assert found.gate_classes == ()
+
+
 def test_every_other_navigate_is_judged_as_before() -> None:
     for kept in ("media", "/lovelace/media"):
         assert spec(kept).kind == "navigate"
     for refused in (
-        "/media", "/other/media", "/homescape", "/homescape/plan?room=kitchen", "/\t/[x",
+        "/media", "/other/media", "/homescape/plan?room=kitchen", "/\t/[x",
     ):
         found = spec(refused)
         assert (found.kind, found.reason) == ("refused", REASON_NAVIGATE_UNKNOWN)

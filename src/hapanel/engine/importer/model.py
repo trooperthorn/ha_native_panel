@@ -42,7 +42,7 @@ refused as "unknown pop-up"; any other navigate is refused. The walk runs twice 
 pop-ups, so a navigate that comes before its pop-up in the config still resolves. A room link
 (`room.room_link`, for example "/homescape?room=<area_id>") is judged first: it is kept when its
 id is an area of the registries and refused as "room link names no area of this Home Assistant"
-otherwise.
+otherwise. The home link (`room.home_link`, "/homescape" without a room) is kept.
 
 Pop-ups: a valid `custom:bubble-card` pop-up in a section, a stack or another pop-up is collected
 into `Dashboard.popups` as `PopupDef(hash, name, header, cards, card_class)` and is not a card of
@@ -126,7 +126,7 @@ from hapanel.engine.importer.entities import (
     extract_visibility,
 )
 from hapanel.engine.importer.for_each import ForEachCard, expand_for_each
-from hapanel.engine.importer.room import room_link
+from hapanel.engine.importer.room import home_link, room_link
 
 DEFAULT_MAX_COLUMNS = 4
 DEFAULT_COLUMN_SPAN = 1
@@ -468,6 +468,8 @@ class _Builder:
             if area_id is not None:
                 known = area_id in self.registries.areas
                 return spec if known else _refuse(spec, REASON_ROOM_UNKNOWN)
+            if home_link(path):
+                return spec
             if path.startswith("#"):
                 return spec if path in self.popup_hashes else _refuse(spec, REASON_UNKNOWN_POPUP)
             if path.startswith("/"):
