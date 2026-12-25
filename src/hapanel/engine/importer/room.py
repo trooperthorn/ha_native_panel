@@ -15,12 +15,14 @@ area registry's `temperature_entity_id` and `humidity_entity_id`), then its ligh
 fans, covers, climate, media players, locks and binary sensors, in that order and by entity id
 inside a domain. An entity's area is its own, else its device's. A hidden or disabled entity and
 one with an entity category is left out. The list stops at `ROOM_MAX_ENTITIES`; `cut` counts the
-rest. `room_config` is the Lovelace config of the pop-up: a heading with the floor's name, a tile
-for each entity, a binary sensor's only while it is `on`, and one line when there is nothing:
-no other tile and no binary sensor that is `on`.
+rest. `area_rooms(area_ids, registries)` is the same for several areas from one pass over the
+entity registry. `room_config` is the Lovelace config of the pop-up: a heading with the floor's
+name, a tile for each entity, a binary sensor's only while it is `on`, and one line when there
+is nothing: no other tile and no binary sensor that is `on`.
 """
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import SplitResult, parse_qs, urlsplit
@@ -79,23 +81,38 @@ def _valid(raw: str | None) -> list[str]:
         return []
 
 
+def area_rooms(area_ids: Iterable[str], registries: Registries) -> dict[str, Room]:
+    """What the pop-up of each of these areas shows, from one pass over the entity registry; an
+    unknown area has nothing."""
+    rooms = {area_id: Room((), ()) for area_id in area_ids}
+    found: dict[str, list[tuple[int, str]]] = {
+        area_id: [] for area_id in rooms if registries.area(area_id) is not None
+    }
+    if not found:
+        return rooms
+    for entry in registries.entities.values():
+        # The cheap tests first: validating every entry was most of the time.
+        if not entry.shown or entry.entity_id.lower().partition(".")[0] not in ROOM_DOMAINS:
+            continue
+        own = registries.entity_area(entry.entity_id)
+        if own is None or own not in found:
+            continue
+        for entity_id in _valid(entry.entity_id):
+            if (domain := entity_id.partition(".")[0]) in ROOM_DOMAINS:
+                found[own].append((ROOM_DOMAINS.index(domain), entity_id))
+    for area_id, pairs in found.items():
+        area = registries.areas[area_id]
+        entities = tuple(entity_id for _, entity_id in sorted(pairs))
+        rooms[area_id] = Room(
+            (*_valid(area.temperature_entity_id), *_valid(area.humidity_entity_id)),
+            entities[:ROOM_MAX_ENTITIES], max(0, len(entities) - ROOM_MAX_ENTITIES),
+        )
+    return rooms
+
+
 def room_entities(area_id: str, registries: Registries) -> Room:
     """What the pop-up of this area shows; an unknown area has nothing."""
-    area = registries.area(area_id)
-    if area is None:
-        return Room((), ())
-    climate = (*_valid(area.temperature_entity_id), *_valid(area.humidity_entity_id))
-    found = sorted(
-        (ROOM_DOMAINS.index(domain), entity_id)
-        for entry in registries.entities.values()
-        if entry.shown  # the cheap tests first: validating every entry was most of the time
-        and entry.entity_id.lower().partition(".")[0] in ROOM_DOMAINS
-        and registries.entity_area(entry.entity_id) == area_id
-        for entity_id in _valid(entry.entity_id)
-        if (domain := entity_id.partition(".")[0]) in ROOM_DOMAINS
-    )
-    entities = tuple(entity_id for _, entity_id in found)
-    return Room(climate, entities[:ROOM_MAX_ENTITIES], max(0, len(entities) - ROOM_MAX_ENTITIES))
+    return area_rooms((area_id,), registries)[area_id]
 
 
 def room_config(area_id: str, registries: Registries, path: str = "room") -> dict[str, Any]:

@@ -1,6 +1,7 @@
 """The entity subscription set: live refs, candidate sets, the control set and the cameras."""
 
 import logging
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -334,3 +335,56 @@ def test_the_dependency_index_maps_the_configured_entity_to_the_radar_path() -> 
     index = DependencyIndex.build(model, "weather.hourly")
     assert index.paths_for("weather.hourly") == frozenset({radar.path})
     assert index.paths_for("weather.station") == frozenset({weather.path})
+
+
+def test_the_registry_is_walked_once_for_all_room_links_and_home_areas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    walks: list[None] = []
+
+    class Walked(dict[str, Any]):
+        def values(self) -> Any:
+            walks.append(None)
+            return super().values()
+
+    parsed = Registries.from_payloads(
+        entities=[
+            {"entity_id": "light.k", "area_id": "kitchen"},
+            {"entity_id": "light.h", "area_id": "hall"},
+            {"entity_id": "switch.d", "area_id": "den"},
+            {"entity_id": "light.a", "area_id": "attic"},
+        ],
+        areas=[{"area_id": a} for a in ("kitchen", "hall", "den", "attic")],
+    )
+    registries = Registries(entities=MappingProxyType(Walked(parsed.entities)), areas=parsed.areas)
+    config = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": [
+        nav("light.x", "/homescape?room=kitchen"), nav("light.y", "/homescape?room=hall"),
+    ]}]}]}
+    model = build_model(config, registries, STATES, PolicyInputs(_Actions()))
+    hall = list(model.live_nodes())[1].path
+
+    def ids() -> subscriptions.SubscriptionSet:
+        walks.clear()
+        found = subscription_ids(
+            model, Config(), implicit_entities=True, registries=registries,
+            home_areas=("den", "kitchen"),
+        )
+        assert len(walks) == 1
+        return found
+
+    assert ids() == subscriptions.SubscriptionSet(
+        (*CONTROL_IDS, "light.x", "light.k", "light.y", "light.h", "switch.d"),
+    )
+    validate = subscriptions.validate_entity_ids
+
+    def refuse(entity_ids: list[str]) -> list[str]:
+        if entity_ids[0] in ("light.h", "switch.d"):
+            raise ValueError
+        return validate(entity_ids)
+
+    monkeypatch.setattr(subscriptions, "validate_entity_ids", refuse)
+    assert ids() == subscriptions.SubscriptionSet(
+        (*CONTROL_IDS, "light.x", "light.k", "light.y"),
+        (f"dropped an invalid entity id at {hall}.room[0]",
+         "dropped an invalid entity id at home[0]"),
+    )
