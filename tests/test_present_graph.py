@@ -284,7 +284,7 @@ def test_an_absurdly_wide_card_keeps_the_plot_box_bounded() -> None:
     [(("km/h", "km/h"), {}, " km/h", None), (("%", "%"), {}, "%", None),
      (("C", "%"), {}, " C", "0%"), (("km/h", None), {}, "", None), (("W", "  "), {}, "", None),
      (("C", "%"), {"unit": "x"}, " x", None), (("W", "W"), {"unit": 3}, " W", None),
-     (("C", "%"), {"unit": 3}, " C", "0%"), (("C", "%"), {"min_y_axis": 0}, "", None),
+     (("C", "%"), {"unit": 3}, " C", "0%"), (("C", "%"), {"min_y_axis": 0}, " C", "0%"),
      (("C", "%"), {"max_y_axis": 50}, "", None)],
 )
 def test_the_value_labels_name_a_shared_unit_or_one_per_side(
@@ -340,6 +340,34 @@ def test_two_units_get_a_left_and_a_right_axis() -> None:
     # 900 of 0 .. 1,000 on its own axis: nine tenths up, not squashed under the 15,000 W axis
     assert _top(view.series[1]) == pytest.approx(16.0 + 188.0 * 0.1, abs=0.01)
     assert _top(view.series[0]) == pytest.approx(16.0 + 188.0 * 4700 / 20000, abs=0.01)
+
+
+def test_a_configured_minimum_is_the_bottom_of_both_axes() -> None:
+    ids = ["sensor.a", "sensor.b"]
+    node = _node(stat_types="mean", entities=ids, hide_legend=True, min_y_axis=0)
+    snapshot = _snap(a=_series(-14.77, 10300.0), b=_series(0.0, 900.0))
+    view = graph_view(node, RECT, True, _units("W", "W/m\u00b2"), TOKENS, snapshot, NOW, "UTC")
+    assert [t.text for t in view.y_labels] == ["0 W", "5,000 W", "10,000 W", "15,000 W"]
+    assert [t.text for t in view.y_labels_right] == [
+        "0 W/m\u00b2", "500 W/m\u00b2", "1,000 W/m\u00b2", "1,500 W/m\u00b2",
+    ]
+    assert [t.pos for t in view.y_labels_right] == [t.pos for t in view.y_labels]
+    assert view.y_labels[0].pos == 204.0  # zero is the bottom edge on both sides
+    assert _inside(view)
+    # the reading below the minimum is drawn on the bottom edge, as the frontend clips it
+    assert view.series[0].polylines[0][1] == 204.0
+    assert _top(view.series[0]) == pytest.approx(16.0 + 188.0 * 4700 / 15000, abs=0.01)
+    assert _top(view.series[1]) == pytest.approx(16.0 + 188.0 * 600 / 1500, abs=0.01)
+
+
+def test_fit_y_data_widens_both_axes_below_the_configured_minimum() -> None:
+    node = _node(
+        stat_types="mean", entities=["sensor.a", "sensor.b"], min_y_axis=0, fit_y_data=True
+    )
+    snapshot = _snap(a=_series(0.0, 100.0), b=_series(-12.0, 31.0))
+    view = graph_view(node, RECT, True, _units("%", "\u00b0C"), TOKENS, snapshot, NOW, "UTC")
+    assert view.y_labels[0].text == "0%" and view.y_labels_right[0].text.startswith("-")
+    assert _inside(view)
 
 
 def test_a_right_axis_can_start_below_zero() -> None:

@@ -2342,11 +2342,14 @@ def graph_view(
     point `has_data` is false and there are no polylines, labels or ticks.
 
     Two axes: when the series that draw a line have exactly two units between them, each one
-    known, the card sets no `unit`, `min_y_axis` or `max_y_axis` and the plot keeps
-    `GRAPH_DUAL_MIN_PLOT`, the first series' unit gets the left axis and the other unit the right
-    one (`y_labels_right`), each over its own values. The right labels stand on the left axis's
-    grid lines (`charts.matched_axis`). A side's labels take the series colour when that side has
-    one series (`y_color`, `y_color_right`)."""
+    known, the card sets no `unit` or `max_y_axis` and the plot keeps `GRAPH_DUAL_MIN_PLOT`, the
+    first series' unit gets the left axis and the other unit the right one (`y_labels_right`),
+    each over its own values. A `min_y_axis` is the bottom of the left axis and the right one
+    starts at the round step at or below it (with `fit_y_data` each still widens to its own
+    values), so a card can start both at 0; the frontend, with its one axis, starts both series
+    at that value too. The right labels stand on the left axis's grid
+    lines (`charts.matched_axis`). A side's labels take the series colour when that side has one
+    series (`y_color`, `y_color_right`)."""
     config = node.fields
     _period, types, days = stat_params(config)
     title_raw = config.get("title")
@@ -2375,7 +2378,6 @@ def graph_view(
         len(units) == 2
         and all(units)
         and not (isinstance(own, str) and own.strip())
-        and config.get("min_y_axis") is None
         and config.get("max_y_axis") is None
         and rect.width - 2 * GRAPH_PAD - 2 * GRAPH_Y_DUAL_WIDTH >= GRAPH_DUAL_MIN_PLOT
     )
@@ -2390,11 +2392,15 @@ def graph_view(
     if t_range and picked:
         spans: dict[str, tuple[float, float]] = {}
         if dual:
+            floor = _finite(config.get("min_y_axis"))
             left, right = (
-                y_range([p.value for _name, points, unit in picked if unit == side for p in points])
+                y_range(
+                    [p.value for _name, points, unit in picked if unit == side for p in points],
+                    floor, None, config.get("fit_y_data") is True,
+                )
                 for side in units
             )
-            left, labels = nice_axis(left)
+            left, labels = nice_axis(left, floor is None)
             right, right_labels = matched_axis(right, len(labels) - 1)
             spans = {units[0]: left, units[1]: right}
         else:
