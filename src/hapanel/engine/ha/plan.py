@@ -6,14 +6,16 @@ into a frozen `Plan` of levels, rooms as rectangles in metres and doors, or None
 raises. It refuses the whole plan, with one fixed log word, for an envelope version other than
 1, a `schema` newer than `PLAN_SCHEMA` (a missing one counts as 5, planSync.ts:53), a home
 without a layout, a layout version other than 1, a count over a bound, a number that is not
-finite or lies beyond `MAX_METRES`, and a rectangle without a size. Of a room it keeps the id,
-the area id when it has the shape of one, the type, the floor, the rectangles and the open
-walls; of the items only the doors and garage doors, as a place, a direction and half a width.
+finite or lies beyond `MAX_METRES` (the far edge of a rectangle too), and a rectangle without
+a size. Of a room it keeps the id, the area id when it has the shape of one, the type, the
+floor, the rectangles and the open walls; of the items only the doors and garage doors, as a
+place, a direction and half a width.
 Names, entity ids and every other key are never stored and nothing of the plan is logged.
 
 `needs_home(model)` says whether the imported dashboard links to the home view; only then does
-`PlanFetcher` send `frontend/get_user_data`, on each connection and every `PLAN_SECONDS`. The
-plan is only ever read: no command here writes user data.
+`PlanFetcher` send `frontend/get_user_data`, on each connection and every `PLAN_SECONDS`, or
+`PLAN_RETRY_SECONDS` after a read that failed. The plan is only ever read: no command here
+writes user data.
 """
 
 import asyncio
@@ -27,20 +29,21 @@ from typing import Any, Protocol
 
 from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection, HAConnectionError
 from hapanel.engine.ha.history import _wait_any
-from hapanel.engine.importer.model import Dashboard
-from hapanel.engine.importer.room import _AREA_ID, home_link
+from hapanel.engine.importer.model import Dashboard, home_path
+from hapanel.engine.importer.room import _AREA_ID
 
 log = logging.getLogger(__name__)
 
 PLAN_COMMAND = "frontend/get_user_data"
 PLAN_KEY = "homescape-plan"
 PLAN_SECONDS = 900.0  # between two reads (default, open to change)
+PLAN_RETRY_SECONDS = 60.0  # after a read that failed (default, open to change)
 PLAN_TIMEOUT_SECONDS = 60.0  # per request (default, open to change)
 PLAN_SCHEMA = 8  # the newest plan format read (the fork, src/model/layoutStore.ts:54)
 MAX_LEVELS = 8  # (default, open to change)
 MAX_ROOMS = 128  # per level (default, open to change)
 MAX_PARTS = 16  # extra rectangles of one room (default, open to change)
-MAX_RECTS = 256  # per level; bounds the wall split of `present.home` (default, open to change)
+MAX_RECTS = 256  # per level (default, open to change)
 MAX_DOORS = 256  # per level (default, open to change)
 MAX_ITEMS_SCANNED = 4000  # per level (default, open to change)
 MAX_METRES = 500.0  # the largest coordinate and size (default, open to change)
@@ -126,6 +129,8 @@ def _rect(raw: Mapping[str, Any]) -> PlanRect:
     rect = PlanRect(*(_number(raw.get(key)) for key in ("x", "z", "w", "d")))
     if rect.w <= 0 or rect.d <= 0:
         raise _Refused("rectangle without a size")
+    if rect.x + rect.w > MAX_METRES or rect.z + rect.d > MAX_METRES:
+        raise _Refused("number refused")  # the far edge is a coordinate too
     return rect
 
 
@@ -226,9 +231,10 @@ def parse_plan(value: object) -> Plan | None:
 
 
 def needs_home(model: Dashboard) -> bool:
-    """True when a live node keeps a navigate to the home view (`room.home_link`)."""
+    """True when a live node keeps a navigate to the home view (`model.home_path`)."""
+    views = frozenset(view.path for view in model.views)
     return any(
-        entry.spec.kind == "navigate" and home_link(entry.spec.navigation_path or "")
+        entry.spec.kind == "navigate" and home_path(entry.spec.navigation_path or "", views)
         for node in model.live_nodes()
         for entry in node.actions
     )
@@ -255,12 +261,12 @@ class FakePlan:
 class PlanFetcher:
     """Reads the Homescape plan with `frontend/get_user_data` over the live connection.
 
-    While enabled, each connection reads the plan, again every `PLAN_SECONDS` and whenever
-    `set_enabled` turns true. Each request runs under its own timeout. A null `value` is no
-    plan. A CommandError keeps the last plan and logs its code once per code; a timeout or a
-    malformed result keeps it too and logs a fixed word once. Neither ends the session; only
-    the socket closing does. The sink is told the first answer and then only a changed one.
-    Nothing of the plan is logged.
+    While enabled, each connection reads the plan, again every `PLAN_SECONDS`, or
+    `PLAN_RETRY_SECONDS` after a read that failed, and whenever `set_enabled` turns true. Each
+    request runs under its own timeout. A null `value` is no plan. A CommandError keeps the
+    last plan and logs its code once per code; a timeout or a malformed result keeps it too
+    and logs a fixed word once. Neither ends the session; only the socket closing does. The
+    sink is told the first answer and then only a changed one. Nothing of the plan is logged.
     """
 
     def __init__(
@@ -302,44 +308,47 @@ class PlanFetcher:
         try:
             while True:
                 self._wake.clear()
+                delay = None
                 if self._enabled:
                     try:
-                        await self._fetch(conn)
+                        good = await self._fetch(conn)
                     except ConnectionClosed:
                         return
-                delay = PLAN_SECONDS if self._enabled else None
+                    delay = PLAN_SECONDS if good else PLAN_RETRY_SECONDS
                 if not await _wait_any(conn, self._sleep, self._wake, delay):
                     return
         finally:
             self._connected = False
 
-    async def _fetch(self, conn: HAConnection) -> None:
+    async def _fetch(self, conn: HAConnection) -> bool:
+        """Read the plan once; True for a good answer, with a plan or without."""
         try:
             async with self._timeout_factory(PLAN_TIMEOUT_SECONDS):
                 result = await conn.send_command(PLAN_COMMAND, key=PLAN_KEY)
         except TimeoutError:
             _log_once("request timed out")
-            return
+            return False
         except CommandError as exc:
             self._log_code(exc.code)
-            return
+            return False
         except ConnectionClosed:
             raise
         except HAConnectionError:
             _log_once("request failed")
-            return
+            return False
         if not isinstance(result, Mapping) or "value" not in result:
             _log_once("result malformed")
-            return
+            return False
         plan = parse_plan(result["value"])
         self._good = self._monotonic()
         if self._told and plan == self._published:
-            return
+            return True
         self._told, self._published = True, plan
         try:
             self._sink.on_plan(plan)
         except Exception as exc:  # must not end the hand-off with every other session
             log.error("plan sink raised %s", type(exc).__name__)
+        return True
 
     def _log_code(self, code: str) -> None:
         text = code if _CODE.fullmatch(code) else "unknown"

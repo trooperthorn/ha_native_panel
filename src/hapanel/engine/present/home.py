@@ -5,19 +5,23 @@ functions, no network, no Qt.
 z toward the viewer, y up, the floor's top at y = 0. The level is the one at elevation 0, else
 the lowest above it, else the first. Every rectangle of a room is one floor box in the colour
 of its floor. Walls follow the fork's `wallRuns` (src/model/geometry.ts:201-250): each edge of
-an indoor room is cut at the corners of every rectangle of the level, a point 0.05 m outside
-each piece says what is there, and pieces of one kind on one line are joined. There is no wall
-where the outside is the room itself, where either room lists the other in `open` and where a
-room lists the side of an edge that faces nothing. Outdoor rooms have no walls.
+an indoor room is cut at the corners of the rectangles that lie outside it, a point 0.05 m
+outside each piece says what is there, and pieces of one kind on one line are joined. There is
+no wall where the outside is the room itself, where either room lists the other in `open` and
+where a room lists the side of an edge that faces nothing. Outdoor rooms have no walls.
 
 Deviations from the fork, because the camera is fixed (`HOME_YAW`, `HOME_PITCH`):
-- a wall between two indoor rooms is one box `WALL_LOW` high, not a half from each room;
+- a wall between two indoor rooms is one box `WALL_LOW` high, not a half from each room: the
+  later room leaves it out where an edge of the earlier one lies along it;
 - an outer wall is `WALL_CUT` high on the two sides that face the camera (`front`, `right`) and
   `WALL_H` high on the other two; a wall that faces a balcony, terrace or garden is an outer
   wall;
 - a door or garage door leaves a gap as wide as the door from the floor to the top of the wall
   (the line and the match follow geometry.ts:420-492); windows cut nothing;
 - room heights, half walls, wall thickness, vaults, railings and the roof are not drawn.
+
+The build runs on the engine's loop, so its work is bounded whatever the plan holds: at most
+`MAX_RUNS` wall runs are read and at most `MAX_BOXES` boxes are made.
 
 `rooms` of the scene are the rectangles a touch can pick: every rectangle of every room but a
 street surface (geometry.ts:70). `home_fields` is the scene as the config of the home card.
@@ -28,7 +32,8 @@ orthographic camera of the card. Nothing here is logged.
 import math
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from itertools import pairwise
+from heapq import heappop, heappush
+from itertools import chain, islice, pairwise
 from typing import Any, Final
 
 from hapanel.engine.ha.plan import Plan, PlanDoor, PlanLevel, PlanRoom
@@ -42,14 +47,18 @@ WALL_LOW: Final = 0.38  # the fork's WALL_INNER_H
 WALL_CUT: Final = 0.16  # the fork's WALL_CUT_H
 FLOOR_T: Final = 0.12
 MAX_BOXES: Final = 1024  # floors first; the rest is left out (default, open to change)
+MAX_RUNS: Final = 4096  # wall runs read; the rest is left out (default, open to change)
 HOME_MARGIN: Final = 0.96  # the share of the card the house fills
 HOME_NO_PLAN: Final = "No Homescape plan for this Home Assistant user"
+HOME_UNREAD: Final = "The Homescape plan has not been read yet"
 WALL_COLOR: Final = "#f7f7fd"
-FLOOR_COLORS: Final[Mapping[str, str]] = {  # the fork, src/scene/kit/palette.ts
+# The fork, src/scene/kit/palette.ts; water is the middle of its two blues
+# (src/scene/kit/textures.ts:160-161).
+FLOOR_COLORS: Final[Mapping[str, str]] = {
     "wood": "#ecdcc4", "tile": "#f4f5fb", "carpet": "#e4e2f4", "concrete": "#e6e7ee",
     "grass": "#93c46f", "deck": "#b98a5c", "paving": "#c9c4ba", "road": "#6d7286",
     "sidewalk": "#b4b8c5", "crosswalk": "#6d7286", "parking": "#757a8d", "gravel": "#cdc3b1",
-    "water": "#f4f5fb",
+    "water": "#5caae2",
 }
 _OUTDOOR = ("balcony", "terrace", "garden")
 _STREET = ("road", "crosswalk", "sidewalk", "parking")
@@ -58,6 +67,7 @@ _EPS = 1e-6
 _PROBE = 0.05
 _DOOR_INSET = 0.21  # a door stands this far inside the edge it cuts (the fork's APERTURE_INSET)
 _DOOR_MATCH = 0.08
+_Span = tuple[float, float, float, float, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,16 +116,16 @@ def _level(plan: Plan) -> PlanLevel | None:
     return plan.levels[0] if plan.levels else None
 
 
-def _inside(room: PlanRoom, x: float, z: float) -> bool:
-    return any(r.x <= x <= r.x + r.w and r.z <= z <= r.z + r.d for r in room.rects)
-
-
 def _wall_runs(
-    index: int, rooms: Sequence[PlanRoom], xs: Sequence[float], zs: Sequence[float]
+    index: int, rooms: Sequence[PlanRoom], spans: Mapping[bool, Sequence[_Span]]
 ) -> list[_Run]:
-    """The walls of one indoor room, each run facing one neighbour or none."""
+    """The walls of one indoor room, each run facing one neighbour or none. `spans` are the
+    rectangles of the level by the direction of an edge (`_spans`). An edge is cut only where
+    what lies outside it can change, and the pieces are read in one sweep, so the work stays
+    near the number of rectangles per edge whatever the plan holds."""
     room = rooms[index]
     runs: list[_Run] = []
+    edges: list[tuple[str, float, float, float]] = []  # (side, line, lo, hi) read so far
     for p in room.rects:
         for side, horizontal, out, line, lo, hi in (
             ("back", True, -1.0, p.z, p.x, p.x + p.w),
@@ -123,20 +133,39 @@ def _wall_runs(
             ("left", False, -1.0, p.x, p.z, p.z + p.d),
             ("right", False, 1.0, p.x + p.w, p.z, p.z + p.d),
         ):
-            inner = (c for c in (xs if horizontal else zs) if lo + _EPS < c < hi - _EPS)
-            cuts = sorted({lo, hi, *inner})
+            probe = line + out * _PROBE
+            # The rectangles that lie outside this edge; another room with this room's id is
+            # no neighbour.
+            outside = sorted(
+                (s0, s1, i) for s0, s1, p0, p1, i in spans[horizontal]
+                if p0 <= probe <= p1 and s0 < hi and s1 > lo
+                and (i == index or rooms[i].id != room.id)
+            )
+            # An earlier edge of the room on the same line has read its part of it.
+            read = [
+                (e0, e1) for name, at, e0, e1 in edges
+                if name == side and abs(at - line) < _EPS
+            ]
+            edges.append((side, line, lo, hi))
+            ends = (c for span in (*outside, *read) for c in span[:2])
+            cuts = sorted({lo, hi, *(c for c in ends if lo + _EPS < c < hi - _EPS)})
+            own_end = -math.inf  # how far the room itself reaches outside the edge
+            others: list[tuple[int, float]] = []  # heap: (room index, end) of the neighbours
+            taken = 0
             for a0, a1 in pairwise(cuts):
                 m = (a0 + a1) / 2
-                ox, oz = (m, line + out * _PROBE) if horizontal else (line + out * _PROBE, m)
-                if _inside(room, ox, oz) or any(
-                    r.side == side and abs(r.line - line) < _EPS and r.a0 < m < r.a1
-                    for r in runs
-                ):
+                while taken < len(outside) and outside[taken][0] <= m:
+                    _, s1, i = outside[taken]
+                    taken += 1
+                    if i == index:
+                        own_end = max(own_end, s1)
+                    else:
+                        heappush(others, (i, s1))
+                while others and others[0][1] < m:
+                    heappop(others)
+                if own_end >= m or any(e0 < m < e1 for e0, e1 in read):
                     continue
-                neighbor = next(
-                    (i for i, o in enumerate(rooms) if o.id != room.id and _inside(o, ox, oz)),
-                    None,
-                )
+                neighbor = others[0][0] if others else None
                 if neighbor is None:
                     is_open = side in room.open
                 else:
@@ -155,23 +184,57 @@ def _wall_runs(
     return runs
 
 
-def _door_gaps(run: _Run, doors: Sequence[PlanDoor]) -> list[tuple[float, float]]:
-    """The spans along the run that its doors leave open."""
-    gaps: list[tuple[float, float]] = []
+def _spans(rooms: Sequence[PlanRoom]) -> Mapping[bool, Sequence[_Span]]:
+    """Every rectangle of the level as (start, end, low, high, room index): along x and across
+    z under True, for a horizontal edge, and the other way round under False."""
+    rects = [(i, r) for i, room in enumerate(rooms) for r in room.rects]
+    return {
+        True: [(r.x, r.x + r.w, r.z, r.z + r.d, i) for i, r in rects],
+        False: [(r.z, r.z + r.d, r.x, r.x + r.w, i) for i, r in rects],
+    }
+
+
+def _has_edge(room: PlanRoom, run: _Run) -> bool:
+    """True when an edge of the room lies along the middle of the run, so the room has a wall
+    there itself."""
+    m = (run.a0 + run.a1) / 2
+    for r in room.rects:
+        lo, hi, p0, p1 = (
+            (r.x, r.x + r.w, r.z, r.z + r.d) if run.horizontal
+            else (r.z, r.z + r.d, r.x, r.x + r.w)
+        )
+        if lo <= m <= hi and min(abs(p0 - run.line), abs(p1 - run.line)) <= _PROBE:
+            return True
+    return False
+
+
+def _door_lines(doors: Sequence[PlanDoor]) -> list[tuple[bool, float, float, float]]:
+    """(horizontal, line, along, half width) of every door that stands along a wall: the wall
+    line it cuts and its place on it (the fork, geometry.ts:420-492)."""
+    lines: list[tuple[bool, float, float, float]] = []
     for door in doors:
         fx, fz = math.sin(door.rot), math.cos(door.rot)
         if abs(abs(fz) - 1) < 0.01:
-            horizontal, line, along = True, door.z - math.copysign(_DOOR_INSET, fz), door.x
+            lines.append(
+                (True, door.z - math.copysign(_DOOR_INSET, fz), door.x, door.half_width)
+            )
         elif abs(abs(fx) - 1) < 0.01:
-            horizontal, line, along = False, door.x - math.copysign(_DOOR_INSET, fx), door.z
-        else:
-            continue  # not along a wall: it cuts nothing
-        if (
-            horizontal == run.horizontal and abs(line - run.line) <= _DOOR_MATCH
-            and run.a0 <= along <= run.a1
-        ):
-            gaps.append((along - door.half_width, along + door.half_width))
-    return gaps
+            lines.append(
+                (False, door.x - math.copysign(_DOOR_INSET, fx), door.z, door.half_width)
+            )
+    return lines
+
+
+def _door_gaps(
+    run: _Run, doors: Sequence[tuple[bool, float, float, float]]
+) -> list[tuple[float, float]]:
+    """The spans along the run that its doors (`_door_lines`) leave open."""
+    return [
+        (along - half, along + half)
+        for horizontal, line, along, half in doors
+        if horizontal == run.horizontal and abs(line - run.line) <= _DOOR_MATCH
+        and run.a0 <= along <= run.a1
+    ]
 
 
 def _pieces(run: _Run, gaps: Sequence[tuple[float, float]]) -> Iterator[tuple[float, float]]:
@@ -190,24 +253,32 @@ def _pieces(run: _Run, gaps: Sequence[tuple[float, float]]) -> Iterator[tuple[fl
         yield cursor, end
 
 
+def _runs(level: PlanLevel) -> Iterator[tuple[int, _Run]]:
+    """Every wall run of the level with the index of its room, room by room."""
+    spans = _spans(level.rooms)
+    for index, room in enumerate(level.rooms):
+        if room.kind not in _OUTDOOR:
+            for run in _wall_runs(index, level.rooms, spans):
+                yield index, run
+
+
 def _walls(level: PlanLevel) -> Iterator[Box]:
-    rooms = level.rooms
-    xs = [c for room in rooms for r in room.rects for c in (r.x, r.x + r.w)]
-    zs = [c for room in rooms for r in room.rects for c in (r.z, r.z + r.d)]
-    for index, room in enumerate(rooms):
-        if room.kind in _OUTDOOR:
-            continue
-        for run in _wall_runs(index, rooms, xs, zs):
-            interior = run.neighbor is not None and rooms[run.neighbor].kind not in _OUTDOOR
-            if interior and run.neighbor is not None and run.neighbor < index:
-                continue  # the room on the other side has drawn this wall
-            height = WALL_LOW if interior else WALL_CUT if run.side in _FACING else WALL_H
-            for a0, a1 in _pieces(run, _door_gaps(run, level.doors)):
-                mid, length = (a0 + a1) / 2, a1 - a0
-                if run.horizontal:
-                    yield Box(mid, height / 2, run.line, length, height, WALL_T, WALL_COLOR)
-                else:
-                    yield Box(run.line, height / 2, mid, WALL_T, height, length, WALL_COLOR)
+    rooms, doors = level.rooms, _door_lines(level.doors)
+    for index, run in islice(_runs(level), MAX_RUNS):
+        other = None if run.neighbor is None else rooms[run.neighbor]
+        interior = other is not None and other.kind not in _OUTDOOR
+        if (
+            interior and other is not None and run.neighbor is not None
+            and run.neighbor < index and _has_edge(other, run)
+        ):
+            continue  # the room on the other side has drawn this wall
+        height = WALL_LOW if interior else WALL_CUT if run.side in _FACING else WALL_H
+        for a0, a1 in _pieces(run, _door_gaps(run, doors)):
+            mid, length = (a0 + a1) / 2, a1 - a0
+            if run.horizontal:
+                yield Box(mid, height / 2, run.line, length, height, WALL_T, WALL_COLOR)
+            else:
+                yield Box(run.line, height / 2, mid, WALL_T, height, length, WALL_COLOR)
 
 
 def build_scene(plan: Plan) -> Scene | None:
@@ -227,14 +298,17 @@ def build_scene(plan: Plan) -> Scene | None:
         if not (room.kind in _OUTDOOR and room.floor in _STREET)
         for r in room.rects
     )
-    return Scene((*floors, *_walls(level))[:MAX_BOXES], spots)
+    return Scene(tuple(islice(chain(floors, _walls(level)), MAX_BOXES)), spots)
 
 
-def home_fields(scene: Scene | None, registries: Registries) -> dict[str, Any]:
+def home_fields(
+    scene: Scene | None, registries: Registries, read: bool = True
+) -> dict[str, Any]:
     """The `boxes`, `rooms` and `note` of the home card's config. A room carries its `area`
-    only when the registries hold it; without a scene the note says there is no plan."""
+    only when the registries hold it; without a scene the note says there is no plan, or,
+    while no answer has been `read`, that the plan is not read yet."""
     if scene is None:
-        return {"boxes": [], "rooms": [], "note": HOME_NO_PLAN}
+        return {"boxes": [], "rooms": [], "note": HOME_NO_PLAN if read else HOME_UNREAD}
     rooms = [
         {
             "id": spot.id, "x": spot.x, "z": spot.z, "w": spot.w, "d": spot.d,

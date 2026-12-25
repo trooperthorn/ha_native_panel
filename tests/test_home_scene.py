@@ -2,11 +2,22 @@
 can pick, and the place of a point on the card. Invented plans."""
 
 import math
+import time
 from typing import Any
 
 import pytest
 
-from hapanel.engine.ha.plan import Plan, PlanDoor, PlanLevel, PlanRect, PlanRoom, parse_plan
+from hapanel.engine.ha.plan import (
+    MAX_DOORS,
+    MAX_PARTS,
+    MAX_RECTS,
+    Plan,
+    PlanDoor,
+    PlanLevel,
+    PlanRect,
+    PlanRoom,
+    parse_plan,
+)
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.present.home import (
     FLOOR_COLORS,
@@ -73,7 +84,7 @@ def test_a_floor_box_for_every_rectangle_with_its_top_at_zero() -> None:
     assert floors == list(built.boxes[:3])  # the floors come first
     assert floors[0] == Box(2.0, -FLOOR_T / 2, 1.5, 4.0, FLOOR_T, 3.0, "#f4f5fb")
     assert floors[1] == Box(5.0, -FLOOR_T / 2, 0.75, 2.0, FLOOR_T, 1.5, "#f4f5fb")
-    assert floors[2].color == FLOOR_COLORS["water"] == FLOOR_COLORS["tile"]
+    assert floors[2].color == FLOOR_COLORS["water"] == "#5caae2"  # a pond is blue
     assert all(box.y + box.sy / 2 == 0 for box in floors)
     assert all(box.y - box.sy / 2 == 0 for box in walls(built))
 
@@ -93,6 +104,45 @@ def test_a_wall_is_cut_where_the_neighbour_changes() -> None:
     outer, low = along_z(built, 4.0)
     assert (outer.sy, outer.z, outer.sz) == (WALL_CUT, 0.5, pytest.approx(1.0 + WALL_T))
     assert (low.sy, low.z, low.sz) == (WALL_LOW, 2.0, pytest.approx(2.0 + WALL_T))
+
+
+def test_a_room_inside_or_across_another_keeps_its_walls() -> None:
+    # No edge of the outer room lies along the closet's walls, so the closet draws them itself,
+    # whichever of the two comes first in the plan.
+    outer, closet = room("a", (0.0, 0.0, 10.0, 10.0)), room("b", (3.0, 3.0, 2.0, 2.0))
+    for built in (scene(outer, closet), scene(closet, outer)):
+        low = [box for box in walls(built) if box.sy == WALL_LOW]
+        assert len(low) == 4 and len(walls(built)) == 8
+        assert [box.sz == WALL_T for box in low].count(True) == 2
+    across = scene(room("a", (0.0, 0.0, 4.0, 4.0)), room("b", (3.0, 0.0, 4.0, 4.0)))
+    assert [box.sy for box in along_z(across, 3.0)] == [WALL_LOW]  # b's left wall, inside a
+    assert [box.sy for box in along_z(across, 4.0)] == [WALL_LOW]  # a's right wall, inside b
+
+
+def test_the_largest_plan_is_built_at_once() -> None:
+    """The plans the parser lets through that made the wall split slowest: bars that cross
+    each other with a door on every one, and staggered strips. The build runs on the engine's
+    loop, which the watchdog gives 30 s; it took about a minute before."""
+    bars = MAX_PARTS + 1
+    comb = tuple(
+        room(f"r{i}", *(
+            (-225.0 + n * 0.001, (i * bars + k) * 1.5, 450.0, 0.5) if i % 2 == 0
+            else ((i * bars + k) * 1.5 + n * 0.001, -225.0, 0.5, 450.0)
+            for k in range(bars) for n in (i * bars + k,)
+        ))
+        for i in range(MAX_RECTS // bars)
+    )
+    doors = tuple(PlanDoor(i * 1.5, i * 1.5 + 0.21, 0.0, 250.0) for i in range(MAX_DOORS))
+    strips = tuple(
+        room(f"s{i}", (i * 0.37, i * 1.0, 60.0, 1.0), (i * 0.37 + 0.11, i * 1.0 + 0.2, 61.0, 0.5))
+        for i in range(MAX_RECTS // 2)
+    )
+    for rooms, cut in ((comb, doors), (strips, ())):
+        assert sum(len(r.rects) for r in rooms) <= MAX_RECTS
+        started = time.perf_counter()
+        built = scene(*rooms, doors=cut)
+        assert time.perf_counter() - started < 3.0
+        assert len(built.boxes) <= MAX_BOXES
 
 
 def test_open_removes_the_run() -> None:

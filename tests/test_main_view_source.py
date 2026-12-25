@@ -531,7 +531,15 @@ def test_the_home_scene_has_no_shadows_and_no_antialiasing() -> None:
         assert ("import QtQuick3D" in text) == (path.name == "HomeScene.qml"), path.name
         assert "layer.samples" not in text, path.name
     card = _text("cards/Home3D.qml")
-    assert "GraphicsInfo.api === GraphicsInfo.OpenGL" in card
+    # The scene exists only while the card is shown, the window draws with OpenGL and there
+    # is a house to draw.
+    assert (
+        "active: root.visible && GraphicsInfo.api === GraphicsInfo.OpenGL && root.scale3d > 0"
+        in card
+    )
+    # A display scale other than 1 stretches the scene's picture: nearest pixel, not a blend
+    # that would look like anti-aliasing.
+    assert scene.count("smooth: false") == 1 and "smooth: true" not in scene
     assert card.count("Loader {") == 1 and 'source: "HomeScene.qml"' in card
     assert 'objectName: card ? "card:" + card.path : "card"' in card
     assert "property bool stale: false" in card and 'objectName: "staleMark"' in card

@@ -19,7 +19,7 @@ from fakeha import FakeHA
 from hapanel.engine.actions.session import NO_SUCH_PAGE, CardAction, CardItem
 from hapanel.engine.config import Config
 from hapanel.engine.fake import PLAN_FILE, PLAN_MAX_BYTES, ScenarioError, read_scenario
-from hapanel.engine.ha.plan import PLAN_COMMAND, PLAN_KEY, parse_plan
+from hapanel.engine.ha.plan import MAX_RECTS, PLAN_COMMAND, PLAN_KEY, parse_plan
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.ha.subscriptions import subscription_ids
@@ -27,8 +27,16 @@ from hapanel.engine.importer.cards import HOME_CARD
 from hapanel.engine.layer import Content
 from hapanel.engine.layout import HOME_ASPECT
 from hapanel.engine.popup import ClosePopup
-from hapanel.engine.present.home import HOME_NO_PLAN, HOME_PITCH, HOME_YAW, MAX_BOXES, project
+from hapanel.engine.present.home import (
+    HOME_NO_PLAN,
+    HOME_PITCH,
+    HOME_UNREAD,
+    HOME_YAW,
+    MAX_BOXES,
+    project,
+)
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
+from hapanel.engine.present.taps import item_taps
 from hapanel.engine.present.views import HOME_MAX_SCALE, HOME_TYPE, HomeView
 from hapanel.engine.runtime import (
     HOME_KEY,
@@ -232,6 +240,43 @@ async def test_closing_the_room_returns_home(
         assert seen.surfaces[-1].kind == "view" and popup.then is None
 
 
+async def test_until_the_plan_is_read_the_note_says_so(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    """A read that failed is not "no plan": the note says the plan is not read yet, and the
+    answer of the next try corrects the open surface."""
+    seen = Seen()
+    fake.reject = lambda d: ("unknown_error", "busy") if d["type"] == PLAN_COMMAND else None
+    async with panel(fake, tmp_path, creds, seen, plan=None) as live:
+        card = await _open(live, seen)
+        assert (card.note, card.home_boxes) == (HOME_UNREAD, ())
+        assert HOME_UNREAD != HOME_NO_PLAN
+        fake.reject = None
+        await live.advance_until(lambda: seen.card().note == HOME_NO_PLAN)
+
+
+async def test_a_view_named_homescape_opens_as_a_view(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    seen = Seen()
+    tap = {"action": "navigate", "navigation_path": "/lovelace/homescape"}
+    raw = {"views": [
+        {"path": "overview", "type": "sections", "sections": [
+            {"cards": [{"type": "tile", "entity": "light.hall", "tap_action": tap}]},
+        ]},
+        {"path": "homescape", "type": "sections", "sections": [
+            {"cards": [{"type": "tile", "entity": "light.fx_alpha"}]},
+        ]},
+    ]}
+    async with panel(fake, tmp_path, creds, seen, raw=raw) as live:
+        live.runtime.ui_input(CardAction(TILE, "tap", 0.1))
+        await live.until(lambda: bool(seen.surfaces) and seen.surfaces[-1] is not None)
+        popup = live.runtime._popup
+        assert popup.key == "/lovelace/homescape" and popup.model is not None
+        assert [node.type for node in popup.model.live_nodes()] == ["tile"]
+        assert not fake.of_type(PLAN_COMMAND)
+
+
 async def test_pushed_surface_refuses(
     fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
 ) -> None:
@@ -312,6 +357,10 @@ async def test_without_the_link_nothing_is_asked_and_nothing_is_added(
     async with panel(fake, tmp_path, creds, seen, raw=PLAIN) as live:
         await live.time.advance(5.0)
         assert live.runtime._navigate("/homescape?room=fx_alpha") is True  # not gated by the plan
+        live.runtime._popup.close()
+        # No link, no plan asked for: the path is no page, as it was before the home view.
+        assert live.runtime._navigate("/homescape") is False
+        assert live.runtime._popup.key == ""
         assert not fake.of_type(PLAN_COMMAND)
         assert len(fake.of_type("subscribe_entities")) == 1
         assert not set(ROOM_IDS) & set(subscribed(fake))
@@ -367,6 +416,11 @@ def test_a_home_card_from_a_dashboard_is_cleaned() -> None:
     assert [b.color for b in view.home_boxes[:3]] == ["#102030", "#f7f7fd", "#102030"]
     assert view.home_boxes[2].x == 500.0
     assert [r.index for r in view.home_rooms] == [0, -1, -1]
+    # No more rooms are read for the taps than the view shows.
+    many = {**card, "rooms": [room] * (MAX_RECTS + 5)}
+    raw = {"views": [{"type": "sections", "sections": [{"type": "grid", "cards": [many]}]}]}
+    (node,) = list(_import(raw, Registries(), {})[0].live_nodes())
+    assert len(item_taps(node, EntityStore())) == MAX_RECTS
 
 
 def test_the_fake_scenario_reads_its_plan(

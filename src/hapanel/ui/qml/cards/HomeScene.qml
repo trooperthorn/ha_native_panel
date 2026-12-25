@@ -6,7 +6,9 @@ import QtQuick3D
 // draws with OpenGL. Shadows and anti-aliasing are off, each written out although it is the
 // default: no light casts a shadow, no box casts or receives one, and the scene has no
 // multisampling, no supersampling, no temporal or specular anti-aliasing and no ambient
-// occlusion. Nothing here moves, so the scene is drawn again only when the card changes.
+// occlusion. `smooth` is off as well: the card layer stretches the scene's picture when the
+// display scale is not 1, and that takes the nearest pixel instead of blending neighbours.
+// Nothing here moves, so the scene is drawn again only when the card changes.
 // One scene unit is one pixel of the card: the boxes come in metres (x to the right, z toward
 // the viewer, y up, which are the axes of Qt Quick 3D) and one node scales them by
 // `card.homeScale` about the plan point (`homeX`, `homeZ`), which lands on the card's centre.
@@ -21,6 +23,7 @@ View3D {
     readonly property real distance: width + height  // farther than any box of the card is deep
 
     objectName: "homeScene"
+    smooth: false
     camera: eye
 
     environment: SceneEnvironment {

@@ -42,7 +42,8 @@ refused as "unknown pop-up"; any other navigate is refused. The walk runs twice 
 pop-ups, so a navigate that comes before its pop-up in the config still resolves. A room link
 (`room.room_link`, for example "/homescape?room=<area_id>") is judged first: it is kept when its
 id is an area of the registries and refused as "room link names no area of this Home Assistant"
-otherwise. The home link (`room.home_link`, "/homescape" without a room) is kept.
+otherwise. The home link (`room.home_link`, "/homescape" without a room) is kept, unless it is
+"/<dashboard>/<view>" of this dashboard, which stays a view (`home_path`).
 
 Pop-ups: a valid `custom:bubble-card` pop-up in a section, a stack or another pop-up is collected
 into `Dashboard.popups` as `PopupDef(hash, name, header, cards, card_class)` and is not a card of
@@ -85,7 +86,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -468,7 +469,7 @@ class _Builder:
             if area_id is not None:
                 known = area_id in self.registries.areas
                 return spec if known else _refuse(spec, REASON_ROOM_UNKNOWN)
-            if home_link(path):
+            if home_path(path, self.view_paths):
                 return spec
             if path.startswith("#"):
                 return spec if path in self.popup_hashes else _refuse(spec, REASON_UNKNOWN_POPUP)
@@ -939,6 +940,13 @@ class _Builder:
             header=self.header(raw.get("header"), f"{path}.header"),
             sections=tuple(s for s in built if s is not None),
         )
+
+
+def home_path(path: str, view_paths: Collection[str]) -> bool:
+    """True when a navigate to `path` opens the home view: a home link (`room.home_link`) that
+    is not a view of this dashboard, whose paths are `view_paths`."""
+    dashboard, _, view = path[1:].partition("/")
+    return home_link(path) and not (dashboard == DEFAULT_DASHBOARD and view in view_paths)
 
 
 def _view_paths(views: Sequence[Any]) -> frozenset[str]:

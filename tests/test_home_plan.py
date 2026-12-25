@@ -158,6 +158,8 @@ def test_door_half_widths_follow_the_fork(item: dict[str, Any], half: float) -> 
     with_room(x=True),
     with_room(x="1"),
     with_room(x=1e9),
+    with_room(x=300, w=300),  # each inside the bound, the far edge not
+    with_room(parts=[{"x": 0, "z": 400, "w": 1, "d": 101}]),
     with_room(x=10**400),
     with_room(w=0),
     with_room(d=-1),
@@ -282,8 +284,8 @@ def test_never_raises(value: Any) -> None:
     parse_plan(with_level(rooms=[value], items=[value]))
 
 
-def model(path: str) -> Any:
-    config = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": [{
+def model(path: str, view: str = "home") -> Any:
+    config = {"views": [{"path": view, "type": "sections", "sections": [{"cards": [{
         "type": "tile", "entity": "light.a",
         "tap_action": {"action": "navigate", "navigation_path": path},
     }]}]}]}
@@ -297,6 +299,17 @@ def test_the_plan_is_needed_only_with_a_kept_home_link() -> None:
     assert not needs_home(model("/homescape?room=kitchen"))
     assert not needs_home(model("home"))
     assert not needs_home(model("/other"))
+
+
+def test_a_view_of_this_dashboard_named_homescape_stays_a_view() -> None:
+    """A path that is a view of this dashboard opens that view, as it did before there was a
+    home view; the same words under another dashboard are the home link."""
+    own = model("/lovelace/homescape", view="homescape")
+    (node,) = list(own.live_nodes())
+    assert ("navigate", "") in [(e.spec.kind, e.spec.reason) for e in node.actions]
+    assert not needs_home(own)
+    assert needs_home(model("/other/homescape", view="homescape"))
+    assert needs_home(model("/lovelace/homescape"))
     assert Config() is not None  # the default config links to nothing
 
 

@@ -22,6 +22,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from hapanel.engine.ha.digest import is_entity_id
+from hapanel.engine.ha.plan import MAX_RECTS
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.importer.actions import ActionSpec, item_tap
 from hapanel.engine.importer.cards import HOME_CARD, CardClass
@@ -112,11 +113,14 @@ def named_entities(node: CardNode) -> tuple[str, ...]:
 
 
 def _home_taps(fields: Mapping[str, object]) -> Mapping[int, ItemTap]:
-    """The key and the tap of every room rectangle of the home card: a room with an `area`
-    opens that area's room pop-up, any other takes no touch."""
+    """The key and the tap of every room rectangle of the home card, the first `MAX_RECTS`
+    as in `views.home_view`: a room with an `area` opens that area's room pop-up, any other
+    takes no touch."""
     rooms = fields.get("rooms")
     taps: dict[int, ItemTap] = {}
-    for index, entry in enumerate(rooms if isinstance(rooms, list | tuple) else ()):
+    for index, entry in enumerate(
+        rooms[:MAX_RECTS] if isinstance(rooms, list | tuple) else ()
+    ):
         area = entry.get("area")
         path = f"/homescape?room={area}"
         linked = area is not None and room_link(path) == area

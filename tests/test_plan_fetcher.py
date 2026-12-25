@@ -22,6 +22,7 @@ from hapanel.engine.ha.conn import HAConnection
 from hapanel.engine.ha.plan import (
     PLAN_COMMAND,
     PLAN_KEY,
+    PLAN_RETRY_SECONDS,
     PLAN_SECONDS,
     Plan,
     PlanFetcher,
@@ -147,7 +148,21 @@ async def test_command_error_keeps_the_plan(rig: Rig, caplog: pytest.LogCaptureF
     assert len(rig.plan_commands()) == 3
     assert rig.sink.plans == [parse_plan(EXAMPLE)]
     assert [r.getMessage() for r in caplog.records] == ["plan: request refused: not_found"]
+    assert rig.delays == [PLAN_SECONDS, PLAN_RETRY_SECONDS, PLAN_RETRY_SECONDS]
     assert "Kitchen" not in caplog.text
+
+
+async def test_a_first_read_that_fails_is_tried_again_soon(rig: Rig) -> None:
+    rig.fake.reject = lambda d: ("unknown_error", "busy") if d["type"] == PLAN_COMMAND else None
+    rig.fetcher.set_enabled(True)
+    await rig.start()
+    await rig.settled(1)
+    assert (rig.delays, rig.sink.plans) == ([PLAN_RETRY_SECONDS], [])
+    assert rig.fetcher.data_age() is None and PLAN_RETRY_SECONDS < PLAN_SECONDS
+    rig.fake.reject = None
+    await rig.again()
+    assert rig.delays == [PLAN_RETRY_SECONDS, PLAN_SECONDS]
+    assert rig.sink.plans == [parse_plan(EXAMPLE)]
 
 
 async def test_a_malformed_result_keeps_the_plan(
@@ -161,6 +176,7 @@ async def test_a_malformed_result_keeps_the_plan(
         await rig.again()
     assert rig.sink.plans == [parse_plan(EXAMPLE)]
     assert [r.getMessage() for r in caplog.records] == ["plan: result malformed"]
+    assert rig.delays == [PLAN_SECONDS, *[PLAN_RETRY_SECONDS] * 3]
 
 
 async def test_a_timeout_keeps_the_plan_and_the_session(
@@ -177,6 +193,7 @@ async def test_a_timeout_keeps_the_plan_and_the_session(
     await rig.again()
     assert rig.sink.plans == [parse_plan(EXAMPLE), None]
     assert [r.getMessage() for r in caplog.records] == ["plan: request timed out"]
+    assert rig.delays == [PLAN_SECONDS, PLAN_RETRY_SECONDS, PLAN_SECONDS]
 
 
 async def test_disabled_sends_nothing(rig: Rig) -> None:
