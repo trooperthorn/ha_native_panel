@@ -57,7 +57,9 @@ from hapanel.engine.format import clean_text, state_text
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import Change, EntityState, EntityStore
 from hapanel.engine.importer.actions import ActionSpec, toggle_services
+from hapanel.engine.importer.cards import HOME_CARD
 from hapanel.engine.importer.model import DEFAULT_DASHBOARD, CardNode, Dashboard
+from hapanel.engine.importer.room import room_link
 from hapanel.engine.present.controls import VERBS, ControlView, build_controls, card_controls
 from hapanel.engine.present.items import entity_name
 from hapanel.engine.present.taps import item_taps
@@ -364,7 +366,9 @@ class ActionSession:
             if spec.kind in ("toggle", "perform_action"):
                 self._notice(NOT_ALLOWED)
                 return
-            if spec.kind == "navigate" and not _OWN_PAGE.fullmatch(spec.navigation_path or ""):
+            path = spec.navigation_path or ""
+            own = _OWN_PAGE.fullmatch(path) or (node.type == HOME_CARD and room_link(path))
+            if spec.kind == "navigate" and not own:
                 self._notice(NO_SUCH_PAGE)
                 return
         self._run(spec, used.path, 0.0)

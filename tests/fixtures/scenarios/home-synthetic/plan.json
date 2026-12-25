@@ -1,0 +1,35 @@
+{
+  "v": 1,
+  "schema": 8,
+  "updatedAt": "2026-12-01T10:00:00.000Z",
+  "device": "device-fixture0",
+  "homeId": "fx-home",
+  "homes": [
+    {
+      "id": "fx-home",
+      "name": "Fixture home",
+      "layout": {
+        "version": 1,
+        "levels": [
+          {
+            "id": "fx-level-0",
+            "name": "",
+            "elevation": 0,
+            "rooms": [
+              {"id": "fx-room-1", "name": "Alpha", "floor": "wood", "areaId": "fx_alpha",
+               "x": 0, "z": 0, "w": 4, "d": 3},
+              {"id": "fx-room-2", "name": "Beta", "floor": "tile", "areaId": "fx_beta",
+               "x": 4, "z": 0, "w": 3, "d": 3},
+              {"id": "fx-room-3", "name": "Yard", "floor": "paving", "type": "terrace",
+               "areaId": null, "x": 0, "z": 3, "w": 7, "d": 2, "open": ["front"]}
+            ],
+            "items": [
+              {"id": "fx-item-1", "kind": "door", "x": 3.79, "z": 1.5, "rot": -1.5707963,
+               "entityId": null}
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

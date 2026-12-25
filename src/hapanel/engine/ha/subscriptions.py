@@ -14,6 +14,7 @@ to every entity. Nothing here raises ValueError, so the supervisor never sees on
 """
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from hapanel.engine.config import Config
@@ -84,6 +85,7 @@ def subscription_ids(
     section_visibility: bool = False,
     implicit_entities: bool = False,
     registries: Registries | None = None,
+    home_areas: Iterable[str] = (),
 ) -> SubscriptionSet:
     """Build the set for `EntitySession.set_entity_ids`.
 
@@ -92,6 +94,8 @@ def subscription_ids(
     so its subscription set and wire traffic stay as they were. `implicit_entities` adds the
     entities a live card reads without naming them (`implicit_entity_ids`), likewise opt-in,
     and with `registries` those of the room pop-ups its room links open (`room_entity_ids`).
+    `home_areas` are the areas the rooms of the home view open: with `registries` their room
+    pop-ups' entities are added too.
     """
     ids: dict[str, None] = {}
     notes: list[str] = []
@@ -131,6 +135,11 @@ def subscription_ids(
                         continue
                     for index, raw in enumerate(section.entity_refs):
                         add(raw, f"{section.path}.entity_refs[{index}]")
+    if registries is not None:
+        for index, area_id in enumerate(home_areas):
+            room = room_entities(area_id, registries)
+            for raw in (*room.climate, *room.entities):
+                add(raw, f"home[{index}]")
     for note in notes:
         log.warning("%s", note)
     if not ids:

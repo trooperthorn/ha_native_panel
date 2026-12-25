@@ -174,6 +174,14 @@ BADGE_SCHEMA: Mapping[str, FieldSpec] = {
     "state_content": STR_OR_LIST, "visibility": VISIBILITY, **_ACTIONS,
 }
 _STACK: Mapping[str, FieldSpec] = {"cards": CARDS, "title": STR}
+# The panel's own card: the Homescape plan as `present.home` built it, never a frontend card.
+HOME_CARD = "custom:hapanel-home"
+_HOME_BOX: Mapping[str, FieldSpec] = {
+    "x": NUM, "y": NUM, "z": NUM, "sx": NUM, "sy": NUM, "sz": NUM, "color": STR,
+}
+_HOME_ROOM: Mapping[str, FieldSpec] = {
+    "id": STR, "area": STR, "x": NUM, "z": NUM, "w": NUM, "d": NUM,
+}
 
 
 def _schema(**extra: FieldSpec) -> Mapping[str, FieldSpec]:
@@ -272,6 +280,10 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     # bubble-card: the base schema holds `card_type` only. The fields per card_type are in
     # BUBBLE_SCHEMAS below and come from the local fork ha_card_bubble (src/), file:line there.
     "custom:bubble-card": _schema(card_type=STR),
+    HOME_CARD: _schema(
+        boxes=FieldSpec((list,), item=_HOME_BOX), rooms=FieldSpec((list,), item=_HOME_ROOM),
+        note=STR,
+    ),
     # vertical-stack-in-card, auto-entities, mini-media-player, universal-remote-card, alarmo-card,
     # horizon-card and power-flow-card-plus have no local fork (frontend-and-cards.md Part A, B9).
     # Every field name below is UNVERIFIED: it was read from the public README of the tag named
@@ -694,6 +706,7 @@ _ENTRIES: tuple[RegistryEntry, ...] = (
     _entry("custom:universal-remote-card", _P, "placeholder in release 1", _classify_remote),
     _entry("custom:html-template-card", _X, "dropped and rebuilt as a native widget"),
     _entry("custom:alarmo-card", _D, "arm modes and keypad"),
+    _entry(HOME_CARD, _D, "the Homescape plan as boxes, one level, fixed camera"),
 )
 
 REGISTRY: Mapping[str, RegistryEntry] = {e.type: e for e in _ENTRIES}

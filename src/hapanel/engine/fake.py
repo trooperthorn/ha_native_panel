@@ -40,6 +40,9 @@ or `..` that leaves it is refused):
   `MAX_FORECAST_ENTITIES` entities and `MAX_FORECAST_ENTRIES` entries per type; a file that breaks
   that is refused with a message that names the key, never a value. Absent means the forecast is
   not known and the radar card shows its fixed note.
+- `plan.json` (optional): the stored value of the frontend user-data key `homescape-plan`, what
+  `frontend/get_user_data` returns as `value`. At most `PLAN_MAX_BYTES` bytes. `parse_plan` reads
+  it later, as it reads a live one, and refuses what it does not know. Absent means no plan.
 - `translations.json` (optional): `{"entity_component": {...}, "entity": {...}}`, the `resources`
   maps of the two `frontend/get_translations` categories (each key optional, each value an object);
   absent means no translations. Entries the table does not keep are dropped, as live ones are.
@@ -116,6 +119,8 @@ CALENDAR_JSON = "calendar.json"
 CALENDAR_MAX_BYTES = 262_144  # 256 KiB; default, open to change
 FORECAST_JSON = "forecast.json"
 FORECAST_MAX_BYTES = 262_144  # 256 KiB; default, open to change
+PLAN_FILE = "plan.json"
+PLAN_MAX_BYTES = 1_048_576  # default, open to change
 SCRIPT_JSONL = "script.jsonl"
 _REGISTRY_KEYS = ("entities", "devices", "areas", "floors", "labels")
 
@@ -221,6 +226,7 @@ class Scenario:
         default=None, repr=False
     )
     forecast: Mapping[str, Any] | None = field(default=None, repr=False)  # anchor, forecasts
+    plan: Any = field(default=None, repr=False)  # the stored value of `homescape-plan`
 
     def template_result(self, node: CardNode) -> TemplateResult | None:
         """The fixed text of a markdown card from `templates.json`; None when absent.
@@ -523,6 +529,19 @@ def _load_yaml(tree: Path, relative: str | Path) -> Any:
         raise ScenarioError(f"{relative}: cannot be read ({type(error).__name__})") from None
 
 
+def _plan(root: Path) -> Any:
+    path = _resolve(root, PLAN_FILE)
+    if not path.is_file():
+        return None
+    try:
+        size = path.stat().st_size
+    except OSError:
+        raise ScenarioError(f"{PLAN_FILE}: cannot be read") from None
+    if size > PLAN_MAX_BYTES:
+        raise ScenarioError(f"{PLAN_FILE}: too large")
+    return _read_json(root, PLAN_FILE, required=False)
+
+
 def read_scenario(root: str | Path) -> Scenario:
     """Read a scenario directory; raise ScenarioError for anything wrong with it."""
     base = Path(root).resolve()
@@ -553,6 +572,7 @@ def read_scenario(root: str | Path) -> Scenario:
         calendar=_calendar(base),
         history=_history(base),
         forecast=_forecast(base),
+        plan=_plan(base),
     )
 
 

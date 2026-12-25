@@ -32,7 +32,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hapanel.engine.ha.history import rose_speeds
-from hapanel.engine.importer.cards import CardClass
+from hapanel.engine.importer.cards import HOME_CARD, CardClass
 from hapanel.engine.importer.model import CardNode, GridOptions, Section, View
 from hapanel.engine.present.sky import sky_height
 
@@ -620,6 +620,7 @@ FLOW_HEIGHT = 370.0  # UNVERIFIED against a browser dump: a power flow card's fi
 HORIZON_PADDING = 8.0  # around the horizon card's texts and graph (UNVERIFIED)
 HORIZON_TITLE_HEIGHT = 32.0
 MAP_TEXT_HEIGHT = 96.0  # the text rows below the square of a map card (UNVERIFIED)
+HOME_ASPECT = 0.5  # the home card's height per width (default, open to change)
 RADAR_HEIGHT = 220.0  # UNVERIFIED against a browser dump: a radar card with its forecast strip
 GLANCE_MAX_ENTITIES = 200  # equals present.items.MAX_ITEMS (a test keeps them equal)
 GLANCE_MAX_COLUMNS = 5  # the default column count never exceeds this
@@ -869,6 +870,8 @@ def content_height(
         return GAUGE_HEIGHT
     if node.type == "map":
         return _r(width + MAP_TEXT_HEIGHT)
+    if node.type == HOME_CARD:
+        return _r(width * HOME_ASPECT)
     if node.type == "statistics-graph":
         return GRAPH_HEIGHT
     if node.type == "energy-usage-graph":

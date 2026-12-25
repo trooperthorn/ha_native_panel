@@ -82,6 +82,15 @@ live connection. In fake mode a scenario with `energy.json` and an energy-usage 
 (`_on_energy`), goes to `Presenter.set_energy`, and a frame is offered only when it changed a card.
 The latest snapshot is kept and given to a rebuilt presenter.
 
+The home view. A navigate to `/homescape` (`room.home_link`) opens the house as a full-screen
+surface (`_show_home`): one `custom:hapanel-home` card whose config carries the scene. Live,
+`PlanFetcher` (ha/plan.py) is handed to the `StartupSequence` and reads the Homescape plan only
+while the dashboard links to the home view; in fake mode a scenario with `plan.json` and such a
+link is read once through `FakePlan`. The plan arrives on the loop thread (`_on_plan`): the scene
+is built once (`home.build_scene`), the areas of its rooms go to the sequence so their room
+pop-ups' entities are subscribed, and an open home surface is opened again. A tap on a room there
+opens its room pop-up, and leaving that returns to the home view. The plan is only read.
+
 Calendar (M3.9). Live, `CalendarSession` (ha/calendar.py) is built with the runtime's `now`, `sleep`
 and the sequence's time zone and handed to the `StartupSequence`; it subscribes
 `calendar/event/subscribe` for the model's calendars only and, like the statistics, runs only on a
@@ -227,6 +236,7 @@ from hapanel.engine.ha.history import (
     collect_statistics,
     needs_energy,
 )
+from hapanel.engine.ha.plan import FakePlan, Plan, PlanFetcher, needs_home
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.reload import ForcedReload
 from hapanel.engine.ha.session import ChangeBatcher, EntitySession
@@ -246,10 +256,10 @@ from hapanel.engine.health import (
     run_watchdog,
     watchdog_interval,
 )
-from hapanel.engine.importer.cards import CardClass
+from hapanel.engine.importer.cards import HOME_CARD, CardClass
 from hapanel.engine.importer.model import CardNode, Dashboard, PolicyInputs, build_model
 from hapanel.engine.importer.pipeline import import_dashboard
-from hapanel.engine.importer.room import room_config, room_entities, room_link
+from hapanel.engine.importer.room import home_link, room_config, room_entities, room_link
 from hapanel.engine.layer import (
     CONSOLE_STATES,
     Content,
@@ -290,6 +300,7 @@ from hapanel.engine.present.frame import (
     conn_view,
     layer_view,
 )
+from hapanel.engine.present.home import Scene, build_scene, home_fields
 from hapanel.engine.present.items import entity_name
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.taps import named_entities
@@ -318,6 +329,9 @@ MAP_SECONDS = 180.0  # it closes itself, as a camera does
 MAP_DOMAINS = ("person", "device_tracker", "zone")  # a tap on one of these opens the map
 ROOM_KEY = "room"  # the key of a surface that shows the entities of one area
 ROOM_SECONDS = 180.0  # it closes itself, as the map does
+HOME_KEY = "/homescape"  # the key of the surface that shows the house: the path that opens it
+HOME_SECONDS = 180.0  # it closes itself, as the map does
+HOME_TITLE = "Home"
 PUSHED = "pushed"  # the key of a surface the bridge opened
 DOORBELL_TAG = "doorbell_intercom"  # other pushed pop-ups wait for this one
 BROADCAST_TAG = "security_broadcast"  # but not this one
@@ -546,6 +560,8 @@ class PanelRuntime:
         self._history: HistorySnapshot | None = None  # latest history snapshot
         self._forecast: ForecastSnapshot | None = None  # latest forecast snapshot
         self._forecast_session: ForecastSession | None = None  # live only
+        self._plan: Plan | None = None  # the latest Homescape plan
+        self._scene: Scene | None = None  # built from it once, when it arrives
         if self._scenario is not None:
             self._tokens = flat_cards(load_fake_tokens(self._scenario.root))
             self._translations = self._scenario.translations
@@ -875,6 +891,8 @@ class PanelRuntime:
             self._fake_forecast = fake_forecast
             poll_tasks.append(asyncio.ensure_future(fake_forecast.run()))
             poll_tasks[-1].add_done_callback(_log_helper_end)
+        if scenario.plan is not None and self._model is not None and needs_home(self._model):
+            FakePlan(scenario.plan, _PlanSink(self)).fetch()
         if self._stills_allowed:
             poller = self._new_poller(
                 FakeStills(scenario.root, self._config.camera_allowlist).fetch_source
@@ -927,6 +945,7 @@ class PanelRuntime:
             ),
             history=HistoryFetcher(_HistorySink(self), self._now, self._sleep),
             forecasts=forecast_session,
+            plan=PlanFetcher(_PlanSink(self), self._sleep),
         )
         self._entities, self._sequence = entities, sequence
         sequence.load_last_good()
@@ -1133,6 +1152,8 @@ class PanelRuntime:
         area_id = room_link(path)
         if area_id is not None:
             return self._show_room(area_id)
+        if home_link(path):
+            return self._show_home()
         if path.startswith("#"):
             for popup in model.popups:
                 if popup.hash == path and popup.card_class is not CardClass.DROPPED:
@@ -1217,6 +1238,39 @@ class PanelRuntime:
             model, ROOM_KEY, clean_text(area.name or area_id, MAX_POPUP_TITLE),
             seconds=ROOM_SECONDS, then=(lambda: self._navigate(under)) if under else None,
         )
+
+    def _show_home(self) -> bool:
+        """Open the house as a full-screen surface. False in a pop-up that Home Assistant
+        pushed. Leaving it leads nowhere: a new plan opens it again while it is open, so a
+        `then` would open it under itself."""
+        if self._popup.key == PUSHED:
+            return False
+        registries = self._presenter_registries or Registries()
+        card = {
+            "type": HOME_CARD, "grid_options": {"columns": "full"},
+            **home_fields(self._scene, registries),
+        }
+        config = {"views": [{"path": "home", "type": "sections", "sections": [
+            {"type": "grid", "cards": [card]},
+        ]}]}
+        model = build_model(
+            config, registries,
+            {s.entity_id: s for s in self._store.states()}, PolicyInputs(self._config),
+        )
+        return self._popup.open(model, HOME_KEY, HOME_TITLE, kind=VIEW, seconds=HOME_SECONDS)
+
+    def _on_plan(self, plan: Plan | None) -> None:
+        """The Homescape plan, or None for none (loop thread): keep it, build the scene, have
+        the areas of its rooms subscribed and show an open home surface again."""
+        self._plan = plan
+        self._scene = None if plan is None else build_scene(plan)
+        if self._sequence is not None:
+            rooms = () if self._scene is None else self._scene.rooms
+            self._sequence.set_home_areas(
+                tuple(dict.fromkeys(room.area_id for room in rooms if room.area_id))
+            )
+        if self._popup.key == HOME_KEY:
+            self._show_home()
 
     def _show_popup(self, view: PopupView | None) -> None:
         """Tell the GUI what is open. The live picture of the surface before it stops first."""
@@ -2031,6 +2085,16 @@ class _CalendarSink:
 
     def on_calendar(self, snapshot: CalendarSnapshot) -> None:
         self._runtime._on_calendar(snapshot)  # noqa: SLF001
+
+
+class _PlanSink:
+    """The plan fetcher's sink: forwards the plan to the runtime on the loop thread."""
+
+    def __init__(self, runtime: PanelRuntime) -> None:
+        self._runtime = runtime
+
+    def on_plan(self, plan: Plan | None) -> None:
+        self._runtime._on_plan(plan)  # noqa: SLF001
 
 
 class _ForecastSink:

@@ -108,6 +108,12 @@ CASES: dict[str, tuple[dict[str, Any], str, Any]] = {
         {"type": "custom:universal-remote-card", "platform": "Android TV",
          "remote_id": "remote.a", "rows": [["power"]], "custom_actions": [{"name": "x"}]},
         "remote_id", 7),
+    "custom:hapanel-home": (
+        {"type": "custom:hapanel-home", "note": "",
+         "boxes": [{"x": 1.5, "y": -0.06, "z": 2, "sx": 3, "sy": 0.12, "sz": 4,
+                    "color": "#ecdcc4"}],
+         "rooms": [{"id": "r1", "area": "kitchen", "x": 0, "z": 0, "w": 3, "d": 4}]},
+        "note", 7),
 }
 
 

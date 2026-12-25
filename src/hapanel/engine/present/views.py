@@ -94,6 +94,14 @@ show_icon true. Each badge's `CardNode.visibility` is evaluated with its entity 
 (`badge_shown`); a badge whose visibility the importer cut short stays visible; a placeholder
 badge is skipped and one fixed line is logged. The row is transparent; its badges take a tap.
 
+`HomeView` is the home card, the panel's own `custom:hapanel-home`: the boxes of the house in
+metres (`home_boxes`, at most `home.MAX_BOXES`), one entry per room rectangle that takes or
+refuses a touch (`home_rooms`, with the `index` and `key` of `present.taps`), and the scale,
+centre and angles of the fixed camera (`home.fit` for the card's size). The importer's schema
+has checked the types; an entry that lacks a number is left out, every number is clamped to
+`plan.MAX_METRES` and a colour that is not one is the wall colour. `note` is the card's fixed
+words when there is no plan.
+
 `MapView` is the map card, a degraded built-in `map`: one raster tile around the first of its
 `entities` (`map_spot`, zoom by `geo.best_tile`), the place of the entity inside the tile as
 `pin_x` and `pin_y` (0 to 1), its GPS accuracy or zone radius as `pin_radius` (a share of the
@@ -163,6 +171,7 @@ from hapanel.engine.ha.history import (
     split_hour,
     stat_params,
 )
+from hapanel.engine.ha.plan import MAX_METRES, MAX_RECTS
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.stills import image_path, tile_source
 from hapanel.engine.ha.store import EntityState, EntityStore
@@ -204,6 +213,7 @@ from hapanel.engine.present.controls import (
 )
 from hapanel.engine.present.flow import FlowEdge, FlowNode, flow_geometry, read_flow
 from hapanel.engine.present.geo import best_tile, distance_m, distance_text, tile_metres
+from hapanel.engine.present.home import HOME_PITCH, HOME_YAW, MAX_BOXES, WALL_COLOR, fit
 from hapanel.engine.present.items import (
     DEFAULT_CONTENT,
     MAX_ITEMS,
@@ -265,6 +275,8 @@ MAP_TYPE: Final = "map"
 MAP_NOTE_NONE: Final = "No location"  # fixed words: the entity has no usable coordinates
 MAP_NOTE_OFF: Final = "Map not available"  # tiles are off in the config, or no picture is fetched
 MAP_NOTE_WAITING: Final = "Waiting for the map"  # shown until the tile is there
+HOME_TYPE: Final = "home"
+HOME_MAX_SCALE: Final = 1000.0  # pixels per metre at most (default, open to change)
 GAUGE_TYPE: Final = "gauge"
 GRAPH_TYPE: Final = "graph"
 ENERGY_TYPE: Final = "energy"
@@ -578,6 +590,41 @@ class MapView(CardView):
     distance_text: str  # from Home Assistant's own location; "" when that is unknown
     changed_text: str  # "5 minutes ago"; "" without a clock
     note: str  # what the empty map area says: one of the MAP_NOTE_* words
+
+
+@dataclass(frozen=True, slots=True)
+class HomeBox:
+    x: float  # the centre, metres
+    y: float
+    z: float
+    sx: float  # the size
+    sy: float
+    sz: float
+    color: str
+
+
+@dataclass(frozen=True, slots=True)
+class HomeRoom:
+    """One floor rectangle of a room, in plan metres."""
+
+    x: float
+    z: float
+    w: float
+    d: float
+    index: int  # what the GUI reports for a tap (see present.taps); -1 takes no touch
+    key: str
+
+
+@dataclass(frozen=True, slots=True)
+class HomeView(CardView):
+    home_boxes: tuple[HomeBox, ...]
+    home_rooms: tuple[HomeRoom, ...]
+    home_scale: float  # logical pixels per metre; 0 when there is nothing to draw
+    home_x: float  # the plan point at the card's centre, metres
+    home_z: float
+    home_yaw: float  # the camera, degrees
+    home_pitch: float
+    note: str  # fixed words when there is no plan, else ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1981,6 +2028,61 @@ def map_view(
         ),
         changed_text=changed,
         note=note,
+    )
+
+
+def _metres(entry: Mapping[str, Any], keys: tuple[str, ...]) -> dict[str, float] | None:
+    """The numbers of one entry of the home card under `keys`, clamped to `MAX_METRES`; None
+    when one of them is missing."""
+    found: dict[str, float] = {}
+    for key in keys:
+        value = entry.get(key)
+        if not isinstance(value, int | float):
+            return None
+        found[key] = max(-MAX_METRES, min(MAX_METRES, float(value)))
+    return found
+
+
+def home_view(
+    node: CardNode, rect: Rect, visible: bool, tokens: ThemeTokens,
+    taps: Mapping[int, ItemTap],
+) -> HomeView:
+    """The view of the home card. `taps` is `item_taps(node, store)`: a room rectangle without
+    an entry there is left out, one whose tap is None takes no touch."""
+    boxes: list[dict[str, float]] = []
+    colors: list[str] = []
+    for entry in (node.fields.get("boxes") or ())[:MAX_BOXES]:
+        box = _metres(entry, ("x", "y", "z", "sx", "sy", "sz"))
+        if box is not None:
+            boxes.append(box)
+            colors.append(parse_colour(entry.get("color"), WALL_COLOR))
+    rooms: list[HomeRoom] = []
+    for index, entry in enumerate((node.fields.get("rooms") or ())[:MAX_RECTS]):
+        spot, tap = _metres(entry, ("x", "z", "w", "d")), taps.get(index)
+        if spot is not None and tap is not None:
+            rooms.append(
+                HomeRoom(**spot, index=-1 if tap.spec is None else index, key=tap.key)
+            )
+    scale, centre_x, centre_z = fit(boxes, rect.width, rect.height)
+    note = node.fields.get("note")
+    return HomeView(
+        path=node.path,
+        type=HOME_TYPE,
+        rect=rect,
+        visible=visible,
+        interactive=False,
+        style=ViewStyle(tokens.card_background, tokens.state_icon, tokens.primary_text,
+                        tokens.secondary_text),
+        home_boxes=tuple(
+            HomeBox(**box, color=color) for box, color in zip(boxes, colors, strict=True)
+        ),
+        home_rooms=tuple(rooms),
+        home_scale=min(scale, HOME_MAX_SCALE),
+        home_x=centre_x,
+        home_z=centre_z,
+        home_yaw=HOME_YAW,
+        home_pitch=HOME_PITCH,
+        note=clean_text(note, MAX_TEXT) if isinstance(note, str) else "",
     )
 
 
