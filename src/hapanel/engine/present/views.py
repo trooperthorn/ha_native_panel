@@ -97,7 +97,8 @@ badge is skipped and one fixed line is logged. The row is transparent; its badge
 `HomeView` is the home card, the panel's own `custom:hapanel-home`: the boxes of the house in
 metres (`home_boxes`, at most `home.MAX_BOXES`), one entry per room rectangle that takes or
 refuses a touch (`home_rooms`, with the `index` and `key` of `present.taps`), and the scale,
-centre and angles of the fixed camera (`home.fit` for the card's size). The importer's schema
+centre and angles of the fixed camera (`home.fit` for the card's size, of the whole house or
+of the room the card's `focus` names). The importer's schema
 has checked the types; an entry that lacks a number is left out, every number is clamped to
 `plan.MAX_METRES` and a colour that is not one is the wall colour. `note` is the card's fixed
 words when there is no plan.
@@ -213,7 +214,14 @@ from hapanel.engine.present.controls import (
 )
 from hapanel.engine.present.flow import FlowEdge, FlowNode, flow_geometry, read_flow
 from hapanel.engine.present.geo import best_tile, distance_m, distance_text, tile_metres
-from hapanel.engine.present.home import HOME_PITCH, HOME_YAW, MAX_BOXES, WALL_COLOR, fit
+from hapanel.engine.present.home import (
+    HOME_FOCUS_METRES,
+    HOME_PITCH,
+    HOME_YAW,
+    MAX_BOXES,
+    WALL_COLOR,
+    fit,
+)
 from hapanel.engine.present.items import (
     DEFAULT_CONTENT,
     MAX_ITEMS,
@@ -2048,7 +2056,9 @@ def home_view(
     taps: Mapping[int, ItemTap],
 ) -> HomeView:
     """The view of the home card. `taps` is `item_taps(node, store)`: a room rectangle without
-    an entry there is left out, one whose tap is None takes no touch."""
+    an entry there is left out, one whose tap is None takes no touch. With a `focus`, the area
+    of a room of the card, the camera is centred on that area's rectangles and shows them with
+    `HOME_FOCUS_METRES` around them; otherwise, and for an area of no room, the whole house."""
     boxes: list[dict[str, float]] = []
     colors: list[str] = []
     for entry in (node.fields.get("boxes") or ())[:MAX_BOXES]:
@@ -2057,13 +2067,21 @@ def home_view(
             boxes.append(box)
             colors.append(parse_colour(entry.get("color"), WALL_COLOR))
     rooms: list[HomeRoom] = []
+    focus = node.fields.get("focus")
+    near: list[dict[str, float]] = []
     for index, entry in enumerate((node.fields.get("rooms") or ())[:MAX_RECTS]):
         spot, tap = _metres(entry, ("x", "z", "w", "d")), taps.get(index)
+        if spot is not None and focus and entry.get("area") == focus:
+            near.append({
+                "x": spot["x"] + spot["w"] / 2, "y": 0.0, "z": spot["z"] + spot["d"] / 2,
+                "sx": spot["w"] + 2 * HOME_FOCUS_METRES, "sy": 0.0,
+                "sz": spot["d"] + 2 * HOME_FOCUS_METRES,
+            })
         if spot is not None and tap is not None:
             rooms.append(
                 HomeRoom(**spot, index=-1 if tap.spec is None else index, key=tap.key)
             )
-    scale, centre_x, centre_z = fit(boxes, rect.width, rect.height)
+    scale, centre_x, centre_z = fit(near or boxes, rect.width, rect.height)
     note = node.fields.get("note")
     return HomeView(
         path=node.path,

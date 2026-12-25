@@ -12,7 +12,8 @@ floor, the rectangles and the open walls; of the items only the doors and garage
 place, a direction and half a width.
 Names, entity ids and every other key are never stored and nothing of the plan is logged.
 
-`needs_home(model)` says whether the imported dashboard links to the home view; only then does
+`needs_home(model)` says whether the imported dashboard links to the home view or to a room,
+which opens the home view at that room; only then does
 `PlanFetcher` send `frontend/get_user_data`, on each connection and every `PLAN_SECONDS`, or
 `PLAN_RETRY_SECONDS` after a read that failed. The plan is only ever read: no command here
 writes user data.
@@ -30,7 +31,7 @@ from typing import Any, Protocol
 from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection, HAConnectionError
 from hapanel.engine.ha.history import _wait_any
 from hapanel.engine.importer.model import Dashboard, home_path
-from hapanel.engine.importer.room import _AREA_ID
+from hapanel.engine.importer.room import _AREA_ID, room_link
 
 log = logging.getLogger(__name__)
 
@@ -231,10 +232,14 @@ def parse_plan(value: object) -> Plan | None:
 
 
 def needs_home(model: Dashboard) -> bool:
-    """True when a live node keeps a navigate to the home view (`model.home_path`)."""
+    """True when a live node keeps a navigate to the home view (`model.home_path`) or to a
+    room (`room.room_link`), which opens the home view at that room."""
     views = frozenset(view.path for view in model.views)
     return any(
-        entry.spec.kind == "navigate" and home_path(entry.spec.navigation_path or "", views)
+        entry.spec.kind == "navigate" and (
+            bool(room_link(entry.spec.navigation_path or ""))
+            or home_path(entry.spec.navigation_path or "", views)
+        )
         for node in model.live_nodes()
         for entry in node.actions
     )

@@ -28,6 +28,7 @@ from hapanel.engine.layer import Content
 from hapanel.engine.layout import HOME_ASPECT
 from hapanel.engine.popup import ClosePopup
 from hapanel.engine.present.home import (
+    HOME_FOCUS_METRES,
     HOME_NO_PLAN,
     HOME_PITCH,
     HOME_UNREAD,
@@ -39,6 +40,7 @@ from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.taps import item_taps
 from hapanel.engine.present.views import HOME_MAX_SCALE, HOME_TYPE, HomeView
 from hapanel.engine.runtime import (
+    HOME_FOCUS,
     HOME_KEY,
     HOME_SECONDS,
     HOME_TITLE,
@@ -61,6 +63,17 @@ HOME_TAP = {"action": "navigate", "navigation_path": "/homescape"}
 RAW: dict[str, Any] = {"views": [{"path": "overview", "type": "sections", "sections": [
     {"cards": [{"type": "tile", "entity": "light.hall", "tap_action": HOME_TAP}]},
 ]}]}
+ROOM_PATH = "/bca141a7_homescape_fork?room=fx_alpha"
+
+
+def room_raw(path: str = ROOM_PATH) -> dict[str, Any]:
+    """A dashboard whose only link is a room link."""
+    tap = {"action": "navigate", "navigation_path": path}
+    return {"views": [{"path": "overview", "type": "sections", "sections": [
+        {"cards": [{"type": "tile", "entity": "light.hall", "tap_action": tap}]},
+    ]}]}
+
+
 PLAIN: dict[str, Any] = {"views": [{"path": "overview", "type": "sections", "sections": [
     {"cards": [{"type": "tile", "entity": "light.hall"}]},
 ]}]}
@@ -71,6 +84,7 @@ ENTITIES: list[dict[str, Any]] = [
 AREAS: list[dict[str, Any]] = [
     {"area_id": "fx_alpha", "name": "Alpha", "temperature_entity_id": "sensor.fx_alpha_heat"},
     {"area_id": "fx_beta", "name": "Beta"},
+    {"area_id": "fx_gamma", "name": "Gamma"},  # no room of the plan
 ]
 ROOM_IDS = ("light.fx_alpha", "light.fx_beta", "sensor.fx_alpha_heat")
 STATES = {
@@ -100,10 +114,10 @@ def subscribed(fake: FakeHA) -> list[str]:  # noqa: F811
 @asynccontextmanager
 async def panel(
     fake: FakeHA, tmp_path: Path, creds: Path, seen: Seen, *,  # noqa: F811
-    raw: dict[str, Any] = RAW, plan: Any = PLAN, **knobs: Any,
+    raw: dict[str, Any] = RAW, plan: Any = PLAN, reads: bool | None = None, **knobs: Any,
 ) -> AsyncIterator[Live]:
     """A full panel. With a plan and the link it has read the plan and subscribed to the
-    entities of the plan's areas."""
+    entities of the plan's areas; `reads` says that `raw` has such a link."""
     fake.results["lovelace/config"] = lambda _d: raw
     fake.results["config/entity_registry/list"] = lambda _d: ENTITIES
     fake.results["config/area_registry/list"] = lambda _d: AREAS
@@ -113,10 +127,10 @@ async def panel(
         on_popup_frame=seen.frames.append, on_dialog=seen.dialogs.append, **knobs,
     ) as live:
         await fake.wait_command(lambda: bool(fake.of_type("subscribe_entities")))
-        if raw is RAW:
+        if raw is RAW if reads is None else reads:
             await fake.wait_command(lambda: bool(fake.of_type(PLAN_COMMAND)))
             if plan is not None:
-                await live.advance_until(lambda: "light.fx_alpha" in subscribed(fake))
+                await live.advance_until(lambda: "light.fx_beta" in subscribed(fake))
         await fake.push(fake.of_type("subscribe_entities")[-1]["id"], {"a": STATES})
         await live.until(lambda: Content.FULL in live.frames.contents())
         yield live
@@ -238,6 +252,133 @@ async def test_closing_the_room_returns_home(
         live.runtime.ui_input(ClosePopup(seen.surfaces[-1].id))
         await live.until(lambda: popup.key == HOME_KEY)
         assert seen.surfaces[-1].kind == "view" and popup.then is None
+
+
+async def test_a_room_link_opens_the_home_view_focused_on_the_room(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    """The dashboard keeps a room link only: the plan is read, the areas of its rooms are
+    subscribed, and the tap opens the house centred on the room, its floor tinted."""
+    seen = Seen()
+    async with panel(fake, tmp_path, creds, seen, raw=room_raw(), reads=True) as live:
+        assert [(c["type"], c["key"]) for c in fake.of_type(PLAN_COMMAND)] == [
+            (PLAN_COMMAND, PLAN_KEY)
+        ]
+        assert set(ROOM_IDS) <= set(subscribed(fake))
+        card = await _open(live, seen)
+        popup, view = live.runtime._popup, seen.surfaces[-1]
+        assert (view.title, view.kind, view.dismissable) == ("Alpha", "view", True)
+        assert (popup.key, popup.then, seen.dialogs) == (HOME_FOCUS + "fx_alpha", None, [])
+        assert popup.model is not None
+        (node,) = list(popup.model.live_nodes())
+        assert (node.type, node.fields["focus"]) == (HOME_CARD, "fx_alpha")
+        colours = [box.color for box in card.home_boxes[:3]]
+        assert colours == ["#f5ba62", "#f4f5fb", "#c9c4ba"]  # wood tinted, tile, paving
+        # The room (0, 0, 4, 3) is at the centre, and it and the metres around it are on the card.
+        assert (card.home_x, card.home_z) == (2.0, 1.5)
+        assert (card.home_yaw, card.home_pitch) == (HOME_YAW, HOME_PITCH)
+        assert 0 < card.home_scale <= HOME_MAX_SCALE
+        m = HOME_FOCUS_METRES
+        corners = [
+            project(x, 0.0, z, card.home_scale, card.home_x, card.home_z)
+            for x in (-m, 4 + m) for z in (-m, 3 + m)
+        ]
+        across = max(abs(x) for x, _ in corners) / (card.rect.width / 2)
+        down = max(abs(y) for _, y in corners) / (card.rect.height / 2)
+        assert max(across, down) == pytest.approx(0.96) and min(across, down) <= 0.96
+        assert len(card.home_rooms) == 3 and card.home_rooms[0].index == 0
+        await live.time.advance(HOME_SECONDS + 1)
+        await live.until(lambda: seen.surfaces[-1] is None)
+        assert popup.key == ""
+
+
+async def test_a_room_tap_in_the_focused_view_opens_the_room_and_returns_to_the_focus(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    seen = Seen()
+    async with panel(fake, tmp_path, creds, seen, raw=room_raw(), reads=True) as live:
+        popup = live.runtime._popup
+        card = await _open(live, seen)
+        for index, title in ((0, "Alpha"), (1, "Beta")):  # the focused room's too
+            _item(live, index, card.home_rooms[index].key)
+            await live.until(lambda: popup.key == ROOM_KEY)
+            assert (seen.surfaces[-1].title, seen.surfaces[-1].kind) == (title, "popup")
+            live.runtime.ui_input(ClosePopup(seen.surfaces[-1].id))
+            await live.until(lambda: popup.key == HOME_FOCUS + "fx_alpha")
+            assert (seen.surfaces[-1].title, seen.surfaces[-1].kind) == ("Alpha", "view")
+            assert popup.then is None
+            await live.until(lambda: seen.card().home_x == 2.0)
+            card = seen.card()
+        assert seen.dialogs == []
+
+
+@pytest.mark.parametrize(
+    ("path", "plan", "refused", "title"),
+    [
+        (ROOM_PATH, None, False, "Alpha"),  # no plan
+        (ROOM_PATH, None, True, "Alpha"),  # the plan is not read
+        ("/homescape?room=fx_gamma", PLAN, False, "Gamma"),  # no room of the plan has the area
+    ],
+)
+async def test_a_room_link_without_its_room_in_the_plan_opens_the_room_pop_up(
+    fake: FakeHA, tmp_path: Path, creds: Path,  # noqa: F811
+    path: str, plan: Any, refused: bool, title: str,
+) -> None:
+    seen = Seen()
+    if refused:
+        fake.reject = lambda d: ("unknown_error", "busy") if d["type"] == PLAN_COMMAND else None
+    async with panel(
+        fake, tmp_path, creds, seen, raw=room_raw(path), plan=plan, reads=True,
+    ) as live:
+        assert live.runtime._plan_read is not refused
+        popup = live.runtime._popup
+        live.runtime.ui_input(CardAction(TILE, "tap", 0.1))
+        await live.until(lambda: popup.key == ROOM_KEY)
+        assert (seen.surfaces[-1].title, seen.surfaces[-1].kind) == (title, "popup")
+        assert popup.then is None and seen.dialogs == []
+        live.runtime.ui_input(ClosePopup(seen.surfaces[-1].id))
+        await live.until(lambda: seen.surfaces[-1] is None)
+        assert popup.key == ""
+
+
+async def test_a_new_plan_keeps_the_focus_while_the_room_is_in_it(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    seen = Seen()
+    smaller, without = copy.deepcopy(PLAN), copy.deepcopy(PLAN)
+    del smaller["homes"][0]["layout"]["levels"][0]["rooms"][2]
+    del without["homes"][0]["layout"]["levels"][0]["rooms"][0]
+    async with panel(fake, tmp_path, creds, seen, raw=room_raw(), reads=True) as live:
+        runtime, popup = live.runtime, live.runtime._popup
+        await _open(live, seen)
+
+        async def arrive(value: Any) -> None:
+            runtime._on_plan(parse_plan(value))
+
+        await live.time._on_loop(arrive(smaller))
+        await live.until(lambda: len(seen.card().home_rooms) == 2)
+        assert (popup.key, seen.surfaces[-1].title) == (HOME_FOCUS + "fx_alpha", "Alpha")
+        assert (seen.card().home_x, seen.card().home_boxes[0].color) == (2.0, "#f5ba62")
+        await live.time._on_loop(arrive(without))  # the room left the plan: the whole house
+        await live.until(lambda: popup.key == HOME_KEY)
+        assert (seen.surfaces[-1].title, popup.then) == (HOME_TITLE, None)
+        await live.until(lambda: seen.card().home_boxes[0].color == "#f4f5fb")  # the tile
+        assert seen.card().home_x > 3.0
+        assert "focus" not in next(iter(popup.model.live_nodes())).fields  # type: ignore[union-attr]
+
+
+async def test_a_home_link_beside_a_room_link_opens_the_whole_house(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    seen = Seen()
+    async with panel(fake, tmp_path, creds, seen) as live:
+        card = await _open(live, seen)
+        (node,) = list(live.runtime._popup.model.live_nodes())  # type: ignore[union-attr]
+        assert "focus" not in node.fields and card.home_boxes[0].color == "#ecdcc4"
+        live.runtime._popup.close()
+        assert live.runtime._navigate("/homescape?room=fx_beta") is True  # a link with a home link
+        assert live.runtime._popup.key == HOME_FOCUS + "fx_beta"
+        assert live.runtime._navigate("/homescape?room=") is False
 
 
 async def test_until_the_plan_is_read_the_note_says_so(
@@ -416,6 +557,18 @@ def test_a_home_card_from_a_dashboard_is_cleaned() -> None:
     assert [b.color for b in view.home_boxes[:3]] == ["#102030", "#f7f7fd", "#102030"]
     assert view.home_boxes[2].x == 500.0
     assert [r.index for r in view.home_rooms] == [0, -1, -1]
+    whole = (view.home_scale, view.home_x, view.home_z)
+    for focus, centre in (("kitchen", (1.0, 1.0)), ("cellar", whole[1:])):
+        raw = {"views": [{"type": "sections", "sections": [
+            {"type": "grid", "cards": [{**card, "focus": focus}]},
+        ]}]}
+        model, digest = _import(raw, Registries(), {})
+        Presenter(EntityStore(), Registries(), ThemeTokens(), 500.0, updates.append).on_model(
+            model, digest
+        )
+        (view,) = updates[-1].views
+        assert isinstance(view, HomeView) and (view.home_x, view.home_z) == centre
+        assert (view.home_scale != whole[0]) == (focus == "kitchen")
     # No more rooms are read for the taps than the view shows.
     many = {**card, "rooms": [room] * (MAX_RECTS + 5)}
     raw = {"views": [{"type": "sections", "sections": [{"type": "grid", "cards": [many]}]}]}

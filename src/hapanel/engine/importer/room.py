@@ -3,9 +3,11 @@
 A room link is a navigate action whose `navigation_path` is an absolute path, whose last path
 segment contains "homescape" and which carries `room=<area_id>` in its query string or in its
 hash, for example `/homescape?room=kitchen`. In a browser it opens Homescape at the room linked
-to that area. The panel has no browser engine, so it opens a pop-up with the area's entities
-instead (`runtime._show_room`). The same path without `room=`, for example `/homescape`, is the
-home link (`home_link`): it opens the house itself (`runtime._show_home`).
+to that area. The panel has no browser engine: it opens the home view focused on the room
+(`runtime._show_home`), or, in the home view and when the plan has no such room, a pop-up with
+the area's entities (`runtime._show_room`). The same path without `room=`, for example
+`/homescape`, is the home link (`home_link`): it opens the house itself
+(`runtime._show_home`).
 
 `room_link(path)` reads the area id. `room_entities(area_id, registries)` is what the pop-up
 shows and what the panel subscribes to for it: the area's temperature and humidity sensors (the

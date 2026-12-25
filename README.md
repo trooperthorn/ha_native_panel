@@ -15,8 +15,25 @@ What the panel does:
 | Display | Blanking with a wake-only first touch | `[display] idle_off_seconds` |
 | Pushed pop-ups | Browser Mod commands from Home Assistant, screen off and on by the browser's screen light | `HAPANEL_BRIDGE=on` with `[bridge] browser_id`; `register = true` registers the id in Browser Mod |
 | Location | A tap on a person, device tracker or zone shows state, distance from home and the last change in a pop-up | The map tile (`[map] tiles = true`, through Home Assistant's own tile proxy) |
-| Rooms | A tile, heading or Bubble Card button that navigates to `/homescape?room=<area_id>` opens a pop-up with that area's temperature, humidity, lights and other controls, where a browser opens Homescape at the room | |
-| Home view | A tile, heading or Bubble Card button that navigates to `/homescape` opens the house of the Homescape plan in 3D from a fixed camera (no shadows, no anti-aliasing); a tap on a room opens its pop-up. The plan is read from Home Assistant, never written, and only for the Home Assistant user the panel's token belongs to | |
+| Rooms | A tile, heading or Bubble Card button that navigates to `/homescape?room=<area_id>` opens the home view focused on that room: centred on it, zoomed to the room and 2 m around it, its floor tinted. When the Homescape plan has no room linked to the area (or there is no plan), it opens a pop-up with that area's temperature, humidity, lights and other controls instead | |
+| Home view | A tile, heading or Bubble Card button that navigates to `/homescape` opens the whole house of the Homescape plan in 3D from a fixed camera (no shadows, no anti-aliasing); a tap on a room opens its pop-up, and closing that returns to the house. The plan is read from Home Assistant, never written, and only for the Home Assistant user the panel's token belongs to | |
+
+Dashboard buttons for the home view, as tiles (a heading or a Bubble Card button takes the same `tap_action`). The last segment of the path must contain `homescape`, so the fork's own panel path works as it is; `room` is the Home Assistant area id, and the entities are examples:
+
+```yaml
+# One room: the house, focused on the kitchen
+- type: tile
+  entity: light.kitchen
+  tap_action:
+    action: navigate
+    navigation_path: /bca141a7_homescape_fork?room=kitchen
+# The whole house
+- type: tile
+  entity: sensor.outdoor_temperature
+  tap_action:
+    action: navigate
+    navigation_path: /bca141a7_homescape_fork
+```
 
 Not built: two-way audio (Talk). The rain radar needs a radar camera in Home Assistant for each radar card (`docs/BENCH.md` section 7); a card without one is a notice with a forecast. The forecast strip uses the weather entity of the first weather card, or the one `[weather] forecast_entity` names (same section).
 

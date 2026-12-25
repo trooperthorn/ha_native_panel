@@ -91,7 +91,10 @@ link is read once through `FakePlan`; without the file there is no plan. The pla
 the loop thread (`_on_plan`): the scene is built once (`home.build_scene`), the areas of its
 rooms go to the sequence so their room pop-ups' entities are subscribed, and an open home
 surface is opened again. A tap on a room there opens its room pop-up, and leaving that returns
-to the home view. The plan is only read.
+to the home view. A room link opens the same surface focused on the room (key `HOME_FOCUS` and
+the area id, titled with the area's name): the camera is centred on the room and its floor is
+tinted. That needs a scene with a room of that area; without one the link opens the room
+pop-up. A new plan keeps the focus while it still has the room. The plan is only read.
 
 Calendar (M3.9). Live, `CalendarSession` (ha/calendar.py) is built with the runtime's `now`, `sleep`
 and the sequence's time zone and handed to the `StartupSequence`; it subscribes
@@ -148,11 +151,12 @@ more wanted image of the poller, fetched from Home Assistant's own map_tiles pro
 shows its text lines only. Fake tiles come from `tiles/<zoom>-<column>-<row>.png`. A location and
 a tile number are never logged.
 
-Room pop-up. A tap on a room link (`importer.room`, a navigate to "/homescape?room=<area_id>")
-opens a surface with the area's entities (`_show_room`) in place of Homescape, which needs a
-browser. It closes itself after `ROOM_SECONDS`. A navigate does not pass the action gate and the
-tap sends nothing, so it also opens on a read-only panel; the taps on its cards pass the gate like
-any other. A list cut at the bound logs a count, never an area or an entity.
+Room pop-up. A room link (`importer.room`, a navigate to "/homescape?room=<area_id>") opens a
+surface with the area's entities (`_show_room`) when it is tapped in the home view, or when
+the plan has no room of the area (above). It closes itself after `ROOM_SECONDS`. A navigate
+does not pass the action gate and the tap sends nothing, so it also opens on a read-only panel;
+the taps on its cards pass the gate like any other. A list cut at the bound logs a count,
+never an area or an entity.
 """
 
 import asyncio
@@ -338,6 +342,7 @@ MAP_DOMAINS = ("person", "device_tracker", "zone")  # a tap on one of these open
 ROOM_KEY = "room"  # the key of a surface that shows the entities of one area
 ROOM_SECONDS = 180.0  # it closes itself, as the map does
 HOME_KEY = "/homescape"  # the key of the surface that shows the house: the path that opens it
+HOME_FOCUS = HOME_KEY + "?room="  # and of the one focused on a room: the area id follows
 HOME_SECONDS = 180.0  # it closes itself, as the map does
 HOME_TITLE = "Home"
 PUSHED = "pushed"  # the key of a surface the bridge opened
@@ -1160,6 +1165,8 @@ class PanelRuntime:
             return False
         area_id = room_link(path)
         if area_id is not None:
+            if area_id and self._home_focus() is None and self._show_home(area_id):
+                return True
             return self._show_room(area_id)
         if home_path(path, [view.path for view in model.views]):
             return self._show_home()
@@ -1248,17 +1255,33 @@ class PanelRuntime:
             seconds=ROOM_SECONDS, then=(lambda: self._navigate(under)) if under else None,
         )
 
-    def _show_home(self) -> bool:
-        """Open the house as a full-screen surface. False in a pop-up that Home Assistant
-        pushed and for a dashboard without a link to it, whose plan is not read. Leaving it
-        leads nowhere: a new plan opens it again while it is open, so a `then` would open it
-        under itself."""
+    def _home_focus(self) -> str | None:
+        """The area the open home surface is focused on, "" for the whole house and None
+        while the open surface is another or none."""
+        key = self._popup.key
+        if key == HOME_KEY:
+            return ""
+        return key.removeprefix(HOME_FOCUS) if key.startswith(HOME_FOCUS) else None
+
+    def _show_home(self, area_id: str = "") -> bool:
+        """Open the house as a full-screen surface; with an area, focused on its room and
+        named after it. False in a pop-up that Home Assistant pushed, for a dashboard without
+        a link to it or to a room, whose plan is not read, and for an area the registries do
+        not hold or no room of the scene has. Leaving it leads nowhere: a new plan opens it
+        again while it is open, so a `then` would open it under itself."""
         if self._popup.key == PUSHED or self._model is None or not needs_home(self._model):
             return False
         registries = self._presenter_registries or Registries()
+        key, title = HOME_KEY, HOME_TITLE
+        if area_id:
+            area, rooms = registries.area(area_id), self._scene.rooms if self._scene else ()
+            if area is None or all(room.area_id != area_id for room in rooms):
+                return False
+            key = HOME_FOCUS + area_id
+            title = clean_text(area.name or area_id, MAX_POPUP_TITLE)
         card = {
             "type": HOME_CARD, "grid_options": {"columns": "full"},
-            **home_fields(self._scene, registries, self._plan_read),
+            **home_fields(self._scene, registries, self._plan_read, area_id),
         }
         config = {"views": [{"path": "home", "type": "sections", "sections": [
             {"type": "grid", "cards": [card]},
@@ -1267,11 +1290,12 @@ class PanelRuntime:
             config, registries,
             {s.entity_id: s for s in self._store.states()}, PolicyInputs(self._config),
         )
-        return self._popup.open(model, HOME_KEY, HOME_TITLE, kind=VIEW, seconds=HOME_SECONDS)
+        return self._popup.open(model, key, title, kind=VIEW, seconds=HOME_SECONDS)
 
     def _on_plan(self, plan: Plan | None) -> None:
         """The Homescape plan, or None for none (loop thread): keep it, build the scene, have
-        the areas of its rooms subscribed and show an open home surface again."""
+        the areas of its rooms subscribed and show an open home surface again, with its
+        focus while a room of the new scene has that area."""
         self._plan, self._plan_read = plan, True
         self._scene = None if plan is None else build_scene(plan)
         if self._sequence is not None:
@@ -1279,7 +1303,8 @@ class PanelRuntime:
             self._sequence.set_home_areas(
                 tuple(dict.fromkeys(room.area_id for room in rooms if room.area_id))
             )
-        if self._popup.key == HOME_KEY:
+        focus = self._home_focus()
+        if focus is not None and not self._show_home(focus):
             self._show_home()
 
     def _show_popup(self, view: PopupView | None) -> None:

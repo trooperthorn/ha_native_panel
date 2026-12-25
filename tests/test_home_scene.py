@@ -22,6 +22,7 @@ from hapanel.engine.ha.registries import Registries
 from hapanel.engine.present.home import (
     FLOOR_COLORS,
     FLOOR_T,
+    FOCUS_COLOR,
     HOME_MARGIN,
     HOME_NO_PLAN,
     HOME_PITCH,
@@ -227,11 +228,14 @@ def test_street_floors_take_no_touch() -> None:
         room("garage", (12.0, 0.0, 3.0, 3.0), kind="garage", floor="parking"),
     )
     assert built.rooms == (
-        RoomSpot("a", "kitchen", 0.0, 0.0, 4.0, 3.0),
-        RoomSpot("lawn", None, 9.0, 0.0, 2.0, 2.0),
-        RoomSpot("lawn", None, 9.0, 2.0, 1.0, 1.0),
-        RoomSpot("garage", None, 12.0, 0.0, 3.0, 3.0),  # indoors: a room whatever its floor
+        RoomSpot("a", "kitchen", 0.0, 0.0, 4.0, 3.0, 0),
+        RoomSpot("lawn", None, 9.0, 0.0, 2.0, 2.0, 5),
+        RoomSpot("lawn", None, 9.0, 2.0, 1.0, 1.0, 6),
+        RoomSpot("garage", None, 12.0, 0.0, 3.0, 3.0, 7),  # indoors: a room whatever its floor
     )
+    for spot in built.rooms:  # `box` is the floor box of the rectangle
+        floor = built.boxes[spot.box]
+        assert (floor.x - floor.sx / 2, floor.z - floor.sz / 2) == (spot.x, spot.z)
     assert len([box for box in built.boxes if box.color != WALL_COLOR]) == 8
 
 
@@ -293,6 +297,31 @@ def test_the_card_fields_carry_an_area_only_when_the_registries_hold_it() -> Non
         "color": "#ecdcc4",
     }
     assert home_fields(None, registries) == {"boxes": [], "rooms": [], "note": HOME_NO_PLAN}
+
+
+def test_a_focus_tints_the_floors_of_its_area_and_nothing_else() -> None:
+    registries = Registries.from_payloads(areas=[{"area_id": "kitchen", "name": "Kitchen"}])
+    built = scene(
+        room("road", (0.0, 5.0, 8.0, 3.0), kind="garden", floor="road"),
+        room("a", A, (0.0, 3.0, 2.0, 1.0), area="kitchen"), room("b", B, area="attic"),
+    )
+    plain, focused = home_fields(built, registries), home_fields(built, registries, focus="kitchen")
+    assert "focus" not in plain and focused["focus"] == "kitchen"
+    assert focused["rooms"] == plain["rooms"] and focused["note"] == ""
+    changed = [i for i, (old, new) in enumerate(zip(plain["boxes"], focused["boxes"], strict=True))
+               if old != new]
+    assert changed == [1, 2]  # the two rectangles of the kitchen, after the road's floor
+    for index in changed:
+        old, new = plain["boxes"][index], focused["boxes"][index]
+        assert {**new, "color": old["color"]} == old
+        assert (old["color"], new["color"]) == ("#ecdcc4", "#f5ba62")
+    assert FOCUS_COLOR == "#ff9800"
+    # An area with no room in the scene tints nothing; the scene itself is never changed.
+    assert home_fields(built, registries, focus="cellar")["boxes"] == plain["boxes"]
+    assert home_fields(built, registries) == plain
+    assert home_fields(None, registries, focus="kitchen") == {
+        "boxes": [], "rooms": [], "note": HOME_NO_PLAN,
+    }
 
 
 def test_project_matches_rotate_then_squash() -> None:

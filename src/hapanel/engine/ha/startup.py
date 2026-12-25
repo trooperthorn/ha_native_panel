@@ -36,9 +36,10 @@ state callback. After the handshake (`supported_features` is id 1, `auth/current
    and auto-entities see new entities.
 
 The home view: with a `plan` source, the hand-off and every re-import enable it only while the
-model links to the home view (`plan.needs_home`). `set_home_areas` names the areas the plan's
-rooms open; while the model has that link their room pop-ups' entities are in the subscription
-set, and a change of the areas alone builds only that set again, without an import.
+model links to the home view or to a room (`plan.needs_home`). `set_home_areas` names the
+areas the plan's rooms open; while the model has that link their room pop-ups' entities are
+in the subscription set, and a change of the areas alone builds only that set again, without
+an import.
 
 A CommandError from `get_config`, a registry list or `get_states`, or a `get_states` result that
 is not a list, ends the session and the supervisor reconnects. Home Assistant text that is logged

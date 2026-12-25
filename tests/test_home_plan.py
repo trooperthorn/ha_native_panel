@@ -293,10 +293,13 @@ def model(path: str, view: str = "home") -> Any:
     return build_model(config, registries, {}, PolicyInputs(_Actions()))
 
 
-def test_the_plan_is_needed_only_with_a_kept_home_link() -> None:
+def test_the_plan_is_needed_only_with_a_kept_home_or_room_link() -> None:
     assert needs_home(model("/homescape"))
     assert needs_home(model("/x_homescape/"))
-    assert not needs_home(model("/homescape?room=kitchen"))
+    assert needs_home(model("/homescape?room=kitchen"))
+    assert needs_home(model("/x_homescape_fork#room=kitchen"))
+    assert not needs_home(model("/homescape?room=attic"))  # refused: no such area
+    assert not needs_home(model("/homescape?room=Not%20A%20Slug"))
     assert not needs_home(model("home"))
     assert not needs_home(model("/other"))
 

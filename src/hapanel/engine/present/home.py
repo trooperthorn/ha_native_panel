@@ -24,7 +24,9 @@ The build runs on the engine's loop, so its work is bounded whatever the plan ho
 `MAX_RUNS` wall runs are read and at most `MAX_BOXES` boxes are made.
 
 `rooms` of the scene are the rectangles a touch can pick: every rectangle of every room but a
-street surface (geometry.ts:70). `home_fields` is the scene as the config of the home card.
+street surface (geometry.ts:70). `home_fields` is the scene as the config of the home card;
+with a `focus`, an area id, the floors of that area's rooms are tinted and the card is told
+the area, which `views.home_view` centres on.
 `project` and `fit` give the place of a point on the card, in pixels from its centre, for the
 orthographic camera of the card. Nothing here is logged.
 """
@@ -49,6 +51,8 @@ FLOOR_T: Final = 0.12
 MAX_BOXES: Final = 1024  # floors first; the rest is left out (default, open to change)
 MAX_RUNS: Final = 4096  # wall runs read; the rest is left out (default, open to change)
 HOME_MARGIN: Final = 0.96  # the share of the card the house fills
+HOME_FOCUS_METRES: Final = 2.0  # shown around a focused room (default, open to change)
+FOCUS_COLOR: Final = "#ff9800"  # a focused room's floor is halfway to this
 HOME_NO_PLAN: Final = "No Homescape plan for this Home Assistant user"
 HOME_UNREAD: Final = "The Homescape plan has not been read yet"
 WALL_COLOR: Final = "#f7f7fd"
@@ -91,6 +95,7 @@ class RoomSpot:
     z: float
     w: float
     d: float
+    box: int  # the index of its floor among the scene's boxes
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,26 +292,35 @@ def build_scene(plan: Plan) -> Scene | None:
     level = _level(plan)
     if level is None or not level.rooms:
         return None
+    rects = [(room, r) for room in level.rooms for r in room.rects]
     floors = [
         Box(r.x + r.w / 2, -FLOOR_T / 2, r.z + r.d / 2, r.w, FLOOR_T, r.d,
             FLOOR_COLORS[room.floor])
-        for room in level.rooms for r in room.rects
+        for room, r in rects
     ]
     spots = tuple(
-        RoomSpot(room.id, room.area_id, r.x, r.z, r.w, r.d)
-        for room in level.rooms
+        RoomSpot(room.id, room.area_id, r.x, r.z, r.w, r.d, index)
+        for index, (room, r) in enumerate(rects)
         if not (room.kind in _OUTDOOR and room.floor in _STREET)
-        for r in room.rects
     )
     return Scene(tuple(islice(chain(floors, _walls(level)), MAX_BOXES)), spots)
 
 
+def _tint(color: str) -> str:
+    """The colour halfway between a floor colour and `FOCUS_COLOR`."""
+    return "#" + "".join(
+        f"{(int(color[i:i + 2], 16) + int(FOCUS_COLOR[i:i + 2], 16)) // 2:02x}"
+        for i in (1, 3, 5)
+    )
+
+
 def home_fields(
-    scene: Scene | None, registries: Registries, read: bool = True
+    scene: Scene | None, registries: Registries, read: bool = True, focus: str = ""
 ) -> dict[str, Any]:
     """The `boxes`, `rooms` and `note` of the home card's config. A room carries its `area`
     only when the registries hold it; without a scene the note says there is no plan, or,
-    while no answer has been `read`, that the plan is not read yet."""
+    while no answer has been `read`, that the plan is not read yet. With a `focus` the floors
+    of the rooms of that area are tinted and the config carries it as `focus`."""
     if scene is None:
         return {"boxes": [], "rooms": [], "note": HOME_NO_PLAN if read else HOME_UNREAD}
     rooms = [
@@ -316,7 +330,13 @@ def home_fields(
         }
         for spot in scene.rooms
     ]
-    return {"boxes": [asdict(box) for box in scene.boxes], "rooms": rooms, "note": ""}
+    boxes = [asdict(box) for box in scene.boxes]
+    if not focus:
+        return {"boxes": boxes, "rooms": rooms, "note": ""}
+    for spot in scene.rooms:
+        if spot.area_id == focus and spot.box < len(boxes):
+            boxes[spot.box]["color"] = _tint(boxes[spot.box]["color"])
+    return {"boxes": boxes, "rooms": rooms, "note": "", "focus": focus}
 
 
 def project(

@@ -282,7 +282,7 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     "custom:bubble-card": _schema(card_type=STR),
     HOME_CARD: _schema(
         boxes=FieldSpec((list,), item=_HOME_BOX), rooms=FieldSpec((list,), item=_HOME_ROOM),
-        note=STR,
+        note=STR, focus=STR,
     ),
     # vertical-stack-in-card, auto-entities, mini-media-player, universal-remote-card, alarmo-card,
     # horizon-card and power-flow-card-plus have no local fork (frontend-and-cards.md Part A, B9).
