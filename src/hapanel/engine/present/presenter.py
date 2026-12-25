@@ -34,8 +34,10 @@ too (hui-section.ts), and a disabled card counts as hidden for that rule (hui-ca
 section with no cards is not hidden by it. A card or section with any key path under its
 `visibility` in the model's side table (conditions cut short, an unknown key, a bad entity)
 stays visible, as docs/ARCHITECTURE.md requires when that list is not empty.
-`on_changes`, a same-hash `on_model` and `relayout` evaluate again; when the set differs the cards
-are placed again and the affected and the moved cards are refreshed in one update, and a raise
+`on_changes` (for a batch that touches an indexed entity or a live wrapper's candidate, and for
+the batch after one that raised), a same-hash `on_model` and `relayout` evaluate again; when the
+set differs the cards are placed again and the affected and the moved cards are refreshed in one
+update, and a raise
 restores the old rectangles and hidden set. `set_viewport` makes `relayout` evaluate again, so a
 `screen` condition follows the width. A conditional card (M3.4 part 2) is hidden when its own
 `visibility` fails, when the `conditions` of any conditional on the chain fail (no host entity),
@@ -593,6 +595,7 @@ class Presenter:
         self._tree = CardTree((), (), ())
         self._model: Dashboard | None = None
         self._live = _Live()
+        self._raised = False  # the last `on_changes` batch raised, so the next is not skipped
 
     @property
     def index(self) -> DependencyIndex:
@@ -965,7 +968,8 @@ class Presenter:
         paths below the child differ, the update carries a `SubtreeUpdate` for it (D42). A raise
         restores the previous child. If the child is drawn as another kind, or anything outside
         the subtrees would differ, the model is presented in full instead. A batch that no card
-        and no live wrapper depends on is skipped: visibility reads only indexed entities."""
+        and no live wrapper depends on is skipped: visibility reads only indexed entities. The
+        batch after a raise is never skipped, so it finds what the restored state missed."""
         if self._hash is None:
             return
         affected: set[str] = set()
@@ -976,8 +980,9 @@ class Presenter:
         stale = tuple(
             path for path, ids in self._live.matched.items() if not ids.isdisjoint(changed)
         )
-        if not affected and not stale:
+        if not affected and not stale and not self._raised:
             return
+        self._raised = False
         old_live, old_nodes, old_tree = self._live, self._nodes, self._tree
         try:
             structure: tuple[_Restructure, ...] = ()
@@ -1007,6 +1012,7 @@ class Presenter:
             self._reevaluate(paths, self._hash, structure)
         except Exception:
             self._live, self._nodes, self._tree = old_live, old_nodes, old_tree
+            self._raised = True
             raise
 
     def _reevaluate(

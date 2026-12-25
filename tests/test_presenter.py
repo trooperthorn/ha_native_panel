@@ -1057,7 +1057,7 @@ def test_a_raise_while_a_conditional_flips_restores_the_hidden_set_and_rectangle
         rig.level("9")
     assert rig.updates == []
     assert rig.presenter._hidden == hidden and rig.presenter._rects == rects
-    rig.level("8")  # the old set was restored, so the next change of the entity finds the flip
+    rig.level("9")  # the old set was restored, so the next batch, even an empty one, finds the flip
     assert rig.deltas()[rig.child]["visible"] is True
 
 
