@@ -7,6 +7,7 @@ import pytest
 from hapanel.engine.config import Config
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.subscriptions import subscription_ids
+from hapanel.engine.importer import room as room_module
 from hapanel.engine.importer.model import (
     REASON_NAVIGATE_UNKNOWN,
     REASON_ROOM_UNKNOWN,
@@ -172,6 +173,32 @@ def test_the_list_is_cut_at_the_bound_and_the_rest_is_counted() -> None:
     assert len(room_config("kitchen", registries)["views"][0]["sections"][0]["cards"]) == (
         ROOM_MAX_ENTITIES + 2  # the two climate tiles
     )
+
+
+def test_a_bad_a_hidden_and_another_area_s_entity_are_left_out_and_case_is_folded() -> None:
+    entities = [
+        {"entity_id": "light.bad__id", "area_id": "kitchen"},  # doubled underscore: invalid
+        {"entity_id": "Light.Kitchen_Upper", "area_id": "kitchen"},
+        {"entity_id": "light.kitchen_hidden", "area_id": "kitchen", "hidden_by": "user"},
+        {"entity_id": "light.hall", "area_id": "hall"},
+        {"entity_id": "switch.kitchen", "area_id": "kitchen"},
+    ]
+    registries = Registries.from_payloads(entities=entities, areas=AREAS)
+    room = room_entities("kitchen", registries)
+    assert (room.climate, room.cut) == (CLIMATE, 0)
+    assert room.entities == ("light.kitchen_upper", "switch.kitchen")
+
+
+def test_only_the_entities_of_the_area_are_validated(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    def spy(entity_ids: list[str]) -> list[str]:
+        seen.extend(entity_ids)
+        return list(entity_ids)
+
+    monkeypatch.setattr(room_module, "validate_entity_ids", spy)
+    assert room_entities("hall", REGS).entities == ("light.hall",)
+    assert seen == ["light.hall"]
 
 
 def test_a_bad_climate_entity_is_left_out() -> None:

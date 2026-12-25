@@ -88,10 +88,11 @@ def room_entities(area_id: str, registries: Registries) -> Room:
     found = sorted(
         (ROOM_DOMAINS.index(domain), entity_id)
         for entry in registries.entities.values()
+        if entry.shown  # the cheap tests first: validating every entry was most of the time
+        and entry.entity_id.lower().partition(".")[0] in ROOM_DOMAINS
+        and registries.entity_area(entry.entity_id) == area_id
         for entity_id in _valid(entry.entity_id)
         if (domain := entity_id.partition(".")[0]) in ROOM_DOMAINS
-        and entry.shown
-        and registries.entity_area(entry.entity_id) == area_id
     )
     entities = tuple(entity_id for _, entity_id in found)
     return Room(climate, entities[:ROOM_MAX_ENTITIES], max(0, len(entities) - ROOM_MAX_ENTITIES))
