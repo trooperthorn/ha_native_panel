@@ -367,6 +367,29 @@ async def test_a_new_plan_keeps_the_focus_while_the_room_is_in_it(
         assert "focus" not in next(iter(popup.model.live_nodes())).fields  # type: ignore[union-attr]
 
 
+@pytest.mark.parametrize("gone", [False, True])  # the focused room left the plan; no plan
+async def test_closing_the_room_over_a_focus_the_plan_lost_returns_to_the_whole_house(
+    fake: FakeHA, tmp_path: Path, creds: Path, gone: bool  # noqa: F811
+) -> None:
+    seen = Seen()
+    without = copy.deepcopy(PLAN)
+    del without["homes"][0]["layout"]["levels"][0]["rooms"][0]
+    async with panel(fake, tmp_path, creds, seen, raw=room_raw(), reads=True) as live:
+        runtime, popup = live.runtime, live.runtime._popup
+        card = await _open(live, seen)
+        _item(live, 1, card.home_rooms[1].key)
+        await live.until(lambda: popup.key == ROOM_KEY)
+
+        async def arrive() -> None:
+            runtime._on_plan(None if gone else parse_plan(without))
+
+        await live.time._on_loop(arrive())
+        assert seen.surfaces[-1].title == "Beta"
+        live.runtime.ui_input(ClosePopup(seen.surfaces[-1].id))
+        await live.until(lambda: popup.key == HOME_KEY)
+        assert (popup.key, seen.surfaces[-1].title, popup.then) == (HOME_KEY, HOME_TITLE, None)
+
+
 async def test_a_home_link_beside_a_room_link_opens_the_whole_house(
     fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
 ) -> None:

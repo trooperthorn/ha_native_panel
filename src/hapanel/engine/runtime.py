@@ -1238,8 +1238,10 @@ class PanelRuntime:
     def _show_room(self, area_id: str) -> bool:
         """Open a pop-up with the entities of this area, where a browser would open Homescape.
         False for an area the registries do not hold and in a pop-up that Home Assistant
-        pushed."""
+        pushed. Leaving it over a focused home view shows that view again as a new plan
+        would, the whole house once no room has the focus, never the focus as a room link."""
         registries, under = self._presenter_registries or Registries(), self._popup.key
+        focus = self._home_focus() or ""
         area = registries.area(area_id)
         if under == PUSHED or area is None:
             return False
@@ -1250,9 +1252,12 @@ class PanelRuntime:
             room_config(area_id, registries, ROOM_KEY), registries,
             {s.entity_id: s for s in self._store.states()}, PolicyInputs(self._config),
         )
+        back = (lambda: self._show_home(focus) or self._show_home()) if focus else (
+            lambda: self._navigate(under)
+        )
         return self._popup.open(
             model, ROOM_KEY, clean_text(area.name or area_id, MAX_POPUP_TITLE),
-            seconds=ROOM_SECONDS, then=(lambda: self._navigate(under)) if under else None,
+            seconds=ROOM_SECONDS, then=back if under else None,
         )
 
     def _home_focus(self) -> str | None:
