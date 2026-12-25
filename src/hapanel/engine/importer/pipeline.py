@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import functools
 import hashlib
 import json
 import logging
@@ -163,10 +164,15 @@ def _decode(value: Any, hint: Any) -> Any:
     raise _Undecodable
 
 
+@functools.cache
+def _type_hints(cls: type) -> dict[str, Any]:
+    return typing.get_type_hints(cls)
+
+
 def _decode_dataclass(value: Any, cls: type) -> Any:
     if not isinstance(value, dict):
         raise _Undecodable
-    hints = typing.get_type_hints(cls)
+    hints = _type_hints(cls)
     kwargs: dict[str, Any] = {}
     for f in dataclasses.fields(cls):
         if f.metadata.get(TRANSIENT):

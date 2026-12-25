@@ -3,6 +3,8 @@
 import copy
 import json
 import logging
+import typing
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -85,6 +87,28 @@ def test_save_then_load_round_trips(tmp_path: Path) -> None:
     assert model_hash(loaded.model) == result.model_hash  # type: ignore[arg-type]
     document = json.loads(path.read_text(encoding="ascii"))
     assert document["version"] == 1
+
+
+def test_load_resolves_type_hints_once_per_class(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = run(load())
+    assert result.model is not None
+    path = tmp_path / "model.json"
+    save_model(result.model, path)
+    calls: Counter[type] = Counter()
+    real = typing.get_type_hints
+
+    def counting(cls: type) -> dict[str, Any]:
+        calls[cls] += 1
+        return real(cls)
+
+    monkeypatch.setattr(typing, "get_type_hints", counting)
+    first = load_model(path)
+    second = load_model(path)
+    assert first.model == result.model
+    assert second.model == result.model
+    assert all(count <= 1 for count in calls.values()), calls
 
 
 def test_missing_file(tmp_path: Path) -> None:
