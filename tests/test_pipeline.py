@@ -3,6 +3,8 @@
 import copy
 import json
 import logging
+import typing
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -83,13 +85,37 @@ def test_save_then_load_round_trips(tmp_path: Path) -> None:
     assert loaded.status is LoadStatus.OK
     assert loaded.model == result.model
     assert model_hash(loaded.model) == result.model_hash  # type: ignore[arg-type]
+    assert loaded.model_hash == result.model_hash
     document = json.loads(path.read_text(encoding="ascii"))
     assert document["version"] == 1
+
+
+def test_load_resolves_type_hints_once_per_class(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = run(load())
+    assert result.model is not None
+    path = tmp_path / "model.json"
+    save_model(result.model, path)
+    calls: Counter[type] = Counter()
+    real = typing.get_type_hints
+
+    def counting(cls: type) -> dict[str, Any]:
+        calls[cls] += 1
+        return real(cls)
+
+    monkeypatch.setattr(typing, "get_type_hints", counting)
+    first = load_model(path)
+    second = load_model(path)
+    assert first.model == result.model
+    assert second.model == result.model
+    assert all(count <= 1 for count in calls.values()), calls
 
 
 def test_missing_file(tmp_path: Path) -> None:
     loaded = load_model(tmp_path / "model.json")
     assert loaded.status is LoadStatus.MISSING and loaded.model is None
+    assert loaded.model_hash is None
 
 
 def test_version_two_is_unreadable(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -115,6 +141,7 @@ def test_corrupt_file_is_unreadable(
     with caplog.at_level(logging.WARNING):
         loaded = load_model(path)
     assert loaded.status is LoadStatus.UNREADABLE and loaded.model is None
+    assert loaded.model_hash is None
     assert "model file unreadable" in caplog.text
 
 
@@ -124,7 +151,8 @@ def test_tampered_content_is_unreadable(tmp_path: Path) -> None:
     path = tmp_path / "model.json"
     save_model(result.model, path)
     path.write_text(path.read_text(encoding="ascii").replace("light.kitchen", "light.other"))
-    assert load_model(path).status is LoadStatus.UNREADABLE
+    loaded = load_model(path)
+    assert loaded.status is LoadStatus.UNREADABLE and loaded.model_hash is None
 
 
 def test_directory_in_place_of_file_is_unreadable(tmp_path: Path) -> None:

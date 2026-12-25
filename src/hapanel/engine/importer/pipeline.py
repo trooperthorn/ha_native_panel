@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import dataclasses
 import enum
+import functools
 import hashlib
 import json
 import logging
@@ -77,6 +78,7 @@ class LoadStatus(enum.Enum):
 class LoadResult:
     status: LoadStatus
     model: Dashboard | None = None
+    model_hash: str | None = None  # the verified hash; set only when status is OK
 
 
 # --- encoding -----------------------------------------------------------------------------
@@ -163,10 +165,15 @@ def _decode(value: Any, hint: Any) -> Any:
     raise _Undecodable
 
 
+@functools.cache
+def _type_hints(cls: type) -> dict[str, Any]:
+    return typing.get_type_hints(cls)
+
+
 def _decode_dataclass(value: Any, cls: type) -> Any:
     if not isinstance(value, dict):
         raise _Undecodable
-    hints = typing.get_type_hints(cls)
+    hints = _type_hints(cls)
     kwargs: dict[str, Any] = {}
     for f in dataclasses.fields(cls):
         if f.metadata.get(TRANSIENT):
@@ -250,7 +257,7 @@ def load_model(path: Path = DEFAULT_MODEL_PATH) -> LoadResult:
             return _unreadable("hash does not match")
     except (_Undecodable, ValueError, TypeError, KeyError, RecursionError):
         return _unreadable("content does not match the model schema")
-    return LoadResult(LoadStatus.OK, model)
+    return LoadResult(LoadStatus.OK, model, stored)
 
 
 # --- the pipeline -------------------------------------------------------------------------

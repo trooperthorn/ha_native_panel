@@ -442,6 +442,27 @@ def template_visibility(node: "CardNode") -> Any:
     return _thaw(node.auto_template.get("visibility")) if node.auto_template is not None else None
 
 
+def option_conditions(node: "CardNode") -> list[Any]:
+    """Every `visibility` and `conditions` list in the options of the filter's include entries,
+    at any depth, as plain lists and maps: what a member that joins later can name."""
+    found: list[Any] = []
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key in ("visibility", "conditions"):
+                    found.append(item)
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    flt = _thaw(node.fields.get("filter"))
+    for entry in (flt.get("include") or []) if isinstance(flt, dict) else []:
+        walk(entry.get("options") if isinstance(entry, dict) else None)
+    return found
+
+
 def live_child(
     node: "CardNode", registries: Registries, store: "EntityStore"
 ) -> "CardNode | None":

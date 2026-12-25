@@ -14,7 +14,7 @@ to every entity. Nothing here raises ValueError, so the supervisor never sees on
 """
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 
 from hapanel.engine.config import Config
@@ -23,7 +23,7 @@ from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.session import SubscriptionError, validate_entity_ids
 from hapanel.engine.importer.cards import CardClass
 from hapanel.engine.importer.model import CardNode, Dashboard
-from hapanel.engine.importer.room import room_entities, room_link
+from hapanel.engine.importer.room import Room, area_rooms, room_link
 from hapanel.engine.layout import is_radar_card, radar_has_strip
 from hapanel.engine.present.taps import named_entities
 
@@ -59,17 +59,23 @@ def implicit_entity_ids(node: CardNode, forecast: str | None = None) -> tuple[st
     return named_entities(node)
 
 
-def room_entity_ids(node: CardNode, registries: Registries) -> tuple[str, ...]:
-    """The entities the room pop-ups show that this card's kept room links open
-    (`room.room_entities`, so at most its bound for a link). Like the implicit ids they are not
-    in `entity_refs`."""
-    found: list[str] = []
+def _room_areas(node: CardNode) -> Iterator[str]:
+    """The areas this card's kept room links name."""
     for entry in node.actions:
         area_id = room_link(entry.spec.navigation_path or "")
         if entry.spec.kind == "navigate" and area_id:
-            room = room_entities(area_id, registries)
-            found.extend((*room.climate, *room.entities))
-    return tuple(found)
+            yield area_id
+
+
+def room_entity_ids(node: CardNode, rooms: Mapping[str, Room]) -> tuple[str, ...]:
+    """The entities the room pop-ups show that this card's kept room links open, read from
+    `rooms` (`room.area_rooms`, so at most its bound for a link). Like the implicit ids they
+    are not in `entity_refs`."""
+    return tuple(
+        entity_id
+        for area_id in _room_areas(node)
+        for entity_id in (*rooms[area_id].climate, *rooms[area_id].entities)
+    )
 
 
 @dataclass(frozen=True)
@@ -108,6 +114,14 @@ def subscription_ids(
             return
         ids.setdefault(entity_id)
 
+    rooms: dict[str, Room] = {}
+    if registries is not None:  # one pass over the registry for every room this call names
+        home_areas = tuple(home_areas)
+        links = model.live_nodes() if model is not None and implicit_entities else ()
+        rooms = area_rooms(
+            (*(area_id for node in links for area_id in _room_areas(node)), *home_areas),
+            registries,
+        )
     for index, raw in enumerate(CONTROL_IDS):
         add(raw, f"control[{index}]")
     for index, raw in enumerate(config.camera_allowlist):
@@ -126,7 +140,7 @@ def subscription_ids(
                 for index, raw in enumerate(implicit_entity_ids(node, forecast)):
                     add(raw, f"{node.path}.implicit[{index}]")
                 if registries is not None:
-                    for index, raw in enumerate(room_entity_ids(node, registries)):
+                    for index, raw in enumerate(room_entity_ids(node, rooms)):
                         add(raw, f"{node.path}.room[{index}]")
         if section_visibility:
             for view in model.views:
@@ -137,8 +151,7 @@ def subscription_ids(
                         add(raw, f"{section.path}.entity_refs[{index}]")
     if registries is not None:
         for index, area_id in enumerate(home_areas):
-            room = room_entities(area_id, registries)
-            for raw in (*room.climate, *room.entities):
+            for raw in (*rooms[area_id].climate, *rooms[area_id].entities):
                 add(raw, f"home[{index}]")
     for note in notes:
         log.warning("%s", note)
