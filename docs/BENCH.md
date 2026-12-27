@@ -525,7 +525,9 @@ removing its file or line, then
    shadow anywhere (both are off on purpose). Tap a room that is linked to an area: its
    pop-up opens, and closing it returns to the house. A room without an area takes no tap.
    The view closes itself after 3 minutes. A change made in Homescape shows within 15
-   minutes, or after `sudo systemctl restart hapanel`. `plan: ` lines in
+   minutes, and a plan that is shared for the first time within about a minute, or either
+   after `sudo systemctl restart hapanel`. A refresh of the dashboard does not read the plan
+   again. `plan: ` lines in
    `sudo journalctl -u hapanel -b` say why a plan was refused and never hold a name. A card
    with press areas but no picture means the window does not draw with OpenGL.
 

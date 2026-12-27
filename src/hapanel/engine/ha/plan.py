@@ -17,9 +17,10 @@ Names, entity ids and every other key are never stored and nothing of the plan i
 `needs_home(model)` says whether the imported dashboard links to the home view or to a room,
 which opens the home view at that room; only then does
 `PlanFetcher` send `frontend/get_user_data`, on each connection and every `PLAN_SECONDS`, or
-`PLAN_RETRY_SECONDS` after a read that failed. When the panel's user has no plan of their own it
-sends `frontend/get_system_data` for the shared one. The plan is only ever read: no command here
-writes user or system data.
+`PLAN_RETRY_SECONDS` after a read that failed or found no plan that can be read, so a plan that is
+shared for the first time shows soon. When the panel's user has no plan of their own it sends
+`frontend/get_system_data` for the shared one. The plan is only ever read: no command here writes
+user or system data.
 """
 
 import asyncio
@@ -43,7 +44,7 @@ PLAN_KEY = "homescape-plan"
 SHARED_COMMAND = "frontend/get_system_data"
 SHARED_KEY = "homescape-shared-plan"
 PLAN_SECONDS = 900.0  # between two reads (default, open to change)
-PLAN_RETRY_SECONDS = 60.0  # after a read that failed (default, open to change)
+PLAN_RETRY_SECONDS = 60.0  # after a read that failed or found none (default, open to change)
 PLAN_TIMEOUT_SECONDS = 60.0  # per read, the shared plan included (default, open to change)
 PLAN_SCHEMA = 8  # the newest plan format read (the fork, src/model/layoutStore.ts:54)
 MAX_LEVELS = 8  # (default, open to change)
@@ -274,12 +275,13 @@ class PlanFetcher:
     `frontend/get_system_data`. A plan of the user's own that is refused is not replaced.
 
     While enabled, each connection reads the plan, again every `PLAN_SECONDS`, or
-    `PLAN_RETRY_SECONDS` after a read that failed, and whenever `set_enabled` turns true. Each
-    read runs under its own timeout. Two null values are no plan, logged as a fixed line once; a
-    Home Assistant without the shared storage has nothing shared. Any other CommandError keeps the
-    last plan and logs its code once per code; a timeout or a malformed result keeps it too
-    and logs a fixed word once. Neither ends the session; only the socket closing does. The
-    sink is told the first answer and then only a changed one. Nothing of the plan is logged.
+    `PLAN_RETRY_SECONDS` after a read that failed or found no plan, and whenever `set_enabled`
+    turns true. Each read runs under its own timeout. Two null values are no plan, logged as a
+    fixed line once; a Home Assistant without the shared storage has nothing shared. Any other
+    CommandError keeps the last plan and logs its code once per code; a timeout or a malformed
+    result keeps it too and logs a fixed word once. Neither ends the session; only the socket
+    closing does. The sink is told the first answer and then only a changed one. Nothing of the
+    plan is logged.
     """
 
     def __init__(
@@ -327,7 +329,8 @@ class PlanFetcher:
                         good = await self._fetch(conn)
                     except ConnectionClosed:
                         return
-                    delay = PLAN_SECONDS if good else PLAN_RETRY_SECONDS
+                    found = good and self._published is not None
+                    delay = PLAN_SECONDS if found else PLAN_RETRY_SECONDS
                 if not await _wait_any(conn, self._sleep, self._wake, delay):
                     return
         finally:
