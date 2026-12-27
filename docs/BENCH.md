@@ -487,6 +487,25 @@ removing its file or line, then
      navigation_path: "/homescape?room=kitchen"
    ```
 
+   On a Bubble Card button `tap_action` is the action of the icon only, on the panel and in a
+   browser. The rest of the button runs `button_action`, so set both, or a tap on the name of
+   a `button_type: name` button does nothing:
+
+   ```
+   type: custom:bubble-card
+   card_type: button
+   button_type: name
+   name: 3D view
+   icon: mdi:floor-plan
+   tap_action:
+     action: navigate
+     navigation_path: "/homescape?room=kitchen"
+   button_action:
+     tap_action:
+       action: navigate
+       navigation_path: "/homescape?room=kitchen"
+   ```
+
    Tap the card on the panel. Look for the area's name as the title, the floor, temperature
    and humidity when the area has them set, then its lights and other controls, and a binary
    sensor only while it is on. The pop-up closes itself after 3 minutes. At most 24 entities
@@ -495,7 +514,7 @@ removing its file or line, then
    house in 3D ("Home view" below). `room: entities cut to the bound` in `sudo journalctl -u hapanel -b` gives the
    count of the rest and never a name. A notice in place of the pop-up means that Home
    Assistant has no area of that id. All of this is UNVERIFIED on the Raspberry Pi, and so is the same card in a
-   browser. Undo: remove the action from the card.
+   browser. Undo: remove the action from the card, on a Bubble Card button both of them.
 
    **Home view.** A dashboard card that opens Homescape in a browser opens the house in 3D
    on the panel. It needs no setting and works read-only. Two things must hold. The
@@ -509,7 +528,8 @@ removing its file or line, then
    package, `qml6-module-qtquick3d`, with its libraries: read the list that
    `apt-get -s install hapanel` prints before you install. Manual step, in the dashboard in
    Home Assistant: give a tile card, a heading card or a Bubble Card button this action
-   (the path of the room pop-up above, without a room):
+   (the path of the room pop-up above, without a room; a Bubble Card button needs it in
+   `button_action` too, as shown there):
 
    ```
    type: tile
