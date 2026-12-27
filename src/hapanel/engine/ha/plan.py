@@ -1,7 +1,9 @@
 """The Homescape plan of the house: a bounded parser and its read-only fetcher. No Qt.
 
 Homescape keeps its plan in Home Assistant's per-user frontend storage under the key
-`homescape-plan` (the fork, src/ha/planSync.ts:40, :70-82). `parse_plan(value)` turns that value
+`homescape-plan` (the fork, src/ha/planSync.ts:40, :70-82). An administrator can share it with
+every user: a copy in the same format is then in the frontend's system storage under
+`homescape-shared-plan` (the fork, src/ha/sharedPlan.ts). `parse_plan(value)` turns that value
 into a frozen `Plan` of levels, rooms as rectangles in metres and doors, or None. It never
 raises. It refuses the whole plan, with one fixed log word, for an envelope version other than
 1, a `schema` newer than `PLAN_SCHEMA` (a missing one counts as 5, planSync.ts:53), a home
@@ -15,8 +17,9 @@ Names, entity ids and every other key are never stored and nothing of the plan i
 `needs_home(model)` says whether the imported dashboard links to the home view or to a room,
 which opens the home view at that room; only then does
 `PlanFetcher` send `frontend/get_user_data`, on each connection and every `PLAN_SECONDS`, or
-`PLAN_RETRY_SECONDS` after a read that failed. The plan is only ever read: no command here
-writes user data.
+`PLAN_RETRY_SECONDS` after a read that failed. When the panel's user has no plan of their own it
+sends `frontend/get_system_data` for the shared one. The plan is only ever read: no command here
+writes user or system data.
 """
 
 import asyncio
@@ -37,9 +40,11 @@ log = logging.getLogger(__name__)
 
 PLAN_COMMAND = "frontend/get_user_data"
 PLAN_KEY = "homescape-plan"
+SHARED_COMMAND = "frontend/get_system_data"
+SHARED_KEY = "homescape-shared-plan"
 PLAN_SECONDS = 900.0  # between two reads (default, open to change)
 PLAN_RETRY_SECONDS = 60.0  # after a read that failed (default, open to change)
-PLAN_TIMEOUT_SECONDS = 60.0  # per request (default, open to change)
+PLAN_TIMEOUT_SECONDS = 60.0  # per read, the shared plan included (default, open to change)
 PLAN_SCHEMA = 8  # the newest plan format read (the fork, src/model/layoutStore.ts:54)
 MAX_LEVELS = 8  # (default, open to change)
 MAX_ROOMS = 128  # per level (default, open to change)
@@ -264,11 +269,14 @@ class FakePlan:
 
 
 class PlanFetcher:
-    """Reads the Homescape plan with `frontend/get_user_data` over the live connection.
+    """Reads the Homescape plan over the live connection: the user's own with
+    `frontend/get_user_data`, or, when that is null, the shared one with
+    `frontend/get_system_data`. A plan of the user's own that is refused is not replaced.
 
     While enabled, each connection reads the plan, again every `PLAN_SECONDS`, or
     `PLAN_RETRY_SECONDS` after a read that failed, and whenever `set_enabled` turns true. Each
-    request runs under its own timeout. A null `value` is no plan. A CommandError keeps the
+    read runs under its own timeout. Two null values are no plan, logged as a fixed line once; a
+    Home Assistant without the shared storage has nothing shared. Any other CommandError keeps the
     last plan and logs its code once per code; a timeout or a malformed result keeps it too
     and logs a fixed word once. Neither ends the session; only the socket closing does. The
     sink is told the first answer and then only a changed one. Nothing of the plan is logged.
@@ -329,7 +337,9 @@ class PlanFetcher:
         """Read the plan once; True for a good answer, with a plan or without."""
         try:
             async with self._timeout_factory(PLAN_TIMEOUT_SECONDS):
-                result = await conn.send_command(PLAN_COMMAND, key=PLAN_KEY)
+                value = await self._value(conn, PLAN_COMMAND, PLAN_KEY)
+                if value is None:
+                    value = await self._shared(conn)
         except TimeoutError:
             _log_once("request timed out")
             return False
@@ -341,10 +351,12 @@ class PlanFetcher:
         except HAConnectionError:
             _log_once("request failed")
             return False
-        if not isinstance(result, Mapping) or "value" not in result:
-            _log_once("result malformed")
+        except _Refused as refused:
+            _log_once(str(refused))
             return False
-        plan = parse_plan(result["value"])
+        if value is None:
+            _log_once("none saved for this user and none shared")
+        plan = parse_plan(value)
         self._good = self._monotonic()
         if self._told and plan == self._published:
             return True
@@ -354,6 +366,21 @@ class PlanFetcher:
         except Exception as exc:  # must not end the hand-off with every other session
             log.error("plan sink raised %s", type(exc).__name__)
         return True
+
+    async def _value(self, conn: HAConnection, command: str, key: str) -> object:
+        """The stored value of a key, None for none; `_Refused` for a malformed result."""
+        result = await conn.send_command(command, key=key)
+        if not isinstance(result, Mapping) or "value" not in result:
+            raise _Refused("result malformed")
+        return result["value"]
+
+    async def _shared(self, conn: HAConnection) -> object:
+        try:
+            return await self._value(conn, SHARED_COMMAND, SHARED_KEY)
+        except CommandError as exc:
+            if exc.code != "unknown_command":  # a Home Assistant without system data
+                raise
+            return None
 
     def _log_code(self, code: str) -> None:
         text = code if _CODE.fullmatch(code) else "unknown"

@@ -490,16 +490,22 @@ removing its file or line, then
    Tap the card on the panel. Look for the area's name as the title, the floor, temperature
    and humidity when the area has them set, then its lights and other controls, and a binary
    sensor only while it is on. The pop-up closes itself after 3 minutes. At most 24 entities
-   are listed; `room: entities cut to the bound` in `sudo journalctl -u hapanel -b` gives the
+   are listed. A line under the title that starts with `No Homescape plan`, `The Homescape
+   plan has not been read` or `This room is not in` says why the list opened and not the
+   house in 3D ("Home view" below). `room: entities cut to the bound` in `sudo journalctl -u hapanel -b` gives the
    count of the rest and never a name. A notice in place of the pop-up means that Home
    Assistant has no area of that id. All of this is UNVERIFIED on the Raspberry Pi, and so is the same card in a
    browser. Undo: remove the action from the card.
 
    **Home view.** A dashboard card that opens Homescape in a browser opens the house in 3D
-   on the panel. It needs no setting and works read-only. Two things must hold. The plan is
-   kept per Home Assistant user, so the panel's token must be one created by the user who
-   drew the plan in Homescape; with another user's token the view says
-   `No Homescape plan for this Home Assistant user`. And the upgrade installs one new
+   on the panel. It needs no setting and works read-only. Two things must hold. The
+   panel's user must be able to read a plan. Homescape keeps the plan per Home Assistant
+   user, and the panel refuses an administrator's token, so do not make a token of the
+   administrator who drew the plan. Sign in to Homescape as that administrator, open the
+   home menu and turn on "Share these homes with every Home Assistant user" (it needs a
+   Homescape version with that setting). Without it the view says
+   `No Homescape plan that this panel can read`; it says so too when there is a plan the
+   panel refuses, and the `plan: ` line in the journal tells which. And the upgrade installs one new
    package, `qml6-module-qtquick3d`, with its libraries: read the list that
    `apt-get -s install hapanel` prints before you install. Manual step, in the dashboard in
    Home Assistant: give a tile card, a heading card or a Bubble Card button this action

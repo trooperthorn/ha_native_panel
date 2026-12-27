@@ -24,6 +24,8 @@ from hapanel.engine.ha.plan import (
     PLAN_KEY,
     PLAN_RETRY_SECONDS,
     PLAN_SECONDS,
+    SHARED_COMMAND,
+    SHARED_KEY,
     Plan,
     PlanFetcher,
     parse_plan,
@@ -74,6 +76,9 @@ class Rig:
         self.tasks.append(asyncio.create_task(self.fetcher.on_connected(conn)))
         return conn
 
+    def shared_commands(self) -> list[dict[str, Any]]:
+        return [c for c in self.fake.commands if c["type"] == SHARED_COMMAND]
+
     def plan_commands(self) -> list[dict[str, Any]]:
         return [c for c in self.fake.commands if c["type"] == PLAN_COMMAND]
 
@@ -106,6 +111,7 @@ async def rig(tmp_path: Path) -> AsyncIterator[Rig]:
     fake = FakeHA()
     await fake.start()
     fake.results[PLAN_COMMAND] = lambda _d: {"value": EXAMPLE}
+    fake.results[SHARED_COMMAND] = lambda _d: {"value": None}
     r = Rig(fake, tmp_path)
     yield r
     await r.close()
@@ -123,6 +129,7 @@ async def test_sends_get_with_the_key(rig: Rig) -> None:
     assert rig.delays == [PLAN_SECONDS]
     assert rig.sink.plans == [parse_plan(EXAMPLE)]
     assert rig.sink.plans[0] is not None
+    assert rig.shared_commands() == []  # the user's own plan wins: the shared one is not asked for
 
 
 async def test_null_value_is_no_plan(rig: Rig, caplog: pytest.LogCaptureFixture) -> None:
@@ -131,9 +138,61 @@ async def test_null_value_is_no_plan(rig: Rig, caplog: pytest.LogCaptureFixture)
     await rig.start()
     await rig.settled(1)
     await rig.again()
-    assert len(rig.plan_commands()) == 2
+    assert len(rig.plan_commands()) == len(rig.shared_commands()) == 2
     assert rig.sink.plans == [None]
-    assert caplog.records == []
+    assert [r.getMessage() for r in caplog.records] == [
+        "plan: none saved for this user and none shared",
+    ]
+
+
+async def test_without_an_own_plan_the_shared_one_is_read(
+    rig: Rig, caplog: pytest.LogCaptureFixture
+) -> None:
+    rig.fake.results[PLAN_COMMAND] = lambda _d: {"value": None}
+    rig.fake.results[SHARED_COMMAND] = lambda _d: {"value": {**EXAMPLE, "owner": "abc"}}
+    rig.fetcher.set_enabled(True)
+    await rig.start()
+    await rig.settled(1)
+    (command,) = rig.shared_commands()
+    assert command == {"id": command["id"], "type": "frontend/get_system_data",
+                       "key": "homescape-shared-plan"}
+    assert (SHARED_COMMAND, SHARED_KEY) == ("frontend/get_system_data", "homescape-shared-plan")
+    assert rig.sink.plans == [parse_plan(EXAMPLE)] and rig.sink.plans[0] is not None
+    assert caplog.records == [] and rig.delays == [PLAN_SECONDS]
+    rig.fake.results[SHARED_COMMAND] = lambda _d: {"value": None}
+    await rig.again()  # sharing was turned off
+    assert rig.sink.plans == [parse_plan(EXAMPLE), None]
+
+
+async def test_a_refused_own_plan_is_not_replaced_by_the_shared_one(rig: Rig) -> None:
+    rig.fake.results[PLAN_COMMAND] = lambda _d: {"value": changed(v=2)}
+    rig.fake.results[SHARED_COMMAND] = lambda _d: {"value": EXAMPLE}
+    rig.fetcher.set_enabled(True)
+    await rig.start()
+    await rig.settled(1)
+    assert rig.sink.plans == [None] and rig.shared_commands() == []
+
+
+@pytest.mark.parametrize(
+    ("code", "plans", "delay", "line"),
+    [
+        ("unknown_command", [None], PLAN_SECONDS, "none saved for this user and none shared"),
+        ("unknown_error", [], PLAN_RETRY_SECONDS, "request refused: unknown_error"),
+    ],
+)
+async def test_a_refused_shared_read(
+    rig: Rig, caplog: pytest.LogCaptureFixture,
+    code: str, plans: list[None], delay: float, line: str,
+) -> None:
+    """A Home Assistant without the shared storage has nothing shared; another refusal is a
+    read that failed, not "no plan"."""
+    rig.fake.results[PLAN_COMMAND] = lambda _d: {"value": None}
+    rig.fake.reject = lambda d: (code, "Kitchen") if d["type"] == SHARED_COMMAND else None
+    rig.fetcher.set_enabled(True)
+    await rig.start()
+    await rig.settled(1)
+    assert (rig.sink.plans, rig.delays) == (plans, [delay])
+    assert [r.getMessage() for r in caplog.records] == [f"plan: {line}"]
 
 
 async def test_command_error_keeps_the_plan(rig: Rig, caplog: pytest.LogCaptureFixture) -> None:
@@ -192,7 +251,9 @@ async def test_a_timeout_keeps_the_plan_and_the_session(
     rig.fake.results[PLAN_COMMAND] = lambda _d: {"value": None}
     await rig.again()
     assert rig.sink.plans == [parse_plan(EXAMPLE), None]
-    assert [r.getMessage() for r in caplog.records] == ["plan: request timed out"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "plan: request timed out", "plan: none saved for this user and none shared",
+    ]
     assert rig.delays == [PLAN_SECONDS, PLAN_RETRY_SECONDS, PLAN_SECONDS]
 
 
@@ -224,11 +285,12 @@ async def test_never_writes(rig: Rig) -> None:
     await rig.settled(3)
     assert conn is rig.conns[1]
     assert {c["type"] for c in rig.fake.commands} == {
-        "supported_features", "auth/current_user", PLAN_COMMAND,
+        "supported_features", "auth/current_user", PLAN_COMMAND, SHARED_COMMAND,
     }
     for path in SRC.rglob("*"):
         if path.is_file() and path.suffix in (".py", ".qml"):
-            assert "set_user_data" not in path.read_text(encoding="utf8"), path.name
+            text = path.read_text(encoding="utf8")
+            assert "set_user_data" not in text and "set_system_data" not in text, path.name
 
 
 async def test_sink_only_on_change(rig: Rig) -> None:
