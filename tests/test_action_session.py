@@ -19,6 +19,7 @@ from hapanel.engine.actions.session import (
     CardControl,
     Dialog,
     DialogAnswer,
+    find_action,
 )
 from hapanel.engine.config import Config
 from hapanel.engine.ha.registries import Registries
@@ -384,6 +385,15 @@ async def test_a_slow_press_without_a_hold_action_does_what_a_tap_does(
     ):
         for seconds in (1.1, 31.0):
             assert await outcome(slow, seconds, options) == await outcome(quick, seconds, options)
+
+
+def test_a_slow_press_on_an_icon_runs_the_hold_of_the_card_before_the_tap_of_the_icon() -> None:
+    card = {"type": "tile", "entity": "light.lamp", "hold_action": {"action": "more-info"},
+            "icon_tap_action": {"action": "toggle"}}
+    raw = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": [card]}]}]}
+    model = build_model(raw, Registries(), {}, PolicyInputs(Config()))
+    found = find_action(model.views[0].sections[0].cards[0], "icon_hold")
+    assert found is not None and (found[0], found[1].kind) == ("hold", "more_info")
 
 
 @pytest.mark.parametrize("gesture", ["hold", "icon_hold"])
