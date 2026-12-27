@@ -32,7 +32,9 @@ name its id, a yes within `ARM_SECONDS` of opening is ignored (a double tap must
 leaving the main view or losing the connection drops the dialog unanswered.
 
 `Dialog` texts are fixed words plus the entity name, its formatted state and plain attributes; the
-GUI draws them as plain text. Log lines carry reasons only.
+GUI draws them as plain text. Log lines carry reasons only. A press on a card that has no action
+for it, such as the name of a bubble button whose only action is its icon's, does nothing, as in the
+browser, and is logged once per card and model.
 """
 
 import asyncio
@@ -271,6 +273,7 @@ class ActionSession:
         self._dialog: Dialog | None = None
         self._entity = ""  # the entity an info dialog shows
         self._path = ""  # and the card it was opened from
+        self._no_action: set[str] = set()  # cards of this model logged for having no action
         self._for_code = False  # the open pin dialog asks for an alarm or lock code
         self._pending: CallRequest | None = None
         self._last_id = 0
@@ -286,6 +289,8 @@ class ActionSession:
         """A new allowlist from a new model; an open question no longer applies. With `keep_info`
         (only the registries changed) a dialog that asks nothing stays open."""
         self._registries, self._translations = registries, translations
+        if not keep_info:
+            self._no_action.clear()
         allowlist = Allowlist.from_model(model)
         if self._gate is None:
             self._gate = Gate(
@@ -308,6 +313,9 @@ class ActionSession:
             return
         found = find_action(node, action.gesture)
         if found is None:
+            if action.path not in self._no_action:
+                self._no_action.add(action.path)
+                log.info("a card has no action for this gesture")
             return
         gesture, spec = found
         if (

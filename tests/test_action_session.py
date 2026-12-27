@@ -1,6 +1,7 @@
 """Taps to gated calls, and the one dialog (engine/actions/session.py)."""
 
 import asyncio
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -407,6 +408,26 @@ async def test_a_stuck_contact_operates_no_lock_even_with_the_right_pin() -> Non
     await rig.act(TAP_SIDE, "hold", 31.0)
     await rig.answer(True, "2222")
     assert pin.seen == ["2222"] and rig.sent == []
+
+
+async def test_a_card_without_an_action_for_the_gesture_is_logged_once_per_model(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="hapanel")
+    rig = Rig()
+    await rig.act(99)  # no such card
+    await rig.act(ICON_ONLY, "icon_tap")
+    assert caplog.records == [] and rig.went == ["#security"]
+    for gesture in ("tap", "tap", "hold"):
+        await rig.act(ICON_ONLY, gesture)
+    rig.session.set_model(rig.model, Registries(), Translations(), keep_info=True)
+    await rig.act(ICON_ONLY)
+    line = "a card has no action for this gesture"
+    assert [r.getMessage() for r in caplog.records] == [line]
+    rig.session.set_model(rig.model, Registries(), Translations())
+    await rig.act(ICON_ONLY)
+    assert [r.getMessage() for r in caplog.records] == [line, line]
+    assert rig.went == ["#security"] and rig.sent == [] and rig.shown == []
 
 
 @pytest.mark.parametrize("bad", ["double_tap", "", "tap_action"])
