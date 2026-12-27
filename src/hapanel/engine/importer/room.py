@@ -17,8 +17,9 @@ inside a domain. An entity's area is its own, else its device's. A hidden or dis
 one with an entity category is left out. The list stops at `ROOM_MAX_ENTITIES`; `cut` counts the
 rest. `area_rooms(area_ids, registries)` is the same for several areas from one pass over the
 entity registry. `room_config` is the Lovelace config of the pop-up: a heading with the floor's
-name, a tile for each entity, a binary sensor's only while it is `on`, and one line when there
-is nothing: no other tile and no binary sensor that is `on`.
+name, a heading with the `note` when there is one (why a room link opened this pop-up and not
+the home view), a tile for each entity, a binary sensor's only while it is `on`, and one line
+when there is nothing: no other tile and no binary sensor that is `on`.
 """
 
 import re
@@ -115,13 +116,17 @@ def room_entities(area_id: str, registries: Registries) -> Room:
     return area_rooms((area_id,), registries)[area_id]
 
 
-def room_config(area_id: str, registries: Registries, path: str = "room") -> dict[str, Any]:
+def room_config(
+    area_id: str, registries: Registries, path: str = "room", note: str = ""
+) -> dict[str, Any]:
     """The Lovelace config of the pop-up of this area: one sections view at `path`."""
     area, room = registries.area(area_id), room_entities(area_id, registries)
     floor = registries.floor(area.floor_id) if area is not None and area.floor_id else None
     cards: list[dict[str, Any]] = []
     if floor is not None and floor.name:
         cards.append({"type": "heading", "heading": floor.name, "heading_style": "subtitle"})
+    if note:
+        cards.append({"type": "heading", "heading": note, "heading_style": "subtitle"})
     for entity_id in (*room.climate, *room.entities):
         card: dict[str, Any] = {"type": "tile", "entity": entity_id}
         if entity_id.startswith("binary_sensor."):

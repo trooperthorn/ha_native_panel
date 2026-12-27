@@ -53,8 +53,9 @@ MAX_RUNS: Final = 4096  # wall runs read; the rest is left out (default, open to
 HOME_MARGIN: Final = 0.96  # the share of the card the house fills
 HOME_FOCUS_METRES: Final = 2.0  # shown around a focused room (default, open to change)
 FOCUS_COLOR: Final = "#ff9800"  # a focused room's floor is halfway to this
-HOME_NO_PLAN: Final = "No Homescape plan for this Home Assistant user"
+HOME_NO_PLAN: Final = "No Homescape plan that this panel can read"
 HOME_UNREAD: Final = "The Homescape plan has not been read yet"
+HOME_NO_ROOM: Final = "This room is not in the part of the Homescape plan shown here"
 WALL_COLOR: Final = "#f7f7fd"
 # The fork, src/scene/kit/palette.ts; water is the middle of its two blues
 # (src/scene/kit/textures.ts:160-161).
@@ -314,6 +315,14 @@ def _tint(color: str) -> str:
     )
 
 
+def missing_note(scene: Scene | None, read: bool) -> str:
+    """Why the home view cannot show a room: no plan or a refused one, no answer `read` yet, or
+    a scene without the room (it is one level of one home of the plan)."""
+    if scene is not None:
+        return HOME_NO_ROOM
+    return HOME_NO_PLAN if read else HOME_UNREAD
+
+
 def home_fields(
     scene: Scene | None, registries: Registries, read: bool = True, focus: str = ""
 ) -> dict[str, Any]:
@@ -322,7 +331,7 @@ def home_fields(
     while no answer has been `read`, that the plan is not read yet. With a `focus` the floors
     of the rooms of that area are tinted and the config carries it as `focus`."""
     if scene is None:
-        return {"boxes": [], "rooms": [], "note": HOME_NO_PLAN if read else HOME_UNREAD}
+        return {"boxes": [], "rooms": [], "note": missing_note(scene, read)}
     rooms = [
         {
             "id": spot.id, "x": spot.x, "z": spot.z, "w": spot.w, "d": spot.d,

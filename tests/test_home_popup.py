@@ -19,7 +19,13 @@ from fakeha import FakeHA
 from hapanel.engine.actions.session import NO_SUCH_PAGE, CardAction, CardItem
 from hapanel.engine.config import Config
 from hapanel.engine.fake import PLAN_FILE, PLAN_MAX_BYTES, ScenarioError, read_scenario
-from hapanel.engine.ha.plan import MAX_RECTS, PLAN_COMMAND, PLAN_KEY, parse_plan
+from hapanel.engine.ha.plan import (
+    MAX_RECTS,
+    PLAN_COMMAND,
+    PLAN_KEY,
+    SHARED_COMMAND,
+    parse_plan,
+)
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.ha.subscriptions import subscription_ids
@@ -30,6 +36,7 @@ from hapanel.engine.popup import ClosePopup
 from hapanel.engine.present.home import (
     HOME_FOCUS_METRES,
     HOME_NO_PLAN,
+    HOME_NO_ROOM,
     HOME_PITCH,
     HOME_UNREAD,
     HOME_YAW,
@@ -38,7 +45,7 @@ from hapanel.engine.present.home import (
 )
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.taps import item_taps
-from hapanel.engine.present.views import HOME_MAX_SCALE, HOME_TYPE, HomeView
+from hapanel.engine.present.views import HOME_MAX_SCALE, HOME_TYPE, HeadingView, HomeView
 from hapanel.engine.runtime import (
     HOME_FOCUS,
     HOME_KEY,
@@ -114,7 +121,8 @@ def subscribed(fake: FakeHA) -> list[str]:  # noqa: F811
 @asynccontextmanager
 async def panel(
     fake: FakeHA, tmp_path: Path, creds: Path, seen: Seen, *,  # noqa: F811
-    raw: dict[str, Any] = RAW, plan: Any = PLAN, reads: bool | None = None, **knobs: Any,
+    raw: dict[str, Any] = RAW, plan: Any = PLAN, shared: Any = None,
+    reads: bool | None = None, areas: bool = True, **knobs: Any,
 ) -> AsyncIterator[Live]:
     """A full panel. With a plan and the link it has read the plan and subscribed to the
     entities of the plan's areas; `reads` says that `raw` has such a link."""
@@ -122,6 +130,7 @@ async def panel(
     fake.results["config/entity_registry/list"] = lambda _d: ENTITIES
     fake.results["config/area_registry/list"] = lambda _d: AREAS
     fake.results[PLAN_COMMAND] = lambda _d: {"value": plan}
+    fake.results[SHARED_COMMAND] = lambda _d: {"value": shared}
     async with running(
         fake, tmp_path, creds, on_popup=seen.surfaces.append,
         on_popup_frame=seen.frames.append, on_dialog=seen.dialogs.append, **knobs,
@@ -129,7 +138,7 @@ async def panel(
         await fake.wait_command(lambda: bool(fake.of_type("subscribe_entities")))
         if raw is RAW if reads is None else reads:
             await fake.wait_command(lambda: bool(fake.of_type(PLAN_COMMAND)))
-            if plan is not None:
+            if areas and (plan is not None or shared is not None):
                 await live.advance_until(lambda: "light.fx_beta" in subscribed(fake))
         await fake.push(fake.of_type("subscribe_entities")[-1]["id"], {"a": STATES})
         await live.until(lambda: Content.FULL in live.frames.contents())
@@ -197,6 +206,7 @@ async def test_no_plan_shows_the_note(
 ) -> None:
     seen = Seen()
     async with panel(fake, tmp_path, creds, seen, plan=None) as live:
+        await live.until(lambda: live.runtime._plan_read)
         card = await _open(live, seen)
         assert (card.note, card.home_boxes, card.home_rooms) == (HOME_NO_PLAN, (), ())
         assert (card.home_scale, live.runtime._popup.key) == (0.0, HOME_KEY)
@@ -313,32 +323,72 @@ async def test_a_room_tap_in_the_focused_view_opens_the_room_and_returns_to_the_
 
 
 @pytest.mark.parametrize(
-    ("path", "plan", "refused", "title"),
+    ("path", "plan", "refused", "title", "note"),
     [
-        (ROOM_PATH, None, False, "Alpha"),  # no plan
-        (ROOM_PATH, None, True, "Alpha"),  # the plan is not read
-        ("/homescape?room=fx_gamma", PLAN, False, "Gamma"),  # no room of the plan has the area
+        (ROOM_PATH, {**PLAN, "schema": 9}, False, "Alpha", HOME_NO_PLAN),  # a refused plan
+        (ROOM_PATH, None, False, "Alpha", HOME_NO_PLAN),
+        (ROOM_PATH, None, True, "Alpha", HOME_UNREAD),
+        ("/homescape?room=fx_gamma", PLAN, False, "Gamma", HOME_NO_ROOM),
     ],
 )
 async def test_a_room_link_without_its_room_in_the_plan_opens_the_room_pop_up(
     fake: FakeHA, tmp_path: Path, creds: Path,  # noqa: F811
-    path: str, plan: Any, refused: bool, title: str,
+    path: str, plan: Any, refused: bool, title: str, note: str,
 ) -> None:
     seen = Seen()
     if refused:
         fake.reject = lambda d: ("unknown_error", "busy") if d["type"] == PLAN_COMMAND else None
     async with panel(
         fake, tmp_path, creds, seen, raw=room_raw(path), plan=plan, reads=True,
+        areas=plan is PLAN,
     ) as live:
-        assert live.runtime._plan_read is not refused
         popup = live.runtime._popup
+        if not refused:
+            await live.until(lambda: live.runtime._plan_read)
+        assert live.runtime._plan_read is not refused
         live.runtime.ui_input(CardAction(TILE, "tap", 0.1))
         await live.until(lambda: popup.key == ROOM_KEY)
         assert (seen.surfaces[-1].title, seen.surfaces[-1].kind) == (title, "popup")
         assert popup.then is None and seen.dialogs == []
+        await live.until(lambda: any(f.views for f in seen.frames))
+        first = next(f.views for f in reversed(seen.frames) if f.views)[0]
+        assert isinstance(first, HeadingView) and first.heading == note
         live.runtime.ui_input(ClosePopup(seen.surfaces[-1].id))
         await live.until(lambda: seen.surfaces[-1] is None)
         assert popup.key == ""
+
+
+async def test_without_a_homescape_link_the_room_pop_up_gives_no_reason(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    """A pushed navigate can name a room on a dashboard without a link: no plan is read then."""
+    seen = Seen()
+    async with panel(fake, tmp_path, creds, seen, raw=PLAIN) as live:
+        assert live.runtime._navigate(ROOM_PATH)
+        popup = live.runtime._popup
+        assert popup.key == ROOM_KEY and popup.model is not None
+        assert "heading" not in [n.type for n in popup.model.live_nodes()]
+        assert not fake.of_type(PLAN_COMMAND)
+        popup.close()
+
+
+async def test_a_room_link_opens_the_shared_plan_when_the_user_has_none(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    seen = Seen()
+    async with panel(
+        fake, tmp_path, creds, seen, raw=room_raw(), plan=None, shared=PLAN, reads=True,
+    ) as live:
+        popup = live.runtime._popup
+        live.runtime.ui_input(CardAction(TILE, "tap", 0.1))
+        await live.until(lambda: popup.key == HOME_FOCUS + "fx_alpha")
+        await live.until(lambda: any(f.views for f in seen.frames))
+        assert seen.card().home_boxes and not seen.card().note
+        # A room opened from inside the house is not a fallback: it has no note.
+        assert live.runtime._navigate(ROOM_PATH) and popup.key == ROOM_KEY
+        assert popup.model is not None
+        assert "heading" not in [n.type for n in popup.model.live_nodes()]
+        popup.close()
 
 
 async def test_a_new_plan_keeps_the_focus_while_the_room_is_in_it(

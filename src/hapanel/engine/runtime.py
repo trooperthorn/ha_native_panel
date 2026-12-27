@@ -312,7 +312,7 @@ from hapanel.engine.present.frame import (
     conn_view,
     layer_view,
 )
-from hapanel.engine.present.home import Scene, build_scene, home_fields
+from hapanel.engine.present.home import Scene, build_scene, home_fields, missing_note
 from hapanel.engine.present.items import entity_name
 from hapanel.engine.present.presenter import Presenter, PresenterUpdate
 from hapanel.engine.present.taps import named_entities
@@ -1165,9 +1165,13 @@ class PanelRuntime:
             return False
         area_id = room_link(path)
         if area_id is not None:
-            if area_id and self._home_focus() is None and self._show_home(area_id):
+            if self._home_focus() is not None:
+                return self._show_room(area_id)
+            if area_id and self._show_home(area_id):
                 return True
-            return self._show_room(area_id)
+            # Without a Homescape link on the dashboard the plan is not read: nothing to explain.
+            note = missing_note(self._scene, self._plan_read) if needs_home(model) else ""
+            return self._show_room(area_id, note)
         if home_path(path, [view.path for view in model.views]):
             return self._show_home()
         if path.startswith("#"):
@@ -1235,8 +1239,9 @@ class PanelRuntime:
             seconds=MAP_SECONDS, then=(lambda: self._navigate(under)) if under else None,
         )
 
-    def _show_room(self, area_id: str) -> bool:
-        """Open a pop-up with the entities of this area, where a browser would open Homescape.
+    def _show_room(self, area_id: str, note: str = "") -> bool:
+        """Open a pop-up with the entities of this area, where a browser would open Homescape;
+        the `note` says in it why the home view did not open.
         False for an area the registries do not hold and in a pop-up that Home Assistant
         pushed. Leaving it over a focused home view shows that view again as a new plan
         would, the whole house once no room has the focus, never the focus as a room link."""
@@ -1249,7 +1254,7 @@ class PanelRuntime:
         if cut:
             log.info("room: entities cut to the bound; %d not drawn", cut)
         model = build_model(
-            room_config(area_id, registries, ROOM_KEY), registries,
+            room_config(area_id, registries, ROOM_KEY, note), registries,
             {s.entity_id: s for s in self._store.states()}, PolicyInputs(self._config),
         )
         back = (lambda: self._show_home(focus) or self._show_home()) if focus else (

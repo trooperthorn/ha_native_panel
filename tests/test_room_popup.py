@@ -16,6 +16,7 @@ from hapanel.engine.actions.session import NO_SUCH_PAGE, CardAction
 from hapanel.engine.importer.room import ROOM_EMPTY, ROOM_MAX_ENTITIES
 from hapanel.engine.layer import Content
 from hapanel.engine.popup import ClosePopup
+from hapanel.engine.present.home import HOME_UNREAD
 from hapanel.engine.present.views import HeadingView, TileView
 from hapanel.engine.runtime import PUSHED, ROOM_KEY, ROOM_SECONDS, PopupInput
 from test_runtime_live import CONSOLE_STATE_ENTITY, Live, creds, fake, rec, running
@@ -139,12 +140,12 @@ async def test_a_tap_on_a_room_link_opens_the_room_on_a_read_only_panel(
         assert popup.key == ROOM_KEY and seen.dialogs == []
         assert popup.model is not None
         nodes = list(popup.model.live_nodes())
-        assert [n.type for n in nodes] == ["heading", *["tile"] * 6]
-        assert [n.fields.get("entity") for n in nodes[1:]] == SHOWN
+        assert [n.type for n in nodes] == ["heading", "heading", *["tile"] * 6]
+        assert [n.fields.get("entity") for n in nodes[2:]] == SHOWN
         await live.until(lambda: any(f.views for f in seen.frames))
         cards = seen.views()
-        (heading,) = [c for c in cards if isinstance(c, HeadingView)]
-        assert heading.heading == "Ground floor"
+        headings = [c.heading for c in cards if isinstance(c, HeadingView)]
+        assert headings == ["Ground floor", HOME_UNREAD]
         tiles = [c for c in cards if isinstance(c, TileView)]
         assert [(t.name, t.visible) for t in tiles] == [
             ("Kitchen temperature", True), ("Kitchen humidity", True), ("Kitchen light", True),
@@ -183,8 +184,7 @@ async def test_an_area_with_nothing_to_show_opens_with_a_notice_line(
         await _tap(live, seen, 1)
         assert seen.surfaces[-1].title == "Attic" and seen.dialogs == []
         await live.until(lambda: any(f.views for f in seen.frames))
-        (card,) = seen.views()
-        assert isinstance(card, HeadingView) and card.heading == ROOM_EMPTY
+        assert [c.heading for c in seen.views()] == [HOME_UNREAD, ROOM_EMPTY]
 
 
 async def test_an_area_whose_binary_sensors_are_all_off_shows_the_notice_line(
@@ -195,7 +195,7 @@ async def test_an_area_whose_binary_sensors_are_all_off_shows_the_notice_line(
         await _tap(live, seen, 6)
         assert seen.surfaces[-1].title == "Den" and seen.dialogs == []
         await live.until(lambda: any(f.views for f in seen.frames))
-        tile, notice = seen.views()
+        _why, tile, notice = seen.views()
         assert isinstance(tile, TileView) and not tile.visible
         assert isinstance(notice, HeadingView) and notice.visible
         assert notice.heading == ROOM_EMPTY
@@ -223,7 +223,8 @@ async def test_a_long_list_is_cut_and_only_the_count_is_logged(
         await _tap(live, seen, 3)
         popup = live.runtime._popup
         assert popup.model is not None
-        assert len(list(popup.model.live_nodes())) == ROOM_MAX_ENTITIES
+        tiles = [n for n in popup.model.live_nodes() if n.type == "tile"]
+        assert len(tiles) == ROOM_MAX_ENTITIES
     lines = [r.getMessage() for r in caplog.records if r.name.startswith("hapanel")]
     assert "room: entities cut to the bound; 3 not drawn" in lines
     assert not any("pantry" in line or "light.p" in line for line in lines)
