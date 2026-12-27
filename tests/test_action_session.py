@@ -1,6 +1,7 @@
 """Taps to gated calls, and the one dialog (engine/actions/session.py)."""
 
 import asyncio
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -18,6 +19,7 @@ from hapanel.engine.actions.session import (
     CardControl,
     Dialog,
     DialogAnswer,
+    find_action,
 )
 from hapanel.engine.config import Config
 from hapanel.engine.ha.registries import Registries
@@ -51,9 +53,17 @@ CARDS: list[dict[str, Any]] = [
     _go("lock.side"), _go("cover.garage"), _go("cover.shade"), _go("lock.back"),
     _go("alarm_control_panel.home"), _go("binary_sensor.door"), _go("lock.front"),
     {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#security", "cards": []},
+    {k: v for k, v in _go("lock.side").items() if k != "hold_action"},
+    {**_go("cover.garage"), "hold_action": {"action": "none"}},
+    {"type": "tile", "entity": "alarm_control_panel.home", "tap_action": {
+        "action": "perform-action", "perform_action": "alarm_control_panel.alarm_disarm",
+        "target": {"entity_id": "alarm_control_panel.home"}}},
+    {"type": "custom:bubble-card", "card_type": "button", "button_type": "name",
+     "name": "Secret room", "tap_action": {"action": "navigate", "navigation_path": "#security"}},
     {"type": "entities", "entities": ["cover.shade", "light.lamp", "sensor.temp"]},
 ]
 GO_SIDE, GO_GARAGE, GO_SHADE, GO_BACK, GO_ALARM, GO_DOOR, GO_FRONT = range(8, 15)
+TAP_SIDE, TAP_GARAGE, TAP_DISARM, ICON_ONLY = range(16, 20)  # none has a hold action
 
 
 def state(entity_id: str, value: str, **attributes: Any) -> EntityState:
@@ -336,10 +346,98 @@ async def test_a_bubble_button_splits_icon_and_card() -> None:
 
 async def test_an_icon_gesture_without_its_own_action_runs_the_cards() -> None:
     rig = Rig()
-    await rig.act(2, "icon_hold")
-    assert rig.shown == []
     await rig.act(2, "icon_tap")
     assert rig.dialog is not None and rig.dialog.kind == INFO
+    rig = Rig()
+    await rig.act(1, "icon_hold")  # the card's hold, not its tap
+    assert rig.dialog is not None and rig.dialog.kind == INFO and rig.sent == []
+
+
+@pytest.mark.parametrize(
+    ("index", "slow", "quick"),
+    [
+        *((i, "hold", "tap") for i in (0, 2, 3, 5, TAP_SIDE, TAP_GARAGE, TAP_DISARM)),
+        *((i, "icon_hold", "tap") for i in (2, TAP_SIDE, TAP_GARAGE)),  # an icon without a tap
+        (0, "icon_hold", "icon_tap"),
+        (ICON_ONLY, "icon_hold", "icon_tap"),
+    ],
+)
+async def test_a_slow_press_without_a_hold_action_does_what_a_tap_does(
+    index: int, slow: str, quick: str
+) -> None:
+    """The same questions, notices, pages and calls, whatever the panel allows, and nothing is
+    sent after a stuck contact."""
+
+    async def outcome(gesture: str, seconds: float, options: dict[str, Any]) -> tuple[Any, ...]:
+        pin = FakePin(PinResult.RIGHT) if "pin" in options else None
+        rig = Rig(**{**options, "pin": pin})
+        await rig.act(index, gesture, seconds)
+        while rig.dialog is not None and rig.dialog.kind in (CONFIRM, PIN):
+            await rig.answer(True, "1234")
+        assert rig.shown or rig.went or rig.sent  # it did something
+        assert seconds < 30 or rig.sent == []
+        sent = [(m["domain"], m["service"], m["target"], m["service_data"]) for m in rig.sent]
+        return sent, rig.went, rig.shown, pin and pin.seen
+
+    for options in (
+        {}, {"pin": True}, {"pin": True, "keypad": True}, {"readonly": True},
+        {"actions_off": True}, {"config": Config(confirm_entities=("light.lamp",))},
+    ):
+        for seconds in (1.1, 31.0):
+            assert await outcome(slow, seconds, options) == await outcome(quick, seconds, options)
+
+
+def test_a_slow_press_on_an_icon_runs_the_hold_of_the_card_before_the_tap_of_the_icon() -> None:
+    card = {"type": "tile", "entity": "light.lamp", "hold_action": {"action": "more-info"},
+            "icon_tap_action": {"action": "toggle"}}
+    raw = {"views": [{"path": "home", "type": "sections", "sections": [{"cards": [card]}]}]}
+    model = build_model(raw, Registries(), {}, PolicyInputs(Config()))
+    found = find_action(model.views[0].sections[0].cards[0], "icon_hold")
+    assert found is not None and (found[0], found[1].kind) == ("hold", "more_info")
+
+
+@pytest.mark.parametrize("gesture", ["hold", "icon_hold"])
+async def test_a_slow_press_on_a_lock_or_garage_tile_brings_the_keypad(gesture: str) -> None:
+    for index, title, call in (
+        (TAP_SIDE, "Unlock Side?", "lock.unlock"),
+        (TAP_GARAGE, "Close Garage?", "cover.close_cover"),
+    ):
+        rig = Rig(pin=FakePin(PinResult.WRONG, PinResult.RIGHT))
+        await rig.act(index, gesture, 1.1)
+        assert rig.dialog is not None
+        assert (rig.dialog.kind, rig.dialog.title) == (PIN, title)
+        await rig.answer(True, "1111")
+        assert rig.sent == [] and rig.dialog is not None and rig.dialog.state == "Wrong PIN"
+        await rig.answer(True, "2222")
+        assert rig.calls() == [call] and rig.went == []
+
+
+async def test_a_stuck_contact_operates_no_lock_even_with_the_right_pin() -> None:
+    pin = FakePin(PinResult.RIGHT)
+    rig = Rig(pin=pin)
+    await rig.act(TAP_SIDE, "hold", 31.0)
+    await rig.answer(True, "2222")
+    assert pin.seen == ["2222"] and rig.sent == []
+
+
+async def test_a_card_without_an_action_for_the_gesture_is_logged_once_per_model(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG, logger="hapanel")
+    rig = Rig()
+    await rig.act(99)  # no such card
+    await rig.act(ICON_ONLY, "icon_tap")
+    assert caplog.records == [] and rig.went == ["#security"]
+    for gesture in ("tap", "tap", "hold"):
+        await rig.act(ICON_ONLY, gesture)
+    rig.session.set_model(rig.model, Registries(), Translations(), keep_info=True)
+    await rig.act(ICON_ONLY)
+    line = "a card has no action for this gesture"
+    assert [r.getMessage() for r in caplog.records] == [line]
+    rig.session.set_model(rig.model, Registries(), Translations())
+    await rig.act(ICON_ONLY)
+    assert [r.getMessage() for r in caplog.records] == [line, line]
+    assert rig.went == ["#security"] and rig.sent == [] and rig.shown == []
 
 
 @pytest.mark.parametrize("bad", ["double_tap", "", "tap_action"])

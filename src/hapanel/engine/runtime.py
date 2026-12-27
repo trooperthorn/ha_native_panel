@@ -1396,6 +1396,7 @@ class PanelRuntime:
         return self._layer_content is Content.LOCKED and not self._stale()
 
     async def _cancel_pump(self) -> None:
+        self._popup.close()  # its time limit and its next frame are tasks too
         pump, self._pump = self._pump, None
         if pump is not None:
             pump.cancel()

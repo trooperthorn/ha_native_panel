@@ -5,7 +5,9 @@ finds the card's action in the model, resolves a toggle from the store and hands
 `Gate.submit`; a call that needs a confirmation waits for the answer to its dialog.
 
 Gestures: `tap`, `hold`, `icon_tap` and `icon_hold`. An icon gesture whose own action is absent or
-`none` falls through to the card's, as a click does in the browser. Double taps are not read.
+`none` falls through to the card's, as a click does in the browser. A hold that then has no action,
+or `none`, runs what a tap at the same place runs, as Bubble Card (tools/tap-actions.js) and the
+frontend (has-action.ts, action-handler-directive.ts) do. Double taps are not read.
 A bubble-card's top-level `tap_action` belongs to its icon and `button_action.tap_action` to the
 card (ha_card_bubble components/base-card/create.js).
 
@@ -16,7 +18,8 @@ unknown, where the frontend would guess. A one-service pair (button, scene) need
 A tap on a lock or garage-door tile whose `tap_action` only navigates runs that toggle instead,
 when a panel PIN is installed and the gate would ask for it: the keypad comes up at once. Without
 a PIN, with a switch off, or when another card of the dashboard does not operate the entity, the
-navigate runs. A hold and an icon tap always keep the YAML's action.
+navigate runs. A hold action and an icon tap always keep the YAML's action; a hold that runs the
+`tap_action` for want of its own counts as the tap.
 
 A tap on one item of a card (a badge, a glance cell, a row) arrives as the item's index and key
 (`present.taps`). It opens more-info or navigates. An item that would call a service gets the
@@ -29,7 +32,9 @@ name its id, a yes within `ARM_SECONDS` of opening is ignored (a double tap must
 leaving the main view or losing the connection drops the dialog unanswered.
 
 `Dialog` texts are fixed words plus the entity name, its formatted state and plain attributes; the
-GUI draws them as plain text. Log lines carry reasons only.
+GUI draws them as plain text. Log lines carry reasons only. A press on a card that has no action
+for it, such as the name of a bubble button whose only action is its icon's, does nothing, as in the
+browser, and is logged once per card and model.
 """
 
 import asyncio
@@ -78,7 +83,7 @@ _BUBBLE_SLOTS = {
     TAP: "button_action.tap_action", HOLD: "button_action.hold_action",
     ICON_TAP: "tap_action", ICON_HOLD: "hold_action",
 }
-_FALLBACK = {ICON_TAP: TAP, ICON_HOLD: HOLD}
+_FALLBACK = {ICON_TAP: (TAP,), HOLD: (TAP,), ICON_HOLD: (HOLD, ICON_TAP, TAP)}
 _STATES_OFF = frozenset({"off", "closed", "locked"})
 _NO_STATE = frozenset({"unavailable", "unknown"})
 # A pop-up or a view of this dashboard, the rule the importer checks a card's navigate with.
@@ -202,15 +207,17 @@ class _Policy(Protocol):
     def pin_entities(self) -> tuple[str, ...]: ...
 
 
-def find_action(node: CardNode, gesture: str) -> ActionSpec | None:
-    """The action the gesture runs, or None when the card has none for it."""
+def find_action(node: CardNode, gesture: str) -> tuple[str, ActionSpec] | None:
+    """The action the gesture runs and the gesture it belongs to, or None when the card has none
+    for it."""
     bubble = node.type == "custom:bubble-card"
     slots = _BUBBLE_SLOTS if bubble else _SLOTS
     by_slot = {entry.path: entry.spec for entry in node.actions}
-    spec = by_slot.get(slots[gesture])
-    if (spec is None or spec.kind == "none") and gesture in _FALLBACK:
-        spec = by_slot.get(slots[_FALLBACK[gesture]])
-    return None if spec is None or spec.kind == "none" else spec
+    for name in (gesture, *_FALLBACK.get(gesture, ())):
+        spec = by_slot.get(slots[name])
+        if spec is not None and spec.kind != "none":
+            return name, spec
+    return None
 
 
 def _wants_code(service: str, state: EntityState) -> bool:
@@ -266,6 +273,7 @@ class ActionSession:
         self._dialog: Dialog | None = None
         self._entity = ""  # the entity an info dialog shows
         self._path = ""  # and the card it was opened from
+        self._no_action: set[str] = set()  # cards of this model logged for having no action
         self._for_code = False  # the open pin dialog asks for an alarm or lock code
         self._pending: CallRequest | None = None
         self._last_id = 0
@@ -281,6 +289,8 @@ class ActionSession:
         """A new allowlist from a new model; an open question no longer applies. With `keep_info`
         (only the registries changed) a dialog that asks nothing stays open."""
         self._registries, self._translations = registries, translations
+        if not keep_info:
+            self._no_action.clear()
         allowlist = Allowlist.from_model(model)
         if self._gate is None:
             self._gate = Gate(
@@ -299,17 +309,23 @@ class ActionSession:
         if self._dialog is not None and self._dialog.kind != NOTICE:
             return  # a dialog is modal, whatever the screen let through
         node = self._node(action.path)
-        spec = None if node is None else find_action(node, action.gesture)
-        if spec is None:
+        if node is None:
             return
+        found = find_action(node, action.gesture)
+        if found is None:
+            if action.path not in self._no_action:
+                self._no_action.add(action.path)
+                log.info("a card has no action for this gesture")
+            return
+        gesture, spec = found
         if (
             spec.kind == "more_info" and spec.entity_id is not None
-            and node is not None and node.type == "picture-entity"
+            and node.type == "picture-entity"
             and node.fields.get("entity") == spec.entity_id and self._show_camera(node)
         ):
             return
         direct = None
-        if action.gesture == TAP and node is not None:
+        if gesture == TAP and action.gesture != ICON_TAP:
             direct = self._guarded_toggle(node, spec)
         if direct is not None:
             state = self._store.get(direct.entity_id or "")

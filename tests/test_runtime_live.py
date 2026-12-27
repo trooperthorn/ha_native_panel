@@ -306,6 +306,8 @@ async def running(
     finally:
         await asyncio.to_thread(runtime.stop, 5.0)
         assert not any(t.name == runtime_module.THREAD_NAME for t in threading.enumerate())
+        # A task of an open pop-up that outlives the loop is logged in some later test.
+        assert runtime._popup._expiry is None and runtime._popup._pump is None  # noqa: SLF001
 
 
 @pytest.fixture

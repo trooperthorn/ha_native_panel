@@ -170,10 +170,29 @@ async def test_a_card_of_the_room_asks_the_gate_which_sends_nothing_read_only(
         popup = live.runtime._popup
         assert popup.model is not None and popup.view is not None
         light = next(n for n in popup.model.live_nodes() if n.fields.get("entity") == SHOWN[2])
-        for gesture in ("tap", "icon_tap"):
-            live.runtime.ui_input(PopupInput(popup.view.id, CardAction(light.path, gesture, 0.1)))
-            await live.heartbeat()
+        # The icon toggles; a tap would only open the light's information.
+        live.runtime.ui_input(PopupInput(popup.view.id, CardAction(light.path, "icon_tap", 0.1)))
+        await live.until(lambda: bool(seen.dialogs))
+        assert [d.title for d in seen.dialogs] == ["This panel is read-only"]
         assert popup.key == ROOM_KEY and not fake.of_type("call_service")
+
+
+async def test_a_late_tap_on_a_covered_card_does_not_reach_the_card_of_the_room(
+    fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
+) -> None:
+    """The second half of a double tap: the main view's paths are the pop-up's paths too."""
+    seen = Seen()
+    async with panel(fake, tmp_path, creds, seen) as live:
+        await _tap(live, seen, 0)
+        popup = live.runtime._popup
+        assert popup.model is not None
+        paths = {n.path: n.fields.get("entity") for n in popup.model.live_nodes()}
+        assert paths[f"{CARD}[4]"] == "light.kitchen"
+        for gesture in ("icon_tap", "tap"):
+            live.runtime.ui_input(CardAction(f"{CARD}[4]", gesture, 0.1))
+            await live.heartbeat()
+        assert seen.dialogs == [] and not fake.of_type("call_service")
+        assert popup.key == ROOM_KEY and len(seen.surfaces) == 1
 
 
 async def test_an_area_with_nothing_to_show_opens_with_a_notice_line(

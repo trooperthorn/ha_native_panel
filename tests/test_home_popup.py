@@ -71,6 +71,7 @@ RAW: dict[str, Any] = {"views": [{"path": "overview", "type": "sections", "secti
     {"cards": [{"type": "tile", "entity": "light.hall", "tap_action": HOME_TAP}]},
 ]}]}
 ROOM_PATH = "/bca141a7_homescape_fork?room=fx_alpha"
+ROOM_TAP = {"action": "navigate", "navigation_path": ROOM_PATH}
 
 
 def room_raw(path: str = ROOM_PATH) -> dict[str, Any]:
@@ -300,6 +301,40 @@ async def test_a_room_link_opens_the_home_view_focused_on_the_room(
         await live.time.advance(HOME_SECONDS + 1)
         await live.until(lambda: seen.surfaces[-1] is None)
         assert popup.key == ""
+
+
+@pytest.mark.parametrize(
+    ("actions", "key"),
+    [
+        ({"button_action": {"tap_action": ROOM_TAP}}, HOME_FOCUS + "fx_alpha"),
+        ({"tap_action": ROOM_TAP}, "#alpha"),  # the icon's action only: the tap does nothing
+    ],
+)
+async def test_a_bubble_button_in_a_pop_up_opens_the_shared_house_by_its_button_action(
+    fake: FakeHA, tmp_path: Path, creds: Path, actions: dict[str, Any], key: str  # noqa: F811
+) -> None:
+    raw: dict[str, Any] = {"views": [{"path": "overview", "type": "sections", "sections": [
+        {"cards": [
+            {"type": "tile", "entity": "light.hall", "tap_action": {
+                "action": "navigate", "navigation_path": "#alpha"}},
+            {"type": "custom:bubble-card", "card_type": "pop-up", "hash": "#alpha", "cards": [
+                {"type": "custom:bubble-card", "card_type": "button", "button_type": "name",
+                 "name": "3D view", **actions},
+            ]},
+        ]},
+    ]}]}
+    seen = Seen()
+    async with panel(
+        fake, tmp_path, creds, seen, raw=raw, plan=None, shared=PLAN, reads=True,
+    ) as live:
+        popup = live.runtime._popup
+        live.runtime.ui_input(CardAction(TILE, "tap", 0.1))
+        await live.until(lambda: popup.key == "#alpha")
+        assert popup.view is not None and popup.model is not None
+        (button,) = list(popup.model.live_nodes())
+        live.runtime.ui_input(PopupInput(popup.view.id, CardAction(button.path, "tap", 0.1)))
+        await live.heartbeat()
+        assert (popup.key, seen.dialogs) == (key, [])
 
 
 async def test_a_room_tap_in_the_focused_view_opens_the_room_and_returns_to_the_focus(
