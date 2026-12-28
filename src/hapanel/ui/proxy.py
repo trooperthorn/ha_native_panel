@@ -10,6 +10,7 @@ the property is not named `children`, which every QObject already has.
 """
 
 from collections.abc import Callable, Iterable
+from dataclasses import asdict
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, QPointF, QRectF, Signal
@@ -145,6 +146,11 @@ FIELDS: dict[str, tuple[str, str]] = {
     "changed_text": ("changedText", "changedTextChanged"),
     "home_boxes": ("homeBoxes", "homeBoxesChanged"),
     "home_rooms": ("homeRooms", "homeRoomsChanged"),
+    "home_lamps": ("homeLamps", "homeLampsChanged"),
+    "home_glows": ("homeGlows", "homeGlowsChanged"),
+    "home_screens": ("homeScreens", "homeScreensChanged"),
+    "home_marks": ("homeMarks", "homeMarksChanged"),
+    "home_labels": ("homeLabels", "homeLabelsChanged"),
     "home_scale": ("homeScale", "homeScaleChanged"),
     "home_x": ("homeX", "homeXChanged"),
     "home_z": ("homeZ", "homeZChanged"),
@@ -258,6 +264,11 @@ _DEFAULTS: dict[str, Any] = {
     "changed_text": "",
     "home_boxes": (),
     "home_rooms": (),
+    "home_lamps": (),
+    "home_glows": (),
+    "home_screens": (),
+    "home_marks": (),
+    "home_labels": (),
     "home_scale": 0.0,
     "home_x": 0.0,
     "home_z": 0.0,
@@ -506,6 +517,10 @@ def _home_box_map(box: HomeBox) -> dict[str, Any]:
     }
 
 
+# What the states show in the home card: flat records whose fields QML reads by their own names.
+_HOME_LIVE = ("home_lamps", "home_glows", "home_screens", "home_marks", "home_labels")
+
+
 def _home_room_map(room: HomeRoom) -> dict[str, Any]:
     """One room rectangle of the home card as the plain map QML reads."""
     return {
@@ -579,6 +594,8 @@ def _getter(field: str) -> Callable[["CardProxy"], Any]:
         return lambda self: [_home_box_map(box) for box in self._values["home_boxes"]]
     if field == "home_rooms":
         return lambda self: [_home_room_map(room) for room in self._values["home_rooms"]]
+    if field in _HOME_LIVE:
+        return lambda self: [asdict(entry) for entry in self._values[field]]
     if field == "child_paths":
         return lambda self: list(self._values["child_paths"])
     if field == "controls":
@@ -701,6 +718,11 @@ class CardProxy(QObject):
     changedTextChanged = Signal()  # noqa: N815
     homeBoxesChanged = Signal()  # noqa: N815
     homeRoomsChanged = Signal()  # noqa: N815
+    homeLampsChanged = Signal()  # noqa: N815
+    homeGlowsChanged = Signal()  # noqa: N815
+    homeScreensChanged = Signal()  # noqa: N815
+    homeMarksChanged = Signal()  # noqa: N815
+    homeLabelsChanged = Signal()  # noqa: N815
     homeScaleChanged = Signal()  # noqa: N815
     homeXChanged = Signal()  # noqa: N815
     homeZChanged = Signal()  # noqa: N815
@@ -865,6 +887,11 @@ class CardProxy(QObject):
     changedText = Property(str, _getter("changed_text"), notify=changedTextChanged)  # noqa: N815
     homeBoxes = Property(list, _getter("home_boxes"), notify=homeBoxesChanged)  # noqa: N815
     homeRooms = Property(list, _getter("home_rooms"), notify=homeRoomsChanged)  # noqa: N815
+    homeLamps = Property(list, _getter("home_lamps"), notify=homeLampsChanged)  # noqa: N815
+    homeGlows = Property(list, _getter("home_glows"), notify=homeGlowsChanged)  # noqa: N815
+    homeScreens = Property(list, _getter("home_screens"), notify=homeScreensChanged)  # noqa: N815
+    homeMarks = Property(list, _getter("home_marks"), notify=homeMarksChanged)  # noqa: N815
+    homeLabels = Property(list, _getter("home_labels"), notify=homeLabelsChanged)  # noqa: N815
     homeScale = Property(float, _getter("home_scale"), notify=homeScaleChanged)  # noqa: N815
     homeX = Property(float, _getter("home_x"), notify=homeXChanged)  # noqa: N815
     homeZ = Property(float, _getter("home_z"), notify=homeZChanged)  # noqa: N815

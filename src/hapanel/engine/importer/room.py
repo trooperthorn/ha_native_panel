@@ -75,7 +75,7 @@ def home_link(path: str) -> bool:
     return _homescape(path) is not None and room_link(path) is None
 
 
-def _valid(raw: str | None) -> list[str]:
+def valid_ids(raw: str | None) -> list[str]:
     try:
         return validate_entity_ids([raw] if raw else [])
     except ValueError:
@@ -98,14 +98,14 @@ def area_rooms(area_ids: Iterable[str], registries: Registries) -> dict[str, Roo
         own = registries.entity_area(entry.entity_id)
         if own is None or own not in found:
             continue
-        for entity_id in _valid(entry.entity_id):
+        for entity_id in valid_ids(entry.entity_id):
             if (domain := entity_id.partition(".")[0]) in ROOM_DOMAINS:
                 found[own].append((ROOM_DOMAINS.index(domain), entity_id))
     for area_id, pairs in found.items():
         area = registries.areas[area_id]
         entities = tuple(entity_id for _, entity_id in sorted(pairs))
         rooms[area_id] = Room(
-            (*_valid(area.temperature_entity_id), *_valid(area.humidity_entity_id)),
+            (*valid_ids(area.temperature_entity_id), *valid_ids(area.humidity_entity_id)),
             entities[:ROOM_MAX_ENTITIES], max(0, len(entities) - ROOM_MAX_ENTITIES),
         )
     return rooms

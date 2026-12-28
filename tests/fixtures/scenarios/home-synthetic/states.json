@@ -16,6 +16,14 @@
     "context": {"id": "clight_fx_beta", "parent_id": null, "user_id": null}
   },
   {
+    "entity_id": "media_player.fx_tv",
+    "state": "playing",
+    "attributes": {"friendly_name": "Screen beta", "device_class": "tv"},
+    "last_changed": "2026-12-01T10:00:00+00:00",
+    "last_updated": "2026-12-01T10:00:00+00:00",
+    "context": {"id": "cmedia_player_fx_tv", "parent_id": null, "user_id": null}
+  },
+  {
     "entity_id": "input_select.console_state",
     "state": "normal",
     "attributes": {"options": ["normal", "limited", "locked"], "friendly_name": "Console state"},

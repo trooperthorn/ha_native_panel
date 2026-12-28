@@ -180,7 +180,12 @@ _HOME_BOX: Mapping[str, FieldSpec] = {
     "x": NUM, "y": NUM, "z": NUM, "sx": NUM, "sy": NUM, "sz": NUM, "color": STR,
 }
 _HOME_ROOM: Mapping[str, FieldSpec] = {
-    "id": STR, "area": STR, "x": NUM, "z": NUM, "w": NUM, "d": NUM,
+    "id": STR, "area": STR, "name": STR, "climate": LIST, "x": NUM, "z": NUM, "w": NUM,
+    "d": NUM,
+}
+_HOME_DEVICE: Mapping[str, FieldSpec] = {
+    "kind": STR, "room": STR, "entities": LIST, "wall": BOOL, "x": NUM, "y": NUM, "z": NUM,
+    "rot": NUM, "len": NUM,
 }
 
 
@@ -282,7 +287,7 @@ SCHEMAS: Mapping[str, Mapping[str, FieldSpec]] = {
     "custom:bubble-card": _schema(card_type=STR),
     HOME_CARD: _schema(
         boxes=FieldSpec((list,), item=_HOME_BOX), rooms=FieldSpec((list,), item=_HOME_ROOM),
-        note=STR, focus=STR,
+        devices=FieldSpec((list,), item=_HOME_DEVICE), note=STR, focus=STR,
     ),
     # vertical-stack-in-card, auto-entities, mini-media-player, universal-remote-card, alarmo-card,
     # horizon-card and power-flow-card-plus have no local fork (frontend-and-cards.md Part A, B9).
@@ -706,7 +711,7 @@ _ENTRIES: tuple[RegistryEntry, ...] = (
     _entry("custom:universal-remote-card", _P, "placeholder in release 1", _classify_remote),
     _entry("custom:html-template-card", _X, "dropped and rebuilt as a native widget"),
     _entry("custom:alarmo-card", _D, "arm modes and keypad"),
-    _entry(HOME_CARD, _D, "the Homescape plan as boxes, one level, fixed camera"),
+    _entry(HOME_CARD, _D, "the Homescape plan as boxes with its devices' states, one level"),
 )
 
 REGISTRY: Mapping[str, RegistryEntry] = {e.type: e for e in _ENTRIES}

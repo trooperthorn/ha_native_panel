@@ -1309,9 +1309,10 @@ class PanelRuntime:
         self._plan, self._plan_read = plan, True
         self._scene = None if plan is None else build_scene(plan)
         if self._sequence is not None:
-            rooms = () if self._scene is None else self._scene.rooms
-            self._sequence.set_home_areas(
-                tuple(dict.fromkeys(room.area_id for room in rooms if room.area_id))
+            scene = self._scene or Scene((), ())
+            self._sequence.set_home(
+                tuple(dict.fromkeys(room.area_id for room in scene.rooms if room.area_id)),
+                tuple(dict.fromkeys(e for d in scene.devices for e in d.item.entities)),
             )
         focus = self._home_focus()
         if focus is not None and not self._show_home(focus):

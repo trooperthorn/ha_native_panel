@@ -351,6 +351,13 @@ def _custom(acc: _Acc, card_type: str, fields: Mapping[str, Any]) -> None:
         for key in ("media_player_id", "remote_id", "keyboard_id"):
             if key in fields:
                 acc.add(fields[key], key)
+    elif card_type == "custom:hapanel-home":
+        for key, name in (("rooms", "climate"), ("devices", "entities")):
+            entries = fields.get(key)
+            for index, item in enumerate(entries if isinstance(entries, list) else ()):
+                ids = item.get(name) if isinstance(item, dict) else None
+                for raw in ids if isinstance(ids, list) else ():
+                    acc.add(raw, f"{key}[{index}].{name}")
     elif card_type == "custom:auto-entities":
         flt = fields.get("filter")
         selector = {"filter": flt} if isinstance(flt, dict) else {}

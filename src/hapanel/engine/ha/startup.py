@@ -36,10 +36,10 @@ state callback. After the handshake (`supported_features` is id 1, `auth/current
    and auto-entities see new entities.
 
 The home view: with a `plan` source, the hand-off and every re-import enable it only while the
-model links to the home view or to a room (`plan.needs_home`). `set_home_areas` names the
-areas the plan's rooms open; while the model has that link their room pop-ups' entities are
-in the subscription set, and a change of the areas alone builds only that set again, without
-an import.
+model links to the home view or to a room (`plan.needs_home`). `set_home` names the
+areas the plan's rooms open and the entities its devices show; while the model has that link
+the entities and those of the areas' room pop-ups are in the subscription set, and a change of
+these alone builds only that set again, without an import.
 
 A CommandError from `get_config`, a registry list or `get_states`, or a `get_states` result that
 is not a list, ends the session and the supervisor reconnects. Home Assistant text that is logged
@@ -154,6 +154,7 @@ _LOVELACE = "lovelace"
 _THEMES = "themes"
 _HOME = "home"  # the areas of the home view changed: only the subscription set is built again
 HOME_MAX_AREAS = 48  # areas of the plan whose entities are subscribed (default, open to change)
+HOME_MAX_ENTITIES = 512  # entities of the plan's devices that are subscribed (likewise)
 DEBOUNCE_SECONDS = 1.0
 RETRY_SECONDS = 60.0
 
@@ -290,6 +291,7 @@ class StartupSequence:
     ) -> None:
         self._plan = plan
         self._home_areas: tuple[str, ...] = ()
+        self._home_entities: tuple[str, ...] = ()
         self._forecasts = forecasts
         self._calendars = calendars
         self._history = history
@@ -456,17 +458,24 @@ class StartupSequence:
         self._pending.add(key)
         self._wake.set()
 
-    def set_home_areas(self, areas: tuple[str, ...]) -> None:
-        """The areas the rooms of the home view open. Their room pop-ups' entities join the
-        subscription set while the dashboard links to the home view."""
+    def set_home(self, areas: tuple[str, ...], entities: tuple[str, ...] = ()) -> None:
+        """The areas the rooms of the home view open, whose room pop-ups' entities join the
+        subscription set while the dashboard links to the home view, and the `entities` that
+        the plan's devices show, which join it too."""
         self._home_areas = areas[:HOME_MAX_AREAS]
+        self._home_entities = entities[:HOME_MAX_ENTITIES]
+        if len(entities) > HOME_MAX_ENTITIES:
+            log.warning("home: device entities cut to the bound; %d not subscribed",
+                        len(entities) - HOME_MAX_ENTITIES)
         self._note(_HOME)
 
     def _ids_for(self, model: Dashboard | None) -> tuple[str, ...]:
+        home = model is not None and needs_home(model)
         return subscription_ids(
             model, self._config, section_visibility=self._section_visibility,
             implicit_entities=self._implicit_entities, registries=self._registries,
-            home_areas=self._home_areas if model is not None and needs_home(model) else (),
+            home_areas=self._home_areas if home else (),
+            home_entities=self._home_entities if home else (),
         ).ids
 
     async def _resubscribe(self, model: Dashboard) -> None:

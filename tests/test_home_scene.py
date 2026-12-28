@@ -287,7 +287,8 @@ def test_the_card_fields_carry_an_area_only_when_the_registries_hold_it() -> Non
     fields = home_fields(built, registries)
     assert fields["note"] == ""
     assert fields["rooms"] == [
-        {"id": "a", "area": "kitchen", "x": 0.0, "z": 0.0, "w": 4.0, "d": 3.0},
+        {"id": "a", "area": "kitchen", "name": "Kitchen", "x": 0.0, "z": 0.0, "w": 4.0,
+         "d": 3.0},
         {"id": "b", "x": 4.0, "z": 0.0, "w": 4.0, "d": 3.0},
         {"id": "c", "x": 0.0, "z": 5.0, "w": 1.0, "d": 1.0},
     ]
@@ -296,7 +297,10 @@ def test_the_card_fields_carry_an_area_only_when_the_registries_hold_it() -> Non
         "x": 2.0, "y": -FLOOR_T / 2, "z": 1.5, "sx": 4.0, "sy": FLOOR_T, "sz": 3.0,
         "color": "#ecdcc4",
     }
-    assert home_fields(None, registries) == {"boxes": [], "rooms": [], "note": HOME_NO_PLAN}
+    assert fields["devices"] == []
+    assert home_fields(None, registries) == {
+        "boxes": [], "rooms": [], "devices": [], "note": HOME_NO_PLAN,
+    }
 
 
 def test_a_focus_tints_the_floors_of_its_area_and_nothing_else() -> None:
@@ -314,13 +318,13 @@ def test_a_focus_tints_the_floors_of_its_area_and_nothing_else() -> None:
     for index in changed:
         old, new = plain["boxes"][index], focused["boxes"][index]
         assert {**new, "color": old["color"]} == old
-        assert (old["color"], new["color"]) == ("#ecdcc4", "#f5ba62")
-    assert FOCUS_COLOR == "#ff9800"
+        assert (old["color"], new["color"]) == ("#ecdcc4", "#a8c8dd")
+    assert FOCUS_COLOR == "#64b5f6"
     # An area with no room in the scene tints nothing; the scene itself is never changed.
     assert home_fields(built, registries, focus="cellar")["boxes"] == plain["boxes"]
     assert home_fields(built, registries) == plain
     assert home_fields(None, registries, focus="kitchen") == {
-        "boxes": [], "rooms": [], "note": HOME_NO_PLAN,
+        "boxes": [], "rooms": [], "devices": [], "note": HOME_NO_PLAN,
     }
 
 

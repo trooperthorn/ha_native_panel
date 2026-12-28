@@ -503,7 +503,8 @@ def test_the_power_flow_card_draws_plain_text_with_no_touch_and_one_moving_dot()
 
 def test_the_home_scene_has_no_shadows_and_no_antialiasing() -> None:
     """The scene of the home card: shadows and anti-aliasing are off and written out, nothing
-    in it moves, picks or loads a picture, and it is the only file that imports QtQuick3D,
+    in it moves or picks, its one picture is the panel's own, and it is the only file that
+    imports QtQuick3D,
     loaded by the 2D card only when the window draws with OpenGL."""
     scene = _text("cards/HomeScene.qml")
     for line in (
@@ -515,17 +516,29 @@ def test_the_home_scene_has_no_shadows_and_no_antialiasing() -> None:
     assert re.findall(r"\b(?:antialiasing\w*|\w*AAEnabled|aoEnabled): *(\S+)", scene) == [
         "SceneEnvironment.NoAA", "false", "false", "false",
     ]
-    # One light, which casts no shadow; every box neither casts nor receives one.
-    assert scene.count("Light {") == 1 and scene.count("Model {") == 1
+    # One light, which casts no shadow, however many lamps the house has: a lamp is a shape
+    # that glows and a picture of light on the floor. No model casts or receives a shadow.
+    models = scene.count("Model {")
+    assert scene.count("Light {") == 1 and models == 6
     assert re.findall(r"\b(castsShadows?|receivesShadows): *(\w+)", scene) == [
-        ("castsShadow", "false"), ("castsShadows", "false"), ("receivesShadows", "false"),
+        ("castsShadow", "false"),
+        *[("castsShadows", "false"), ("receivesShadows", "false")] * models,
+    ]
+    # The lists of the states are followed by their length, so a new state changes the objects
+    # that are there; only the house itself is a list.
+    assert re.findall(r"model: (.*)", scene) == [
+        "root.card ? root.card.homeBoxes : []", "root.lamps.length", "root.screens.length",
+        "root.glows.length",
     ]
     for word in (
         "MSAA", "SSAA", "ProgressiveAA", "Animation", "Animator", "Behavior", "Timer", "pick",
-        "Texture", "Effect", "samples",
+        "Effect", "samples",
     ):
         assert word not in scene, word
-    assert 'source: "#Cube"' in scene and scene.count("source:") == 1
+    assert set(re.findall(r"source: (.*)", scene)) == {
+        '"#Cube"', '"#Cube"  // 100 units a side', '"#Sphere"', '"#Rectangle"', '"glow.png"',
+    }
+    assert scene.count("Texture {") == 1
     for path in QML_ROOT.rglob("*.qml"):
         text = path.read_text(encoding="ascii")
         assert ("import QtQuick3D" in text) == (path.name == "HomeScene.qml"), path.name
@@ -543,7 +556,7 @@ def test_the_home_scene_has_no_shadows_and_no_antialiasing() -> None:
     assert card.count("Loader {") == 1 and 'source: "HomeScene.qml"' in card
     assert 'objectName: card ? "card:" + card.path : "card"' in card
     assert "property bool stale: false" in card and 'objectName: "staleMark"' in card
-    assert "Handler" not in card and card.count("ItemPress {") == 1
+    assert "Handler" not in card and card.count("ItemPress {") == 2
     assert "onPicked: (index, key) => root.itemPicked(index, key)" in card
     # No surface format anywhere in the GUI, so the window has no multisampling either.
     for path in (QML_ROOT.parent).rglob("*.py"):

@@ -10,9 +10,12 @@ raises. It refuses the whole plan, with one fixed log word, for an envelope vers
 without a layout, a layout version other than 1, a count over a bound, a number that is not
 finite or lies beyond `MAX_METRES` (the far edge of a rectangle too), and a rectangle without
 a size. Of a room it keeps the id, the area id when it has the shape of one, the type, the
-floor, the rectangles and the open walls; of the items only the doors and garage doors, as a
-place, a direction and half a width.
-Names, entity ids and every other key are never stored and nothing of the plan is logged.
+floor, the rectangles and the open walls; of the items the doors and garage doors, as a place, a
+direction and half a width, and every item that is linked to an entity (`PlanItem`): its kind,
+place, direction, length and entity ids, so the home view can show their states. An item that
+cannot be read is left out, and so are the linked ones after the first `MAX_LINKED`: neither
+takes the house away.
+Names and every other key are never stored and nothing of the plan is logged, entity ids included.
 
 `needs_home(model)` says whether the imported dashboard links to the home view or to a room,
 which opens the home view at that room; only then does
@@ -33,6 +36,7 @@ from time import monotonic as monotonic_time
 from typing import Any, Protocol
 
 from hapanel.engine.ha.conn import CommandError, ConnectionClosed, HAConnection, HAConnectionError
+from hapanel.engine.ha.digest import is_entity_id
 from hapanel.engine.ha.history import _wait_any
 from hapanel.engine.importer.model import Dashboard, home_path
 from hapanel.engine.importer.room import _AREA_ID, room_link
@@ -53,6 +57,8 @@ MAX_PARTS = 16  # extra rectangles of one room (default, open to change)
 MAX_RECTS = 256  # per level (default, open to change)
 MAX_DOORS = 256  # per level (default, open to change)
 MAX_ITEMS_SCANNED = 4000  # per level (default, open to change)
+MAX_LINKED = 256  # items with an entity, per level (default, open to change)
+MAX_ITEM_ENTITIES = 8  # entities of one item (default, open to change)
 MAX_METRES = 500.0  # the largest coordinate and size (default, open to change)
 MAX_ID_LENGTH = 64
 MAX_LOGGED_CODES = 16
@@ -62,6 +68,7 @@ FLOORS = (
     "crosswalk", "parking", "gravel", "water",
 )
 _CODE = re.compile(r"[a-z0-9_]{1,64}")
+_KIND = re.compile(r"[A-Za-z0-9]{1,32}")
 _LOGGED: set[str] = set()
 
 
@@ -98,10 +105,23 @@ class PlanDoor:
 
 
 @dataclass(frozen=True, slots=True)
+class PlanItem:
+    kind: str  # the fork's ItemKind, as written
+    x: float
+    y: float  # lifted this far from its own height (the fork's Item.y)
+    z: float
+    rot: float  # as for a door
+    length: float | None  # the fork's Item.len
+    wall: bool  # variant "wall": a TV on the wall, not on a stand
+    entities: tuple[str, ...]  # the main one first; at least one
+
+
+@dataclass(frozen=True, slots=True)
 class PlanLevel:
     elevation: int
     rooms: tuple[PlanRoom, ...]
     doors: tuple[PlanDoor, ...]
+    items: tuple[PlanItem, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +201,28 @@ def _door(raw: Mapping[str, Any]) -> PlanDoor | None:
     )
 
 
+def _item(raw: Mapping[str, Any]) -> PlanItem | None:
+    """An item that is linked to an entity; None for any other and for one that cannot be
+    read."""
+    kind, extras, length = raw.get("kind"), raw.get("extras"), raw.get("len")
+    entities: list[str] = []
+    for entity_id in (raw.get("entityId"), *(extras if isinstance(extras, list) else ())):
+        if len(entities) == MAX_ITEM_ENTITIES:
+            break
+        if isinstance(entity_id, str) and is_entity_id(entity_id) and entity_id not in entities:
+            entities.append(entity_id)
+    if not entities or not isinstance(kind, str) or not _KIND.fullmatch(kind):
+        return None
+    try:
+        return PlanItem(
+            kind, _number(raw.get("x")), _number(raw.get("y") or 0), _number(raw.get("z")),
+            _number(raw.get("rot") or 0), None if length is None else _number(length),
+            raw.get("variant") == "wall", tuple(entities),
+        )
+    except _Refused:
+        return None
+
+
 def _level(raw: Mapping[str, Any]) -> PlanLevel:
     elevation = raw.get("elevation", 0)
     if isinstance(elevation, bool) or not isinstance(elevation, int):
@@ -197,7 +239,13 @@ def _level(raw: Mapping[str, Any]) -> PlanLevel:
     )
     if len(doors) > MAX_DOORS:
         raise _Refused("too many doors")
-    return PlanLevel(elevation, rooms, doors)
+    linked = tuple(
+        found for item in items if isinstance(item, Mapping)
+        if (found := _item(item)) is not None
+    )
+    if len(linked) > MAX_LINKED:
+        _log_once("too many linked items; the rest is not shown")
+    return PlanLevel(elevation, rooms, doors, linked[:MAX_LINKED])
 
 
 def _plan(value: Mapping[str, Any]) -> Plan:

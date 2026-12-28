@@ -17,6 +17,13 @@ Rectangle {
     property QtObject card: null
     property bool stale: false  // set by the main view; a small mark while the data is stale
     readonly property real markSize: 8
+    readonly property var labels: card ? card.homeLabels : []
+    readonly property var marks: card ? card.homeMarks : []
+    // For an item whose entry is gone, until the number of items follows.
+    readonly property var none: ({
+        x: 0, y: 0, size: 0, glyph: "", color: "#000000", active: false, index: -1, key: "",
+        name: "", detail: "", lit: false
+    })
     readonly property real scale3d: card ? card.homeScale : 0  // pixels per metre
 
     signal itemPicked(int index, string key)
@@ -61,6 +68,93 @@ Rectangle {
                 height: modelData.d * root.scale3d
                 entry: modelData
                 onPicked: (index, key) => root.itemPicked(index, key)
+            }
+        }
+    }
+
+    Repeater {
+        model: root.labels.length
+
+        Column {
+            readonly property var label: root.labels.slice(index, index + 1).pop() || root.none
+            objectName: "homeLabel"
+            x: root.width / 2 + label.x - width / 2
+            y: root.height / 2 + label.y - height / 2
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                spacing: 4
+
+                Rectangle {
+                    objectName: "homeLit"
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: label.lit
+                    width: 8
+                    height: 8
+                    radius: 4
+                    color: "#ffc107"
+                    border.color: "#80000000"
+                    border.width: 1
+                }
+
+                Text {
+                    objectName: "homeLabelName"
+                    text: label.name
+                    color: "#ffffff"
+                    style: Text.Outline
+                    styleColor: "#b0000000"
+                    font.pixelSize: 13
+                    font.weight: Font.Medium
+                    textFormat: Text.PlainText
+                }
+            }
+
+            Text {
+                objectName: "homeLabelDetail"
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: text !== ""
+                text: label.detail
+                color: "#ffffff"
+                style: Text.Outline
+                styleColor: "#b0000000"
+                font.pixelSize: 12
+                textFormat: Text.PlainText
+            }
+        }
+    }
+
+    Repeater {
+        model: root.marks.length
+
+        ItemPress {
+            readonly property var mark: root.marks.slice(index, index + 1).pop() || root.none
+            objectName: "homeMark"
+            x: root.width / 2 + mark.x - mark.size / 2
+            y: root.height / 2 + mark.y - mark.size / 2
+            width: mark.size
+            height: mark.size
+            entry: mark
+            onPicked: (index, key) => root.itemPicked(index, key)
+
+            Rectangle {
+                anchors.centerIn: parent
+                z: -1
+                width: Math.min(parent.width, 34)
+                height: width
+                radius: width / 2
+                color: mark.active ? "#e6202020" : "#a0202020"
+                border.width: 1
+                border.color: mark.active ? mark.color : "#40ffffff"
+
+                Text {
+                    objectName: "homeMarkGlyph"
+                    anchors.centerIn: parent
+                    text: mark.glyph
+                    color: mark.color
+                    font.family: "Material Design Icons"
+                    font.pixelSize: parent.width * 0.62
+                    textFormat: Text.PlainText
+                }
             }
         }
     }

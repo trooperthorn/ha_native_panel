@@ -99,6 +99,7 @@ STATES = {
     CONSOLE_STATE_ENTITY: rec("normal"),
     "light.hall": rec("on", friendly_name="Hall"),
     "light.fx_alpha": rec("on", friendly_name="Light alpha"),
+    "media_player.fx_tv": rec("off", friendly_name="Screen beta"),
 }
 
 
@@ -284,7 +285,7 @@ async def test_a_room_link_opens_the_home_view_focused_on_the_room(
         (node,) = list(popup.model.live_nodes())
         assert (node.type, node.fields["focus"]) == (HOME_CARD, "fx_alpha")
         colours = [box.color for box in card.home_boxes[:3]]
-        assert colours == ["#f5ba62", "#f4f5fb", "#c9c4ba"]  # wood tinted, tile, paving
+        assert colours == ["#a8c8dd", "#f4f5fb", "#c9c4ba"]  # wood tinted, tile, paving
         # The room (0, 0, 4, 3) is at the centre, and it and the metres around it are on the card.
         assert (card.home_x, card.home_z) == (2.0, 1.5)
         assert (card.home_yaw, card.home_pitch) == (HOME_YAW, HOME_PITCH)
@@ -443,7 +444,7 @@ async def test_a_new_plan_keeps_the_focus_while_the_room_is_in_it(
         await live.time._on_loop(arrive(smaller))
         await live.until(lambda: len(seen.card().home_rooms) == 2)
         assert (popup.key, seen.surfaces[-1].title) == (HOME_FOCUS + "fx_alpha", "Alpha")
-        assert (seen.card().home_x, seen.card().home_boxes[0].color) == (2.0, "#f5ba62")
+        assert (seen.card().home_x, seen.card().home_boxes[0].color) == (2.0, "#a8c8dd")
         await live.time._on_loop(arrive(without))  # the room left the plan: the whole house
         await live.until(lambda: popup.key == HOME_KEY)
         assert (seen.surfaces[-1].title, popup.then) == (HOME_TITLE, None)
@@ -599,6 +600,41 @@ async def test_plan_areas_are_subscribed(
         assert set(ROOM_IDS) <= set(last) and set(first) <= set(last)
 
 
+async def test_the_open_house_follows_the_states_and_a_device_opens_its_dialog(
+    fake: FakeHA, tmp_path: Path, creds: Path, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    """The devices of the plan are subscribed, a new state reaches the lamp and leaves the
+    house alone, and in a focused room a tap on the lamp's mark opens its information."""
+    seen = Seen()
+    async with panel(fake, tmp_path, creds, seen, raw=room_raw(), reads=True) as live:
+        assert "media_player.fx_tv" in subscribed(fake)
+        card = await _open(live, seen)
+        assert [(lamp.level, lamp.color) for lamp in card.home_lamps] == [(1.0, "#ffe8cc")]
+        assert [screen.on for screen in card.home_screens] == [False]
+        (mark,) = card.home_marks
+        frames = len(seen.frames)
+        await fake.push(fake.of_type("subscribe_entities")[-1]["id"], {"c": {
+            "light.fx_alpha": {"+": {"s": "off", "lc": 2.0}},
+            "media_player.fx_tv": {"+": {"s": "playing", "lc": 2.0}},
+        }})
+
+        def changes() -> dict[str, Any]:
+            return dict(
+                change for f in seen.frames[frames:] for d in f.cards for change in d.changes
+            )
+
+        await live.until(lambda: {"home_lamps", "home_screens"} <= changes().keys())
+        assert [lamp.level for lamp in changes()["home_lamps"]] == [0.0]
+        assert [screen.on for screen in changes()["home_screens"]] == [True]
+        assert not {"home_boxes", "home_rooms", "home_scale"} & changes().keys()
+        _item(live, mark.index, mark.key)
+        await live.until(lambda: bool(seen.dialogs) and seen.dialogs[-1] is not None)
+        assert seen.dialogs[-1].kind == "info"
+        assert not fake.of_type("call_service")
+    text = "\n".join(r.getMessage() for r in caplog.records if r.name.startswith("hapanel"))
+    assert "fx_alpha" not in text and "fx_tv" not in text
+
+
 async def test_without_the_link_nothing_is_asked_and_nothing_is_added(
     fake: FakeHA, tmp_path: Path, creds: Path  # noqa: F811
 ) -> None:
@@ -635,6 +671,13 @@ def test_home_areas_need_the_registries() -> None:
     assert set(ROOM_IDS) <= set(with_areas)
     without = subscription_ids(None, Config(), home_areas=("fx_alpha",)).ids
     assert not set(ROOM_IDS) & set(without)
+
+
+def test_the_devices_of_the_house_are_subscribed_and_a_bad_id_is_dropped() -> None:
+    found = subscription_ids(None, Config(), home_entities=("light.fx_alpha", "no id"))
+    assert "light.fx_alpha" in found.ids and found.notes == (
+        "dropped an invalid entity id at home.entities[1]",
+    )
 
 
 def test_a_home_card_from_a_dashboard_is_cleaned() -> None:

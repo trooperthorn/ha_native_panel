@@ -14,14 +14,17 @@ import hapanel.engine.ha.plan as plan_module
 from hapanel.engine.config import Config
 from hapanel.engine.ha.plan import (
     MAX_DOORS,
+    MAX_ITEM_ENTITIES,
     MAX_ITEMS_SCANNED,
     MAX_LEVELS,
+    MAX_LINKED,
     MAX_PARTS,
     MAX_RECTS,
     MAX_ROOMS,
     FakePlan,
     Plan,
     PlanDoor,
+    PlanItem,
     PlanRect,
     needs_home,
     parse_plan,
@@ -116,10 +119,49 @@ def test_example_parses() -> None:
     assert (patio.area_id, patio.kind, patio.floor, patio.open) == (
         None, "terrace", "paving", ("front",),
     )
-    # The window and the light are dropped.
     assert level.doors == (
         PlanDoor(2.5, 0.21, 0.0, 0.5), PlanDoor(4.79, 5.5, -1.5707963, 0.9),
     )
+    # The window and the second door are linked to no entity.
+    assert level.items == (
+        PlanItem("door", 2.5, 0.0, 0.21, 0.0, None, False, ("binary_sensor.front_door",)),
+        PlanItem("ceilingLight", 2.5, 0.0, 2.0, 0.0, None, False,
+                 ("light.living_room", "sensor.living_room_power")),
+    )
+
+
+LAMP: dict[str, Any] = {
+    "kind": "pendant", "x": 1, "z": 2, "rot": 0, "entityId": "light.a", "y": 0.5, "len": 2,
+}
+
+
+@pytest.mark.parametrize(("keys", "entities"), [
+    ({}, ("light.a",)),
+    ({"extras": ["switch.b", "light.a", 7, "No Id", None, "switch.c"]},
+     ("light.a", "switch.b", "switch.c")),
+    ({"entityId": None, "extras": ["switch.b"]}, ("switch.b",)),
+    ({"entityId": "Light.A", "extras": "switch.b"}, None),
+    ({"extras": [f"switch.s{n}" for n in range(20)]},
+     ("light.a", *(f"switch.s{n}" for n in range(MAX_ITEM_ENTITIES - 1)))),
+    ({"x": None}, None), ({"z": math.nan}, None), ({"y": "high"}, None), ({"len": 1e9}, None),
+    ({"y": None, "rot": None}, ("light.a",)), ({"kind": "a b"}, None), ({"kind": None}, None),
+    ({"kind": "k" * 33}, None),
+])
+def test_a_linked_item_is_read_or_left_out_alone(
+    keys: dict[str, Any], entities: tuple[str, ...] | None
+) -> None:
+    """An item that cannot be read never takes the house or another item away."""
+    plan = parse_plan(with_level(items=[{**LAMP, **keys}, LAMP]))
+    assert plan is not None
+    found = [i.entities for i in plan.levels[0].items]
+    assert found == ([] if entities is None else [entities]) + [("light.a",)]
+
+
+def test_the_linked_items_are_bounded(caplog: pytest.LogCaptureFixture) -> None:
+    plan = parse_plan(with_level(items=[LAMP] * (MAX_LINKED + 1)))
+    assert plan is not None and len(plan.levels[0].items) == MAX_LINKED
+    (record,) = caplog.records
+    assert "light" not in record.getMessage() and "not shown" in record.getMessage()
 
 
 @pytest.mark.parametrize(("item", "half"), [
@@ -255,8 +297,8 @@ def test_unknown_words_get_the_defaults() -> None:
 def test_nothing_private_survives() -> None:
     text = repr(parse_plan(EXAMPLE))
     for word in (
-        "Living room", "Kitchen", "Patio", "My home", "Main light", "binary_sensor", "light.",
-        "sensor.", "device-k3x9a1b2", "home-main", "it-mj1ab", "lvl-", "2026",
+        "Living room", "Kitchen", "Patio", "My home", "Main light", "device-k3x9a1b2",
+        "home-main", "it-mj1ab", "lvl-", "2026",
     ):
         assert word not in text
 
@@ -268,7 +310,7 @@ _JSON = st.recursive(
         st.sampled_from([
             "v", "schema", "homeId", "homes", "id", "layout", "version", "levels", "elevation",
             "rooms", "items", "x", "z", "w", "d", "parts", "open", "type", "floor", "areaId",
-            "kind", "variant", "len", "rot",
+            "kind", "variant", "len", "rot", "y", "entityId", "extras",
         ]),
         inner, max_size=8,
     ),
