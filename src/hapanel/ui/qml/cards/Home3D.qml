@@ -1,10 +1,10 @@
 import QtQuick
 
 // The home card: the house of the Homescape plan seen from a fixed camera, and one press area
-// per room rectangle. This file is the 2D shell. The picture is HomeScene.qml, the only file
+// per room rectangle and per device mark. This file is the 2D shell. The picture is HomeScene.qml, the only file
 // that imports QtQuick3D; it is loaded only when the window draws with OpenGL, so under the
 // software backend (the tests) and while the backend is still unknown the card is its
-// background, its press areas and its note. The press areas need no picking: the camera is
+// background, its press areas, its labels and marks and its note. The press areas need no picking: the camera is
 // orthographic, so a room rectangle on the floor is the same rectangle turned by `homeYaw`
 // about the card's centre and squashed by the sine of `homePitch` (present.home.project in
 // the engine is the same sum). A tap on a room is `itemPicked` (see ItemPress.qml); a
@@ -134,6 +134,7 @@ Rectangle {
             width: mark.size
             height: mark.size
             entry: mark
+            over: true  // a room
             onPicked: (index, key) => root.itemPicked(index, key)
 
             Rectangle {

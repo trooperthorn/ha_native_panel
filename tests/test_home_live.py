@@ -17,6 +17,7 @@ from hapanel.engine.present.home_live import (
     CEILING,
     MARK_SIZE,
     MARK_TOUCH,
+    MAX_GLOWS,
     MIN_LEVEL,
     SCREEN_LIGHT,
     WARM,
@@ -168,6 +169,37 @@ def test_a_television_is_lit_while_it_is_on_or_something_plays(
     assert glow.z > screen.z  # on the floor in front of it
 
 
+@pytest.mark.parametrize("extra", ["switch.plug", "remote.box", "light.behind"])
+def test_the_plug_or_remote_of_a_television_does_not_light_it(extra: str) -> None:
+    rig = Rig(
+        item("tv", 3, 0.1, "media_player.tv", extra),
+        states={"media_player.tv": "off", extra: "on"},
+    )
+    (screen,) = rig.view.home_screens
+    assert not screen.on and rig.view.home_lamps == ()
+
+
+@pytest.mark.parametrize(("entities", "states", "on"), [
+    (("sensor.power", "switch.lamp"), {"sensor.power": "0.0", "switch.lamp": "off"}, False),
+    (("sensor.power", "switch.lamp"), {"sensor.power": "9.0", "switch.lamp": "on"}, True),
+    (("scene.evening",), {"scene.evening": "unknown"}, False),
+    (("climate.fire",), {"climate.fire": "heat"}, True),
+])
+def test_a_lamp_without_a_light_follows_what_can_be_switched(
+    entities: tuple[str, ...], states: dict[str, Any], on: bool
+) -> None:
+    (lamp,) = Rig(item("fireplace", 2, 2, *entities), states=states).view.home_lamps
+    assert (lamp.level > 0) == on
+
+
+def test_the_light_of_the_last_lamp_is_drawn_when_there_are_too_many() -> None:
+    items = [item("ceilingLight", 7, 3.5, "light.off") for _ in range(MAX_GLOWS - 1)]
+    rig = Rig(*items, item("ceilingLight", 7, 3.5, "light.on"),
+              states={"light.off": "off", "light.on": "on"})
+    glows = rig.view.home_glows
+    assert len(glows) == MAX_GLOWS and sum(glow.level > 0 for glow in glows) == 2
+
+
 def test_a_new_state_changes_only_what_it_shows() -> None:
     rig = Rig(
         item("pendant", 2, 2, "light.den"), item("tv", 4, 0.1, "media_player.tv"),
@@ -204,7 +236,21 @@ def test_labels_name_the_linked_rooms_with_their_air() -> None:
     assert (loft.name, loft.detail, loft.lit) == ("Loft", "20\u00b0  45%", False)
 
 
-@pytest.mark.parametrize("state", ["unavailable", "unknown", "nan", "inf", ""])
+def test_each_reading_falls_back_alone_and_an_item_counts_once() -> None:
+    heat, damp = {"device_class": "temperature"}, {"device_class": "humidity"}
+    rig = Rig(
+        item("thermostat", 2, 2, "sensor.den_wall", "sensor.den_damp"),
+        item("weatherStation", 8, 2, "sensor.air", "sensor.dew_point", "sensor.chill"),
+        states={
+            "sensor.den_heat": ("21", heat), "sensor.den_wall": ("30", heat),
+            "sensor.den_damp": ("45", damp), "sensor.air": ("80", heat),
+            "sensor.dew_point": ("50", heat), "sensor.chill": ("70", heat),
+        },
+    )
+    assert [label.detail for label in rig.view.home_labels] == ["21\u00b0  45%", "80\u00b0"]
+
+
+@pytest.mark.parametrize("state", ["unavailable", "unknown", "nan", "inf", "1e308", ""])
 def test_a_sensor_without_a_number_shows_nothing(state: str) -> None:
     rig = Rig(states={"sensor.den_heat": (state, {"device_class": "temperature"})})
     assert [label.detail for label in rig.view.home_labels] == ["", ""]
@@ -259,6 +305,24 @@ def test_a_focused_room_shows_all_its_devices_and_each_takes_a_tap() -> None:
     assert tap.spec is not None and tap.key == marks[1].key
     assert (tap.spec.kind, tap.spec.entity_id) == ("more_info", "switch.s1")
     assert taps[MAX_RECTS + 4].spec is None and MAX_RECTS + 5 not in taps
+
+
+def test_the_icon_of_a_focused_room_is_of_the_entity_its_tap_opens() -> None:
+    motion = {"device_class": "motion"}
+    rig = Rig(
+        item("wallSwitch", 2, 2, "switch.a", "binary_sensor.m"),
+        item("stove", 4, 2, "switch.b", "binary_sensor.m"),
+        states={"switch.a": "off", "switch.b": "off", "binary_sensor.m": ("off", motion)},
+        focus="den",
+    )
+    before = rig.view.home_marks
+    assert [m.index for m in before] == [MAX_RECTS, MAX_RECTS + 1]
+    # The motion that both are linked to takes neither icon away nor shows as theirs.
+    assert "home_marks" not in rig.change("binary_sensor.m", "on", **motion)
+    (first, second) = rig.change("switch.b", "on")["home_marks"]
+    assert (first.active, second.active) == (False, True)
+    spec = item_taps(rig.node, rig.store)[second.index].spec
+    assert spec is not None and spec.entity_id == "switch.b"
 
 
 def test_labels_and_marks_stay_on_the_card_and_never_cover_a_label() -> None:

@@ -104,9 +104,16 @@ def test_labels_and_marks_are_drawn_where_the_engine_puts_them(screen: Screen) -
 
 
 def test_a_tap_on_a_mark_of_the_focused_room_reports_the_device(screen: Screen) -> None:
-    view = _home_view(home_marks=MARKS)
+    from PySide6.QtCore import QPointF
+
+    view = _home_view()
+    x, y = project(2.0, 0.0, 1.5, view.home_scale, view.home_x, view.home_z)
+    view = replace(view, home_marks=(replace(MARKS[0], x=x, y=y), MARKS[1]))
     made = _draw(screen, view)
     touched, shown = _named(made, "homeMark")
+    # It lies over a room that takes a tap too, and only the mark hears it.
+    at = touched.mapToItem(_presses(made)[0], QPointF(22, 22))
+    assert _presses(made)[0].contains(at) and _presses(made)[0].property("active") is True
     screen.click(touched, touched.width() / 2, touched.height() / 2)
     assert screen.sent == [CardItem(view.path, 256, "switch.fan")]
     assert touched.property("active") is True and shown.property("active") is False

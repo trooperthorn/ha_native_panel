@@ -10,16 +10,19 @@ differ and the GUI keeps its 3D objects; marks and labels are the exception, see
   small shape at its place, grey while off. While on it has the light's
   own colour (`rgb_color`, else `WARM`) and lights the floor around it: one `HomeGlow` for
   each floor rectangle of its room that its reach touches, so no light passes a wall. The
-  first linked `light` decides, else the item's main entity.
-- A screen (`SCREENS`) is dark while off and lit while its main entity is on or another one
-  plays, with a cold light on the floor in front of it. A streaming box that idles behind a
-  television that is off does not light it.
-- A label is a room's area name with its temperature and humidity: the area's own sensors,
-  else the mean of the sensors linked in the room to an item that measures its air
-  (`_AIR_KINDS`, so not the one in a refrigerator). `lit` says that a lamp of the room is on.
+  first linked `light` decides, else the first entity of a domain that is on or off
+  (`_SWITCHED`); a sensor or a scene lights nothing.
+- A screen (`SCREENS`) is dark while off and lit while its main entity is on or another
+  linked player plays, with a cold light on the floor in front of it. A streaming box that
+  idles behind a television that is off does not light it, and neither does its plug.
+- A label is a room's area name with its temperature and humidity: the area's own sensor of
+  each, else the mean over the items in the room that measure its air (`_AIR_KINDS`, so not a
+  refrigerator), of each the first such sensor (a weather station's next one is a dew point).
+  `lit` says that a lamp of the room is on.
 - A mark is an icon on the floor at a device. The whole house shows the ones that say
   something (`notable`: an open door, motion, a device that runs), without touch. A focused
-  room shows all of its devices, and a tap opens more-info (`present.taps`).
+  room shows all of its devices, each by the entity whose more-info a tap opens
+  (`present.taps`).
 
 Labels go from the largest room to the smallest and one that would cover another is left out.
 A mark that would cover a label or another mark moves to the nearest free place beside it and
@@ -37,7 +40,7 @@ from hapanel.engine.ha.plan import MAX_ITEM_ENTITIES, MAX_LINKED, MAX_RECTS
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.store import EntityState, EntityStore
 from hapanel.engine.present.home import blend, metres, project
-from hapanel.engine.present.items import entity_item, state_active
+from hapanel.engine.present.items import MAX_PLAIN_NUMBER, entity_item, state_active
 from hapanel.engine.theme import ThemeTokens
 from hapanel.engine.translations import Translations
 
@@ -104,6 +107,7 @@ SCREENS: Final[Mapping[str, Screen]] = {
 }
 _SCREEN_REACH = 1.8
 _SCREEN_AHEAD = 0.8  # how far in front of a screen its light falls
+_SWITCHED = ("switch", "input_boolean", "group", "fan", "climate", "binary_sensor")
 _SCREEN_DOMAINS = ("media_player", "remote", "switch")
 _PLAYS = frozenset({"on", "playing", "paused", "buffering"})  # a player that idles is silent
 _READINGS = (("temperature", "\u00b0"), ("humidity", "%"))
@@ -309,19 +313,23 @@ def _glows(
 
 
 def _reading(
-    kind: str, unit: str, own: Sequence[str], linked: Sequence[EntityState],
+    kind: str, unit: str, own: Sequence[str], items: Sequence[Sequence[str]],
     store: EntityStore,
 ) -> str:
-    states = [s for e in own if (s := store.get(e)) is not None] or linked
+    """The room's reading of one kind. `items` has the entities of each item that measures the
+    air, and of each only the first sensor of the kind counts."""
+    found = [
+        [s for e in entities if (s := store.get(e)) is not None
+         and s.attributes.get("device_class") == kind][:1]
+        for entities in (own, *items)
+    ]
     values: list[float] = []
-    for state in states:
-        if state.attributes.get("device_class") != kind:
-            continue
+    for state in found[0] or [state for first in found[1:] for state in first]:
         try:
             value = float(state.state)
         except ValueError:
             continue
-        if math.isfinite(value):
+        if abs(value) < MAX_PLAIN_NUMBER:  # not for nan either
             values.append(value)
     return f"{round(sum(values) / len(values))}{unit}" if values else ""
 
@@ -350,13 +358,12 @@ def _labels(
         if not name:
             continue
         own = first.get("climate") or ()
-        linked = [
-            state for entry in devices.get(room, ()) if entry["kind"] in _AIR_KINDS
-            for e in entry["entities"]
-            if e.startswith("sensor.") and (state := store.get(e)) is not None
+        items = [
+            [e for e in entry["entities"] if e.startswith("sensor.")]
+            for entry in devices.get(room, ()) if entry["kind"] in _AIR_KINDS
         ]
         detail = "  ".join(filter(None, (
-            _reading(kind, unit, own, linked, store) for kind, unit in _READINGS
+            _reading(kind, unit, own, items, store) for kind, unit in _READINGS
         )))
         x, y = taken.camera.spot(big["x"] + big["w"] / 2, big["z"] + big["d"] / 2)
         # The width is a guess at 13 pixel letters; the GUI centres the text on the place.
@@ -404,8 +411,11 @@ def home_state(
         if lamp is None and screen is None and main is not None:
             lamp = BUILT_IN
         if lamp is not None:
-            main = main or 0
-            color, level = light_of(states[main])
+            if main is None:
+                main = next(
+                    (i for i, e in enumerate(ids) if e.partition(".")[0] in _SWITCHED), None
+                )
+            color, level = light_of(states[main] if main is not None else None)
             if level:
                 lit.add(room)
             width = entry.get("len") if lamp.along else None
@@ -417,7 +427,7 @@ def home_state(
         elif screen is not None:
             on = any(
                 state is not None and state_active(state)
-                and (nth == 0 or state.state in _PLAYS)
+                and (nth == 0 or (e.startswith("media_player.") and state.state in _PLAYS))
                 for nth, (e, state) in enumerate(zip(ids, states, strict=True))
                 if e.partition(".")[0] in _SCREEN_DOMAINS
             )
@@ -431,9 +441,11 @@ def home_state(
             (e for e, state in zip(ids, states, strict=True) if notable(state)), None
         )
         if room in near:
-            marked.append((index, entry, shown or device_entity(entry, store) or ids[0]))
+            marked.append((index, entry, device_entity(entry, store) or ids[0]))
         elif shown is not None and kind not in LAMPS:
             marked.append((index, entry, shown))
+    if len(glows) > MAX_GLOWS:
+        glows.sort(key=lambda glow: glow.level == 0)  # the lit ones first
     taken = _Taken(camera)
     labels = tuple(_labels(rooms, by_room, frozenset(lit), store, taken))
     marks: list[HomeMark] = []

@@ -545,10 +545,11 @@ removing its file or line, then
    shadow anywhere (both are off on purpose). Tap a room that is linked to an area: its
    pop-up opens, and closing it returns to the house. A room without an area takes no tap.
    Then switch a lamp that is placed in the plan and linked to its entity: the lamp and the
-   floor around it light up in its colour, and fade as you dim it. Switch on a linked
+   floor around it light up in its colour, and the light on the floor fades as you dim it (the
+   lamp itself stays as bright). Switch on a linked
    television: its screen lights up. A linked room shows its name, with a dot while a light is
    on and the temperature and humidity when it has them. Open a room by a room link and tap an
-   icon: its information opens.
+   icon: its information opens, and only the icon lights under the finger, not the room.
    The view closes itself after 3 minutes. A change made in Homescape shows within 15
    minutes, and a plan that is shared for the first time within about a minute, or either
    after `sudo systemctl restart hapanel`. A refresh of the dashboard does not read the plan

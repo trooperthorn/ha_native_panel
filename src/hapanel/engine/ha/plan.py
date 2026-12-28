@@ -14,7 +14,8 @@ floor, the rectangles and the open walls; of the items the doors and garage door
 direction and half a width, and every item that is linked to an entity (`PlanItem`): its kind,
 place, direction, length and entity ids, so the home view can show their states. An item that
 cannot be read is left out, and so are the linked ones after the first `MAX_LINKED`: neither
-takes the house away.
+takes the house away. Only a door with a bad number still refuses the plan, linked or not,
+because the walls need it.
 Names and every other key are never stored and nothing of the plan is logged, entity ids included.
 
 `needs_home(model)` says whether the imported dashboard links to the home view or to a room,

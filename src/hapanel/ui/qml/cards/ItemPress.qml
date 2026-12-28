@@ -9,6 +9,7 @@ Loader {
 
     property var entry: null
     property bool touch: true  // false for a copy that is not shown
+    property bool over: false  // see PressArea.qml
 
     signal picked(int index, string key)
 
@@ -17,6 +18,7 @@ Loader {
     sourceComponent: Component {
         PressArea {
             radius: 4
+            over: root.over
             onGesture: (name, seconds) => {
                 if (name === "tap") {
                     root.picked(root.entry.index, root.entry.key)
