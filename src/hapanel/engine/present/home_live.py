@@ -4,7 +4,8 @@ functions, no Qt.
 `home_state(fields, ...)` reads the `devices` and `rooms` of the home card (`present.home`
 wrote them) and the store. Every device is an item of the Homescape plan that is linked to an
 entity. The geometry comes from the plan, so between two states only colours, levels and flags
-differ and the GUI keeps its 3D objects; marks and labels are the exception, see below.
+differ and the GUI keeps its 3D objects; marks and labels are the exception, see below, and
+glows over `MAX_GLOWS`, of which the lit ones come first.
 
 - A lamp (`LAMPS`, and `BUILT_IN` for any other item with a `light` entity but a screen) is a
   small shape at its place, grey while off. While on it has the light's
@@ -107,7 +108,7 @@ SCREENS: Final[Mapping[str, Screen]] = {
 }
 _SCREEN_REACH = 1.8
 _SCREEN_AHEAD = 0.8  # how far in front of a screen its light falls
-_SWITCHED = ("switch", "input_boolean", "group", "fan", "climate", "binary_sensor")
+_SWITCHED = ("switch", "input_boolean", "group", "fan", "climate")
 _SCREEN_DOMAINS = ("media_player", "remote", "switch")
 _PLAYS = frozenset({"on", "playing", "paused", "buffering"})  # a player that idles is silent
 _READINGS = (("temperature", "\u00b0"), ("humidity", "%"))

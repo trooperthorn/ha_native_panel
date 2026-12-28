@@ -182,6 +182,8 @@ def test_the_plug_or_remote_of_a_television_does_not_light_it(extra: str) -> Non
 @pytest.mark.parametrize(("entities", "states", "on"), [
     (("sensor.power", "switch.lamp"), {"sensor.power": "0.0", "switch.lamp": "off"}, False),
     (("sensor.power", "switch.lamp"), {"sensor.power": "9.0", "switch.lamp": "on"}, True),
+    (("binary_sensor.motion", "switch.lamp"),
+     {"binary_sensor.motion": "on", "switch.lamp": "off"}, False),
     (("scene.evening",), {"scene.evening": "unknown"}, False),
     (("climate.fire",), {"climate.fire": "heat"}, True),
 ])
