@@ -544,6 +544,12 @@ removing its file or line, then
    back and the left, and gaps at the doors; edges that are stepped, not smoothed, and no
    shadow anywhere (both are off on purpose). Tap a room that is linked to an area: its
    pop-up opens, and closing it returns to the house. A room without an area takes no tap.
+   Then switch a lamp that is placed in the plan and linked to its entity: the lamp and the
+   floor around it light up in its colour, and the light on the floor fades as you dim it (the
+   lamp itself stays as bright). Switch on a linked
+   television: its screen lights up. A linked room shows its name, with a dot while a light is
+   on and the temperature and humidity when it has them. Open a room by a room link and tap an
+   icon: its information opens, and only the icon lights under the finger, not the room.
    The view closes itself after 3 minutes. A change made in Homescape shows within 15
    minutes, and a plan that is shared for the first time within about a minute, or either
    after `sudo systemctl restart hapanel`. A refresh of the dashboard does not read the plan
@@ -554,7 +560,7 @@ removing its file or line, then
    Measure it once, with the drop-in of section 6 step 2 (`QSG_RENDER_TIMING=1`): note the
    time from the tap to the first picture, the frame times in
    `journalctl -u hapanel | grep -i "render"` while the view is open and nothing changes
-   (a picture that does not change should need none), `rss` in the next health line
+   (a picture that does not change should need none), the same while you dim a lamp, `rss` in the next health line
    against the one before the first open, and the idle CPU of section 6 step 2 with the
    view closed again. Write the
    numbers into the table of section 6. All of this is UNVERIFIED on the Raspberry Pi: no

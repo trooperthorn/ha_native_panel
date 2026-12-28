@@ -25,7 +25,11 @@
             ],
             "items": [
               {"id": "fx-item-1", "kind": "door", "x": 3.79, "z": 1.5, "rot": -1.5707963,
-               "entityId": null}
+               "entityId": null},
+              {"id": "fx-item-2", "kind": "pendant", "x": 2, "z": 1.5, "rot": 0,
+               "entityId": "light.fx_alpha"},
+              {"id": "fx-item-3", "kind": "tv", "x": 5.5, "z": 0.2, "rot": 0, "variant": "wall",
+               "entityId": "media_player.fx_tv"}
             ]
           }
         ]

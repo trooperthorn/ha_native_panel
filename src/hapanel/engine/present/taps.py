@@ -22,13 +22,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from hapanel.engine.ha.digest import is_entity_id
-from hapanel.engine.ha.plan import MAX_RECTS
+from hapanel.engine.ha.plan import MAX_LINKED, MAX_RECTS
 from hapanel.engine.ha.store import EntityStore
 from hapanel.engine.importer.actions import ActionSpec, item_tap
 from hapanel.engine.importer.cards import HOME_CARD, CardClass
 from hapanel.engine.importer.model import CardNode
 from hapanel.engine.importer.room import room_link
 from hapanel.engine.layout import glance_elements
+from hapanel.engine.present.home_live import device_entity
 from hapanel.engine.present.items import MAX_ITEMS
 from hapanel.engine.present.rows import MAX_DEPTH
 
@@ -112,12 +113,14 @@ def named_entities(node: CardNode) -> tuple[str, ...]:
     return tuple(found)
 
 
-def _home_taps(fields: Mapping[str, object]) -> Mapping[int, ItemTap]:
+def _home_taps(fields: Mapping[str, object], store: EntityStore) -> Mapping[int, ItemTap]:
     """The key and the tap of every room rectangle of the home card, the first `MAX_RECTS`
     as in `views.home_view`: a room with an `area` opens that area's room pop-up, any other
-    takes no touch."""
+    takes no touch. Then, from `MAX_RECTS` on, those of the devices in the rooms of the area
+    that has the `focus`: more-info."""
     rooms = fields.get("rooms")
     taps: dict[int, ItemTap] = {}
+    near: set[object] = set()
     for index, entry in enumerate(
         rooms[:MAX_RECTS] if isinstance(rooms, list | tuple) else ()
     ):
@@ -127,16 +130,28 @@ def _home_taps(fields: Mapping[str, object]) -> Mapping[int, ItemTap]:
         taps[index] = ItemTap(
             item_key(entry), ActionSpec("navigate", navigation_path=path) if linked else None
         )
+        if linked and area == fields.get("focus"):
+            near.add(entry.get("id"))
+    devices = fields.get("devices")
+    for index, entry in enumerate(
+        devices[:MAX_LINKED] if isinstance(devices, list | tuple) else ()
+    ):
+        if entry.get("room") not in near:
+            continue
+        entity = device_entity(entry, store)
+        taps[MAX_RECTS + index] = ItemTap(
+            item_key(entry), ActionSpec("more_info", entity) if entity is not None else None
+        )
     return taps
 
 
 def item_taps(node: CardNode, store: EntityStore) -> Mapping[int, ItemTap]:
     """The key and the tap of every item of a card that names an entity, by index; of the home
-    card, of every room rectangle."""
+    card, of every room rectangle and every device."""
     if node.card_class is CardClass.PLACEHOLDER:
         return {}
     if node.type == HOME_CARD:
-        return _home_taps(node.fields)
+        return _home_taps(node.fields, store)
     own: dict[int, ActionSpec] | None = None
     if node.type == "heading":
         by_path = {entry.path: entry.spec for entry in node.actions}

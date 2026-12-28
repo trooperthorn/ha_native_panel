@@ -24,9 +24,11 @@ The build runs on the engine's loop, so its work is bounded whatever the plan ho
 `MAX_RUNS` wall runs are read and at most `MAX_BOXES` boxes are made.
 
 `rooms` of the scene are the rectangles a touch can pick: every rectangle of every room but a
-street surface (geometry.ts:70). `home_fields` is the scene as the config of the home card;
-with a `focus`, an area id, the floors of that area's rooms are tinted and the card is told
-the area, which `views.home_view` centres on.
+street surface (geometry.ts:70). `devices` are the items of the level that are linked to an
+entity, each with the room it stands in; what they show is `present.home_live`.
+`home_fields` is the scene as the config of the home card; with a `focus`, an area id, the
+floors of that area's rooms are tinted and the card is told the area, which `views.home_view`
+centres on.
 `project` and `fit` give the place of a point on the card, in pixels from its centre, for the
 orthographic camera of the card. Nothing here is logged.
 """
@@ -38,8 +40,16 @@ from heapq import heappop, heappush
 from itertools import chain, islice, pairwise
 from typing import Any, Final
 
-from hapanel.engine.ha.plan import Plan, PlanDoor, PlanLevel, PlanRoom
+from hapanel.engine.ha.plan import (
+    MAX_METRES,
+    Plan,
+    PlanDoor,
+    PlanItem,
+    PlanLevel,
+    PlanRoom,
+)
 from hapanel.engine.ha.registries import Registries
+from hapanel.engine.importer.room import valid_ids
 
 HOME_YAW: Final = 39.0  # degrees; with the pitch, the fork's direction (0.55, 0.72, 0.68)
 HOME_PITCH: Final = 39.5
@@ -52,7 +62,7 @@ MAX_BOXES: Final = 1024  # floors first; the rest is left out (default, open to 
 MAX_RUNS: Final = 4096  # wall runs read; the rest is left out (default, open to change)
 HOME_MARGIN: Final = 0.96  # the share of the card the house fills
 HOME_FOCUS_METRES: Final = 2.0  # shown around a focused room (default, open to change)
-FOCUS_COLOR: Final = "#ff9800"  # a focused room's floor is halfway to this
+FOCUS_COLOR: Final = "#64b5f6"  # a focused room's floor is halfway to this; no lamp's colour
 HOME_NO_PLAN: Final = "No Homescape plan that this panel can read"
 HOME_UNREAD: Final = "The Homescape plan has not been read yet"
 HOME_NO_ROOM: Final = "This room is not in the part of the Homescape plan shown here"
@@ -72,6 +82,7 @@ _EPS = 1e-6
 _PROBE = 0.05
 _DOOR_INSET = 0.21  # a door stands this far inside the edge it cuts (the fork's APERTURE_INSET)
 _DOOR_MATCH = 0.08
+_REACH = 0.5  # metres; a device farther than this from every room has none
 _Span = tuple[float, float, float, float, int]
 
 
@@ -100,9 +111,16 @@ class RoomSpot:
 
 
 @dataclass(frozen=True, slots=True)
+class Device:
+    item: PlanItem
+    room: str  # the id of its room; "" when it stands in none
+
+
+@dataclass(frozen=True, slots=True)
 class Scene:
     boxes: tuple[Box, ...]
     rooms: tuple[RoomSpot, ...]
+    devices: tuple[Device, ...] = ()
 
 
 @dataclass(slots=True)
@@ -287,6 +305,17 @@ def _walls(level: PlanLevel) -> Iterator[Box]:
                 yield Box(run.line, height / 2, mid, WALL_T, height, length, WALL_COLOR)
 
 
+def _room_at(spots: Sequence[RoomSpot], x: float, z: float) -> str:
+    """The id of the room whose floor this point is on, or is nearest to within `_REACH`: a
+    device on an outer wall can stand just outside. "" for none."""
+    best, found = _REACH, ""
+    for s in spots:
+        away = max(s.x - x, x - s.x - s.w, s.z - z, z - s.z - s.d, 0.0)
+        if away < best:
+            best, found = away, s.id
+    return found
+
+
 def build_scene(plan: Plan) -> Scene | None:
     """The boxes and the rooms of the level that is shown; None when there is nothing to draw.
     At most `MAX_BOXES` boxes, the floors first."""
@@ -304,13 +333,14 @@ def build_scene(plan: Plan) -> Scene | None:
         for index, (room, r) in enumerate(rects)
         if not (room.kind in _OUTDOOR and room.floor in _STREET)
     )
-    return Scene(tuple(islice(chain(floors, _walls(level)), MAX_BOXES)), spots)
+    devices = tuple(Device(item, _room_at(spots, item.x, item.z)) for item in level.items)
+    return Scene(tuple(islice(chain(floors, _walls(level)), MAX_BOXES)), spots, devices)
 
 
-def _tint(color: str) -> str:
-    """The colour halfway between a floor colour and `FOCUS_COLOR`."""
+def blend(color: str, other: str) -> str:
+    """The colour halfway between two `#rrggbb` colours."""
     return "#" + "".join(
-        f"{(int(color[i:i + 2], 16) + int(FOCUS_COLOR[i:i + 2], 16)) // 2:02x}"
+        f"{(int(color[i:i + 2], 16) + int(other[i:i + 2], 16)) // 2:02x}"
         for i in (1, 3, 5)
     )
 
@@ -323,29 +353,62 @@ def missing_note(scene: Scene | None, read: bool) -> str:
     return HOME_NO_PLAN if read else HOME_UNREAD
 
 
+def _area_fields(area_id: str | None, registries: Registries) -> dict[str, Any]:
+    area = registries.area(area_id) if area_id else None
+    if area is None:
+        return {}
+    climate = [*valid_ids(area.temperature_entity_id), *valid_ids(area.humidity_entity_id)]
+    return {
+        "area": area.area_id, "name": area.name or area.area_id,
+        **({"climate": climate} if climate else {}),
+    }
+
+
 def home_fields(
     scene: Scene | None, registries: Registries, read: bool = True, focus: str = ""
 ) -> dict[str, Any]:
-    """The `boxes`, `rooms` and `note` of the home card's config. A room carries its `area`
-    only when the registries hold it; without a scene the note says there is no plan, or,
-    while no answer has been `read`, that the plan is not read yet. With a `focus` the floors
-    of the rooms of that area are tinted and the config carries it as `focus`."""
+    """The `boxes`, `rooms`, `devices` and `note` of the home card's config. A room carries its
+    `area`, with the area's `name` and `climate` sensors, only when the registries hold it;
+    without a scene the note says there is no plan, or, while no answer has been `read`, that
+    the plan is not read yet. With a `focus` the floors of the rooms of that area are tinted
+    and the config carries it as `focus`."""
     if scene is None:
-        return {"boxes": [], "rooms": [], "note": missing_note(scene, read)}
+        return {"boxes": [], "rooms": [], "devices": [], "note": missing_note(scene, read)}
     rooms = [
         {
             "id": spot.id, "x": spot.x, "z": spot.z, "w": spot.w, "d": spot.d,
-            **({"area": spot.area_id} if spot.area_id in registries.areas else {}),
+            **_area_fields(spot.area_id, registries),
         }
         for spot in scene.rooms
     ]
+    devices = [
+        {
+            "kind": item.kind, "x": item.x, "y": item.y, "z": item.z, "rot": item.rot,
+            **({} if item.length is None else {"len": item.length}),
+            **({"wall": True} if item.wall else {}),
+            "room": device.room, "entities": list(item.entities),
+        }
+        for device in scene.devices for item in (device.item,)
+    ]
     boxes = [asdict(box) for box in scene.boxes]
     if not focus:
-        return {"boxes": boxes, "rooms": rooms, "note": ""}
+        return {"boxes": boxes, "rooms": rooms, "devices": devices, "note": ""}
     for spot in scene.rooms:
         if spot.area_id == focus and spot.box < len(boxes):
-            boxes[spot.box]["color"] = _tint(boxes[spot.box]["color"])
-    return {"boxes": boxes, "rooms": rooms, "note": "", "focus": focus}
+            boxes[spot.box]["color"] = blend(boxes[spot.box]["color"], FOCUS_COLOR)
+    return {"boxes": boxes, "rooms": rooms, "devices": devices, "note": "", "focus": focus}
+
+
+def metres(entry: Mapping[str, Any], keys: tuple[str, ...]) -> dict[str, float] | None:
+    """The numbers of one entry of the home card under `keys`, clamped to `MAX_METRES`; None
+    when one of them is missing."""
+    found: dict[str, float] = {}
+    for key in keys:
+        value = entry.get(key)
+        if not isinstance(value, int | float):
+            return None
+        found[key] = max(-MAX_METRES, min(MAX_METRES, float(value)))
+    return found
 
 
 def project(

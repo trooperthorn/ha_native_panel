@@ -247,6 +247,7 @@ from hapanel.engine.present.views import (
     CardDelta,
     CardTree,
     CardView,
+    HomeView,
     MapSpot,
     Rect,
     RoseCache,
@@ -557,6 +558,7 @@ class Presenter:
         self._stills: dict[int, tuple[int, float]] = {}  # slot -> (generation, age seconds)
         # slot -> the art or the map tile its still was recorded for
         self._art_held: dict[int, str | None] = {}
+        self._home_last: tuple[CardNode | None, HomeView | None] = (None, None)
         self._now = now
         self._template_lookup = template_lookup
         self._time_zone = time_zone
@@ -1718,7 +1720,14 @@ class Presenter:
                 now=self._now() if self._now is not None else None,
             )
         if self._view_type(node) == HOME_TYPE:
-            return home_view(node, rect, visible, self._tokens, item_taps(node, self._store))
+            made_of, last = self._home_last
+            home = home_view(
+                node, rect, visible, self._store, self._registries, self._tokens,
+                self._translations, self._codepoints, item_taps(node, self._store),
+                last if made_of is node else None,
+            )
+            self._home_last = (node, home)
+            return home
         if self._view_type(node) == TILE_TYPE:
             entity = node.fields.get("entity")
             state = self._store.get(entity) if isinstance(entity, str) else None

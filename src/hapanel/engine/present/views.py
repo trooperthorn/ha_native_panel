@@ -172,7 +172,7 @@ from hapanel.engine.ha.history import (
     split_hour,
     stat_params,
 )
-from hapanel.engine.ha.plan import MAX_METRES, MAX_RECTS
+from hapanel.engine.ha.plan import MAX_RECTS
 from hapanel.engine.ha.registries import Registries
 from hapanel.engine.ha.stills import image_path, tile_source
 from hapanel.engine.ha.store import EntityState, EntityStore
@@ -221,6 +221,16 @@ from hapanel.engine.present.home import (
     MAX_BOXES,
     WALL_COLOR,
     fit,
+    metres,
+)
+from hapanel.engine.present.home_live import (
+    Camera,
+    HomeGlow,
+    HomeLabel,
+    HomeLamp,
+    HomeMark,
+    HomeScreen,
+    home_state,
 )
 from hapanel.engine.present.items import (
     DEFAULT_CONTENT,
@@ -633,6 +643,12 @@ class HomeView(CardView):
     home_yaw: float  # the camera, degrees
     home_pitch: float
     note: str  # fixed words when there is no plan, else ""
+    # What the states show, see `present.home_live`.
+    home_lamps: tuple[HomeLamp, ...] = ()
+    home_glows: tuple[HomeGlow, ...] = ()
+    home_screens: tuple[HomeScreen, ...] = ()
+    home_marks: tuple[HomeMark, ...] = ()
+    home_labels: tuple[HomeLabel, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2039,30 +2055,14 @@ def map_view(
     )
 
 
-def _metres(entry: Mapping[str, Any], keys: tuple[str, ...]) -> dict[str, float] | None:
-    """The numbers of one entry of the home card under `keys`, clamped to `MAX_METRES`; None
-    when one of them is missing."""
-    found: dict[str, float] = {}
-    for key in keys:
-        value = entry.get(key)
-        if not isinstance(value, int | float):
-            return None
-        found[key] = max(-MAX_METRES, min(MAX_METRES, float(value)))
-    return found
-
-
-def home_view(
-    node: CardNode, rect: Rect, visible: bool, tokens: ThemeTokens,
-    taps: Mapping[int, ItemTap],
-) -> HomeView:
-    """The view of the home card. `taps` is `item_taps(node, store)`: a room rectangle without
-    an entry there is left out, one whose tap is None takes no touch. With a `focus`, the area
-    of a room of the card, the camera is centred on that area's rectangles and shows them with
-    `HOME_FOCUS_METRES` around them; otherwise, and for an area of no room, the whole house."""
+def _house(
+    node: CardNode, rect: Rect, taps: Mapping[int, ItemTap],
+) -> tuple[tuple[HomeBox, ...], tuple[HomeRoom, ...], Camera]:
+    """What of the home card no state changes: its boxes, its rooms and its camera."""
     boxes: list[dict[str, float]] = []
     colors: list[str] = []
     for entry in (node.fields.get("boxes") or ())[:MAX_BOXES]:
-        box = _metres(entry, ("x", "y", "z", "sx", "sy", "sz"))
+        box = metres(entry, ("x", "y", "z", "sx", "sy", "sz"))
         if box is not None:
             boxes.append(box)
             colors.append(parse_colour(entry.get("color"), WALL_COLOR))
@@ -2070,7 +2070,7 @@ def home_view(
     focus = node.fields.get("focus")
     near: list[dict[str, float]] = []
     for index, entry in enumerate((node.fields.get("rooms") or ())[:MAX_RECTS]):
-        spot, tap = _metres(entry, ("x", "z", "w", "d")), taps.get(index)
+        spot, tap = metres(entry, ("x", "z", "w", "d")), taps.get(index)
         if spot is not None and focus and entry.get("area") == focus:
             near.append({
                 "x": spot["x"] + spot["w"] / 2, "y": 0.0, "z": spot["z"] + spot["d"] / 2,
@@ -2082,6 +2082,33 @@ def home_view(
                 HomeRoom(**spot, index=-1 if tap.spec is None else index, key=tap.key)
             )
     scale, centre_x, centre_z = fit(near or boxes, rect.width, rect.height)
+    return (
+        tuple(HomeBox(**box, color=color) for box, color in zip(boxes, colors, strict=True)),
+        tuple(rooms),
+        Camera(min(scale, HOME_MAX_SCALE), centre_x, centre_z, rect.width, rect.height),
+    )
+
+
+def home_view(
+    node: CardNode, rect: Rect, visible: bool, store: EntityStore, registries: Registries,
+    tokens: ThemeTokens, translations: Translations | None,
+    codepoints: Mapping[str, int] | None, taps: Mapping[int, ItemTap],
+    last: HomeView | None = None,
+) -> HomeView:
+    """The view of the home card. `taps` is `item_taps(node, store)`: a room rectangle without
+    an entry there is left out, one whose tap is None takes no touch. With a `focus`, the area
+    of a room of the card, the camera is centred on that area's rectangles and shows them with
+    `HOME_FOCUS_METRES` around them; otherwise, and for an area of no room, the whole house.
+    `last` is the view made of this same node before: when the rectangle is the same too, the
+    house and the camera are taken from it, so a new state only reads the states."""
+    if last is not None and last.rect == rect:
+        boxes, rooms = last.home_boxes, last.home_rooms
+        camera = Camera(last.home_scale, last.home_x, last.home_z, rect.width, rect.height)
+    else:
+        boxes, rooms, camera = _house(node, rect, taps)
+    state = home_state(
+        node.fields, camera, store, registries, tokens, translations, codepoints, taps
+    )
     note = node.fields.get("note")
     return HomeView(
         path=node.path,
@@ -2091,16 +2118,19 @@ def home_view(
         interactive=False,
         style=ViewStyle(tokens.card_background, tokens.state_icon, tokens.primary_text,
                         tokens.secondary_text),
-        home_boxes=tuple(
-            HomeBox(**box, color=color) for box, color in zip(boxes, colors, strict=True)
-        ),
-        home_rooms=tuple(rooms),
-        home_scale=min(scale, HOME_MAX_SCALE),
-        home_x=centre_x,
-        home_z=centre_z,
+        home_boxes=boxes,
+        home_rooms=rooms,
+        home_scale=camera.scale,
+        home_x=camera.x,
+        home_z=camera.z,
         home_yaw=HOME_YAW,
         home_pitch=HOME_PITCH,
         note=clean_text(note, MAX_TEXT) if isinstance(note, str) else "",
+        home_lamps=state.lamps,
+        home_glows=state.glows,
+        home_screens=state.screens,
+        home_marks=state.marks,
+        home_labels=state.labels,
     )
 
 

@@ -92,6 +92,7 @@ def subscription_ids(
     implicit_entities: bool = False,
     registries: Registries | None = None,
     home_areas: Iterable[str] = (),
+    home_entities: Iterable[str] = (),
 ) -> SubscriptionSet:
     """Build the set for `EntitySession.set_entity_ids`.
 
@@ -101,7 +102,7 @@ def subscription_ids(
     entities a live card reads without naming them (`implicit_entity_ids`), likewise opt-in,
     and with `registries` those of the room pop-ups its room links open (`room_entity_ids`).
     `home_areas` are the areas the rooms of the home view open: with `registries` their room
-    pop-ups' entities are added too.
+    pop-ups' entities are added too. `home_entities` are the ones its devices show.
     """
     ids: dict[str, None] = {}
     notes: list[str] = []
@@ -153,6 +154,8 @@ def subscription_ids(
         for index, area_id in enumerate(home_areas):
             for raw in (*rooms[area_id].climate, *rooms[area_id].entities):
                 add(raw, f"home[{index}]")
+    for index, raw in enumerate(home_entities):
+        add(raw, f"home.entities[{index}]")
     for note in notes:
         log.warning("%s", note)
     if not ids:

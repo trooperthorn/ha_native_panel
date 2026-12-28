@@ -10,6 +10,7 @@
   "labels": [],
   "entities": [
     {"entity_id": "light.fx_alpha", "platform": "fixture", "area_id": "fx_alpha", "labels": []},
-    {"entity_id": "light.fx_beta", "platform": "fixture", "area_id": "fx_beta", "labels": []}
+    {"entity_id": "light.fx_beta", "platform": "fixture", "area_id": "fx_beta", "labels": []},
+    {"entity_id": "media_player.fx_tv", "platform": "fixture", "area_id": "fx_beta", "labels": []}
   ]
 }
