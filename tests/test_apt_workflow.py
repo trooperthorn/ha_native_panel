@@ -70,4 +70,5 @@ def test_least_privilege() -> None:
 
 
 def test_ci_never_runs_on_the_published_branch() -> None:
-    assert _workflow(CI)[True]["push"] == {"branches-ignore": ["gh-pages"]}
+    # gh-pages holds only the published apt repository, so CI pushes are limited to main.
+    assert _workflow(CI)[True]["push"] == {"branches": ["main"]}
