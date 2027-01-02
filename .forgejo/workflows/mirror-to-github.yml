@@ -1,0 +1,49 @@
+name: Mirror to GitHub
+
+# Sends main and the tags to GitHub, where CI builds and attests the .deb and apt.yml publishes it.
+# Forgejo's built-in push mirror is not used for this repository: it deletes every GitHub branch
+# outside its filter, and gh-pages on GitHub is the live apt repository the Pi updates from.
+# The push is never forced, so a commit made directly on GitHub fails this job instead of being lost.
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "**"
+  schedule:
+    - cron: "41 */8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-to-github
+  cancel-in-progress: false
+
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Push main and tags
+        env:
+          KEY: ${{ secrets.GH_MIRROR_KEY }}
+        run: |
+          set -eu
+          if [ -z "$KEY" ]; then
+            echo "::error::Configure the GH_MIRROR_KEY secret (the private half of this repository's GitHub deploy key)."
+            exit 1
+          fi
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          (umask 077; printf '%s\n' "$KEY" > "$dir/key")
+          # GitHub's published host key (api.github.com/meta).
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$dir/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $dir/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$dir/known_hosts"
+          git push --tags git@github.com:trooperthorn/ha_native_panel.git HEAD:refs/heads/main
